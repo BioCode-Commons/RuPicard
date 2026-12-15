@@ -16,10 +16,15 @@
 //!
 //! It is verified bit for bit against `StrictMath.log` on the reference JVM. `sqrt` is IEEE 754
 //! correctly rounded in both Java and Rust.
+//!
+//! RuPicard (B4J): both functions are crate-private. Their only user is
+//! `java.util.Random.nextGaussian`, a J2 member of the Phase 1a mapping, whose Javadoc algorithm
+//! calls `StrictMath.log` and `StrictMath.sqrt`. Picard's own `Math.log`, `exp` and `pow` calls
+//! are evaluated by the JVM (B4); no StrictMath member is mapped to J1 or J2.
 #![allow(non_snake_case)]
 
 /// `StrictMath.sqrt(double)`.
-pub fn sqrt(x: f64) -> f64 {
+pub(crate) fn sqrt(x: f64) -> f64 {
     x.sqrt()
 }
 
@@ -49,7 +54,7 @@ fn with_hi(x: f64, h: i32) -> f64 {
 }
 
 /// `StrictMath.log(double)` (fdlibm `__ieee754_log`).
-pub fn log(mut x: f64) -> f64 {
+pub(crate) fn log(mut x: f64) -> f64 {
     let mut hx = hi(x);
     let lx = lo(x);
     let mut k: i32 = 0;

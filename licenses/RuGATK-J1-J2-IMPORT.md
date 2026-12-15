@@ -63,7 +63,26 @@ The model documents cite `tests/...`, `docs/evidence/...` and
 `rust-tests/jdk/j2/tests/...`, `rust-tests/jdk/j2/docs/evidence/...` and
 `rust-tests/jdk/j2/docs/results/...` in the verify worktree.
 
-## Changes after the import
+`java/lang/strict_math.rs` contains a Rust rendering of fdlibm 5.3's
+`e_log.c` (the algorithm the `StrictMath` Javadoc requires). Its SunPro notice
+("Permission to use, copy, modify, and distribute this software is freely
+granted, provided that this notice is preserved") is kept in the file's
+module documentation; that portion stays under the fdlibm notice. fdlibm is
+not OpenJDK source.
 
-See the commits on `port/b4j` after the import commit and
-`status/B4J.md` in the verify worktree.
+## Dropped after the import (outside the J1/J2 allowlists)
+
+The allowlists are those of `manifest/check.py` in the verify repository:
+J1 = java.lang value operations, `String.hashCode` and array clone; J2 =
+java.util collection order and `Random` over Picard-owned values.
+
+| Dropped | Where | Why |
+|---|---|---|
+| `StringFormat.rs`: `format`, `format_str`, `FmtArg`, `FormatError` | J1 | `String.format` is not on the J1 allowlist (its mapping row is OPEN); not imported |
+| `JStr::split`, `split_limit`, `split_literal`, `literal_of_regex`, `is_regex_meta` | `j_str.rs` | lead note L1: regex and `String.split` stay JVM-executed (B4); `check.py` refuses `split` in J1 |
+| `JStr::getBytes_UTF_8` | `j_str.rs` | `check.py` refuses `String.getBytes` in J1 (charset encoding) |
+| `StrictMath::log`, `StrictMath::sqrt` made `pub(crate)` | `strict_math.rs` | transcendental; kept only because `Random.nextGaussian` (a Phase 1a J2 row) is specified with them |
+| `Random::gatk`, `GATK_RANDOM_SEED` | `random.rs` | GATK's seed, not a Java member; use `Random::new(47382911)` |
+
+Not imported from the staging tree either: `j2/examples/logcheck.rs` (a
+StrictMath.log evidence tool).

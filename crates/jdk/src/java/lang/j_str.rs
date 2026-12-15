@@ -16,7 +16,7 @@ use std::fmt;
 
 use super::character as Character;
 use super::throwable::{
-    JResult, JavaException, NeedsJvm, ILLEGAL_ARGUMENT_EXCEPTION, OUT_OF_MEMORY_ERROR,
+    JResult, JavaException, ILLEGAL_ARGUMENT_EXCEPTION, OUT_OF_MEMORY_ERROR,
     STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION,
 };
 
@@ -43,13 +43,6 @@ impl std::error::Error for LoneSurrogate {}
 
 fn sioobe(msg: String) -> JavaException {
     JavaException::new(STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION, msg)
-}
-
-#[inline]
-fn is_regex_meta(c: u16) -> bool {
-    matches!(c, 0x5C /* \ */ | 0x5E /* ^ */ | 0x24 /* $ */ | 0x2E /* . */ | 0x7C /* | */
-        | 0x3F /* ? */ | 0x2A /* * */ | 0x2B /* + */ | 0x28 /* ( */ | 0x29 /* ) */
-        | 0x5B /* [ */ | 0x7B /* { */)
 }
 
 impl JStr {
@@ -190,13 +183,6 @@ impl JStr {
             i += n;
         }
         Some(JStr { v })
-    }
-
-    /// `getBytes(StandardCharsets.UTF_8)`: lone surrogates become `?` (0x3F).
-    pub fn getBytes_UTF_8(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.v.len());
-        self.encode_utf8_into(&mut out, Some(b'?'));
-        out
     }
 
     fn encode_utf8_into(&self, out: &mut Vec<u8>, lone: Option<u8>) {
@@ -634,89 +620,6 @@ impl JStr {
         I: IntoIterator<Item = &'a JStr>,
     {
         Self::join_nullable(delimiter, elements.into_iter().map(Some))
-    }
-
-    /// `split(String regex)` = `split(regex, 0)`.
-    pub fn split(&self, regex: &JStr) -> Result<Vec<JStr>, NeedsJvm> {
-        self.split_limit(regex, 0)
-    }
-
-    /// `split(String regex, int limit)` for regexes that denote a literal
-    /// string: a non-empty sequence of characters other than
-    /// `\ ^ $ . | ? * + ( ) [ {` and surrogates, where `\` followed by an ASCII
-    /// character that is neither a letter nor a digit stands for that
-    /// character. Any other regex returns [`NeedsJvm`].
-    pub fn split_limit(&self, regex: &JStr, limit: i32) -> Result<Vec<JStr>, NeedsJvm> {
-        let lit = literal_of_regex(regex).ok_or(NeedsJvm("String.split with a non-literal regex"))?;
-        Ok(self.split_literal(&lit, limit))
-    }
-
-    /// `Pattern.split` semantics for the literal (non-empty) delimiter `lit`.
-    pub fn split_literal(&self, lit: &[u16], limit: i32) -> Vec<JStr> {
-        assert!(!lit.is_empty());
-        let v = &self.v;
-        let m = lit.len();
-        let mut parts: Vec<JStr> = Vec::new();
-        let mut index = 0usize;
-        let mut applied: i64 = 0;
-        let mut k = 0usize;
-        while k + m <= v.len() {
-            if limit > 0 && applied == limit as i64 - 1 {
-                break;
-            }
-            if v[k] == lit[0] && &v[k..k + m] == lit {
-                parts.push(JStr::from_slice(&v[index..k]));
-                index = k + m;
-                applied += 1;
-                k += m;
-            } else {
-                k += 1;
-            }
-        }
-        if applied == 0 {
-            return vec![self.clone()];
-        }
-        parts.push(JStr::from_slice(&v[index..]));
-        if limit == 0 {
-            while parts.last().map_or(false, |p| p.isEmpty()) {
-                parts.pop();
-            }
-        }
-        parts
-    }
-}
-
-/// The literal string a regex denotes, if it is a plain literal (see
-/// [`JStr::split_limit`]).
-pub fn literal_of_regex(regex: &JStr) -> Option<Vec<u16>> {
-    let r = regex.as_units();
-    let mut out = Vec::with_capacity(r.len());
-    let mut i = 0;
-    while i < r.len() {
-        let c = r[i];
-        if Character::isSurrogate(c) {
-            return None;
-        }
-        if c == b'\\' as u16 {
-            let d = *r.get(i + 1)?;
-            let ascii_alnum = d < 0x80 && (d as u8).is_ascii_alphanumeric();
-            if d >= 0x80 || ascii_alnum {
-                return None;
-            }
-            out.push(d);
-            i += 2;
-            continue;
-        }
-        if is_regex_meta(c) {
-            return None;
-        }
-        out.push(c);
-        i += 1;
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
     }
 }
 

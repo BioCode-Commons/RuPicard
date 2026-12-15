@@ -10,9 +10,6 @@
 //! code of the `Random` Javadoc for power-of-two ranges. Both were derived by black-box comparison
 //! with candidate algorithms (docs/Random-model.md, docs/evidence/probe-random.txt) and are
 //! verified against the JVM.
-//!
-//! GATK: `Utils.getRandomGenerator()` is one shared `new Random(47382911)`;
-//! `Utils.resetRandomGenerator()` calls `setSeed(47382911)` on it (see [`GATK_RANDOM_SEED`]).
 
 #![allow(non_snake_case)]
 
@@ -21,9 +18,6 @@ use crate::java::lang::strict_math as StrictMath;
 const MULTIPLIER: i64 = 0x5DEECE66D;
 const ADDEND: i64 = 0xB;
 const MASK: i64 = (1i64 << 48) - 1;
-
-/// `Utils.GATK_RANDOM_SEED`.
-pub const GATK_RANDOM_SEED: i64 = 47382911;
 
 /// `IllegalArgumentException` from a bounded method.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,11 +42,6 @@ impl Random {
         };
         r.setSeed(seed);
         r
-    }
-
-    /// GATK's shared generator in its initial state (`new Random(47382911)`).
-    pub fn gatk() -> Self {
-        Self::new(GATK_RANDOM_SEED)
     }
 
     /// `setSeed(seed)`: scrambles the seed and clears the cached Gaussian.
