@@ -152,7 +152,8 @@ that block is needed only while the globs are empty.
 
 Checks: every helper has a nonempty owner; a donor member is claimed by one
 helper only; two helpers on one donor may not export the same Rust name; the
-donor file may not define a member that moved to a helper; and no public item
+donor file may not define any item named like a member that moved to a helper
+(any kind, visibility or depth, associated functions included); and no public item
 may appear in two of the files glob-exported under one mirrored path (the
 `E0659` ambiguity). The public items are read from tokens at the top level of
 each file, `pub use` trees are parsed (nested groups, renames, `self`), and a
@@ -167,7 +168,7 @@ source ~/opt/rugatk-env.sh
 scripts/vt env check             # controlled-environment preflight only
 scripts/vt deps check            # dependency gate, no options
 scripts/vt layout check          # = gen_layout.py --check --expect-tools 121, no options
-scripts/vt build check           # fmt, dep-info ownership, clippy, build, native outcome
+scripts/vt build check           # fmt; per configuration: check, clippy, build, staticlib, all audited
 scripts/gen_layout.py            # validate, then write generated files and stubs
 scripts/build_boot.sh [DIR]      # boot jar into DIR (default target/boot)
 ```

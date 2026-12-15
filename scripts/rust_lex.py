@@ -8,7 +8,8 @@ precise diagnostics and close the macro escapes that dep-info cannot see
 (macro-generated items that collide with helper exports).
 
 tokenize(text) -> [Tok(kind, value, line)]
-  ident     identifier or keyword; raw identifiers lose their r# prefix
+  ident     identifier or keyword; raw identifiers lose their r# prefix and
+            carry raw=True (so r#mod is an identifier, not the keyword)
   punct     one punctuation character, or '::', '=>', '->'
   str       string literal of any flavour; value = body as written
   char, num, lifetime
@@ -16,7 +17,7 @@ Comments of every kind, including doc comments, are dropped.
 """
 from collections import namedtuple
 
-Tok = namedtuple("Tok", "kind value line")
+Tok = namedtuple("Tok", "kind value line raw", defaults=(False,))
 OPEN = {"(": ")", "[": "]", "{": "}"}
 CLOSE = {v: k for k, v in OPEN.items()}
 INCLUDE_MACROS = frozenset(("include", "include_str", "include_bytes"))
@@ -122,7 +123,7 @@ def tokenize(text):
             k = j
             while k < n and _id_cont(text[k]):
                 k += 1
-            toks.append(Tok("ident", text[j:k], line))
+            toks.append(Tok("ident", text[j:k], line, j != i))
             i = k
             continue
         if c.isdigit():
@@ -171,6 +172,16 @@ class Source:
 
     def is_id(self, i, v=None):
         return 0 <= i < len(self.toks) and self.toks[i].kind == "ident" and (v is None or self.toks[i].value == v)
+
+    def is_kw(self, i, v):
+        """The keyword v (an identifier token that is not a raw identifier)."""
+        return self.is_id(i, v) and not self.toks[i].raw
+
+    def opener(self, close):
+        """Index of the opening bracket matched by the closing bracket at close."""
+        if not hasattr(self, "_rev"):
+            self._rev = {b: a for a, b in self.match.items()}
+        return self._rev.get(close)
 
     def top_level(self):
         """Indices of tokens at bracket depth 0 (a group's opener is yielded, its contents skipped)."""
@@ -234,7 +245,88 @@ class Source:
         return out
 
     def mod_in_range(self, a, b):
-        return [self.toks[k].line for k in range(a, b) if self.is_id(k, "mod")]
+        return [self.toks[k].line for k in range(a, b) if self.is_kw(k, "mod")]
+
+    def macro_invocations(self):
+        """[(macro path, group start, group end)] for every macro invocation
+        `path!(..)`, `path![..]`, `path!{..}` at any depth (not macro_rules!)."""
+        out = []
+        for i, t in enumerate(self.toks):
+            if t.kind != "ident" or t.value == "macro_rules" or not self.is_p(i + 1, "!"):
+                continue
+            g = i + 2
+            if not (g < len(self.toks) and g in self.match):
+                continue
+            s = i
+            while self.is_p(s - 1, "::") and self.is_id(s - 2):
+                s -= 2
+            out.append(("".join(self.toks[k].value for k in range(s, i + 1)), g, self.match[g]))
+        return out
+
+    def outer_attributes(self, k):
+        """Outer attributes (#[..]) before the item whose keyword or visibility
+        starts at k, as lists of token values (without the brackets)."""
+        j = k - 1
+        out = []
+        while self.is_p(j, "]"):
+            a = self.opener(j)
+            if a is None or not self.is_p(a - 1, "#"):
+                break
+            out.append([self.toks[x].value for x in range(a + 1, j)])
+            j = a - 2
+        return out
+
+    def mod_items(self):
+        """Every `mod` keyword outside macro_rules! bodies:
+        [dict(line, name, path, inline, macro, attrs)]. path is the module path
+        inside the file (enclosing inline modules, then the name); macro is the
+        invoked macro when the token lies inside a macro invocation's group."""
+        bodies = [(a, b) for _, _, a, b in self.macro_rules()]
+        calls = self.macro_invocations()
+        found = []
+        for k, t in enumerate(self.toks):
+            if not self.is_kw(k, "mod") or any(a < k < b for a, b in bodies):
+                continue
+            inside = [name for name, a, b in calls if a < k < b]
+            name = self.toks[k + 1].value if self.is_id(k + 1) else "?"
+            inline = self.is_p(k + 2, "{")
+            start = k
+            if self.is_p(k - 1, ")") and self.opener(k - 1) is not None and self.is_kw(self.opener(k - 1) - 1, "pub"):
+                start = self.opener(k - 1) - 1
+            elif self.is_kw(k - 1, "pub"):
+                start = k - 1
+            found.append(dict(k=k, line=t.line, name=name, inline=inline,
+                              end=self.match[k + 2] if inline else k + 2,
+                              macro=inside[-1] if inside else None, attrs=self.outer_attributes(start)))
+        for it in found:
+            encl = sorted((o["k"], o["name"]) for o in found if o["inline"] and o["k"] + 2 < it["k"] < o["end"])
+            it["path"] = [n for _, n in encl] + [it["name"]]
+        return found
+
+    def defined_names(self):
+        """[(name, line, keyword)] for every item definition at any depth and
+        with any visibility: fn (free and associated), const, static, struct,
+        enum, union, trait, type, and macro_rules! names."""
+        out = []
+        kws = ("fn", "const", "static", "struct", "enum", "union", "trait", "type")
+        for k, t in enumerate(self.toks):
+            if t.kind != "ident" or t.raw:
+                continue
+            if t.value == "macro_rules" and self.is_p(k + 1, "!") and self.is_id(k + 2):
+                out.append((self.toks[k + 2].value, t.line, "macro_rules"))
+                continue
+            if t.value not in kws:
+                continue
+            if t.value == "const" and (self.is_p(k - 1, "*") or self.is_id(k - 1, "raw")):
+                continue  # *const T, &raw const place
+            j = k + 1
+            if t.value == "static" and self.is_kw(j, "mut"):
+                j += 1
+            if t.value == "const" and self.is_id(j) and self.toks[j].value in ("fn", "unsafe", "async", "extern"):
+                continue  # const fn: the fn keyword names it
+            if self.is_id(j) and self.toks[j].value != "_":
+                out.append((self.toks[j].value, t.line, t.value))
+        return out
 
     def item_macro_calls(self):
         """[(path, line)] for macro invocations in item position at depth 0

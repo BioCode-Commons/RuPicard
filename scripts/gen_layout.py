@@ -19,6 +19,7 @@ Row formats (tab separated, '#' starts a comment line):
     helper  <id>  <donor java path>  <members,comma>  <owner>  <consumers,comma>
   layout/modules.tsv
     module  <area>  <path from the repository root>  <package>
+    module  inline  <owned file>#<inline module path, a::b>  <package>
     macro   <path from the repository root>  <macro name>  <package>
             approves one macro_rules! definition in that file, or a
             proc-macro target (path = its src/lib.rs, name = target name)
@@ -34,7 +35,13 @@ findings) and must not use include!/include_str!/include_bytes! (also not
 through a `use` alias), a `path = ...` attribute (also inside cfg_attr), or an
 unapproved macro_rules!; an approved macro must not contain a `mod` item.
 Donor and helper files must not invoke macros in item position (they could
-expand to public items that collide with the helper re-exports).
+expand to public items that collide with the helper re-exports). A donor
+file must not define any item (fn, associated fn, const, static, type, ...,
+any visibility, any depth) named like a member moved to one of its helpers.
+Hand-written files hold no `mod` item: module declarations are generated,
+an inline module needs a `module inline <file>#<module path> <package>` row,
+except the conventional `#[cfg(test)] mod tests { .. }`, and no macro
+invocation may receive a `mod` token.
 This is the early, precise check; rustc's dep-info (scripts/build_check.py) is
 the authoritative list of files the compiler read.
 
@@ -74,6 +81,11 @@ AREAS = {
     "helpers": HELPERS + "/",
 }
 RESERVED_BASENAMES = {"mod.rs", "lib.rs"}
+# `module inline <file>#<module path> <package>` approves one inline module
+# (`mod name { .. }`) inside a hand-written file. Without such a row a
+# hand-written file holds no `mod` item at all, except the conventional unit
+# test module: named `tests`, inline, with #[cfg(test)] as its only cfg.
+INLINE_AREA = "inline"
 # Directories skipped by the repository walk: VCS data, build output, and the
 # (gitignored) link to the verify worktree's tests.
 SKIP_TOP = {".git", "target"}
@@ -191,7 +203,7 @@ def parse_inputs(root):
     """Parse and validate the lead-owned inputs. Returns (model, errors)."""
     errs = []
     sha = check_ownership_sha(root, errs)
-    files, tools, helpers, modules, macros = {}, [], [], [], []
+    files, tools, helpers, modules, macros, inline_mods = {}, [], [], [], [], []
     for where, c in read_rows(root, OWNERSHIP, errs):
         kind = c[0]
         if kind == "file" and len(c) == 3:
@@ -218,7 +230,21 @@ def parse_inputs(root):
         else:
             errs.append("%s: bad row (%s, %d columns)" % (where, kind, len(c)))
     for where, c in read_rows(root, MODULES, errs):
-        if c[0] == "module" and len(c) == 4:
+        if c[0] == "module" and len(c) == 4 and (c[1] == INLINE_AREA or "#" in c[2]):
+            m = dict(where=where, area=c[1], path=c[2], package=c[3])
+            fpath, _, mpath = c[2].partition("#")
+            m["file"], m["mod"] = fpath, mpath
+            if c[1] != INLINE_AREA or not mpath:
+                errs.append("%s: an inline module row is `module %s <file>#<module path> <package>`" % (
+                    where, INLINE_AREA))
+            elif not valid_rel(fpath) or not fpath.endswith(".rs"):
+                errs.append("%s: bad inline module file %r" % (where, fpath))
+            elif not all(MEMBER_RE.match(x) for x in mpath.split("::")):
+                errs.append("%s: bad inline module path %r" % (where, mpath))
+            if not PKG_RE.match(m["package"]):
+                errs.append("%s: bad package id %r" % (where, m["package"]))
+            inline_mods.append(m)
+        elif c[0] == "module" and len(c) == 4:
             modules.append(dict(where=where, area=c[1], path=c[2], package=c[3]))
         elif c[0] == "macro" and len(c) == 4:
             m = dict(where=where, path=c[1], name=c[2], package=c[3])
@@ -288,7 +314,8 @@ def parse_inputs(root):
             errs.append("%s: bad module path %r" % (w, m["path"]))
         if not PKG_RE.match(m["package"]):
             errs.append("%s: bad package id %r" % (w, m["package"]))
-    return dict(files=files, tools=tools, helpers=helpers, modules=modules, macros=macros, sha=sha), errs
+    return dict(files=files, tools=tools, helpers=helpers, modules=modules, macros=macros, inline_mods=inline_mods,
+                sha=sha), errs
 
 
 # ----------------------------------------------------------------------------- plan
@@ -498,7 +525,35 @@ def destination_errors(root, rel):
     return []
 
 
-def source_errors(rel, text, macro_ok, donor_or_helper):
+def cfg_test_only(attrs):
+    """True if the attributes include exactly #[cfg(test)] and no other cfg or cfg_attr."""
+    cfgs = [a for a in attrs if a and a[0] in ("cfg", "cfg_attr")]
+    return cfgs == [["cfg", "(", "test", ")"]]
+
+
+def mod_errors(rel, src, inline_ok):
+    """M17: `mod` items in a hand-written file."""
+    errs = []
+    for it in src.mod_items():
+        path = "::".join(it["path"])
+        if it["macro"]:
+            errs.append("%s:%d: `mod` token in the invocation of macro %s!; a macro must not receive a module" % (
+                rel, it["line"], it["macro"]))
+        elif not it["inline"]:
+            errs.append("%s:%d: `mod %s;` in a hand-written file; module declarations are generated from the rows" % (
+                rel, it["line"], it["name"]))
+        elif (rel, path) in inline_ok:
+            continue
+        elif it["name"] == "tests" and cfg_test_only(it["attrs"]):
+            continue
+        else:
+            errs.append("%s:%d: inline module `%s` needs a `module %s %s#%s <package>` row in %s (only "
+                        "#[cfg(test)] mod tests is approved generically)" % (rel, it["line"], path, INLINE_AREA,
+                                                                             rel, path, MODULES))
+    return errs
+
+
+def source_errors(rel, text, macro_ok, donor_or_helper, inline_ok=frozenset()):
     """Token-level checks of one hand-written file. Returns (errors, Source or None)."""
     errs = []
     try:
@@ -514,6 +569,7 @@ def source_errors(rel, text, macro_ok, donor_or_helper):
             errs.append("%s:%d: macro_rules! %s needs a `macro` row in layout/modules.tsv" % (rel, line, name))
         for ml in src.mod_in_range(a, b):
             errs.append("%s:%d: `mod` inside the body of macro %s; macros must not create modules" % (rel, ml, name))
+    errs += mod_errors(rel, src, inline_ok)
     if donor_or_helper:
         for path, line in src.item_macro_calls():
             errs.append("%s:%d: macro %s! in item position in a donor or helper file; it can expand to public "
@@ -561,6 +617,11 @@ def check_disk(root, stubs, gen, owned, wrappers, model, checking):
         ident.setdefault(key, rel)
     # hand-written files: token-level checks
     macro_ok = {(m["path"], m["name"]) for m in model["macros"]}
+    inline_ok = {(m["file"], m["mod"]) for m in model.get("inline_mods", [])}
+    for m in model.get("inline_mods", []):
+        if m["file"] not in owned:
+            errs.append("%s: inline module row names %s, which is not an owned hand-written file" % (
+                m["where"], m["file"]))
     donor_files = set(wrappers)
     helper_files = {f for fs in wrappers.values() for f in fs}
     srcs = {}
@@ -573,7 +634,7 @@ def check_disk(root, stubs, gen, owned, wrappers, model, checking):
             text = f.read().decode("utf-8", "replace")
         if text.startswith(HEADER.split(" by ")[0]):
             errs.append("hand-written file carries the generated header: " + rel)
-        e, src = source_errors(rel, text, macro_ok, rel in donor_files or rel in helper_files)
+        e, src = source_errors(rel, text, macro_ok, rel in donor_files or rel in helper_files, inline_ok)
         errs += e
         if src is not None:
             srcs[rel] = src
@@ -586,6 +647,13 @@ def check_disk(root, stubs, gen, owned, wrappers, model, checking):
             h = helpers_by_file.get(hf)
             if h:
                 claimed |= {member_rust_name(m) for m in h["members"]}
+        # M20: the donor defines no item named like a moved member, at any depth,
+        # with any visibility (free and associated fns, consts, statics, ...)
+        if donor_rel in srcs:
+            for n, line, kw in srcs[donor_rel].defined_names():
+                if n in claimed:
+                    errs.append("%s:%d defines `%s`, a member moved to a helper (a %s item; refused at any depth "
+                                "and visibility)" % (donor_rel, line, n, kw))
         for src_rel in [donor_rel] + hfiles:
             if src_rel not in srcs:
                 continue

@@ -23,8 +23,9 @@ and fails when:
   - a registry package with a `links` key or a build script has no `native`
     reason in its entry;
   - a build.rs exists in the workspace (on disk or as a custom-build target)
-    without a [[build_script]] entry with a reason and its sha256, or it emits
-    a link instruction for a denylisted native library;
+    without a [[build_script]] entry with a reason and its sha256, or its
+    literal instructions link a denylisted native library, read a response
+    file, or name a crate-capable or absolute rustc-link-search directory;
   - [patch] or [replace] appears in any Cargo.toml;
   - the preflight of scripts/gate_env.py refuses the environment: compiler or
     flag overrides from the caller, any unapproved .cargo/config* in or above
@@ -37,7 +38,8 @@ and fails when:
     edition 2024, or its source is not the member's generated src/lib.rs, a
     module row with a binary role, or the member's approved build.rs; a
     proc-macro target needs a `macro` row in layout/modules.tsv;
-  - a [[native_lib]] entry names a denylisted library;
+  - a [[native_lib]] entry names a denylisted library (every compression and
+    format library), or has an invalid search directory;
   - cargo tree and cargo metadata disagree on the dependency graph.
 """
 import hashlib
@@ -68,12 +70,20 @@ flate2 deflate libdeflate libdeflater zlib libz miniz gzip zopfli cloudflare-zli
 DENY_EXACT = frozenset("""
 libz-sys libz-ng-sys zlib-rs libz-rs-sys miniz_oxide rust-htslib rust-bio bio-types
 """.split())
-# Native libraries (`links` values and rustc-link-lib names) that are never
-# approvable: compression and format libraries. Checked in addition to the
-# token denylist.
+# Native libraries (`links` values, rustc-link-lib names, [[native_lib]]
+# entries, -l flags, ELF NEEDED entries) that are never approvable: every
+# general-purpose compression library and every sequencing-format library.
+# A normalised name (see native_name) is refused when it is in DENY_NATIVE,
+# when one of its '-', '_', '.' or '+' separated tokens is, or when it starts
+# with one of DENY_NATIVE_STEMS (brotlidec, lz4hc, curl-gnutls, ...). Checked
+# in addition to the crate token denylist.
 DENY_NATIVE = frozenset("""
 z zlib libz z-ng zlib-ng deflate libdeflate isal igzip hts htslib bgzf
+lzma liblzma xz lz4 zstd bz2 bzip2 brotli brotlidec brotlienc brotlicommon snappy
+lzo lzo2 minizip archive curl
 """.split())
+DENY_NATIVE_STEMS = ("zlib", "deflate", "libdeflate", "isal", "igzip", "hts", "bgzf", "lzma", "xz", "lz4",
+                     "zstd", "bz2", "bzip2", "brotli", "snappy", "lzo", "minizip", "curl")
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 # A build-script instruction inside a string literal: cargo:KEY=VALUE or cargo::KEY=VALUE.
 BUILD_INSTR_RE = re.compile(r"(?:^|[^\w-])rustc-([a-z-]+)=(\S*)")
@@ -118,25 +128,51 @@ def native_name(lib):
 def native_deny_reason(lib):
     raw = lib.strip().lower()
     n = native_name(lib)
-    for cand in (n, "lib" + n, raw):
-        if cand in DENY_NATIVE:
-            return "denylisted native library '%s'" % lib
+    cands = {n, "lib" + n, raw} | set(t for t in re.split(r"[-_.+]", n) if t)
+    if cands & DENY_NATIVE or n.startswith(DENY_NATIVE_STEMS):
+        return "denylisted native library '%s'" % lib
     return deny_reason(n)
 
 
 def link_arg_errors(where, value):
-    """Words of a linker argument that link a denylisted library or read a response file."""
+    """Words of a linker argument that link a denylisted library or read a
+    response file. The value is split at whitespace and commas, as the
+    compiler driver splits -Wl,...; a library name may follow -l, -l, or
+    --library as the next word, or be attached (-lz, --library=z, -l:libz.a)."""
     errs = []
-    for w in re.split(r"[\s,]+", value):
-        if not w:
-            continue
+    words = [w for w in re.split(r"[\s,]+", value) if w]
+    for i, w in enumerate(words):
         if w.startswith("@"):
             errs.append("%s: linker response file %s is not allowed" % (where, w))
             continue
-        if w.startswith("-l") or "/" in w or re.search(r"\.(so(\.[0-9]+)*|a)$", w):
-            r = native_deny_reason(w)
+        lib = None
+        if w in ("-l", "--library", "-Xlinker"):
+            if w != "-Xlinker" and i + 1 < len(words):
+                lib = words[i + 1]
+        elif w.startswith("--library="):
+            lib = w.split("=", 1)[1]
+        elif w.startswith("-l") or "/" in w or re.search(r"\.(so(\.[0-9]+)*|a)$", w):
+            lib = w
+        if lib:
+            r = native_deny_reason(lib)
             if r:
-                errs.append("%s: link argument %s: %s; never approvable" % (where, w, r))
+                errs.append("%s: link argument %s: %s; never approvable" % (where, w if lib == w else w + " " + lib, r))
+    return errs
+
+
+def link_search_errors(where, value):
+    """A literal rustc-link-search: crate=, dependency= and all= (and the plain
+    form, which is all=) let rustc resolve Rust crates from the directory; an
+    absolute literal directory cannot be the gate's target directory. The
+    authoritative check is the argument audit of scripts/build_check.py."""
+    kind, path = value.split("=", 1) if "=" in value else ("all", value)
+    errs = []
+    if kind in ("crate", "dependency", "all"):
+        errs.append("%s: rustc-link-search=%s lets rustc resolve Rust crates from a build-script directory; "
+                    "only native= is reviewable" % (where, value))
+    if path.startswith("/"):
+        errs.append("%s: rustc-link-search=%s: an absolute directory is outside the gate's target directory" % (
+            where, value))
     return errs
 
 
@@ -161,6 +197,8 @@ def build_script_errors(rel, text):
                     r = native_deny_reason(value) if value else None
                     if r:
                         errs.append("%s: link instruction for %s; never approvable" % (w, r))
+                elif key == "link-search":
+                    errs += link_search_errors(w, value)
                 elif key in ("link-arg-bin",):
                     errs += link_arg_errors(w, value.split("=", 1)[1] if "=" in value else value)
                 elif key.startswith("link-arg") or key == "cdylib-link-arg":
@@ -245,30 +283,47 @@ def load_allowlist(path):
 def load_native_libs(path):
     """[[native_lib]] entries: native libraries the lead approved beyond the
     base list of scripts/build_check.py (name, reason). Returns (names, errors)."""
+    names, _, errs = load_native_entries(path)
+    return names, errs
+
+
+def load_native_entries(path):
+    """[[native_lib]] entries with their optional `search` directory: an
+    absolute, canonical directory that build scripts may pass to rustc as
+    `-L native=<dir>` (S0A's JVM library directory). Only the native= kind
+    is accepted there (scripts/build_check.py). Returns (names, dirs, errors)."""
     try:
         with open(path, "rb") as f:
             data = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as e:
-        return set(), ["cannot read allowlist %s: %s" % (path, e)]
-    names, errs = set(), []
+        return set(), set(), ["cannot read allowlist %s: %s" % (path, e)]
+    names, dirs, errs = set(), set(), []
     lst = data.get("native_lib", [])
     if not isinstance(lst, list):
-        return set(), ["allowlist: 'native_lib' must be an array of tables"]
+        return set(), set(), ["allowlist: 'native_lib' must be an array of tables"]
     for i, e in enumerate(lst, 1):
         if not isinstance(e, dict) or not isinstance(e.get("name"), str) or not e["name"].strip():
             errs.append("allowlist native_lib %d: needs a name" % i)
             continue
         where = "allowlist native_lib '%s'" % e["name"]
         for k in e:
-            if k not in ("name", "reason"):
+            if k not in ("name", "reason", "search"):
                 errs.append("%s: unknown key '%s'" % (where, k))
         if not isinstance(e.get("reason"), str) or len(e["reason"].strip()) < MIN_REASON:
             errs.append("%s: no written reason (need at least %d characters)" % (where, MIN_REASON))
         r = native_deny_reason(e["name"])
         if r:
             errs.append("%s: refused, %s" % (where, r))
+            continue
+        if "search" in e:
+            d = e["search"]
+            if (not isinstance(d, str) or not d.startswith("/") or not os.path.isdir(d)
+                    or os.path.realpath(d) != os.path.normpath(d) or d != os.path.normpath(d)):
+                errs.append("%s: search must be an existing absolute directory without symlinks, got %r" % (where, d))
+            else:
+                dirs.add(d)
         names.add(native_name(e["name"]))
-    return names, errs
+    return names, dirs, errs
 
 
 def load_members(root):

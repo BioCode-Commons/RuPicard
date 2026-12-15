@@ -7,16 +7,21 @@ preflight(root, env) runs before the first cargo call and refuses:
     configuration forms);
   - any .cargo/config or .cargo/config.toml in the repository or in any
     directory above it, except a repository-root .cargo/config.toml whose
-    sha256 the lead pinned in layout/cargo-config.sha256;
+    sha256 the lead pinned in layout/cargo-config.sha256; the root and every
+    parent are examined by name first, and a `.cargo` directory or config
+    file that is a symlink is refused wherever it is;
   - rust-toolchain files in the repository;
-  - @response-file arguments in the pinned configuration;
+  - in the pinned configuration: `include` (it would read unpinned files) and
+    '@' anywhere in a string, after splitting string-valued flags into
+    arguments (a response file);
   - a toolchain other than the one pinned in layout/toolchain.tsv.
 
 Session(root, name) then runs cargo as
   env -i PATH=<toolchain>/bin:/usr/bin:/bin HOME=<home> CARGO_HOME=<copy>
          CARGO_TARGET_DIR=<fresh dir> RUSTC=<pinned rustc> RUSTDOC=<pinned rustdoc>
          <pinned cargo> ...
-Nothing else from the caller's environment reaches cargo. CARGO_HOME is a
+Session runs the preflight itself before it creates anything, so no cargo
+call can precede it. Nothing else from the caller's environment reaches cargo. CARGO_HOME is a
 gate-owned copy, made fresh for every session, of the caller's registry index,
 downloaded .crate files and git databases only: never a config file,
 credentials, installed binaries or already-extracted sources. The target
@@ -76,7 +81,13 @@ def env_errors(env):
 
 def config_errors(root):
     """Every .cargo/config* that a cargo run in root (or in any directory of the
-    repository) could read, except the pinned root config."""
+    repository) could read, except the pinned root config.
+
+    The repository root and every directory above it are examined explicitly,
+    by name, before the repository walk: cargo reads <dir>/.cargo/config(.toml)
+    of the directory it runs in and of every parent. A `.cargo` directory or a
+    config file that is a symlink is refused wherever it is, because cargo would
+    follow it."""
     errs = []
     real_root = os.path.realpath(root)
     try:
@@ -88,47 +99,90 @@ def config_errors(root):
     for rel in pinned:
         if rel != ".cargo/config.toml":
             errs.append("%s: only the repository's .cargo/config.toml can be approved, not %s" % (CONFIG_PIN, rel))
-    # inside the repository, anywhere (cargo run from a subdirectory reads them)
-    for r, ds, fs in os.walk(real_root):
-        if r == real_root:
-            ds[:] = [d for d in ds if d not in (".git", "target")]
-        ds[:] = [d for d in ds if not os.path.islink(os.path.join(r, d))]
-        if os.path.basename(r) == ".cargo":
-            for f in fs:
-                if f in ("config", "config.toml"):
-                    rel = os.path.relpath(os.path.join(r, f), real_root)
-                    full = os.path.join(r, f)
-                    if rel in pinned and not os.path.islink(full) and sha256_file(full) == pinned[rel]:
-                        errs += response_file_errors(full)
-                        continue
-                    errs.append("cargo config %s: not approved (only a lead-pinned %s may exist)" % (rel, CONFIG_PIN))
-        for f in fs:
-            if f in ("rust-toolchain", "rust-toolchain.toml"):
-                errs.append("%s: toolchain override files are not allowed; the gate pins the toolchain in %s" % (
-                    os.path.relpath(os.path.join(r, f), real_root), TOOLCHAIN_PIN))
-    # every directory above the repository, up to the filesystem root
-    d = os.path.dirname(real_root)
+    # the repository root and every directory above it, up to the filesystem root
+    d = real_root
     while True:
-        for n in ("config", "config.toml"):
-            p = os.path.join(d, ".cargo", n)
-            if os.path.lexists(p):
-                errs.append("cargo config %s: outside the repository; cargo would read it, the gate refuses it" % p)
+        errs += cargo_dir_errors(d, real_root, pinned)
         parent = os.path.dirname(d)
         if parent == d:
             break
         d = parent
+    # inside the repository, anywhere (cargo run from a subdirectory reads them)
+    for r, ds, fs in os.walk(real_root):
+        if r == real_root:
+            ds[:] = [d for d in ds if d not in (".git", "target")]
+        else:
+            errs += cargo_dir_errors(r, real_root, pinned)
+        for d in ds:
+            full = os.path.join(r, d)
+            if os.path.islink(full) and d != ".cargo" and os.path.lexists(os.path.join(full, ".cargo")):
+                errs.append("%s: symlinked directory with a .cargo inside; the gate refuses it" %
+                            os.path.relpath(full, real_root))
+        ds[:] = [d for d in ds if not os.path.islink(os.path.join(r, d)) and d != ".cargo"]
+        for f in fs:
+            if f in ("rust-toolchain", "rust-toolchain.toml"):
+                errs.append("%s: toolchain override files are not allowed; the gate pins the toolchain in %s" % (
+                    os.path.relpath(os.path.join(r, f), real_root), TOOLCHAIN_PIN))
     return errs
 
 
-def response_file_errors(path):
+def cargo_dir_errors(d, real_root, pinned):
+    """Refusals for <d>/.cargo: a symlink, or a config file that is not the pinned root config."""
+    c = os.path.join(d, ".cargo")
+    inside = d == real_root or d.startswith(real_root + os.sep)
+    shown = os.path.relpath(c, real_root) if inside else c
+    try:
+        st = os.lstat(c)
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        return ["%s: cannot inspect: %s" % (shown, e)]
+    if stat.S_ISLNK(st.st_mode):
+        return ["%s is a symlink; cargo would read the configuration behind it, the gate refuses it" % shown]
+    if not stat.S_ISDIR(st.st_mode):
+        return ["%s is not a directory; the gate refuses it" % shown]
+    errs = []
+    for n in ("config", "config.toml"):
+        p = os.path.join(c, n)
+        if not os.path.lexists(p):
+            continue
+        rel = os.path.relpath(p, real_root)
+        link = os.path.islink(p)
+        if d == real_root and rel in pinned and not link and os.path.isfile(p) and sha256_file(p) == pinned[rel]:
+            errs += pinned_config_errors(p)
+            continue
+        if not inside:
+            errs.append("cargo config %s: outside the repository; cargo would read it, the gate refuses it%s" % (
+                p, " (a symlink)" if link else ""))
+        else:
+            errs.append("cargo config %s: not approved (only a lead-pinned %s may exist)%s" % (
+                rel, CONFIG_PIN, " (a symlink)" if link else ""))
+    return errs
+
+
+def pinned_config_errors(path):
+    """The pinned root config is approved by its bytes alone, so it must not pull
+    in other files: no `include`, and no '@' (a response-file argument) in any
+    string, after splitting it into arguments the way cargo splits string-valued
+    flags."""
     import tomllib
     errs = []
-    with open(path, "rb") as f:
-        data = tomllib.load(f)
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        return ["cargo config %s: cannot parse: %s" % (path, e)]
+    if "include" in data:
+        errs.append("cargo config %s: `include` is not allowed; only the pinned file's own bytes are approved" % path)
 
     def walk(v, where):
-        if isinstance(v, str) and v.startswith("@"):
-            errs.append("cargo config %s: %s is a response file (%s)" % (path, where, v))
+        if isinstance(v, str):
+            for arg in v.split():
+                if arg.startswith("@"):
+                    errs.append("cargo config %s: %s is a response file (%s)" % (path, where, arg))
+                elif "@" in arg:
+                    errs.append("cargo config %s: %s has '@' in the argument %s; refused anywhere in a string" % (
+                        path, where, arg))
         elif isinstance(v, list):
             for i, x in enumerate(v):
                 walk(x, "%s[%d]" % (where, i))
@@ -198,13 +252,19 @@ def _plain_dir(path):
             raise OSError("%s is not a plain directory" % cur)
 
 
+class Refused(OSError):
+    """The preflight refused the environment; no cargo call may run."""
+
+
 class Session:
-    """A fresh gate-owned CARGO_HOME and target directory under <root>/target/gate/<name>."""
+    """A fresh gate-owned CARGO_HOME and target directory under <root>/target/gate/<name>.
+    Entering it runs the preflight first and raises Refused if it fails."""
 
     def __init__(self, root, name, env=None):
         self.root = os.path.realpath(root)
         self.name = name
         caller = dict(os.environ if env is None else env)
+        self.caller = caller
         self.source_home = caller.get("CARGO_HOME") or os.path.join(home_dir(), ".cargo")
         self.tc, _ = toolchain(self.root)
         self.base = os.path.join(self.root, "target", "gate")
@@ -215,6 +275,9 @@ class Session:
         self._lock = None
 
     def __enter__(self):
+        errs = preflight(self.root, self.caller)
+        if errs:
+            raise Refused("preflight refused the environment:\n" + "\n".join(errs))
         _plain_dir(self.base)
         self._lock = open(os.path.join(self.base, ".lock-" + self.name), "w")
         fcntl.flock(self._lock, fcntl.LOCK_EX)
