@@ -39,6 +39,19 @@ pub trait Transport {
     ) -> Result<i64, String>;
 }
 
+impl<T: Transport + ?Sized> Transport for &mut T {
+    fn call(
+        &mut self,
+        service: u8,
+        op: u8,
+        handle: i64,
+        req: &[u8],
+        resp: &mut [u8],
+    ) -> Result<i64, String> {
+        (**self).call(service, op, handle, req, resp)
+    }
+}
+
 /// Why an operation did not produce a result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {

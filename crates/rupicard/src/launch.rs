@@ -367,6 +367,9 @@ fn decide_strict(
     context: &LoadContext<'_>,
 ) -> Decision {
     let refused = |reason: String| Decision::Refused { reason };
+    if let Some(reason) = foreign_rupicard_property(cl, env) {
+        return refused(reason);
+    }
     let Some(tool_os) = cl.tool() else {
         return refused("no tool name".to_string());
     };
@@ -423,6 +426,40 @@ fn decide_strict(
         },
         Evaluation::NoMatch(reason) => refused(reason),
     }
+}
+
+/// The JVM options of the environment that the `java` launcher reads.
+pub const JAVA_OPTION_ENV: [&str; 3] = ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"];
+
+/// The `rupicard.*` system properties (`rupicard.core`, `rupicard.route`,
+/// `rupicard.launcher`, `rupicard.selftest`) come only from the launcher's own
+/// native command line. An invocation that already carries one, in its JVM
+/// options or in an environment variable the `java` launcher reads, is never
+/// routed natively (S0A, lead ruling on the launcher properties).
+pub fn foreign_rupicard_property(cl: &CommandLine, env: &[(OsString, OsString)]) -> Option<String> {
+    if let Some(o) = cl
+        .jvm
+        .iter()
+        .find(|o| o.as_encoded_bytes().starts_with(b"-Drupicard."))
+    {
+        return Some(format!(
+            "JVM option {}: rupicard.* properties come only from the launcher",
+            o.to_string_lossy()
+        ));
+    }
+    for (n, v) in env {
+        if JAVA_OPTION_ENV.iter().any(|e| n == e)
+            && v.as_encoded_bytes()
+                .windows(11)
+                .any(|w| w == b"-Drupicard.")
+        {
+            return Some(format!(
+                "environment variable {} sets a rupicard.* property: they come only from the launcher",
+                n.to_string_lossy()
+            ));
+        }
+    }
+    None
 }
 
 /// The `--explain-route` text.
