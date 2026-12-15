@@ -524,6 +524,29 @@ impl<T: Transport> Clp<'_, T> {
         Ok(())
     }
 
+    /// `referenceSequence.getHtsPath()` of a tool whose collection class has a
+    /// `File` field and only defines `getReferenceFile()`, which returns it:
+    /// the interface's default method applies. For the tool's
+    /// [`Program::reference_hts_path`].
+    pub fn file_reference_hts_path(
+        &mut self,
+        collection_class: &str,
+        field: &str,
+    ) -> Result<Option<PicardHtsPath>, Fault> {
+        let handle = match self.field("referenceSequence")? {
+            Value::Object { handle, class } if class.eq_str(collection_class) => handle,
+            v => return Err(Fault::Internal(format!("referenceSequence is {v:?}"))),
+        };
+        let target = Target::Object(Handle(handle));
+        let file = match arguments::field_get(self.ch, target, collection_class, field)? {
+            Value::Null => None,
+            Value::File(f) => Some(f),
+            v => return Err(Fault::Internal(format!("{field} is {v:?}"))),
+        };
+        runtime::release(self.ch, handle)?;
+        reference_argument_collection::default_hts_path(self.ch, file.as_ref())
+    }
+
     /// `referenceSequence.getHtsPath()` of the stock collections.
     fn standard_reference_hts_path(&mut self) -> Result<Option<PicardHtsPath>, Fault> {
         let (handle, class) = match self.field("referenceSequence")? {

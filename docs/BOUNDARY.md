@@ -353,6 +353,40 @@ the template around `native::StockBody`, the stock tool's own
 Any other tool, and every tool without the property, is an internal error. The launcher
 never sets the property, so no production route reaches the probe.
 
+### Inputs that stay on stock (S0C)
+
+The template refuses some inputs, and for others the command ends with a
+Throwable before `doWork`, which provenance accepts only out of `doWork`. The
+launcher sends all of them to stock before the native path starts; the native
+refusal is the second line of defence.
+
+The weak grammar and the global checks already keep these out of every rule:
+
+| Input | Refused by |
+|---|---|
+| a null value in either syntax (`QUIET=null`, `--VERBOSITY null`) | the value `null`, in any case |
+| values from a file (`--arguments_file`, `OPTIONS_FILE=`, a `.list` or `.args` value of a collection argument) | names no table may declare; the expansion suffixes |
+| `picard.convertCommandLine`, `picard.useLegacyParser` | `-D` properties no table may admit |
+| options from the environment (`JAVA_TOOL_OPTIONS` and the like) | `STOCK_ENV` |
+
+The rest depends on how a table is written, so every rule of every
+`routing/<Tool>.toml` must meet these requirements:
+
+1. Line feed: HTSJDK refuses a command line with one (`StringHeader`). An
+   argument that a rule admits has `values` or `paths`; no literal in the rule
+   contains a line feed; no `scheme:` path pattern (its tail is free text).
+2. Compression level: only 0 to 9 are valid. `COMPRESSION_LEVEL` and
+   `samjdk.compression_level` list values from `0` to `9` only.
+3. Reference: a `file:` URI that names a host, has a query or a fragment, or
+   is not hierarchical throws. The tool's reference argument (the long name
+   with the alias `R`, or `REFERENCE_SEQUENCE`) has `paths`, and no
+   `scheme:file`.
+4. A tool whose `customCommandLineValidation` can throw needs a requirement of
+   its own, from its package.
+
+`rust-tests/s0c/tests/routing.rs` in the verify repository checks 1 to 3 for
+every table.
+
 ## Families
 
 A family is `org.rupicard.boot.svc.Family<N>`, which implements

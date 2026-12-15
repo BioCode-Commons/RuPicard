@@ -30,6 +30,14 @@ impl PicardHtsPath {
         PicardHtsPath { raw }
     }
 
+    /// `new PicardHtsPath(file)`: the raw string is the file's URI.
+    pub fn from_file<T: Transport>(
+        ch: &mut Channel<T>,
+        file: &JavaString,
+    ) -> Result<PicardHtsPath, Fault> {
+        Ok(PicardHtsPath::new(runtime::file_to_uri(ch, file)?))
+    }
+
     /// `getRawInputString()`.
     pub fn raw_input_string(&self) -> &JavaString {
         &self.raw

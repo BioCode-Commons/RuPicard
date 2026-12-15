@@ -14,6 +14,18 @@ use super::{
 use crate::picard::nio::picard_bucket_utils::FILE_SCHEME;
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
 
+/// The interface's default `getHtsPath()`, for a collection that defines only
+/// `getReferenceFile()`: the path of the file's URI, or null.
+pub fn default_hts_path<T: Transport>(
+    ch: &mut Channel<T>,
+    reference_file: Option<&JavaString>,
+) -> Result<Option<PicardHtsPath>, Fault> {
+    match reference_file {
+        None => Ok(None),
+        Some(f) => Ok(Some(PicardHtsPath::from_file(ch, f)?)),
+    }
+}
+
 /// `getHtsPath()` of one of the two stock collections, read from the parsed
 /// object: its `REFERENCE_SEQUENCE`. A tool with a collection class of its
 /// own ports that class's method instead.
