@@ -21,6 +21,8 @@ module	jdk	crates/jdk/src/java/util/hash_set.rs	B4J
 module	jdk	crates/jdk/src/java/util/linked_hash_map.rs	B4J
 module	jdk	crates/jdk/src/java/util/linked_hash_set.rs	B4J
 module	jdk	crates/jdk/src/java/util/random.rs	B4J
+module	jdk	crates/jdk/src/java/util/gaussian.rs	B4J
+# L25.1 frozen Gaussian module: sha256 pin, read by verify/b4j rust-tests/jdk/checks/strict_math_callers.py
+# (gen_layout.py ignores `#` lines). A change to the file needs a new pin from the lead.
+#pin	sha256	crates/jdk/src/java/util/gaussian.rs	ceb92f4c14b112407035839c206b4592be3d576c08100f80c29e592267f87c09	B4J
 module	jdk	crates/jdk/src/java/util/tree_map.rs	B4J
-macro	crates/jdk/src/java/lang/object.rs	eq_by_partial_eq	B4J
-module	inline	crates/jdk/src/java/util/random.rs#gaussian	B4J
