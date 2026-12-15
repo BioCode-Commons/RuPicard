@@ -2,5 +2,10 @@
 //! RuPicard crate `rupicard`.
 
 pub mod cli;
+pub mod launch;
+pub mod pins;
 pub mod registry;
+pub mod routing;
+pub mod sha256;
+pub mod toml_subset;
 pub mod tool;
