@@ -89,9 +89,9 @@ The transport over JNI:
   reaching the JVM. The run ends as an internal error:
   - one `rupicard: internal error:` line on stderr;
   - exit 70 through `Boot.finish`;
-  - an end record with route `internal-error` only if the begin record was
-    already written. These failures come at the handshake, so they leave no
-    record.
+  - no file if the failure comes at the handshake, which is where a missing
+    `Boot.call` always shows. A call or a buffer that fails later, after the
+    begin record, leaves the end record with route `internal-error`.
 
   The tests are `jni::tests` (a fake JNIEnv, all three paths) and
   `rust-tests/s0a/tests/jni_failures.rs` (the real JVM, with boot jars that

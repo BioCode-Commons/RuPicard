@@ -490,40 +490,91 @@ mod tests {
         );
     }
 
+    /// The three failures; a buffer fails as the request's and the response's.
+    fn failures() -> [(&'static str, Fake); 4] {
+        let f = Fake::default;
+        [
+            (
+                "no method",
+                Fake {
+                    no_method: true,
+                    ..f()
+                },
+            ),
+            ("raise", Fake { raise: true, ..f() }),
+            (
+                "request buffer",
+                Fake {
+                    fail_buffer: Some(0),
+                    ..f()
+                },
+            ),
+            (
+                "response buffer",
+                Fake {
+                    fail_buffer: Some(1),
+                    ..f()
+                },
+            ),
+        ]
+    }
+
+    /// At most one attempt reached the JVM, nothing ran with an exception
+    /// pending or without the method, and the exception was cleared last.
+    fn closed_cleanly(name: &str, log: &[&str]) {
+        assert!(
+            !log.iter().any(|l| l.starts_with("CALLED-")),
+            "{name}: {log:?}"
+        );
+        let calls = log.iter().filter(|l| **l == "CallStaticLongMethodA");
+        assert!(calls.count() <= 1, "{name}: {log:?}");
+        assert_eq!(log.last(), Some(&"ExceptionClear"), "{name}: {log:?}");
+    }
+
     #[test]
     fn each_failure_ends_the_run_with_exit_70() {
-        for fake in [
-            Fake {
-                no_method: true,
-                ..Fake::default()
-            },
-            Fake {
-                raise: true,
-                ..Fake::default()
-            },
-            Fake {
-                fail_buffer: Some(1),
-                ..Fake::default()
-            },
-        ] {
+        for (name, fake) in failures() {
             with(|f| *f = fake);
             let t = table();
             let mut tp: *const Table = &t;
             let env: Env = &mut tp;
             let o = Java_org_rupicard_boot_Boot_run(env, some());
             let log = with(|f| std::mem::take(&mut f.log));
-            assert_eq!(o, Outcome::Exit(EXIT_INTERNAL).encode(), "{log:?}");
-            // exactly one attempt reached the JVM, and nothing ran with an
-            // exception pending or without the method
-            assert!(!log.iter().any(|l| l.starts_with("CALLED-")), "{log:?}");
-            assert!(
-                log.iter()
-                    .filter(|l| **l == "CallStaticLongMethodA")
-                    .count()
-                    <= 1,
-                "{log:?}"
-            );
-            assert_eq!(log.last(), Some(&"ExceptionClear"), "{log:?}");
+            assert_eq!(o, Outcome::Exit(EXIT_INTERNAL).encode(), "{name}: {log:?}");
+            closed_cleanly(name, &log);
         }
+    }
+
+    #[test]
+    fn each_failure_at_the_handshake_leaves_no_file() {
+        // the run is asked for a record in an empty directory, which must
+        // still be empty afterwards
+        let dir = std::env::temp_dir().join(format!("rupicard-jni-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut setup = native::Setup::in_process().unwrap();
+        setup.env = vec![
+            (
+                crate::provenance::ENV_OUT.into(),
+                dir.join("provenance.json").into(),
+            ),
+            (crate::provenance::ENV_NONCE.into(), "0".repeat(32).into()),
+        ];
+        for (name, fake) in failures() {
+            with(|f| *f = fake);
+            let t = table();
+            let mut tp: *const Table = &t;
+            let env: Env = &mut tp;
+            let o = native::run(Jvm::new(env, some()), &setup);
+            let log = with(|f| std::mem::take(&mut f.log));
+            assert_eq!(o.encode(), Outcome::Exit(EXIT_INTERNAL).encode(), "{name}");
+            closed_cleanly(name, &log);
+            let left: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert!(left.is_empty(), "{name}: files left behind: {left:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
