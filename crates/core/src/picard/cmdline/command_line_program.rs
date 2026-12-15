@@ -29,6 +29,7 @@ use super::command_line_syntax_translater::{
 };
 use crate::picard::nio::path_provider;
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
+use crate::picard::picard_exception::throwable;
 use crate::picard::util::r_executor::{self, RService};
 
 /// The class.
@@ -262,8 +263,9 @@ impl<T: Transport> Clp<'_, T> {
 
         // the default headers
         let (start_millis, start_date) = runtime::now(self.ch)?;
-        self.default_headers
-            .push(self.command_line.clone().unwrap_or_default());
+        let command_line = self.command_line.clone().unwrap_or_default();
+        self.string_header(&command_line)?;
+        self.default_headers.push(command_line);
         self.default_headers
             .push(concat(&[&u("Started on: "), start_date.units()]));
 
@@ -323,6 +325,21 @@ impl<T: Transport> Clp<'_, T> {
             }
         }
         result
+    }
+
+    /// The check in HTSJDK's `new StringHeader(text)`: a line feed in the
+    /// text throws, so a command line with one never reaches `doWork`.
+    fn string_header(&mut self, text: &JavaString) -> Result<(), Fault> {
+        if !text.units().contains(&u16::from(b'\n')) {
+            return Ok(());
+        }
+        let m = JavaString::of("Supplied String contains illegal character '\n'.");
+        Err(throwable(
+            self.ch,
+            "java.lang.IllegalArgumentException",
+            Some(&m),
+            None,
+        ))
     }
 
     /// `Log.getInstance(getClass()).info(...)` of the syntax note.
