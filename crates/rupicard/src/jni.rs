@@ -16,7 +16,8 @@
 //! 2. `GetStaticMethodID` (function-table index 113), for `Boot.call`;
 //! 3. `CallStaticLongMethodA` (134), the call itself;
 //! 4. `ExceptionCheck` (228), after every call that can raise;
-//! 5. `ExceptionClear` (17), when `Boot.call` raised although it never should;
+//! 5. `ExceptionClear` (17), when `Boot.call` is missing, raised although it
+//!    never should, or a buffer could not be made: the transport then closes;
 //! 6. `NewDirectByteBuffer` (229), over memory this file owns;
 //! 7. `DeleteLocalRef` (23), for those buffers after each call.
 //!
@@ -102,10 +103,9 @@ const CALL_SIG: &CStr = c"(IIJLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)J";
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)] // the JNI name of Boot.run
 extern "system" fn Java_org_rupicard_boot_Boot_run(env: Env, class: Obj) -> i64 {
-    let Some(jvm) = Jvm::new(env, class) else {
-        // NoSuchMethodError is pending: the JVM raises it from Boot.run().
-        return 0;
-    };
+    // A transport without Boot.call is closed from the start: the run then
+    // ends as an internal error at its first call (exit 70).
+    let jvm = Jvm::new(env, class);
     match catch_unwind(AssertUnwindSafe(|| native::entry(jvm))) {
         Ok(o) => o.encode(),
         // The panic message is already on stderr (the default hook).
@@ -127,9 +127,9 @@ struct Jvm {
 }
 
 impl Jvm {
-    /// Looks up `Boot.call`. None when it is missing, with the Java error left
-    /// pending.
-    fn new(env: Env, class: Obj) -> Option<Jvm> {
+    /// Looks up `Boot.call`. When it is missing, the Java error is cleared and
+    /// the transport is closed: every call fails without reaching the JVM.
+    fn new(env: Env, class: Obj) -> Jvm {
         // SAFETY: `env` is the JNIEnv the JVM passed to the native method on
         // this thread and `class` the class of that method (a valid local
         // reference for its duration); name and signature are NUL-terminated
@@ -137,16 +137,21 @@ impl Jvm {
         let call = unsafe {
             ((**env).get_static_method_id)(env, class, CALL_NAME.as_ptr(), CALL_SIG.as_ptr())
         };
-        if call.is_null() {
-            return None;
-        }
-        Some(Jvm {
+        let mut jvm = Jvm {
             env,
             class,
             call,
             req: Vec::new(),
             failed: None,
-        })
+        };
+        if call.is_null() {
+            jvm.fail(format!(
+                "Boot has no static method {}{} (a boot jar failure)",
+                CALL_NAME.to_string_lossy(),
+                CALL_SIG.to_string_lossy()
+            ));
+        }
+        jvm
     }
 
     /// True when a Java exception is pending.
@@ -157,7 +162,7 @@ impl Jvm {
         pending != 0
     }
 
-    /// Clears the pending exception and refuses every later call.
+    /// Clears the pending exception, if any, and refuses every later call.
     fn fail(&mut self, msg: String) -> String {
         // SAFETY: `self.env` is this thread's JNIEnv; ExceptionClear may be
         // called with an exception pending.
@@ -253,5 +258,272 @@ impl Transport for Jvm {
             )));
         }
         Ok(word)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The fail-closed paths over a fake JNIEnv: a function table of safe
+    //! fakes that log every call and simulate a missing `Boot.call`, a
+    //! raising call and a failed buffer. No JVM, no unsafe code.
+
+    use super::*;
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+
+    #[derive(Default)]
+    struct Fake {
+        log: Vec<&'static str>,
+        pending: bool,
+        no_method: bool,
+        raise: bool,
+        fail_buffer: Option<usize>,
+        buffers: usize,
+        word: i64,
+    }
+
+    thread_local! {
+        static FAKE: RefCell<Fake> = RefCell::new(Fake::default());
+    }
+
+    fn with<R>(f: impl FnOnce(&mut Fake) -> R) -> R {
+        FAKE.with(|x| f(&mut x.borrow_mut()))
+    }
+
+    fn some() -> *mut c_void {
+        NonNull::<c_void>::dangling().as_ptr()
+    }
+
+    // The fakes never panic (a panic cannot leave an extern "system" fn):
+    // a call made while an exception is pending is logged instead.
+    fn note(f: &mut Fake, name: &'static str, allowed_pending: bool) {
+        if f.pending && !allowed_pending {
+            f.log.push("CALLED-WITH-PENDING-EXCEPTION");
+        }
+        f.log.push(name);
+    }
+
+    extern "system" fn exception_clear(_: Env) {
+        with(|f| {
+            note(f, "ExceptionClear", true);
+            f.pending = false;
+        });
+    }
+    extern "system" fn delete_local_ref(_: Env, _: Obj) {
+        with(|f| note(f, "DeleteLocalRef", true));
+    }
+    extern "system" fn get_static_method_id(
+        _: Env,
+        _: Obj,
+        _: *const c_char,
+        _: *const c_char,
+    ) -> MethodId {
+        with(|f| {
+            note(f, "GetStaticMethodID", false);
+            if f.no_method {
+                f.pending = true;
+                std::ptr::null_mut()
+            } else {
+                some()
+            }
+        })
+    }
+    extern "system" fn call_static_long_method_a(
+        _: Env,
+        _: Obj,
+        m: MethodId,
+        _: *const JValue,
+    ) -> i64 {
+        with(|f| {
+            note(f, "CallStaticLongMethodA", false);
+            if m.is_null() {
+                f.log.push("CALLED-WITH-NULL-METHOD");
+            }
+            if f.raise {
+                f.pending = true;
+                0
+            } else {
+                f.word
+            }
+        })
+    }
+    extern "system" fn exception_check(_: Env) -> u8 {
+        with(|f| {
+            note(f, "ExceptionCheck", true);
+            u8::from(f.pending)
+        })
+    }
+    extern "system" fn new_direct_byte_buffer(_: Env, _: *mut c_void, _: i64) -> Obj {
+        with(|f| {
+            note(f, "NewDirectByteBuffer", false);
+            let i = f.buffers;
+            f.buffers += 1;
+            if f.fail_buffer == Some(i) {
+                f.pending = true;
+                std::ptr::null_mut()
+            } else {
+                some()
+            }
+        })
+    }
+
+    fn table() -> Table {
+        Table {
+            _slots_0_16: [std::ptr::null(); 17],
+            exception_clear,
+            _slots_18_22: [std::ptr::null(); 5],
+            delete_local_ref,
+            _slots_24_112: [std::ptr::null(); 89],
+            get_static_method_id,
+            _slots_114_133: [std::ptr::null(); 20],
+            call_static_long_method_a,
+            _slots_135_227: [std::ptr::null(); 93],
+            exception_check,
+            new_direct_byte_buffer,
+        }
+    }
+
+    /// Sets up the fake, makes the transport, calls it twice; returns the two
+    /// results and the JNI log.
+    fn twice(fake: Fake) -> (Result<i64, String>, Result<i64, String>, Vec<&'static str>) {
+        with(|f| *f = fake);
+        let t = table();
+        let mut tp: *const Table = &t;
+        let env: Env = &mut tp;
+        let mut jvm = Jvm::new(env, some());
+        let mut resp = vec![0u8; 64];
+        let a = jvm.call(0, 1, 0, &[0, 0, 0, 0], &mut resp);
+        let b = jvm.call(0, 2, 0, &[0, 0, 0, 0], &mut resp);
+        (a, b, with(|f| std::mem::take(&mut f.log)))
+    }
+
+    const CALL: [&str; 6] = [
+        "NewDirectByteBuffer",
+        "NewDirectByteBuffer",
+        "CallStaticLongMethodA",
+        "ExceptionCheck",
+        "DeleteLocalRef",
+        "DeleteLocalRef",
+    ];
+
+    #[test]
+    fn control_a_working_jvm_answers_every_call() {
+        let (a, b, log) = twice(Fake {
+            word: 0x42,
+            ..Fake::default()
+        });
+        assert_eq!((a, b), (Ok(0x42), Ok(0x42)));
+        let mut want = vec!["GetStaticMethodID"];
+        want.extend(CALL);
+        want.extend(CALL);
+        assert_eq!(log, want);
+    }
+
+    #[test]
+    fn a_missing_boot_call_closes_the_transport_before_any_call() {
+        let (a, b, log) = twice(Fake {
+            no_method: true,
+            ..Fake::default()
+        });
+        let a = a.unwrap_err();
+        assert!(
+            a.contains(
+                "Boot has no static method call(IIJLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)J"
+            ),
+            "{a}"
+        );
+        assert!(b.unwrap_err().contains("the JVM transport is closed"));
+        assert_eq!(log, ["GetStaticMethodID", "ExceptionClear"]);
+    }
+
+    #[test]
+    fn a_raising_boot_call_is_cleared_and_closes_the_transport() {
+        let (a, b, log) = twice(Fake {
+            raise: true,
+            ..Fake::default()
+        });
+        assert!(
+            a.unwrap_err()
+                .contains("Boot.call raised a Throwable in 0.1 (a boot jar failure)")
+        );
+        assert!(b.unwrap_err().contains("the JVM transport is closed"));
+        let mut want = vec!["GetStaticMethodID"];
+        want.extend(CALL);
+        want.push("ExceptionClear");
+        assert_eq!(log, want);
+    }
+
+    #[test]
+    fn a_failed_buffer_is_cleared_and_closes_the_transport() {
+        // the response buffer (the second) fails: the request buffer is deleted
+        let (a, b, log) = twice(Fake {
+            fail_buffer: Some(1),
+            ..Fake::default()
+        });
+        assert!(a.unwrap_err().contains("NewDirectByteBuffer failed"));
+        assert!(b.unwrap_err().contains("the JVM transport is closed"));
+        assert_eq!(
+            log,
+            [
+                "GetStaticMethodID",
+                "NewDirectByteBuffer",
+                "NewDirectByteBuffer",
+                "DeleteLocalRef",
+                "ExceptionCheck",
+                "ExceptionClear"
+            ]
+        );
+        // the request buffer (the first) fails: the response buffer is never made
+        let (a, _, log) = twice(Fake {
+            fail_buffer: Some(0),
+            ..Fake::default()
+        });
+        assert!(a.unwrap_err().contains("NewDirectByteBuffer failed"));
+        assert_eq!(
+            log,
+            [
+                "GetStaticMethodID",
+                "NewDirectByteBuffer",
+                "ExceptionCheck",
+                "ExceptionClear"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_failure_ends_the_run_with_exit_70() {
+        for fake in [
+            Fake {
+                no_method: true,
+                ..Fake::default()
+            },
+            Fake {
+                raise: true,
+                ..Fake::default()
+            },
+            Fake {
+                fail_buffer: Some(1),
+                ..Fake::default()
+            },
+        ] {
+            with(|f| *f = fake);
+            let t = table();
+            let mut tp: *const Table = &t;
+            let env: Env = &mut tp;
+            let o = Java_org_rupicard_boot_Boot_run(env, some());
+            let log = with(|f| std::mem::take(&mut f.log));
+            assert_eq!(o, Outcome::Exit(EXIT_INTERNAL).encode(), "{log:?}");
+            // exactly one attempt reached the JVM, and nothing ran with an
+            // exception pending or without the method
+            assert!(!log.iter().any(|l| l.starts_with("CALLED-")), "{log:?}");
+            assert!(
+                log.iter()
+                    .filter(|l| **l == "CallStaticLongMethodA")
+                    .count()
+                    <= 1,
+                "{log:?}"
+            );
+            assert_eq!(log.last(), Some(&"ExceptionClear"), "{log:?}");
+        }
     }
 }

@@ -79,12 +79,24 @@ The transport over JNI:
   the duration of one call, and deleted after it. Java keeps no reference to
   them: a response that outgrows its buffer is copied to the heap and parked
   under a ticket.
-- If `Boot.call` is missing, the `NoSuchMethodError` stays pending and the JVM
-  raises it from `Boot.run()`.
-- If a call raises (`Boot.call` catches every Throwable, so this is a boot jar
-  failure) or a buffer cannot be made, the exception is cleared and every
-  later call fails. The run ends as an internal error: the message on stderr,
-  the end record with route `internal-error`, exit 70 through `Boot.finish`.
+- The transport closes when one of three things happens:
+  - `Boot.call` is missing;
+  - a call raises (`Boot.call` catches every Throwable, so this is a boot jar
+    failure);
+  - a buffer cannot be made.
+
+  The pending exception is cleared, and every later call fails without
+  reaching the JVM. The run ends as an internal error:
+  - one `rupicard: internal error:` line on stderr;
+  - exit 70 through `Boot.finish`;
+  - an end record with route `internal-error` only if the begin record was
+    already written. These failures come at the handshake, so they leave no
+    record.
+
+  The tests are `jni::tests` (a fake JNIEnv, all three paths) and
+  `rust-tests/s0a/tests/jni_failures.rs` (the real JVM, with boot jars that
+  raise or have no `call`). `run_s0a_checks.sh mutants` is the negative
+  control: cores with one of the steps removed must fail these tests.
 - A panic in the core is caught at the export. Rust's panic hook has already
   printed it, and the outcome is exit 70.
 
@@ -258,9 +270,20 @@ record requires the two counts to be equal.
 Each batch holds at most 65,536 records and at most 32 MiB. The byte cap is
 also bounded by the window, `min(64 MiB, maxMemory / 16)`.
 
-`RUPICARD_BATCH_SIZE` sets the record cap. It must be a positive decimal
-integer; otherwise the run is an internal error. Values above 65,536 are
-clamped. The harness's matrix cells are 1, 7, 4096 and the default.
+`RUPICARD_BATCH_SIZE` sets the record cap. It must be a whole number from 1
+to 65,536 in plain decimal: no sign, no leading zero, no spaces. Larger values
+are refused, not clamped. An invalid value, or the variable set more than once
+with different values, is a usage error, handled the way the launcher handles
+a conflicting `RUPICARD_BACKEND`: one line on stderr and exit 2, before any
+side effect. Under `RUPICARD_BACKEND=rust` the launcher checks it before
+routing, so no JVM starts and no record is written (stock never reads it). The
+core checks it again before its first call into Java and before any record.
+The lines are:
+
+    rupicard: RUPICARD_BATCH_SIZE=<value> is not a batch size; use a whole number from 1 to 65536
+    rupicard: RUPICARD_BATCH_SIZE is set more than once with different values; set it once
+
+The harness's matrix cells are 1, 7, 4096 and the default.
 
 The core sends the caps with every request: `i32 records, i32 bytes`. Java
 fills the batch greedily and contiguously, and every batch holds at least one

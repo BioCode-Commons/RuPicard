@@ -14,7 +14,7 @@ use crate::pins::{self, Pins};
 use crate::platform::{self, Expected, Verified};
 use crate::provenance::{self, Ending, Phase, Record, Route, ToolId, Trace};
 use crate::sha256;
-use rupicard_boundary::batch::{self, Caps};
+use rupicard_boundary::batch::{self, Caps, Requested};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_spi::runtime;
 use std::ffi::OsString;
@@ -125,14 +125,33 @@ pub fn entry<T: Transport>(t: T) -> Outcome {
     }
 }
 
+/// Exit status of a usage error (`RUPICARD_BATCH_SIZE`), as the launcher's.
+pub const EXIT_USAGE: i32 = crate::launch::EXIT_USAGE;
+
 /// Runs the command over `t` and returns the outcome for `Boot.finish`.
+///
+/// An invalid `RUPICARD_BATCH_SIZE` ends the command first, before any call
+/// into Java and any record: one line on stderr, exit 2.
 pub fn run<T: Transport>(t: T, setup: &Setup) -> Outcome {
+    let values: Vec<&std::ffi::OsStr> = setup
+        .env
+        .iter()
+        .filter(|(n, _)| n == batch::ENV)
+        .map(|(_, v)| v.as_os_str())
+        .collect();
+    let requested = match batch::requested(&values) {
+        Ok(r) => r,
+        Err(msg) => {
+            say(&format!("{msg}\n"));
+            return Outcome::Exit(EXIT_USAGE);
+        }
+    };
     let mut ch = Channel::new(t);
     let mut run = Run {
         record: None,
         out: setup.env(provenance::ENV_OUT).map(PathBuf::from),
     };
-    match drive(&mut ch, setup, &mut run) {
+    match drive(&mut ch, setup, &mut run, requested) {
         Ok(o) => o,
         Err(msg) => {
             say(&format!("rupicard: internal error: {msg}\n"));
@@ -192,6 +211,7 @@ fn drive<T: Transport>(
     ch: &mut Channel<T>,
     setup: &Setup,
     run: &mut Run,
+    requested: Requested,
 ) -> Result<Outcome, String> {
     let h = runtime::handshake(ch).map_err(fault)?;
     let expected = Expected {
@@ -224,10 +244,7 @@ fn drive<T: Transport>(
         ));
     }
     let memory = runtime::memory(ch).map_err(fault)?;
-    let caps: Caps = batch::caps(
-        setup.env(batch::ENV).map(|v| v.as_os_str()),
-        memory.max.max(0) as u64,
-    )?;
+    let caps: Caps = batch::caps(requested, memory.max.max(0) as u64);
     let probe = tool == PROBE;
     let (class, entry) = if probe {
         (
