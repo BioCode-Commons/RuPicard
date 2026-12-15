@@ -370,36 +370,63 @@ impl JStr {
     /// Stock Java 17 throws `OutOfMemoryError` whatever the heap when the result's compact-string
     /// byte length (code units, doubled if any unit of the delimiter or the elements is above
     /// U+00FF) exceeds `Integer.MAX_VALUE - 2` (black-box probe, Temurin 17.0.21.1; B4J fix round
-    /// M2). That is a strict failure here ([`JdkUnsupported::StringTooLong`], exit 70), checked
-    /// before anything is built. Below the limit, a JVM can still run out of heap; heap exhaustion
-    /// is not modelled.
+    /// M2). That is a strict failure here ([`JdkUnsupported::StringTooLong`], exit 70). The length
+    /// is computed first, with checked arithmetic, in a pass over the elements that allocates and
+    /// collects nothing (B4J fix round 2); the elements are then traversed a second time, as a Java
+    /// `Iterable` can be. Below the limit, a JVM can still run out of heap; heap exhaustion is not
+    /// modelled.
     pub fn join<'a, I>(delimiter: &JStr, elements: I) -> Result<JStr, JdkUnsupported>
     where
         I: IntoIterator<Item = Option<&'a JStr>>,
+        I::IntoIter: Clone,
     {
-        const NULL: &[u16] = &[b'n' as u16, b'u' as u16, b'l' as u16, b'l' as u16];
-        let parts: Vec<&[u16]> = elements
-            .into_iter()
-            .map(|e| e.map_or(NULL, |s| s.as_units()))
-            .collect();
-        let gaps = parts.len().saturating_sub(1) as u128;
-        let units =
-            parts.iter().map(|p| p.len() as u128).sum::<u128>() + gaps * delimiter.v.len() as u128;
-        let wide = (gaps > 0 && !delimiter.is_latin1())
-            || parts.iter().any(|p| p.iter().any(|&c| c > 0xFF));
-        let bytes = if wide { units * 2 } else { units };
-        if bytes > (i32::MAX - 2) as u128 {
-            return Err(JdkUnsupported::StringTooLong.raise());
-        }
-        let mut r = Vec::with_capacity(units as usize);
-        for (i, p) in parts.iter().enumerate() {
+        let parts = elements.into_iter();
+        let units = match join_units(delimiter, parts.clone()) {
+            Some(u) => u,
+            None => return Err(JdkUnsupported::StringTooLong.raise()),
+        };
+        let mut r = Vec::with_capacity(units);
+        for (i, p) in parts.enumerate() {
             if i > 0 {
                 r.extend_from_slice(&delimiter.v);
             }
-            r.extend_from_slice(p);
+            r.extend_from_slice(p.map_or(JOIN_NULL, |s| s.as_units()));
         }
         Ok(JStr { v: r })
     }
+}
+
+const JOIN_NULL: &[u16] = &[b'n' as u16, b'u' as u16, b'l' as u16, b'l' as u16];
+/// The largest compact-string byte length `String.join` produces on Temurin 17.
+const JOIN_MAX_BYTES: u64 = (i32::MAX - 2) as u64;
+
+/// The code-unit length of `String.join(delimiter, parts)`, or `None` when its compact-string byte
+/// length would exceed [`JOIN_MAX_BYTES`]. Checked arithmetic; allocates nothing; stops as soon as
+/// the units alone are over the limit.
+fn join_units<'a>(
+    delimiter: &JStr,
+    parts: impl Iterator<Item = Option<&'a JStr>>,
+) -> Option<usize> {
+    let d = delimiter.v.len() as u64;
+    let (mut units, mut count, mut wide) = (0u64, 0u64, false);
+    for p in parts {
+        let u = p.map_or(JOIN_NULL, |s| s.as_units());
+        if count > 0 {
+            units = units.checked_add(d)?;
+        }
+        units = units.checked_add(u.len() as u64)?;
+        count += 1;
+        if units > JOIN_MAX_BYTES {
+            return None;
+        }
+        wide = wide || u.iter().any(|&c| c > 0xFF);
+    }
+    wide = wide || (count > 1 && !delimiter.is_latin1());
+    let bytes = if wide { units.checked_mul(2)? } else { units };
+    if bytes > JOIN_MAX_BYTES {
+        return None;
+    }
+    usize::try_from(units).ok()
 }
 
 /// Operands of the Phase 1a string-concatenation recipes (`StringConcatFactory`, J1 rows):
@@ -543,16 +570,51 @@ mod tests {
             Err(JdkUnsupported::StringTooLong)
         );
         assert_eq!(JdkUnsupported::StringTooLong.occurrences(), before + 1);
-        // Latin-1 length Integer.MAX_VALUE - 1: still over (Java: "Requested array size exceeds
-        // VM limit").
-        let last = JStr::from_units(vec![b'a' as u16; 65535]);
-        let parts = std::iter::once(Some(&last)).chain(std::iter::repeat_n(Some(&e), 32767));
-        assert_eq!(JStr::join(&d, parts), Err(JdkUnsupported::StringTooLong));
         // UTF-16: 2^30 units are 2^31 bytes.
         let w = JStr::from_units(vec![0x100; 32768]);
         assert_eq!(
             JStr::join(&w, std::iter::repeat_n(Some(&e), 32769)),
             Err(JdkUnsupported::StringTooLong)
+        );
+    }
+
+    /// The exact boundary (Astra r2 nit 12): Latin-1 `Integer.MAX_VALUE - 2` bytes is the largest
+    /// length Java 17 builds; `MAX_VALUE - 1` and `MAX_VALUE` throw. UTF-16: 1,073,741,822 units
+    /// (2,147,483,644 bytes) build, 1,073,741,823 (2,147,483,646 bytes) do not.
+    #[test]
+    fn join_length_boundary() {
+        let d = JStr::from_units(vec![b'a' as u16; 65536]);
+        let e = JStr::new();
+        let len = |last: usize, n: usize| {
+            let l = JStr::from_units(vec![b'b' as u16; last]);
+            // n gaps of 65536 delimiter units, then one element of `last` units
+            join_units(
+                &d,
+                std::iter::repeat_n(Some(&e), n).chain(std::iter::once(Some(&l))),
+            )
+        };
+        // 65536 * 32767 = 2147418112; + 65533 = 2147483645 = MAX - 2
+        assert_eq!(len(65533, 32767), Some(2_147_483_645));
+        assert_eq!(len(65534, 32767), None); // MAX - 1 = 2147483646
+        assert_eq!(len(65535, 32767), None); // MAX
+        let w = JStr::from_units(vec![0x100]);
+        let a = JStr::from_units(vec![b'a' as u16; 1 << 20]);
+        let wide = |extra: usize| {
+            let t = JStr::from_units(vec![b'a' as u16; extra]);
+            // 1023 * 2^20 + 1022 delimiters... built as elements of 2^20 units joined by one wide unit
+            join_units(
+                &w,
+                std::iter::repeat_n(Some(&a), 1023).chain(std::iter::once(Some(&t))),
+            )
+        };
+        // units = 1023 * 2^20 + 1023 (delimiters) + extra
+        let base = 1023 * (1 << 20) + 1023;
+        assert_eq!(wide(1_073_741_822 - base), Some(1_073_741_822));
+        assert_eq!(wide(1_073_741_823 - base), None);
+        // Overflow of the count itself cannot wrap: u64 checked arithmetic.
+        assert_eq!(
+            join_units(&d, std::iter::repeat_n(Some(&d), usize::MAX)),
+            None
         );
     }
 

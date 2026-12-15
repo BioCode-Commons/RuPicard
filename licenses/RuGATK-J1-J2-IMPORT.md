@@ -35,7 +35,7 @@ Every imported file starts with the line
 | `j1/src/java/lang/Throwable.rs` | `java/lang/throwable.rs` |
 | `j1/src/java/lang/jls.rs` | `java/lang/jls.rs` |
 | `j2/src/java/lang/Object.rs` | `java/lang/object.rs` |
-| `j2/src/java/lang/StrictMath.rs` | `java/lang/strict_math.rs` |
+| `j2/src/java/lang/StrictMath.rs` | `java/util/random.rs`, private module `gaussian` (B4J fix round 2; was `java/lang/strict_math.rs`) |
 | `j2/src/java/util/Collections.rs` | `java/util/collections.rs` |
 | `j2/src/java/util/HashMap.rs` | `java/util/hash_map.rs` |
 | `j2/src/java/util/HashSet.rs` | `java/util/hash_set.rs` |
@@ -63,11 +63,11 @@ The model documents cite `tests/...`, `docs/evidence/...` and
 `rust-tests/jdk/j2/tests/...`, `rust-tests/jdk/j2/docs/evidence/...` and
 `rust-tests/jdk/j2/docs/results/...` in the verify worktree.
 
-`java/lang/strict_math.rs` contains a Rust rendering of fdlibm 5.3's
-`e_log.c` (the algorithm the `StrictMath` Javadoc requires). Its SunPro notice
-("Permission to use, copy, modify, and distribute this software is freely
-granted, provided that this notice is preserved") is kept in the file's
-module documentation; that portion stays under the fdlibm notice. fdlibm is
+The private module `gaussian` of `java/util/random.rs` contains a Rust
+rendering of fdlibm 5.3's `e_log.c` (the algorithm the `StrictMath` Javadoc
+requires). Its SunPro notice ("Permission to use, copy, modify, and distribute
+this software is freely granted, provided that this notice is preserved") is
+kept in the module's documentation; that portion stays under the fdlibm notice. fdlibm is
 not OpenJDK source.
 
 ## Dropped after the import (outside the J1/J2 allowlists)
@@ -81,7 +81,7 @@ java.util collection order and `Random` over Picard-owned values.
 | `StringFormat.rs`: `format`, `format_str`, `FmtArg`, `FormatError` | J1 | `String.format` is not on the J1 allowlist (its mapping row is OPEN); not imported |
 | `JStr::split`, `split_limit`, `split_literal`, `literal_of_regex`, `is_regex_meta` | `j_str.rs` | lead note L1: regex and `String.split` stay JVM-executed (B4); `check.py` refuses `split` in J1 |
 | `JStr::getBytes_UTF_8` | `j_str.rs` | `check.py` refuses `String.getBytes` in J1 (charset encoding) |
-| `StrictMath::log`, `StrictMath::sqrt` made `pub(crate)` | `strict_math.rs` | transcendental; kept only because `Random.nextGaussian` (a Phase 1a J2 row) is specified with them |
+| `StrictMath::log`, `StrictMath::sqrt` made private to `Random.nextGaussian` (round 1: `pub(crate)` in `strict_math.rs`; round 2: private functions of random.rs's private `gaussian` module) | `random.rs` | transcendental; kept only because `Random.nextGaussian` (a Phase 1a J2 row) is specified with them |
 | `Random::gatk`, `GATK_RANDOM_SEED` | `random.rs` | GATK's seed, not a Java member; use `Random::new(47382911)` |
 
 Not imported from the staging tree either: `j2/examples/logcheck.rs` (a

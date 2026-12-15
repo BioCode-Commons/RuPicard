@@ -8,5 +8,4 @@ pub mod jls;
 pub mod long;
 pub mod math;
 pub mod object;
-pub mod strict_math;
 pub mod throwable;

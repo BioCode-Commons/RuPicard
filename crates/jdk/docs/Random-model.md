@@ -23,8 +23,9 @@
   `r >= bound`.
 - `Collections.shuffle(list, rnd)` (Collections Javadoc): for `i` from `size` down to 2, swap
   `i-1` with `rnd.nextInt(i)`.
-- `StrictMath.log`: the StrictMath Javadoc requires fdlibm 5.3 results; src/java/lang/StrictMath.rs
-  is fdlibm's `__ieee754_log` (Sun's permissive notice kept). On x86-64, `log` of a negative
+- `StrictMath.log`: the StrictMath Javadoc requires fdlibm 5.3 results; `strict_log` in the private
+  module `gaussian` of src/java/util/random.rs (B4J fix round 2; RuGATK's StrictMath.rs) is fdlibm's
+  `__ieee754_log` (Sun's permissive notice kept). Only `nextGaussian` can call it (L19.1). On x86-64, `log` of a negative
   number gives the "indefinite" NaN `0xfff8000000000000` (observed).
 
 ## Derived by black-box comparison (docs/evidence/probe-random.txt, tests/java/probe/ProbeRandom.java)
