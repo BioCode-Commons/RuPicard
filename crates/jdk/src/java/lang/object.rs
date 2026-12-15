@@ -79,16 +79,22 @@ impl<T: JavaHash> JavaHash for Option<T> {
     }
 }
 
-macro_rules! eq_by_partial_eq {
-    ($($t:ty),*) => {$(
-        impl JavaEq for $t {
-            fn java_equals(&self, other: &Self) -> bool {
-                self == other
-            }
-        }
-    )*};
+// Written out (B4J fix round 3, lead ruling L24: no macro in the jdk crate emits impl items).
+impl JavaEq for i32 {
+    fn java_equals(&self, other: &Self) -> bool {
+        self == other
+    }
 }
-eq_by_partial_eq!(i32, str, String);
+impl JavaEq for str {
+    fn java_equals(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+impl JavaEq for String {
+    fn java_equals(&self, other: &Self) -> bool {
+        self == other
+    }
+}
 
 impl<T: JavaEq + ?Sized> JavaEq for &T {
     fn java_equals(&self, other: &Self) -> bool {
