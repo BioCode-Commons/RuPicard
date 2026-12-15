@@ -408,10 +408,22 @@ impl<T: Transport> Clp<'_, T> {
         Ok(parser)
     }
 
-    /// `getCommandLineParser()`.
+    /// `getCommandLineParser()`. The tool object may hold a parser already:
+    /// one whose field initializer asks for the usage preamble (ViewSam) has
+    /// it built during construction, over the fields as they were then, and
+    /// stock parses with that one.
     pub fn command_line_parser(&mut self) -> Result<Handle, Fault> {
         if let Some(p) = self.parser {
             return Ok(p);
+        }
+        match self.field("commandLineParser")? {
+            Value::Null => {}
+            Value::Object { handle, .. } => {
+                let p = Handle(handle);
+                self.parser = Some(p);
+                return Ok(p);
+            }
+            v => return Err(Fault::Internal(format!("commandLineParser is {v:?}"))),
         }
         let kind = if use_legacy_parser(self.ch)? {
             Parser::Legacy
