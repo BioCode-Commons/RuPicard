@@ -7,11 +7,16 @@ layout/ownership.tsv          verbatim copy of P0-INVENTORY's ownership.tsv (lea
 layout/ownership.sha256       its sha256; the generator refuses a mismatch
 layout/modules.tsv            approved non-mirrored modules (lead only)
 layout/members.tsv            the six approved workspace members (lead only)
-deps-allowlist.toml           dependency and build-script allowlist (lead only)
+layout/toolchain.tsv          pinned Rust toolchain (lead only)
+layout/cargo-config.sha256    sha256 of an approved .cargo/config.toml; none approved (lead only)
+deps-allowlist.toml           dependency, build-script and native-library allowlist (lead only)
 scripts/gen_layout.py         generator and layout check
+scripts/rust_lex.py           tokenizer for the token-level layout checks (no third-party code)
+scripts/gate_env.py           controlled compiler environment: preflight, env -i cargo
 scripts/deps_check.py         dependency gate
+scripts/build_check.py        build gate: dep-info ownership, rustc argv audit, native outcome
 scripts/build_boot.sh         boot jar build (Temurin 17, pinned picard.jar)
-scripts/vt                    shim for `vt deps check` and `vt layout check`
+scripts/vt                    `vt env|deps|layout|build check`
 gen/                          generated tables: registry.tsv, modules.tsv, owned.tsv
 boot/src/main/java/org/rupicard/boot/   boot jar sources (S0A); empty package for now
 crates/core/src/picard/**     one Rust file per Java file, same path, snake_case
@@ -49,12 +54,23 @@ in its area's directory:
 Within a crate, `src/main.rs` and `src/bin/<x>.rs` are binary roots, `build.rs`
 is a build script (it also needs a `[[build_script]]` entry in
 `deps-allowlist.toml`), and every other path under `src/` is a library module.
+Every row's file must exist as a regular file; the generator creates stubs for
+`file` and `helper` rows only.
 
-The layout check also refuses:
+A `macro` row approves one `macro_rules!` definition (path and macro name) or a
+proc-macro target (its `src/lib.rs` and target name). Without one, both are
+refused, and even an approved macro may not contain a `mod` item.
+
+The layout check also refuses, with comments and string literals ignored
+(`scripts/rust_lex.py` tokenizes every hand-written file):
 
 - any symlink in the repository (the gitignored `src/test` link to the verify
-  worktree excepted) and two rows that resolve to one file;
-- `#[path]` attributes and `include!` in hand-written files;
+  worktree excepted), and two owned or generated paths that are the same file
+  (device and inode, so hard links count);
+- `include!`, `include_str!` and `include_bytes!` (also through a `use`
+  alias) and any `path = ...` attribute (also inside `cfg_attr`) in
+  hand-written files;
+- macro invocations in item position in donor and helper files;
 - rows that map to a generated or reserved name: `mod.rs`, `lib.rs`,
   `registry.rs`, or a donor wrapper's `<name>_donor` module;
 - a change to `layout/ownership.tsv` without the matching `layout/ownership.sha256`.
@@ -84,9 +100,17 @@ A missing module file for a `file` or `helper` row is created once as a stub;
 after that it belongs to its package and the generator never touches it.
 `scripts/gen_layout.py --list-generated` prints the generated paths.
 
-The generator validates everything first. If anything is wrong it reports every
-error and writes nothing. Writes replace files (no writing through links), and
-`--check` compares bytes, so a CRLF change is caught.
+The generator validates everything first, including every output destination
+(no symlink or non-directory on the way, no directory or other non-regular
+file at the path). If anything is wrong it reports every error and writes
+nothing. Generated files are written to an exclusive, unpredictable temporary
+file and renamed into place (never written through an existing name or a hard
+link); stubs are created exclusively. `--check` compares bytes, so a CRLF
+change is caught.
+
+These token-level checks are the early warning. The authoritative ownership
+check is `vt build check`: every file in rustc's dep-info for a workspace unit
+must be owned or generated (see `docs/SCOPE.md`).
 
 ## Row formats
 
@@ -100,6 +124,7 @@ helper  <id>  <donor java path>  <members,comma>  <owner>  <consumers,comma>
 
 layout/modules.tsv
 module  <area>  <path from the repository root>  <package>
+macro   <path from the repository root>  <macro or target name>  <package>
 
 layout/members.tsv
 <package name>  <manifest path from the repository root>
@@ -129,20 +154,27 @@ Checks: every helper has a nonempty owner; a donor member is claimed by one
 helper only; two helpers on one donor may not export the same Rust name; the
 donor file may not define a member that moved to a helper; and no public item
 may appear in two of the files glob-exported under one mirrored path (the
-`E0659` ambiguity). Glob `pub use` is refused in donor and helper files because
-it would hide such collisions.
+`E0659` ambiguity). The public items are read from tokens at the top level of
+each file, `pub use` trees are parsed (nested groups, renames, `self`), and a
+glob anywhere in a `pub use` tree is refused in donor and helper files because
+it would hide such collisions. Macro invocations in item position are refused
+there for the same reason.
 
 ## Commands
 
 ```
 source ~/opt/rugatk-env.sh
+scripts/vt env check             # controlled-environment preflight only
 scripts/vt deps check            # dependency gate, no options
 scripts/vt layout check          # = gen_layout.py --check --expect-tools 121, no options
+scripts/vt build check           # fmt, dep-info ownership, clippy, build, native outcome
 scripts/gen_layout.py            # validate, then write generated files and stubs
 scripts/build_boot.sh [DIR]      # boot jar into DIR (default target/boot)
 ```
 
-The gate (`run_gate.sh` in the verify worktree) runs the two checks on the
-untouched checkout first, then regeneration in an isolated copy with a
-byte-exact comparison, then fmt, clippy, build, the boot jar and the tests,
-and finally confirms that it changed nothing in the checkout.
+The gate (`run_gate.sh` in the verify worktree) runs `vt env check`, then the
+deps and layout checks on the untouched checkout, then regeneration in an
+isolated copy with a byte-exact comparison, then `vt build check`, the boot jar
+and the tests, and finally confirms that it changed nothing in the checkout.
+Every cargo call runs inside `scripts/vt` under `env -i`; the gate's own target
+and cargo home live in `target/gate/` and are recreated on every run.

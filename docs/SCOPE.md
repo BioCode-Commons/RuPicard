@@ -37,11 +37,29 @@ against Java:
 
 ## Enforcement
 
-`vt deps check` (`scripts/deps_check.py`) and `vt layout check`
-(`scripts/gen_layout.py --check`) run first in every gate, on the untouched
-checkout, before anything is built or generated. Neither accepts options.
+Four gate entry points, none of which accepts options, run in this order in
+every gate profile: `vt env check`, `vt deps check`, `vt layout check` on the
+untouched checkout, and later `vt build check`. The threat they address is an
+accidental or agent-introduced bypass of this scope. They are structural and
+check outcomes: what cargo resolved, what rustc read, what the linker produced.
 
-Dependencies:
+Controlled compiler environment (`scripts/gate_env.py`):
+
+- Before the first cargo call the gate refuses compiler and flag overrides in
+  the caller's environment (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`,
+  `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `RUSTC`, `RUSTDOC` and cargo's
+  `CARGO_BUILD_*`, `CARGO_TARGET_<triple>_*`, `CARGO_PROFILE_*` forms), every
+  `.cargo/config*` in the repository or in any directory above it, except a
+  root `.cargo/config.toml` whose sha256 the lead pinned in
+  `layout/cargo-config.sha256` (and which may carry no `@response-file`),
+  `rust-toolchain` files, and a toolchain other than the one pinned in
+  `layout/toolchain.tsv`.
+- Every cargo call then runs under `env -i` with only `PATH`, `HOME`, a
+  gate-owned `CARGO_HOME` (a fresh copy of the registry index, downloaded
+  crates and git databases; never a config file), the pinned `cargo`, `rustc`
+  and `rustdoc`, and a fresh gate-owned `CARGO_TARGET_DIR`.
+
+Dependencies (`vt deps check`, `scripts/deps_check.py`):
 
 - Cargo is run with `--locked --offline --all-features` (`cargo metadata`, and
   `cargo tree -e all --target all` as a cross-check). Every package it reports,
@@ -57,14 +75,17 @@ Dependencies:
 - A dependency with a `links` key or a build script needs a `native` reason in
   its entry. FFI plumbing such as `jni-sys` can be approved that way; a
   compression or format native library (zlib, libdeflate, ISA-L, htslib and
-  the like) never can.
+  the like, under any spelling such as `libz.so.1`) never can.
 - A `build.rs` anywhere in the workspace fails unless a `[[build_script]]`
-  entry approves it with a reason and its sha256; it may not emit a link
-  instruction for a denied native library. Members must use edition 2024 and
-  inherit `unsafe_code = "forbid"`, so no `extern` block can link a library.
-- `[patch]` and `[replace]` in any `Cargo.toml`, and source replacement,
-  vendored or local sources, `[patch]`, `paths` overrides, native link
-  overrides and link flags in any `.cargo/config*` that cargo would read, fail.
+  entry approves it with a reason and its sha256. Its literal instructions are
+  scanned as an early warning (`rustc-link-lib`, `rustc-link-arg*`,
+  `rustc-flags`, response files); the native outcome check below does not
+  depend on that scan.
+- Members must use edition 2024 and inherit `unsafe_code = "forbid"`, so no
+  `extern` block and no `global_asm!` compiles. Every member target must be a
+  lib (the generated `src/lib.rs`) or a bin (a `module` row), edition 2024;
+  build scripts must be approved; a proc-macro target needs a `macro` row.
+- `[patch]` and `[replace]` in any `Cargo.toml` fail.
 - A hard denylist is applied to every package, library and target name, every
   dependency name and alias, and every `links` value. It is absolute: the
   allowlist cannot override it. A name is denied when the whole name or any of
@@ -76,13 +97,34 @@ Dependencies:
   rust-bio, bio-types. Token matching means `same-file` or `walkdir` are not
   caught by accident.
 
-Modules:
+Modules (`vt layout check`, `scripts/gen_layout.py`):
 
 - every `.rs` file in the repository must be generated or named by exactly one
   row: a `file` row of `layout/ownership.tsv` (a `picard/**` source file), a
   `helper` row, or a `module` row of `layout/modules.tsv` (an approved
   boundary, spi, jdk, model, cli, registry or helpers module, with its owning
-  package). `layout/ownership.tsv` is P0-INVENTORY's file, copied verbatim and
-  pinned by its sha256.
-- Symlinks, `#[path]` and `include!` in hand-written files, and rows that
-  collide with generated names are refused. See `docs/LAYOUT.md`.
+  package), and every row's file must exist. `layout/ownership.tsv` is
+  P0-INVENTORY's file, copied verbatim and pinned by its sha256.
+- Hand-written files are tokenized: `include!` (also through an alias), a
+  `path` attribute (also inside `cfg_attr`), an unapproved `macro_rules!`, a
+  `mod` inside a macro, and item-position macros in donor and helper files are
+  refused. Symlinks, hard links between owned files and rows that collide with
+  generated names are refused. See `docs/LAYOUT.md`.
+
+Build and outcome (`vt build check`, `scripts/build_check.py`):
+
+- rustc's dep-info (`cargo check`, `--emit=dep-info,metadata`) is the
+  authoritative list of every source file the compiler read, after include!,
+  `#[path]`, `cfg_attr` and macro expansion. Every file in it must be a
+  regular file in the repository, owned by a row or generated, and no two may
+  be the same file (device and inode).
+- Every rustc command line cargo ran must start with the pinned rustc and
+  carry no response file; for workspace code no `--cap-lints`, no lint flag
+  beyond `[workspace.lints]`, edition 2024, every `--extern` inside the
+  gate's target directory, and no linker arguments.
+- The built artifacts are inspected: `readelf -d` NEEDED entries and
+  `--print native-static-libs` must be on a small list (libc, libm, libgcc_s,
+  the dynamic loader, libpthread, libdl, librt, libutil; libjvm only after the
+  lead approves it as a `[[native_lib]]` entry), and `nm`/`nm -D` must show no
+  deflate, inflate, zlib, bgzf, ISA-L or `hts_` symbol beyond those the pinned
+  toolchain's own standard library defines.

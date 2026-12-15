@@ -25,21 +25,31 @@ and fails when:
   - a build.rs exists in the workspace (on disk or as a custom-build target)
     without a [[build_script]] entry with a reason and its sha256, or it emits
     a link instruction for a denylisted native library;
-  - [patch] or [replace] appears in any Cargo.toml, or a .cargo/config* file
-    that cargo would read sets source replacement, vendored or local sources,
-    [patch], `paths` overrides, native link overrides or link flags;
+  - [patch] or [replace] appears in any Cargo.toml;
+  - the preflight of scripts/gate_env.py refuses the environment: compiler or
+    flag overrides from the caller, any unapproved .cargo/config* in or above
+    the repository, a toolchain other than the pinned one (this runs before
+    the first cargo call; cargo itself then runs under env -i);
   - an approved member does not inherit the workspace lints with
     unsafe_code = "forbid", or is not edition 2024 (so no `extern` block can
     link a native library);
+  - a member target is not a lib or bin (or an approved build script), is not
+    edition 2024, or its source is not the member's generated src/lib.rs, a
+    module row with a binary role, or the member's approved build.rs; a
+    proc-macro target needs a `macro` row in layout/modules.tsv;
+  - a [[native_lib]] entry names a denylisted library;
   - cargo tree and cargo metadata disagree on the dependency graph.
 """
 import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import tomllib
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import gate_env  # noqa: E402
+import rust_lex  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 ALLOWLIST = "deps-allowlist.toml"
@@ -65,8 +75,8 @@ DENY_NATIVE = frozenset("""
 z zlib libz z-ng zlib-ng deflate libdeflate isal igzip hts htslib bgzf
 """.split())
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
-LINK_FLAG_RE = re.compile(r"(^|\s)(-l\S*|-L\S*|link-arg\S*|link-args\S*|-Clink-arg\S*)")
-BUILD_LINK_RE = re.compile(r"rustc-(?:link-lib|link-search|link-arg[\w-]*|cdylib-link-arg)\W*=?\s*([^\"'\s)]*)")
+# A build-script instruction inside a string literal: cargo:KEY=VALUE or cargo::KEY=VALUE.
+BUILD_INSTR_RE = re.compile(r"(?:^|[^\w-])rustc-([a-z-]+)=(\S*)")
 
 
 def tokens(name):
@@ -86,14 +96,76 @@ def deny_reason(name):
     return None
 
 
+def native_name(lib):
+    """Normalise a native library as it appears in `links`, rustc-link-lib,
+    -l flags, file names and ELF NEEDED entries: static=z, dylib:+verbatim=libz.so.1,
+    -l:libz.a, /usr/lib/libz.so.1.3 and libz.so.1 all give 'z'."""
+    n = lib.strip().lower()
+    if n.startswith("-l"):
+        n = n[2:]
+    n = n.rsplit("=", 1)[-1]  # static=z, dylib:+verbatim=libz.so.1
+    if n.startswith(":"):
+        n = n[1:]
+    n = n.split(":")[0]  # name:rename
+    n = n.rsplit("/", 1)[-1]
+    n = re.sub(r"\.so(\.[0-9]+)*$", "", n)
+    n = re.sub(r"\.(a|lib|dylib|dll|rlib)$", "", n)
+    if n.startswith("lib") and len(n) > 3:
+        n = n[3:]
+    return n
+
+
 def native_deny_reason(lib):
-    n = lib.lower()
-    if n.startswith("lib") and n.endswith((".a", ".so")):
-        n = n[3:].rsplit(".", 1)[0]
-    n = n.split("=")[-1]  # static=z, dylib=z
-    if n in DENY_NATIVE:
-        return "denylisted native library '%s'" % lib
+    raw = lib.strip().lower()
+    n = native_name(lib)
+    for cand in (n, "lib" + n, raw):
+        if cand in DENY_NATIVE:
+            return "denylisted native library '%s'" % lib
     return deny_reason(n)
+
+
+def link_arg_errors(where, value):
+    """Words of a linker argument that link a denylisted library or read a response file."""
+    errs = []
+    for w in re.split(r"[\s,]+", value):
+        if not w:
+            continue
+        if w.startswith("@"):
+            errs.append("%s: linker response file %s is not allowed" % (where, w))
+            continue
+        if w.startswith("-l") or "/" in w or re.search(r"\.(so(\.[0-9]+)*|a)$", w):
+            r = native_deny_reason(w)
+            if r:
+                errs.append("%s: link argument %s: %s; never approvable" % (where, w, r))
+    return errs
+
+
+def build_script_errors(rel, text):
+    """Early warning over the literal instructions of an approved build script.
+    Computed instructions escape it; the native outcome check in
+    scripts/build_check.py does not depend on it."""
+    try:
+        src = rust_lex.Source(text)
+    except rust_lex.LexError as e:
+        return ["build script %s: cannot tokenize: %s" % (rel, e)]
+    errs = []
+    where = "build script %s" % rel
+    for lit, line in src.strings():
+        for part in lit.split("\\n"):
+            for m in BUILD_INSTR_RE.finditer(part):
+                key, value = m.group(1), m.group(2)
+                w = "%s:%d" % (where, line)
+                if key == "flags":
+                    errs.append("%s: rustc-flags is not allowed; use reviewable rustc-link-lib lines" % w)
+                elif key == "link-lib":
+                    r = native_deny_reason(value) if value else None
+                    if r:
+                        errs.append("%s: link instruction for %s; never approvable" % (w, r))
+                elif key in ("link-arg-bin",):
+                    errs += link_arg_errors(w, value.split("=", 1)[1] if "=" in value else value)
+                elif key.startswith("link-arg") or key == "cdylib-link-arg":
+                    errs += link_arg_errors(w, value)
+    return errs
 
 
 # ----------------------------------------------------------------------------- inputs
@@ -106,7 +178,7 @@ def load_allowlist(path):
     except (OSError, tomllib.TOMLDecodeError) as e:
         return {}, {}, ["cannot read allowlist %s: %s" % (path, e)]
     for k in data:
-        if k not in ("crate", "build_script"):
+        if k not in ("crate", "build_script", "native_lib"):
             errs.append("allowlist: unknown top-level key '%s'" % k)
     lst = data.get("crate", [])
     if not isinstance(lst, list):
@@ -170,6 +242,35 @@ def load_allowlist(path):
     return crates, scripts, errs
 
 
+def load_native_libs(path):
+    """[[native_lib]] entries: native libraries the lead approved beyond the
+    base list of scripts/build_check.py (name, reason). Returns (names, errors)."""
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        return set(), ["cannot read allowlist %s: %s" % (path, e)]
+    names, errs = set(), []
+    lst = data.get("native_lib", [])
+    if not isinstance(lst, list):
+        return set(), ["allowlist: 'native_lib' must be an array of tables"]
+    for i, e in enumerate(lst, 1):
+        if not isinstance(e, dict) or not isinstance(e.get("name"), str) or not e["name"].strip():
+            errs.append("allowlist native_lib %d: needs a name" % i)
+            continue
+        where = "allowlist native_lib '%s'" % e["name"]
+        for k in e:
+            if k not in ("name", "reason"):
+                errs.append("%s: unknown key '%s'" % (where, k))
+        if not isinstance(e.get("reason"), str) or len(e["reason"].strip()) < MIN_REASON:
+            errs.append("%s: no written reason (need at least %d characters)" % (where, MIN_REASON))
+        r = native_deny_reason(e["name"])
+        if r:
+            errs.append("%s: refused, %s" % (where, r))
+        names.add(native_name(e["name"]))
+    return names, errs
+
+
 def load_members(root):
     """layout/members.tsv: <package name> TAB <manifest path from the repository root>."""
     errs, members = [], {}
@@ -206,75 +307,6 @@ def load_members(root):
     if not members and not errs:
         errs.append("%s lists no members" % MEMBERS)
     return members, errs
-
-
-def config_files(root, env):
-    """Cargo config files cargo would read for a build in root (cwd = root)."""
-    out = []
-    d = os.path.realpath(root)
-    while True:
-        for n in ("config", "config.toml"):
-            out.append(os.path.join(d, ".cargo", n))
-        parent = os.path.dirname(d)
-        if parent == d:
-            break
-        d = parent
-    home = env.get("CARGO_HOME") or os.path.join(env.get("HOME", os.path.expanduser("~")), ".cargo")
-    for n in ("config", "config.toml"):
-        out.append(os.path.join(home, n))
-    seen, res = set(), []
-    for p in out:
-        rp = os.path.realpath(p)
-        if rp not in seen and os.path.exists(p):
-            seen.add(rp)
-            res.append(p)
-    return res
-
-
-def check_config(root, env):
-    errs = []
-    for p in config_files(root, env):
-        try:
-            with open(p, "rb") as f:
-                data = tomllib.load(f)
-        except (OSError, tomllib.TOMLDecodeError) as e:
-            errs.append("cargo config %s: unreadable: %s" % (p, e))
-            continue
-        for key in ("source", "patch", "paths", "include", "replace"):
-            if key in data:
-                errs.append("cargo config %s: [%s] is not allowed (source replacement, vendoring or override)" % (
-                    p, key))
-        b = data.get("build", {})
-        if isinstance(b, dict):
-            errs += flag_errs("cargo config %s: build.rustflags" % p, b.get("rustflags"))
-        t = data.get("target", {})
-        if isinstance(t, dict):
-            for triple, tv in t.items():
-                if not isinstance(tv, dict):
-                    continue
-                for k, v in tv.items():
-                    if k == "rustflags":
-                        errs += flag_errs("cargo config %s: target.%s.rustflags" % (p, triple), v)
-                    elif isinstance(v, dict):
-                        errs.append("cargo config %s: target.%s.%s overrides a native build script" % (p, triple, k))
-    for k, v in sorted(env.items()):
-        if k.startswith(("CARGO_SOURCE_", "CARGO_PATCH_")):
-            errs.append("environment %s: source replacement or patch through the environment is not allowed" % k)
-        if k in ("RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS") or (k.startswith("CARGO_TARGET_") and k.endswith("_RUSTFLAGS")):
-            errs += flag_errs("environment %s" % k, v)
-        if k == "CARGO_ENCODED_RUSTFLAGS":
-            errs += flag_errs("environment %s" % k, v.split("\x1f"))
-    return errs
-
-
-def flag_errs(where, v):
-    if v is None:
-        return []
-    flags = v if isinstance(v, list) else str(v).split()
-    joined = " ".join(str(x) for x in flags)
-    if LINK_FLAG_RE.search(joined):
-        return ["%s: link flags are not allowed (%s)" % (where, joined)]
-    return []
 
 
 def walk_manifests_and_build_scripts(root):
@@ -315,16 +347,19 @@ def sha256_file(p):
 
 # ----------------------------------------------------------------------------- cargo
 
-def cargo(args, root):
-    p = subprocess.run(["cargo"] + args, capture_output=True, text=True, cwd=root)
+def cargo(args, root, session=None):
+    """Run cargo in the controlled environment (scripts/gate_env.py)."""
+    if session is None:
+        return gate_env.cargo_output(root, "deps", args)
+    p = session.cargo(args)
     if p.returncode != 0:
         raise RuntimeError("cargo %s failed:\n%s" % (" ".join(args), p.stderr.strip()))
     return p.stdout
 
 
-def get_metadata(root):
+def get_metadata(root, session=None):
     return json.loads(cargo(["metadata", "--locked", "--offline", "--all-features", "--format-version", "1",
-                             "--manifest-path", os.path.join(root, "Cargo.toml")], root))
+                             "--manifest-path", os.path.join(root, "Cargo.toml")], root, session))
 
 
 TREE_LINE = re.compile(r"^(\S+) v(\S+)(?:\s.*)?$")
@@ -339,13 +374,16 @@ def parse_tree(text):
     return pkgs
 
 
-def get_trees(root):
+def get_trees(root, session=None):
+    if session is None:
+        with gate_env.Session(root, "deps") as s:
+            return get_trees(root, s)
     base = ["tree", "--locked", "--offline", "--target", "all", "--prefix", "none", "--format", "{p}",
             "--manifest-path", os.path.join(root, "Cargo.toml")]
     base += ["--all-features"]
-    trees = {"all": parse_tree(cargo(base + ["-e", "all"], root))}
+    trees = {"all": parse_tree(cargo(base + ["-e", "all"], root, session))}
     for name, edges in (("normal", "normal"), ("normal+build", "normal,build"), ("any", "normal,build,dev")):
-        trees[name] = parse_tree(cargo(base + ["-e", edges], root))
+        trees[name] = parse_tree(cargo(base + ["-e", edges], root, session))
     return trees
 
 
@@ -387,6 +425,68 @@ def contexts(meta, member_ids):
     return ctx
 
 
+# ----------------------------------------------------------------------------- targets
+
+def load_layout_rows(root):
+    """Module rows (path -> role) and macro approvals {(path, name)} from layout/modules.tsv."""
+    import gen_layout
+    model, _ = gen_layout.parse_inputs(root)
+    roles = {}
+    for m in model["modules"]:
+        try:
+            roles[m["path"]] = gen_layout.classify_module_path(m["path"])[1]
+        except gen_layout.GenError:
+            pass
+    return dict(roles=roles, macros={(m["path"], m["name"]) for m in model["macros"]})
+
+
+def target_errors(p, member_dir, real_root, scripts_allow, layout_rows, seen_scripts):
+    """Per-target identity of an approved member, from cargo metadata: kind,
+    crate type, edition and source file."""
+    errs = []
+    mrel = os.path.relpath(member_dir, real_root)
+    for t in p.get("targets", []):
+        name = t["name"]
+        where = "%s: target %s" % (p["name"], name)
+        sp = os.path.realpath(t["src_path"])
+        rel = os.path.relpath(sp, real_root)
+        if not sp.startswith(member_dir + os.sep):
+            errs.append("%s has its source outside the member: %s" % (where, t["src_path"]))
+        if sp != os.path.normpath(t["src_path"]):
+            errs.append("%s: source path passes through a symlink: %s" % (where, t["src_path"]))
+        if t.get("edition") != "2024":
+            errs.append("%s: edition %s; every target of an approved member must be edition 2024" % (
+                where, t.get("edition")))
+        kinds = t.get("kind", [])
+        ctypes = t.get("crate_types", [])
+        if kinds == ["lib"] and ctypes == ["lib"]:
+            if rel != mrel + "/src/lib.rs":
+                errs.append("%s: library source %s; it must be the generated %s/src/lib.rs" % (where, rel, mrel))
+        elif kinds == ["bin"] and ctypes == ["bin"]:
+            if layout_rows["roles"].get(rel) != "bin":
+                errs.append("%s: binary source %s has no module row with a binary role in layout/modules.tsv" % (
+                    where, rel))
+        elif kinds == ["custom-build"]:
+            seen_scripts.add(rel)
+            if rel != mrel + "/build.rs":
+                errs.append("%s: build script %s; it must be %s/build.rs" % (where, rel, mrel))
+            if rel not in scripts_allow:
+                errs.append("%s: build script %s is not approved in %s" % (p["name"], rel, ALLOWLIST))
+            elif p.get("links") and "native" not in scripts_allow[rel]:
+                errs.append("%s: links = \"%s\"; build_script %s needs a native = \"<reason>\" field" % (
+                    p["name"], p["links"], rel))
+        elif kinds == ["proc-macro"]:
+            if (rel, name) not in layout_rows["macros"]:
+                errs.append("%s: proc-macro target needs a `macro` row in layout/modules.tsv approving %s %s" % (
+                    where, rel, name))
+            elif rel != mrel + "/src/lib.rs":
+                errs.append("%s: library source %s; it must be the generated %s/src/lib.rs" % (where, rel, mrel))
+        else:
+            errs.append("%s: target kind %s (crate types %s) is not allowed; members have lib and bin targets only" % (
+                where, "/".join(kinds), "/".join(ctypes)))
+    return errs
+
+
 # ----------------------------------------------------------------------------- check
 
 def run(root, env=None, meta=None, trees=None):
@@ -394,12 +494,17 @@ def run(root, env=None, meta=None, trees=None):
     test-harness overrides only; the gate entry point never passes them."""
     env = dict(os.environ if env is None else env)
     real_root = os.path.realpath(root)
-    errs = []
+    # Before anything else, and before the first cargo call: the controlled
+    # environment. A refused environment stops the check here.
+    errs = gate_env.preflight(root, env)
+    if errs:
+        return sorted(set(errs))
     members, e = load_members(root)
     errs += e
     allow, scripts_allow, e = load_allowlist(os.path.join(root, ALLOWLIST))
     errs += e
-    errs += check_config(root, env)
+    _, e = load_native_libs(os.path.join(root, ALLOWLIST))
+    errs += e
     manifests, build_files = walk_manifests_and_build_scripts(root)
     errs += check_manifests(manifests)
     lock, e = load_lock(root)
@@ -407,10 +512,12 @@ def run(root, env=None, meta=None, trees=None):
         errs.append(e)
         lock = {}
     try:
-        if meta is None:
-            meta = get_metadata(root)
-        if trees is None:
-            trees = get_trees(root)
+        if meta is None or trees is None:
+            with gate_env.Session(root, "deps", env) as s:
+                if meta is None:
+                    meta = get_metadata(root, s)
+                if trees is None:
+                    trees = get_trees(root, s)
     except (RuntimeError, OSError, ValueError) as ex:
         return errs + [str(ex)]
 
@@ -511,6 +618,7 @@ def run(root, env=None, meta=None, trees=None):
     if ws_unsafe != "forbid":
         errs.append("Cargo.toml: [workspace.lints.rust] unsafe_code must be \"forbid\"")
     seen_scripts = set()
+    layout_rows = load_layout_rows(root)
     for pid in sorted(approved_ids):
         p = pkgs[pid]
         d = approved_dirs[pid]
@@ -523,18 +631,7 @@ def run(root, env=None, meta=None, trees=None):
             mdata = {}
         if mdata.get("lints", {}).get("workspace") is not True:
             errs.append("%s: must inherit the workspace lints ([lints] workspace = true)" % p["name"])
-        for t in p.get("targets", []):
-            sp = os.path.realpath(t["src_path"])
-            if not sp.startswith(d + os.sep):
-                errs.append("%s: target %s has its source outside the member: %s" % (p["name"], t["name"], t["src_path"]))
-            if "custom-build" in t.get("kind", []):
-                rel = os.path.relpath(sp, real_root)
-                seen_scripts.add(rel)
-                if rel not in scripts_allow:
-                    errs.append("%s: build script %s is not approved in %s" % (p["name"], rel, ALLOWLIST))
-                elif p.get("links") and "native" not in scripts_allow[rel]:
-                    errs.append("%s: links = \"%s\"; build_script %s needs a native = \"<reason>\" field" % (
-                        p["name"], p["links"], rel))
+        errs += target_errors(p, d, real_root, scripts_allow, layout_rows, seen_scripts)
     for f in build_files:
         rel = os.path.relpath(os.path.realpath(f), real_root)
         if rel not in scripts_allow:
@@ -549,14 +646,7 @@ def run(root, env=None, meta=None, trees=None):
             errs.append("allowlist build_script %s: sha256 %s differs from approved %s" % (
                 rel, sha256_file(full), e.get("sha256")))
         with open(full, "rb") as fh:
-            text = fh.read().decode("utf-8", "replace")
-        if "rustc-flags" in text:
-            errs.append("build script %s: rustc-flags is not allowed; use reviewable rustc-link-lib lines" % rel)
-        for m in BUILD_LINK_RE.finditer(text):
-            for lib in re.split(r"[=:,]", m.group(1)):
-                r = native_deny_reason(lib) if lib else None
-                if r:
-                    errs.append("build script %s: link instruction for %s; never approvable" % (rel, r))
+            errs += build_script_errors(rel, fh.read().decode("utf-8", "replace"))
 
     # declared dependencies that cargo did not resolve cannot be verified
     resolved = {p["name"] for p in pkgs.values()}

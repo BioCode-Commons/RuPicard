@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Minimal `vt` shim for P0-LAYOUT: `vt deps check` and `vt layout check`.
+"""Minimal `vt` shim for P0-LAYOUT.
 
-The gate entry points take no options: they always check this repository, with
-the real inputs (layout/, deps-allowlist.toml) and, for the layout, the stock
-tool count. Fixture inputs are for the test harness only, which calls the
-checkers' run() functions directly.
+  vt env check      the controlled-environment preflight alone (scripts/gate_env.py)
+  vt deps check     preflight, then the dependency gate (scripts/deps_check.py)
+  vt layout check   the layout and ownership gate (scripts/gen_layout.py --check)
+  vt build check    preflight, then fmt, check with dep-info ownership, clippy,
+                    build and the native outcome check (scripts/build_check.py)
+
+The entry points take no options: they always check this repository, with the
+real inputs (layout/, deps-allowlist.toml) and, for the layout, the stock tool
+count. Fixture inputs are for the test harness only, which calls the
+checkers' run() functions directly. Every cargo call runs under env -i in a
+gate-owned environment (scripts/gate_env.py).
 """
 import os
 import subprocess
@@ -14,11 +21,24 @@ STOCK_TOOLS = "121"  # Picard 3.5.0 command-line programs (P0-INVENTORY)
 
 here = os.path.dirname(os.path.realpath(__file__))
 args = sys.argv[1:]
-if args == ["deps", "check"]:
-    cmd = [sys.executable, "-I", os.path.join(here, "deps_check.py"), "check"]
+py = [sys.executable, "-I", "-B"]
+if args == ["env", "check"]:
+    sys.path.insert(0, here)
+    import gate_env  # noqa: E402
+    errs = gate_env.preflight(os.path.dirname(here))
+    for e in errs:
+        print("env check: FAIL: " + e, file=sys.stderr)
+    if not errs:
+        print("env check: ok")
+    sys.exit(1 if errs else 0)
+elif args == ["deps", "check"]:
+    cmd = py + [os.path.join(here, "deps_check.py"), "check"]
 elif args == ["layout", "check"]:
-    cmd = [sys.executable, "-I", os.path.join(here, "gen_layout.py"), "--check", "--expect-tools", STOCK_TOOLS]
+    cmd = py + [os.path.join(here, "gen_layout.py"), "--check", "--expect-tools", STOCK_TOOLS]
+elif args == ["build", "check"]:
+    cmd = py + [os.path.join(here, "build_check.py"), "check"]
 else:
-    print("usage: vt deps check | vt layout check   (no further arguments)", file=sys.stderr)
+    print("usage: vt env check | vt deps check | vt layout check | vt build check   (no further arguments)",
+          file=sys.stderr)
     sys.exit(2)
 sys.exit(subprocess.call(cmd))

@@ -28,6 +28,14 @@
 #   reason = "why it is needed"
 #   native = "why its links key is acceptable"   # required if the package has `links`
 #
+# A native library beyond the gate's base list (libc, libm, libgcc_s, the
+# dynamic loader, libpthread, libdl, librt, libutil), for ELF NEEDED entries,
+# native-static-libs and -l flags (scripts/build_check.py), needs an entry:
+#   [[native_lib]]
+#   name   = "jvm"
+#   reason = "why"     # libjvm only once the lead approves it for S0A
+# Compression and format libraries are refused whatever the entry says.
+#
 # Git and path sources are never allowlisted. [patch], [replace], source
 # replacement and vendored sources are refused by the checker.
 #
