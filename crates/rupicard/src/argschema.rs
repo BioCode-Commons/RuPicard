@@ -175,12 +175,13 @@ impl ArgSchema {
         self.args.iter().find(|a| a.tool == tool && a.long == long)
     }
 
-    /// sha256 over the tool's rows as written (each row and a newline): the
-    /// part of the schema an envelope depends on.
-    pub fn tool_sha256(&self, tool: &str) -> String {
+    /// sha256 over the rows of these arguments of the tool, as written (each
+    /// row and a newline, in schema order): the part of the schema a rule's
+    /// envelope depends on.
+    pub fn rows_sha256(&self, tool: &str, longs: &[&str]) -> String {
         let mut h = sha256::Sha256::new();
         for (t, l) in &self.lines {
-            if t == tool {
+            if t == tool && l.split('\t').nth(2).is_some_and(|n| longs.contains(&n)) {
                 h.update(l.as_bytes());
                 h.update(b"\n");
             }

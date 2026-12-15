@@ -68,7 +68,7 @@ use crate::toml_subset::{self, Table as TomlTable, Value, json_string};
 pub const SCHEMA: &str = "rupicard-routing/1";
 
 /// Tag of the canonical envelope text that [`envelope_sha256`] hashes.
-pub const ENVELOPE: &str = "rupicard-envelope/1";
+pub const ENVELOPE: &str = "rupicard-envelope/2";
 
 /// Environment variables whose presence alone sends an invocation to stock.
 pub const STOCK_ENV: [&str; 4] = [
@@ -481,10 +481,8 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
         }
         rules.push(r);
     }
-    let schema_sha = ctx.schema.tool_sha256(tool);
-    let body = canonical_body(&names, &rules);
     for r in rules.iter_mut() {
-        r.envelope_sha256 = envelope_hash(tool, &r.id, &schema_sha, &body);
+        r.envelope_sha256 = sha256::hex_of(rule_envelope(tool, &names, r, ctx.schema).as_bytes());
     }
     Ok(Table {
         tool: table_tool,
@@ -539,11 +537,120 @@ fn json_list(items: &[String], out: &mut String) {
     out.push(']');
 }
 
-/// The table body an envelope depends on: the names and every rule's
-/// predicates in order, without the state claims, as canonical JSON.
-fn canonical_body(names: &[NameDef], rules: &[Rule]) -> String {
-    let mut s = String::from("\"names\":[");
-    for (i, n) in names.iter().enumerate() {
+/// The canonical names a rule references (require, allow, and the keys of
+/// count, values and paths), in [names] order.
+fn used_names<'a>(names: &'a [NameDef], r: &Rule) -> Vec<&'a NameDef> {
+    names
+        .iter()
+        .filter(|n| {
+            let c = n.canonical.as_str();
+            r.require.iter().any(|x| x == c)
+                || r.allow.iter().any(|x| x == c)
+                || r.count.iter().any(|(x, _, _)| x == c)
+                || r.values.iter().any(|(x, _)| x == c)
+                || r.paths.iter().any(|(x, _)| x == c)
+        })
+        .collect()
+}
+
+/// One rule's predicates (not its state) as canonical JSON.
+fn rule_json(r: &Rule, s: &mut String) {
+    s.push_str("{\"id\":");
+    json_string(&r.id, s);
+    s.push_str(",\"syntax\":");
+    json_string(r.syntax.as_str(), s);
+    s.push_str(",\"jvm\":");
+    json_list(
+        &r.jvm
+            .iter()
+            .map(|c| c.as_str().to_string())
+            .collect::<Vec<_>>(),
+        s,
+    );
+    s.push_str(",\"properties\":[");
+    for (j, (n, v)) in r.properties.iter().enumerate() {
+        if j > 0 {
+            s.push(',');
+        }
+        s.push('[');
+        json_string(n, s);
+        s.push(',');
+        json_list(v, s);
+        s.push(']');
+    }
+    s.push_str("],\"locale\":");
+    json_list(&r.locale, s);
+    s.push_str(if r.locale_unset {
+        ",\"locale_unset\":true"
+    } else {
+        ",\"locale_unset\":false"
+    });
+    s.push_str(",\"timezone\":");
+    json_list(&r.timezone, s);
+    s.push_str(if r.timezone_unset {
+        ",\"timezone_unset\":true"
+    } else {
+        ",\"timezone_unset\":false"
+    });
+    s.push_str(",\"require\":");
+    json_list(&r.require, s);
+    s.push_str(",\"allow\":");
+    json_list(&r.allow, s);
+    s.push_str(",\"count\":[");
+    for (j, (n, lo, hi)) in r.count.iter().enumerate() {
+        if j > 0 {
+            s.push(',');
+        }
+        s.push('[');
+        json_string(n, s);
+        s.push_str(&format!(",{lo},{hi}]"));
+    }
+    s.push_str("],\"values\":[");
+    for (j, (n, v)) in r.values.iter().enumerate() {
+        if j > 0 {
+            s.push(',');
+        }
+        s.push('[');
+        json_string(n, s);
+        s.push(',');
+        json_list(v, s);
+        s.push(']');
+    }
+    s.push_str("],\"paths\":[");
+    for (j, (n, v)) in r.paths.iter().enumerate() {
+        if j > 0 {
+            s.push(',');
+        }
+        s.push('[');
+        json_string(n, s);
+        s.push(',');
+        json_list(&v.iter().map(PathPattern::as_string).collect::<Vec<_>>(), s);
+        s.push(']');
+    }
+    s.push_str("]}");
+}
+
+/// The canonical envelope text of one rule (`rupicard-envelope/2`):
+/// `{"envelope":..,"grammar":..,"tool":..,"args_schema_sha256":..,"names":[..],
+/// "rule":{..}}`. It covers the tool, the rule's own predicates (not its
+/// state), the [names] entries the rule references (long name, aliases,
+/// collection) and the argument-schema rows of those names. Other rules and
+/// other names are not part of it: a rule admits an invocation by its own
+/// predicates alone (an invocation using any other name is not admitted), so
+/// editing another rule never changes what this one admits.
+fn rule_envelope(tool: &str, names: &[NameDef], r: &Rule, schema: &ArgSchema) -> String {
+    let used = used_names(names, r);
+    let longs: Vec<&str> = used.iter().map(|n| n.canonical.as_str()).collect();
+    let mut s = String::from("{\"envelope\":");
+    json_string(ENVELOPE, &mut s);
+    s.push_str(",\"grammar\":");
+    json_string(SCHEMA, &mut s);
+    s.push_str(",\"tool\":");
+    json_string(tool, &mut s);
+    s.push_str(",\"args_schema_sha256\":");
+    json_string(&schema.rows_sha256(tool, &longs), &mut s);
+    s.push_str(",\"names\":[");
+    for (i, n) in used.iter().enumerate() {
         if i > 0 {
             s.push(',');
         }
@@ -555,129 +662,22 @@ fn canonical_body(names: &[NameDef], rules: &[Rule]) -> String {
         s.push_str(if n.collection { "true" } else { "false" });
         s.push(']');
     }
-    s.push_str("],\"rules\":[");
-    for (i, r) in rules.iter().enumerate() {
-        if i > 0 {
-            s.push(',');
-        }
-        s.push_str("{\"id\":");
-        json_string(&r.id, &mut s);
-        s.push_str(",\"syntax\":");
-        json_string(r.syntax.as_str(), &mut s);
-        s.push_str(",\"jvm\":");
-        json_list(
-            &r.jvm
-                .iter()
-                .map(|c| c.as_str().to_string())
-                .collect::<Vec<_>>(),
-            &mut s,
-        );
-        s.push_str(",\"properties\":[");
-        for (j, (n, v)) in r.properties.iter().enumerate() {
-            if j > 0 {
-                s.push(',');
-            }
-            s.push('[');
-            json_string(n, &mut s);
-            s.push(',');
-            json_list(v, &mut s);
-            s.push(']');
-        }
-        s.push_str("],\"locale\":");
-        json_list(&r.locale, &mut s);
-        s.push_str(if r.locale_unset {
-            ",\"locale_unset\":true"
-        } else {
-            ",\"locale_unset\":false"
-        });
-        s.push_str(",\"timezone\":");
-        json_list(&r.timezone, &mut s);
-        s.push_str(if r.timezone_unset {
-            ",\"timezone_unset\":true"
-        } else {
-            ",\"timezone_unset\":false"
-        });
-        s.push_str(",\"require\":");
-        json_list(&r.require, &mut s);
-        s.push_str(",\"allow\":");
-        json_list(&r.allow, &mut s);
-        s.push_str(",\"count\":[");
-        for (j, (n, lo, hi)) in r.count.iter().enumerate() {
-            if j > 0 {
-                s.push(',');
-            }
-            s.push('[');
-            json_string(n, &mut s);
-            s.push_str(&format!(",{lo},{hi}]"));
-        }
-        s.push_str("],\"values\":[");
-        for (j, (n, v)) in r.values.iter().enumerate() {
-            if j > 0 {
-                s.push(',');
-            }
-            s.push('[');
-            json_string(n, &mut s);
-            s.push(',');
-            json_list(v, &mut s);
-            s.push(']');
-        }
-        s.push_str("],\"paths\":[");
-        for (j, (n, v)) in r.paths.iter().enumerate() {
-            if j > 0 {
-                s.push(',');
-            }
-            s.push('[');
-            json_string(n, &mut s);
-            s.push(',');
-            json_list(
-                &v.iter().map(PathPattern::as_string).collect::<Vec<_>>(),
-                &mut s,
-            );
-            s.push(']');
-        }
-        s.push_str("]}");
-    }
-    s.push(']');
-    s
-}
-
-fn envelope_text(tool: &str, rule: &str, schema_sha: &str, body: &str) -> String {
-    let mut s = String::from("{\"envelope\":");
-    json_string(ENVELOPE, &mut s);
-    s.push_str(",\"grammar\":");
-    json_string(SCHEMA, &mut s);
-    s.push_str(",\"tool\":");
-    json_string(tool, &mut s);
-    s.push_str(",\"rule\":");
-    json_string(rule, &mut s);
-    s.push_str(",\"args_schema_sha256\":");
-    json_string(schema_sha, &mut s);
-    s.push(',');
-    s.push_str(body);
+    s.push_str("],\"rule\":");
+    rule_json(r, &mut s);
     s.push('}');
     s
 }
 
-fn envelope_hash(tool: &str, rule: &str, schema_sha: &str, body: &str) -> String {
-    sha256::hex_of(envelope_text(tool, rule, schema_sha, body).as_bytes())
-}
-
-/// The canonical envelope text of one rule of a parsed table:
-/// `{"envelope":"rupicard-envelope/1","grammar":"rupicard-routing/1","tool":..,
-/// "rule":..,"args_schema_sha256":..,"names":[..],"rules":[..]}`, with every
-/// rule's predicates (not its state) in file order.
-pub fn envelope_of(table: &Table, rule: &str, schema: &ArgSchema) -> String {
-    envelope_text(
-        &table.tool,
-        rule,
-        &schema.tool_sha256(&table.tool),
-        &canonical_body(&table.names, &table.rules),
-    )
+/// The canonical envelope text of one rule of a parsed table (see
+/// [`rule_envelope`]), or None if the table has no such rule.
+pub fn envelope_of(table: &Table, rule: &str, schema: &ArgSchema) -> Option<String> {
+    let r = table.rules.iter().find(|r| r.id == rule)?;
+    Some(rule_envelope(&table.tool, &table.names, r, schema))
 }
 
 /// sha256 of [`envelope_of`]: what an approval record names.
-pub fn envelope_sha256(table: &Table, rule: &str, schema: &ArgSchema) -> String {
-    sha256::hex_of(envelope_of(table, rule, schema).as_bytes())
+pub fn envelope_sha256(table: &Table, rule: &str, schema: &ArgSchema) -> Option<String> {
+    envelope_of(table, rule, schema).map(|e| sha256::hex_of(e.as_bytes()))
 }
 
 fn is_arg_name(s: &str) -> bool {

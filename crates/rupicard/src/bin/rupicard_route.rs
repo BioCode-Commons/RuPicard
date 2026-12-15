@@ -211,12 +211,16 @@ fn run(args: &[OsString]) -> i32 {
                 Err(e) => return fail(format!("{}: {e}", p.display())),
             };
             let rule = rule.to_string_lossy();
-            if !t.rules.iter().any(|r| r.id == rule) {
-                return fail(format!("{}: no rule {rule:?}", p.display()));
+            match (
+                routing::envelope_sha256(&t, &rule, &ctx.0),
+                routing::envelope_of(&t, &rule, &ctx.0),
+            ) {
+                (Some(h), Some(e)) => {
+                    println!("{h}\n{e}");
+                    0
+                }
+                _ => fail(format!("{}: no rule {rule:?}", p.display())),
             }
-            println!("{}", routing::envelope_sha256(&t, &rule, &ctx.0));
-            println!("{}", routing::envelope_of(&t, &rule, &ctx.0));
-            0
         }
         "eval" => {
             let Some((head, argv)) = after_dashdash(rest) else {

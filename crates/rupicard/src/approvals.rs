@@ -13,12 +13,13 @@
 //! environment. A missing file means no record.
 //!
 //! Every record names the envelope by `envelope_sha256`, which
-//! `routing::envelope_sha256` computes from the tool, the table's argument
-//! names, every rule's predicates in order (everything in the table except the
-//! state claims), the rule id, and the tool's rows of the pinned argument
-//! schema. Any change to any of these gives another hash, so the record no
-//! longer backs the claim and the table is refused until the claim is lowered
-//! or the record renewed. `rupicard-route envelope FILE RULE` prints the hash.
+//! `routing::envelope_sha256` computes per rule (`rupicard-envelope/2`) from the
+//! tool, the rule's own predicates and id (not its state), the `[names]` entries
+//! the rule references and the pinned argument schema's rows of those names.
+//! Any change to any of these gives another hash, so the record no longer backs
+//! the claim and the table is refused until the claim is lowered or the record
+//! renewed. Editing another rule, or a name the rule does not reference, leaves
+//! the hash alone. `rupicard-route envelope FILE RULE` prints the hash.
 //!
 //! ```toml
 //! # layout/verified.toml
