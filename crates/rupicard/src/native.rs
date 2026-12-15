@@ -4,8 +4,11 @@
 //! 1. HANDSHAKE, then the platform checks ([`crate::platform`]). A failure
 //!    is an internal error: the message on stderr, exit 70, nothing run.
 //! 2. The "begin" provenance record.
-//! 3. The command: the no-op probe, or a native tool (none is registered
-//!    native yet: S0C adds the template, the tool packages their `doWork`).
+//! 3. The command: the no-op probe, or the template around a tool body
+//!    ([`template`]). No tool body is ported yet: with
+//!    `-Drupicard.selftest=true` the tools of [`TEMPLATE_PROBE_TOOLS`] run the
+//!    template around [`StockBody`], their own stock body in Java (the S0C
+//!    template probe); any other tool is an internal error.
 //! 4. The effect log flushed, the Java tally read and compared with the
 //!    core's, the "end" record, and the outcome for `Boot.finish`.
 
@@ -16,7 +19,13 @@ use crate::provenance::{self, Ending, Phase, Record, Route, ToolId, Trace};
 use crate::sha256;
 use rupicard_boundary::batch::{self, Caps};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_spi::runtime;
+use rupicard_boundary::value::Value;
+use rupicard_boundary::wire::JavaString;
+use rupicard_core::helpers::h_discover::extract_command_line_program;
+use rupicard_core::picard::cmdline::command_line_program::{
+    self, Clp, Phase as TemplatePhase, Program, instance_main,
+};
+use rupicard_spi::{runtime, selftest};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
@@ -188,6 +197,84 @@ fn fault(f: Fault) -> String {
     }
 }
 
+/// The tools the template probe runs: one for `doWork`, one whose
+/// `customCommandLineValidation` fails without needing R. The probe's carrier
+/// has no default metrics headers, so a tool that writes metrics would not
+/// match stock.
+pub const TEMPLATE_PROBE_TOOLS: [&str; 2] = ["CalculateReadGroupChecksum", "ViewSam"];
+
+/// The template probe's tool body (self-test only): the stock tool's own
+/// `customCommandLineValidation` and `doWork`, run in Java on its carrier.
+/// The template keeps the parser and the command line in Rust, so the
+/// carrier's private fields get them before its code runs.
+pub struct StockBody;
+
+impl<T: Transport> Program<T> for StockBody {
+    fn custom_command_line_validation(
+        &mut self,
+        clp: &mut Clp<'_, T>,
+    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
+        let parser = clp.command_line_parser()?;
+        clp.set_field("commandLineParser", &Value::Handle(parser.0))?;
+        let line = clp.command_line().cloned().map_or(Value::Null, Value::Str);
+        clp.set_field("commandLine", &line)?;
+        let carrier = clp.carrier.0;
+        selftest::call_validation(clp.ch, carrier)
+    }
+
+    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
+        let carrier = clp.carrier.0;
+        selftest::call_do_work(clp.ch, carrier)
+    }
+}
+
+/// Runs `new PicardCommandLine().instanceMain(args)` for a known tool around
+/// `body`: the class scan, the tool object, then the template. Each phase is
+/// added to `trace` when it is reached. The second value is what the record
+/// says of the outcome.
+pub fn template<T: Transport, P: Program<T>>(
+    ch: &mut Channel<T>,
+    args: &[JavaString],
+    body: &mut P,
+    trace: &mut Vec<Trace>,
+) -> Result<(Outcome, Ending), String> {
+    let (tool, argv) = args.split_first().ok_or("no tool name")?;
+    trace.push(Trace::Phase("discovery"));
+    let mut phase = |p: &TemplatePhase| {
+        trace.push(match p {
+            TemplatePhase::Parse => Trace::Phase("parse"),
+            TemplatePhase::Validation => Trace::Phase("validation"),
+            TemplatePhase::Globals => Trace::Phase("globals"),
+            TemplatePhase::Banner => Trace::Phase("banner"),
+            TemplatePhase::DoWorkEntered => Trace::Phase("dowork-entered"),
+            TemplatePhase::DoWorkReturned(c) => Trace::Returned(*c),
+            TemplatePhase::DoWorkRaised(c) => Trace::Raised(c.to_string_lossy()),
+            TemplatePhase::Finally => Trace::Phase("finally"),
+        });
+    };
+    let r = match extract_command_line_program(ch, tool) {
+        Ok(Some((class, carrier))) => instance_main(ch, class, carrier, body, argv, &mut phase),
+        Ok(None) => {
+            return Err(format!(
+                "{tool} is not a command of the pinned jar (class scan of {})",
+                command_line_program::CLASS
+            ));
+        }
+        Err(f) => {
+            phase(&TemplatePhase::Finally);
+            Err(f)
+        }
+    };
+    match r {
+        Ok(code) => Ok((Outcome::Exit(code), Ending::Exit(code))),
+        Err(Fault::Thrown(t)) => Ok((
+            Outcome::Rethrow(t.id),
+            Ending::Rethrow(t.class().to_string_lossy()),
+        )),
+        Err(Fault::Internal(m)) => Err(m),
+    }
+}
+
 fn drive<T: Transport>(
     ch: &mut Channel<T>,
     setup: &Setup,
@@ -269,7 +356,8 @@ fn drive<T: Transport>(
     run.write(&rec)?;
     run.record = Some(rec.clone());
 
-    let outcome = if probe {
+    let mut trace = rec.trace.clone();
+    let (outcome, ending) = if probe {
         if !h.self_test {
             return Err(format!("{PROBE} runs only with -Drupicard.selftest=true"));
         }
@@ -280,7 +368,12 @@ fn drive<T: Transport>(
                 .and_then(|s| s.parse::<i32>().ok())
                 .ok_or_else(|| format!("{PROBE}: exit code {a:?} is not an int"))?,
         };
-        Outcome::Exit(code)
+        (Outcome::Exit(code), Ending::Exit(code))
+    } else if h.self_test && TEMPLATE_PROBE_TOOLS.contains(&tool.as_str()) {
+        let r = template(ch, &h.args, &mut StockBody, &mut trace);
+        rec.trace.clone_from(&trace);
+        run.record = Some(rec.clone());
+        r?
     } else {
         return Err(format!("{tool} has no native implementation in this build"));
     };
@@ -295,10 +388,7 @@ fn drive<T: Transport>(
         ));
     }
     rec.phase = Phase::End;
-    rec.ending = Some(match outcome {
-        Outcome::Exit(c) => Ending::Exit(c),
-        Outcome::Rethrow(_) => Ending::Rethrow(String::new()),
-    });
+    rec.ending = Some(ending);
     rec.tally = mine;
     rec.java_tally = Some(java);
     run.record = Some(rec.clone());

@@ -23,7 +23,8 @@ The three `rupicard.*` properties come only from the launcher. If the user's
 JVM options, or `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` or `JDK_JAVA_OPTIONS`,
 already carry a `-Drupicard.` property, the invocation is never routed
 natively (`launch::foreign_rupicard_property`). A fourth property,
-`rupicard.selftest=true`, enables family 15 and the no-op probe. Only test
+`rupicard.selftest=true`, enables family 15, the no-op probe and the template
+probe. Only test
 drivers set it.
 
 A run goes like this:
@@ -336,6 +337,21 @@ error.
 
 The launcher never routes the probe. Through `rupicard` it behaves exactly
 like stock with an unknown tool.
+
+## The template and its probe (S0C)
+
+`native::template` runs a known tool: the class scan and the tool object
+(H-DISCOVER), then `CommandLineProgram.instanceMain` around a tool body (the
+`Program` trait in `rupicard-core`). Each phase goes into the record's `trace`
+when it is reached. A Throwable that stock leaves uncaught ends the command
+with the rethrow outcome, and the record names its class.
+
+No tool body is ported yet. With `-Drupicard.selftest=true` two tools,
+CalculateReadGroupChecksum and ViewSam (`native::TEMPLATE_PROBE_TOOLS`), run
+the template around `native::StockBody`, the stock tool's own
+`customCommandLineValidation` and `doWork` (family 15, operations 9 and 10).
+Any other tool, and every tool without the property, is an internal error. The launcher
+never sets the property, so no production route reaches the probe.
 
 ## Families
 
