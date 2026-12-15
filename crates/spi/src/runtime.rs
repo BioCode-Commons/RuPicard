@@ -574,6 +574,15 @@ pub fn file_path<T: Transport>(
     file_string(ch, 5, path)
 }
 
+/// FILE: `new File(path).toURI().toString()`. Java makes the path absolute,
+/// looks at the file system (a directory gets a trailing slash) and encodes.
+pub fn file_to_uri<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<JavaString, Fault> {
+    file_string(ch, 6, path)
+}
+
 /// DEFAULT_TMP_DIR: `IOUtil.getDefaultTmpDir().getPath()`.
 pub fn default_tmp_dir<T: Transport>(ch: &mut Channel<T>) -> Result<JavaString, Fault> {
     ch.req();

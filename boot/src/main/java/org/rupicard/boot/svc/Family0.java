@@ -72,6 +72,7 @@ public final class Family0 implements Family {
     static final int F_SET_WRITABLE_ALL = 3;
     static final int F_ABSOLUTE_PATH = 4;
     static final int F_PATH = 5;
+    static final int F_TO_URI = 6;
 
     // effects
     static final int E_PRINT = 0;
@@ -209,14 +210,15 @@ public final class Family0 implements Family {
      * FILE: u8 kind, str path; the operation on {@code new File(path)}. F_EXISTS, F_MKDIRS,
      * F_SET_READABLE_ALL ({@code setReadable(true, false)}) and F_SET_WRITABLE_ALL
      * ({@code setWritable(true, false)}) answer bool; F_ABSOLUTE_PATH answers
-     * {@code getAbsolutePath()}, F_PATH {@code getPath()} (the normalized path). A Throwable
+     * {@code getAbsolutePath()}, F_PATH {@code getPath()} (the normalized path),
+     * F_TO_URI {@code toURI().toString()}. A Throwable
      * answers EXCEPTION.
      */
     private static int file(final In in, final Out out) {
         final int kind = in.u8();
         final String path = in.strNonNull();
         in.end();
-        if (kind > F_PATH) {
+        if (kind > F_TO_URI) {
             throw new ProtocolError("unknown file operation " + kind);
         }
         try {
@@ -237,8 +239,11 @@ public final class Family0 implements Family {
                 case F_ABSOLUTE_PATH:
                     out.str(f.getAbsolutePath());
                     break;
-                default:
+                case F_PATH:
                     out.str(f.getPath());
+                    break;
+                default:
+                    out.str(f.toURI().toString());
                     break;
             }
             return Status.OK;
