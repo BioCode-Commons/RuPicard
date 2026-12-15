@@ -26,6 +26,9 @@ use std::path::PathBuf;
 /// class. Reachable only with `-Drupicard.selftest=true`.
 pub const PROBE: &str = "rupicard-noop-probe";
 
+/// The boot jar, relative to the checkout (built by `boot/build_boot.sh`).
+pub const BOOT_JAR: &str = "target/boot/rupicard-boot.jar";
+
 /// How `Boot.finish` ends the command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -70,7 +73,7 @@ impl Setup {
         let root = pins::checkout_root();
         Ok(Setup {
             pins: pins::load(&pins::pins_path())?,
-            boot_jar: root.join("target/boot/rupicard-boot.jar"),
+            boot_jar: root.join(BOOT_JAR),
             registry_tsv: root.join("gen/registry.tsv"),
             modules_tsv: root.join("gen/modules.tsv"),
             core: Some(platform::own_file()?),
@@ -106,6 +109,18 @@ impl Run {
                 .write(p)
                 .map_err(|e| format!("cannot write the provenance record {}: {e}", p.display())),
             None => Ok(()),
+        }
+    }
+}
+
+/// The in-process entry ([`crate::jni`]): the installation of this
+/// checkout, then [`run`].
+pub fn entry<T: Transport>(t: T) -> Outcome {
+    match Setup::in_process() {
+        Ok(s) => run(t, &s),
+        Err(e) => {
+            say(&format!("rupicard: internal error: {e}\n"));
+            Outcome::Exit(EXIT_INTERNAL)
         }
     }
 }

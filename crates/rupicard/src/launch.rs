@@ -759,12 +759,14 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
             }
             exit(REFUSAL_LINE, EXIT_REFUSED)
         }
-        Decision::Native { .. } => {
+        Decision::Native {
+            rule, table_sha256, ..
+        } => {
             // Reached only for a tool registered native with an implemented
             // rule. Before any JVM starts, the pins are verified (PLAN-v2 2.4,
             // item 3): a mismatch is not the verified platform, so strict mode
-            // refuses. No tool is registered native until S0A provides the
-            // native runtime, so after the check this is an internal error,
+            // refuses. Then the native command (S0A, crate::native_exec); a
+            // core library or boot jar that is missing is an internal error,
             // never a fallback.
             match p.verify() {
                 Err(mismatches) => {
@@ -773,10 +775,24 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
                     }
                     exit(REFUSAL_LINE, EXIT_REFUSED)
                 }
-                Ok(()) => exit(
-                    "rupicard: internal error: the native runtime is not part of this build\n",
-                    EXIT_INTERNAL,
-                ),
+                Ok(()) => match crate::native_exec::command(&p, &cl, &rule, &table_sha256) {
+                    Err(e) => exit(&format!("rupicard: internal error: {e}\n"), EXIT_INTERNAL),
+                    Ok(cmd) => {
+                        if cl.dry_run {
+                            if let Err(e) = out.write("dry-run command", &dry_run_line(&cmd)) {
+                                return exit(&e, EXIT_INTERNAL);
+                            }
+                            return Outcome::Exit(0);
+                        }
+                        if !runs {
+                            return Outcome::Exit(0);
+                        }
+                        Outcome::Exec {
+                            path: p.java.clone(),
+                            argv: cmd,
+                        }
+                    }
+                },
             }
         }
         Decision::Internal { reason } => exit(
