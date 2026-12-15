@@ -1,8 +1,19 @@
-[package]
-name = "rupicard"
+[workspace]
+resolver = "3"
+members = [
+    "crates/boundary",
+    "crates/core",
+    "crates/jdk",
+    "crates/model",
+    "crates/rupicard",
+    "crates/spi",
+]
+
+[workspace.package]
 version = "0.0.0"
 edition = "2024"
 license = "MIT"
 publish = false
 
-[dependencies]
+[workspace.lints.rust]
+unsafe_code = "forbid"

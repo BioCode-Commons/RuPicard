@@ -1,0 +1,16 @@
+# FIXTURE ownership.tsv for P0-LAYOUT. P0-INVENTORY produces the real file; the lead replaces this one.
+# file    <java path under picard/>   <package>
+# tool    <name> <java path> <program group> <package>
+# helper  <id> <donor java path> <members> <owner> <consumers>
+file	PicardException.java	S0C
+file	sam/CalculateReadGroupChecksum.java	S0B
+file	sam/AbstractAlignmentMerger.java	T20
+file	sam/CleanSam.java	T02
+file	sam/util/SamComparison.java	T22
+file	util/IntervalList/IntervalListTools.java	T06
+file	util/IntervalList/IntervalListScatterer.java	T06
+file	cmdline/CommandLineProgram.java	S0C
+tool	CalculateReadGroupChecksum	sam/CalculateReadGroupChecksum.java	Read Data Manipulation	S0B
+tool	CleanSam	sam/CleanSam.java	Read Data Manipulation	T02
+tool	IntervalListTools	util/IntervalList/IntervalListTools.java	Interval Manipulation	T06
+helper	U-ALNFIX	sam/AbstractAlignmentMerger.java	fixNmMdAndUq,fixUq	U-ALNFIX	T02,T03,T20,T21

@@ -12,7 +12,10 @@ HTSJDK and the other third-party libraries stay in their pinned Java versions,
 reached through batched in-process services. Until a command is verified, the
 launcher runs stock Picard.
 
-Status: bootstrap. No command has been verified natively yet.
+Status: no command verified. The workspace skeleton, module-tree generator and
+dependency gate exist; every command still runs stock Picard.
+
+See `docs/SCOPE.md` (what is and is not translated) and `docs/LAYOUT.md`.
 
 License: MIT. Portions are translated from Picard, Copyright (c) 2017-2021
 Broad Institute (MIT); see `licenses/picard-LICENSE.txt`.

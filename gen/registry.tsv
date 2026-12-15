@@ -1,0 +1,3 @@
+CalculateReadGroupChecksum	sam/CalculateReadGroupChecksum.java	Read Data Manipulation	S0B	stock
+CleanSam	sam/CleanSam.java	Read Data Manipulation	T02	stock
+IntervalListTools	util/IntervalList/IntervalListTools.java	Interval Manipulation	T06	stock

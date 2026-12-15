@@ -5,3 +5,26 @@ version = 4
 [[package]]
 name = "rupicard"
 version = "0.0.0"
+dependencies = [
+ "rupicard-core",
+]
+
+[[package]]
+name = "rupicard-boundary"
+version = "0.0.0"
+
+[[package]]
+name = "rupicard-core"
+version = "0.0.0"
+
+[[package]]
+name = "rupicard-jdk"
+version = "0.0.0"
+
+[[package]]
+name = "rupicard-model"
+version = "0.0.0"
+
+[[package]]
+name = "rupicard-spi"
+version = "0.0.0"

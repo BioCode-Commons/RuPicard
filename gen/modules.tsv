@@ -1,0 +1,8 @@
+PicardException.java	S0C	crates/core/src/picard/picard_exception.rs
+cmdline/CommandLineProgram.java	S0C	crates/core/src/picard/cmdline/command_line_program.rs
+sam/AbstractAlignmentMerger.java	T20	crates/core/src/picard/sam/abstract_alignment_merger.rs
+sam/CalculateReadGroupChecksum.java	S0B	crates/core/src/picard/sam/calculate_read_group_checksum.rs
+sam/CleanSam.java	T02	crates/core/src/picard/sam/clean_sam.rs
+sam/util/SamComparison.java	T22	crates/core/src/picard/sam/util/sam_comparison.rs
+util/IntervalList/IntervalListScatterer.java	T06	crates/core/src/picard/util/interval_list/interval_list_scatterer.rs
+util/IntervalList/IntervalListTools.java	T06	crates/core/src/picard/util/interval_list/interval_list_tools.rs

@@ -1,0 +1,19 @@
+[package]
+name = "rupicard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "rupicard"
+
+[[bin]]
+name = "rupicard-native"
+path = "src/main.rs"
+
+[dependencies]
+rupicard-core = { path = "../core" }
