@@ -1,0 +1,305 @@
+//! The native runtime's entry (docs/BOUNDARY.md, "A run"): what the core
+//! does between `Boot.main` calling it and `Boot.finish` ending the command.
+//!
+//! 1. HANDSHAKE, then the platform checks ([`crate::platform`]). A failure
+//!    is an internal error: the message on stderr, exit 70, nothing run.
+//! 2. The "begin" provenance record.
+//! 3. The command: the no-op probe, or a native tool (none is registered
+//!    native yet: S0C adds the template, the tool packages their `doWork`).
+//! 4. The effect log flushed, the Java tally read and compared with the
+//!    core's, the "end" record, and the outcome for `Boot.finish`.
+
+use crate::launch::{EXIT_INTERNAL, argv_sha256};
+use crate::pins::{self, Pins};
+use crate::platform::{self, Expected, Verified};
+use crate::provenance::{self, Ending, Phase, Record, Route, ToolId, Trace};
+use crate::sha256;
+use rupicard_boundary::batch::{self, Caps};
+use rupicard_boundary::channel::{Channel, Fault, Transport};
+use rupicard_spi::runtime;
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::PathBuf;
+
+/// The dependency-free no-op probe (PLAN-v2 M18, decision 16): handshake,
+/// checks, provenance, then `System.exit(code)`; it touches no third-party
+/// class. Reachable only with `-Drupicard.selftest=true`.
+pub const PROBE: &str = "rupicard-noop-probe";
+
+/// How `Boot.finish` ends the command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// `System.exit(code)`.
+    Exit(i32),
+    /// Rethrow the token's Throwable from `Boot.main`.
+    Rethrow(i32),
+}
+
+impl Outcome {
+    /// The long `Boot.finish` takes: `(kind << 32) | value`, kind 0 exit, 1
+    /// rethrow.
+    pub fn encode(self) -> i64 {
+        match self {
+            Outcome::Exit(c) => i64::from(c as u32),
+            Outcome::Rethrow(t) => (1i64 << 32) | i64::from(t as u32),
+        }
+    }
+}
+
+/// What the core needs to know about its installation.
+#[derive(Clone, Debug)]
+pub struct Setup {
+    /// The pins.
+    pub pins: Pins,
+    /// The boot jar built with this core.
+    pub boot_jar: PathBuf,
+    /// `gen/registry.tsv`.
+    pub registry_tsv: PathBuf,
+    /// `gen/modules.tsv`.
+    pub modules_tsv: PathBuf,
+    /// In process: this core library's file. None with an out-of-process
+    /// transport (tests).
+    pub core: Option<PathBuf>,
+    /// The environment the record and the batch caps are read from.
+    pub env: Vec<(OsString, OsString)>,
+}
+
+impl Setup {
+    /// The installation of this checkout, in process.
+    pub fn in_process() -> Result<Setup, String> {
+        let root = pins::checkout_root();
+        Ok(Setup {
+            pins: pins::load(&pins::pins_path())?,
+            boot_jar: root.join("target/boot/rupicard-boot.jar"),
+            registry_tsv: root.join("gen/registry.tsv"),
+            modules_tsv: root.join("gen/modules.tsv"),
+            core: Some(platform::own_file()?),
+            env: std::env::vars_os().collect(),
+        })
+    }
+
+    fn env(&self, name: &str) -> Option<&OsString> {
+        self.env
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+    }
+}
+
+fn say(msg: &str) {
+    let mut e = std::io::stderr().lock();
+    let _ = e.write_all(msg.as_bytes());
+    let _ = e.flush();
+}
+
+/// The run's state for the record.
+struct Run {
+    record: Option<Record>,
+    out: Option<PathBuf>,
+}
+
+impl Run {
+    fn write(&self, rec: &Record) -> Result<(), String> {
+        match &self.out {
+            Some(p) => rec
+                .write(p)
+                .map_err(|e| format!("cannot write the provenance record {}: {e}", p.display())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Runs the command over `t` and returns the outcome for `Boot.finish`.
+pub fn run<T: Transport>(t: T, setup: &Setup) -> Outcome {
+    let mut ch = Channel::new(t);
+    let mut run = Run {
+        record: None,
+        out: setup.env(provenance::ENV_OUT).map(PathBuf::from),
+    };
+    match drive(&mut ch, setup, &mut run) {
+        Ok(o) => o,
+        Err(msg) => {
+            say(&format!("rupicard: internal error: {msg}\n"));
+            if let Some(mut rec) = run.record.take() {
+                rec.phase = Phase::End;
+                rec.route = Route::InternalError;
+                rec.ending = Some(Ending::Exit(EXIT_INTERNAL));
+                rec.tally = ch.tally().clone();
+                if let Err(m) = run.write(&rec) {
+                    say(&format!("rupicard: internal error: {m}\n"));
+                }
+            }
+            Outcome::Exit(EXIT_INTERNAL)
+        }
+    }
+}
+
+/// The stock class of a registry entry: `picard.` and its Java path.
+pub fn stock_class(java_path: &str) -> String {
+    format!(
+        "picard.{}",
+        java_path.trim_end_matches(".java").replace('/', ".")
+    )
+}
+
+/// The entry symbol of a Java file: its Rust module path from
+/// `gen/modules.tsv` (`crates/core/src/picard/sam/x.rs` becomes
+/// `rupicard_core::picard::sam::x`).
+pub fn entry_symbol(modules_tsv: &std::path::Path, java_path: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(modules_tsv)
+        .map_err(|e| format!("{}: {e}", modules_tsv.display()))?;
+    for line in text.lines() {
+        let mut f = line.split('\t');
+        if f.next() == Some(java_path) {
+            let rs = f.nth(1).unwrap_or("");
+            let m = rs
+                .strip_prefix("crates/core/src/")
+                .and_then(|p| p.strip_suffix(".rs"))
+                .ok_or_else(|| format!("{}: odd module path {rs:?}", modules_tsv.display()))?;
+            return Ok(format!("rupicard_core::{}", m.replace('/', "::")));
+        }
+    }
+    Err(format!("{}: no row for {java_path}", modules_tsv.display()))
+}
+
+fn fault(f: Fault) -> String {
+    match f {
+        Fault::Internal(m) => m,
+        Fault::Thrown(t) => format!(
+            "unexpected Java exception at the boundary: {}",
+            t.chain[0].to_string
+        ),
+    }
+}
+
+fn drive<T: Transport>(
+    ch: &mut Channel<T>,
+    setup: &Setup,
+    run: &mut Run,
+) -> Result<Outcome, String> {
+    let h = runtime::handshake(ch).map_err(fault)?;
+    let expected = Expected {
+        pins: setup.pins.clone(),
+        boot_jar: setup.boot_jar.clone(),
+        core: setup.core.clone(),
+    };
+    let tool = h
+        .args
+        .first()
+        .map(|a| a.to_string_lossy())
+        .unwrap_or_default();
+    let args: Vec<OsString> = h
+        .args
+        .iter()
+        .skip(1)
+        .map(|a| OsString::from(a.to_string_lossy()))
+        .collect();
+    let nonce = setup
+        .env(provenance::ENV_NONCE)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let registry_sha256 = sha256::hex_of_file(&setup.registry_tsv)
+        .map_err(|e| format!("{}: {e}", setup.registry_tsv.display()))?;
+    let verified: Verified = platform::check(&h, &expected).map_err(|errs| errs.join("; "))?;
+    if run.out.is_some() && !provenance::valid_nonce(&nonce) {
+        return Err(format!(
+            "{} is not 32 lowercase hex digits",
+            provenance::ENV_NONCE
+        ));
+    }
+    let memory = runtime::memory(ch).map_err(fault)?;
+    let caps: Caps = batch::caps(
+        setup.env(batch::ENV).map(|v| v.as_os_str()),
+        memory.max.max(0) as u64,
+    )?;
+    let probe = tool == PROBE;
+    let (class, entry) = if probe {
+        (
+            platform::BOOT_MAIN_CLASS.to_string(),
+            "rupicard::native::probe".to_string(),
+        )
+    } else {
+        match crate::registry::TOOLS.iter().find(|t| t.name == tool) {
+            Some(t) => (
+                stock_class(t.java_path),
+                entry_symbol(&setup.modules_tsv, t.java_path)?,
+            ),
+            None => (String::new(), String::new()),
+        }
+    };
+    let mut rec = Record {
+        nonce,
+        phase: Phase::Begin,
+        route: Route::Native,
+        tool: ToolId {
+            name: tool.clone(),
+            class,
+            entry,
+            registry_sha256,
+        },
+        verified: Some(verified),
+        argv_sha256: argv_sha256(&args),
+        routing: h
+            .route
+            .as_deref()
+            .and_then(|r| r.rsplit_once(':'))
+            .map(|(a, b)| (a.to_string(), b.to_string())),
+        trace: vec![Trace::Phase("handshake")],
+        ending: None,
+        caps,
+        tally: ch.tally().clone(),
+        java_tally: None,
+    };
+    run.write(&rec)?;
+    run.record = Some(rec.clone());
+
+    let outcome = if probe {
+        if !h.self_test {
+            return Err(format!("{PROBE} runs only with -Drupicard.selftest=true"));
+        }
+        let code = match args.first() {
+            None => 0,
+            Some(a) => a
+                .to_str()
+                .and_then(|s| s.parse::<i32>().ok())
+                .ok_or_else(|| format!("{PROBE}: exit code {a:?} is not an int"))?,
+        };
+        Outcome::Exit(code)
+    } else {
+        return Err(format!("{tool} has no native implementation in this build"));
+    };
+
+    ch.flush().map_err(fault)?;
+    let java = runtime::java_tally(ch).map_err(fault)?;
+    let mine = ch.tally().clone();
+    if java.calls != mine.calls || java.sources != mine.sources {
+        return Err(format!(
+            "the Java tally differs from the core's: Java {:?} / {:?}, core {:?} / {:?}",
+            java.calls, java.sources, mine.calls, mine.sources
+        ));
+    }
+    rec.phase = Phase::End;
+    rec.ending = Some(match outcome {
+        Outcome::Exit(c) => Ending::Exit(c),
+        Outcome::Rethrow(_) => Ending::Rethrow(String::new()),
+    });
+    rec.tally = mine;
+    rec.java_tally = Some(java);
+    run.record = Some(rec.clone());
+    run.write(&rec)?;
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outcome_encoding_matches_boot_finish() {
+        assert_eq!(Outcome::Exit(0).encode(), 0);
+        assert_eq!(Outcome::Exit(3).encode(), 3);
+        assert_eq!(Outcome::Exit(-1).encode(), 0xFFFF_FFFF);
+        assert_eq!(Outcome::Rethrow(5).encode(), (1 << 32) | 5);
+    }
+}

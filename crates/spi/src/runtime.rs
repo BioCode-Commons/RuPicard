@@ -1,0 +1,518 @@
+//! Service family 0, Runtime (PLAN-v1 3.3 and 3.4): the handshake, the Java
+//! tally, handles and tokens, and the JDK operations of the command-line
+//! template (properties, dates, host name, memory, formatting), with its
+//! effects (printing, logging through HTSJDK `Log`, system properties and the
+//! HTSJDK and GKL global settings). Java side: `org.rupicard.boot.svc.Family0`.
+
+use rupicard_boundary::channel::{Channel, Fault, Transport};
+use rupicard_boundary::tally::{JavaTally, SourceCount};
+use rupicard_boundary::value::Value;
+use rupicard_boundary::wire::{JavaString, Reader, WireError, Writer};
+
+/// The family number.
+pub const SERVICE: u8 = 0;
+/// The protocol version both sides speak.
+pub const PROTOCOL: i32 = 1;
+
+/// Delivers a parked response (answered by `Boot.call` itself).
+pub const OP_FETCH: u8 = 0;
+/// The handshake.
+pub const OP_HANDSHAKE: u8 = 1;
+/// The Java dispatcher's counters.
+pub const OP_TALLY: u8 = 2;
+/// Runs the effect log.
+pub const OP_REPLAY: u8 = 3;
+/// Resumes a session.
+pub const OP_RESUME: u8 = 4;
+/// Closes a session.
+pub const OP_CLOSE_SESSION: u8 = 5;
+/// Releases an object handle.
+pub const OP_RELEASE: u8 = 6;
+/// Releases a token.
+pub const OP_TOKEN_RELEASE: u8 = 7;
+/// `instanceof` on a token's Throwable, by class name.
+pub const OP_TOKEN_INSTANCEOF: u8 = 8;
+/// Constructs a Throwable and returns its token.
+pub const OP_NEW_THROWABLE: u8 = 9;
+/// `System.getProperty`.
+pub const OP_GET_PROPERTY: u8 = 10;
+/// `new Date()`: millis and `toString()`.
+pub const OP_NOW: u8 = 11;
+/// `new Date(millis).toString()`.
+pub const OP_DATE_STRING: u8 = 12;
+/// `InetAddress.getLocalHost().getHostName()`.
+pub const OP_HOSTNAME: u8 = 13;
+/// `Runtime` memory figures.
+pub const OP_MEMORY: u8 = 14;
+/// `String.format` with typed values.
+pub const OP_FORMAT: u8 = 15;
+/// `new DecimalFormat(pattern).format(double)`.
+pub const OP_DECIMAL_FORMAT: u8 = 16;
+/// `System.getenv`.
+pub const OP_GET_ENV: u8 = 17;
+/// HTSJDK and Picard global state read-backs.
+pub const OP_HTS_QUERY: u8 = 18;
+/// `String.valueOf` of a typed value.
+pub const OP_TO_STRING: u8 = 19;
+
+/// Print to System.out or System.err.
+pub const EFFECT_PRINT: u8 = 0;
+/// Flush System.out or System.err.
+pub const EFFECT_FLUSH: u8 = 1;
+/// Log through HTSJDK `Log`.
+pub const EFFECT_LOG: u8 = 2;
+/// `System.setProperty` / `clearProperty`.
+pub const EFFECT_SET_PROPERTY: u8 = 3;
+/// A template global setting.
+pub const EFFECT_HTS_GLOBAL: u8 = 4;
+
+fn wire(e: WireError) -> Fault {
+    Fault::from(e)
+}
+
+/// What the handshake reports about the JVM the boot jar runs in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handshake {
+    /// Protocol version.
+    pub protocol: i32,
+    /// The JVM's pid.
+    pub pid: i64,
+    /// True when the test family is enabled.
+    pub self_test: bool,
+    /// `java.runtime.version`.
+    pub runtime_version: Option<String>,
+    /// `java.home`.
+    pub java_home: Option<String>,
+    /// `java.class.path`.
+    pub class_path: Option<String>,
+    /// `rupicard.core`.
+    pub core: Option<String>,
+    /// `rupicard.route`.
+    pub route: Option<String>,
+    /// `rupicard.launcher`.
+    pub launcher: Option<String>,
+    /// `sun.java.command`.
+    pub java_command: Option<String>,
+    /// Where `Boot` was loaded from (a URL).
+    pub boot_location: Option<String>,
+    /// The URL of the `picard/cmdline/PicardCommandLine.class` resource.
+    pub entry_resource: Option<String>,
+    /// The application arguments (tool name first).
+    pub args: Vec<JavaString>,
+}
+
+/// HANDSHAKE.
+pub fn handshake<T: Transport>(ch: &mut Channel<T>) -> Result<Handshake, Fault> {
+    ch.req().i32(PROTOCOL);
+    let mut r = ch.call_ok(SERVICE, OP_HANDSHAKE, 0)?;
+    let h = Handshake {
+        protocol: r.i32()?,
+        pid: r.i64()?,
+        self_test: r.bool()?,
+        runtime_version: r.str_opt()?,
+        java_home: r.str_opt()?,
+        class_path: r.str_opt()?,
+        core: r.str_opt()?,
+        route: r.str_opt()?,
+        launcher: r.str_opt()?,
+        java_command: r.str_opt()?,
+        boot_location: r.str_opt()?,
+        entry_resource: r.str_opt()?,
+        args: {
+            let n = r.count(4)?;
+            let mut v = Vec::with_capacity(n);
+            for _ in 0..n {
+                v.push(r.java()?);
+            }
+            v
+        },
+    };
+    r.end()?;
+    if h.protocol != PROTOCOL {
+        return Err(Fault::Internal(format!(
+            "the boot jar speaks protocol {}",
+            h.protocol
+        )));
+    }
+    Ok(h)
+}
+
+/// TALLY: the Java dispatcher's counters. Call it last: it counts itself, and
+/// calls after it are not in its answer.
+pub fn java_tally<T: Transport>(ch: &mut Channel<T>) -> Result<JavaTally, Fault> {
+    ch.req();
+    let mut r = ch.call_ok(SERVICE, OP_TALLY, 0)?;
+    let mut t = JavaTally {
+        invalid_calls: r.i64()?,
+        ..JavaTally::default()
+    };
+    let n = r.count(10)?;
+    for _ in 0..n {
+        let s = r.u8()?;
+        let o = r.u8()?;
+        let c = r.i64()?;
+        t.calls.insert((s, o), c as u64);
+    }
+    let m = r.count(29)?;
+    for _ in 0..m {
+        t.sources.push(SourceCount {
+            kind: r.str()?,
+            batches: r.i64()? as u64,
+            records: r.i64()? as u64,
+            largest: r.i64()? as u64,
+        });
+    }
+    t.sessions_opened = r.i32()? as u64;
+    t.sessions_closed = r.i32()? as u64;
+    t.peak_handles = r.i32()? as u64;
+    t.live_handles = r.i32()? as u64;
+    t.peak_tokens = r.i32()? as u64;
+    t.live_tokens = r.i32()? as u64;
+    t.undelivered_tickets = r.i32()? as u64;
+    r.end()?;
+    Ok(t)
+}
+
+fn unit<T: Transport>(ch: &mut Channel<T>, op: u8, handle: i64) -> Result<(), Fault> {
+    ch.call_ok(SERVICE, op, handle)?.end().map_err(wire)
+}
+
+/// RELEASE an object handle.
+pub fn release<T: Transport>(ch: &mut Channel<T>, handle: i64) -> Result<(), Fault> {
+    ch.req();
+    unit(ch, OP_RELEASE, handle)
+}
+
+/// TOKEN_RELEASE: the Throwable was handled; Java forgets it.
+pub fn token_release<T: Transport>(ch: &mut Channel<T>, token: i32) -> Result<(), Fault> {
+    ch.req();
+    unit(ch, OP_TOKEN_RELEASE, i64::from(token))
+}
+
+/// TOKEN_INSTANCEOF: is the token's Throwable an instance of the class (or
+/// interface) with this binary name? No class is loaded to answer.
+pub fn token_instanceof<T: Transport>(
+    ch: &mut Channel<T>,
+    token: i32,
+    class: &str,
+) -> Result<bool, Fault> {
+    ch.req().str(class)?;
+    let mut r = ch.call_ok(SERVICE, OP_TOKEN_INSTANCEOF, i64::from(token))?;
+    let b = r.bool()?;
+    r.end()?;
+    Ok(b)
+}
+
+/// NEW_THROWABLE: `new <class>(message[, cause])`; answers the new token. A
+/// constructor that throws answers that Throwable as `Fault::Thrown`.
+pub fn new_throwable<T: Transport>(
+    ch: &mut Channel<T>,
+    class: &str,
+    message: Option<&str>,
+    cause: Option<i32>,
+) -> Result<i32, Fault> {
+    ch.req()
+        .str(class)?
+        .str_opt(message)?
+        .i32(cause.unwrap_or(0));
+    let mut r = ch.call_ok(SERVICE, OP_NEW_THROWABLE, 0)?;
+    let t = r.i32()?;
+    r.end()?;
+    Ok(t)
+}
+
+fn one_string(mut r: Reader<'_>) -> Result<Option<JavaString>, Fault> {
+    let s = r.java_opt()?;
+    r.end()?;
+    Ok(s)
+}
+
+/// GET_PROPERTY: `System.getProperty(key)`.
+pub fn property<T: Transport>(ch: &mut Channel<T>, key: &str) -> Result<Option<JavaString>, Fault> {
+    ch.req().str(key)?;
+    one_string(ch.call_ok(SERVICE, OP_GET_PROPERTY, 0)?)
+}
+
+/// GET_ENV: `System.getenv(name)`.
+pub fn env<T: Transport>(ch: &mut Channel<T>, name: &str) -> Result<Option<JavaString>, Fault> {
+    ch.req().str(name)?;
+    one_string(ch.call_ok(SERVICE, OP_GET_ENV, 0)?)
+}
+
+fn non_null(s: Option<JavaString>, what: &str) -> Result<JavaString, Fault> {
+    s.ok_or_else(|| Fault::Internal(format!("{what} answered null")))
+}
+
+/// NOW: `new Date()` as (`getTime()`, `toString()`).
+pub fn now<T: Transport>(ch: &mut Channel<T>) -> Result<(i64, JavaString), Fault> {
+    ch.req();
+    let mut r = ch.call_ok(SERVICE, OP_NOW, 0)?;
+    let millis = r.i64()?;
+    let s = r.java()?;
+    r.end()?;
+    Ok((millis, s))
+}
+
+/// DATE_STRING: `new Date(millis).toString()`.
+pub fn date_string<T: Transport>(ch: &mut Channel<T>, millis: i64) -> Result<JavaString, Fault> {
+    ch.req().i64(millis);
+    non_null(
+        one_string(ch.call_ok(SERVICE, OP_DATE_STRING, 0)?)?,
+        "DATE_STRING",
+    )
+}
+
+/// HOSTNAME: `InetAddress.getLocalHost().getHostName()`, or its Throwable.
+pub fn hostname<T: Transport>(ch: &mut Channel<T>) -> Result<JavaString, Fault> {
+    ch.req();
+    non_null(
+        one_string(ch.call_ok(SERVICE, OP_HOSTNAME, 0)?)?,
+        "HOSTNAME",
+    )
+}
+
+/// `Runtime` memory figures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Memory {
+    /// `totalMemory()`.
+    pub total: i64,
+    /// `freeMemory()`.
+    pub free: i64,
+    /// `maxMemory()`.
+    pub max: i64,
+    /// `availableProcessors()`.
+    pub processors: i32,
+}
+
+/// MEMORY.
+pub fn memory<T: Transport>(ch: &mut Channel<T>) -> Result<Memory, Fault> {
+    ch.req();
+    let mut r = ch.call_ok(SERVICE, OP_MEMORY, 0)?;
+    let m = Memory {
+        total: r.i64()?,
+        free: r.i64()?,
+        max: r.i64()?,
+        processors: r.i32()?,
+    };
+    r.end()?;
+    Ok(m)
+}
+
+/// FORMAT: `String.format(format, args)` with real Java values.
+pub fn format<T: Transport>(
+    ch: &mut Channel<T>,
+    format: &str,
+    args: &[Value],
+) -> Result<JavaString, Fault> {
+    let w = ch.req();
+    w.str(format)?;
+    Value::write_all(args, w)?;
+    non_null(one_string(ch.call_ok(SERVICE, OP_FORMAT, 0)?)?, "FORMAT")
+}
+
+/// DECIMAL_FORMAT: `new DecimalFormat(pattern).format(value)`.
+pub fn decimal_format<T: Transport>(
+    ch: &mut Channel<T>,
+    pattern: &str,
+    value: f64,
+) -> Result<JavaString, Fault> {
+    ch.req().str(pattern)?.i64(value.to_bits() as i64);
+    non_null(
+        one_string(ch.call_ok(SERVICE, OP_DECIMAL_FORMAT, 0)?)?,
+        "DECIMAL_FORMAT",
+    )
+}
+
+/// TO_STRING: `String.valueOf(value)`.
+pub fn to_string<T: Transport>(ch: &mut Channel<T>, value: &Value) -> Result<JavaString, Fault> {
+    value.write(ch.req())?;
+    non_null(
+        one_string(ch.call_ok(SERVICE, OP_TO_STRING, 0)?)?,
+        "TO_STRING",
+    )
+}
+
+const Q_INDEX_MD5_DEFAULTS: u8 = 0;
+const Q_USING_INTEL: u8 = 1;
+const Q_PATH_PROVIDERS: u8 = 2;
+
+fn two_bools<T: Transport>(ch: &mut Channel<T>, q: u8) -> Result<(bool, bool), Fault> {
+    ch.req().u8(q);
+    let mut r = ch.call_ok(SERVICE, OP_HTS_QUERY, 0)?;
+    let v = (r.bool()?, r.bool()?);
+    r.end()?;
+    Ok(v)
+}
+
+/// `SAMFileWriterFactory.getDefaultCreateIndexWhileWriting()` and
+/// `getDefaultCreateMd5File()`.
+pub fn index_md5_defaults<T: Transport>(ch: &mut Channel<T>) -> Result<(bool, bool), Fault> {
+    two_bools(ch, Q_INDEX_MD5_DEFAULTS)
+}
+
+/// The banner's "using Intel deflater / inflater" tests.
+pub fn using_intel<T: Transport>(ch: &mut Channel<T>) -> Result<(bool, bool), Fault> {
+    two_bools(ch, Q_USING_INTEL)
+}
+
+/// `PathProvider.values()` as (name, isAvailable); initializes the enum as
+/// stock's banner does.
+pub fn path_providers<T: Transport>(ch: &mut Channel<T>) -> Result<Vec<(JavaString, bool)>, Fault> {
+    ch.req().u8(Q_PATH_PROVIDERS);
+    let mut r = ch.call_ok(SERVICE, OP_HTS_QUERY, 0)?;
+    let n = r.count(5)?;
+    let mut v = Vec::with_capacity(n);
+    for _ in 0..n {
+        v.push((r.java()?, r.bool()?));
+    }
+    r.end()?;
+    Ok(v)
+}
+
+/// A standard stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    /// `System.out`.
+    Out = 1,
+    /// `System.err`.
+    Err = 2,
+}
+
+/// Queues `print(String.valueOf(value))`.
+pub fn print<T: Transport>(ch: &mut Channel<T>, s: Stream, value: &Value) -> Result<(), Fault> {
+    ch.effect(SERVICE, EFFECT_PRINT, |w| {
+        w.u8(s as u8).u8(0);
+        value.write(w)
+    })
+}
+
+/// Queues `println(String.valueOf(value))`.
+pub fn println<T: Transport>(ch: &mut Channel<T>, s: Stream, value: &Value) -> Result<(), Fault> {
+    ch.effect(SERVICE, EFFECT_PRINT, |w| {
+        w.u8(s as u8).u8(1);
+        value.write(w)
+    })
+}
+
+/// Queues `println()`.
+pub fn newline<T: Transport>(ch: &mut Channel<T>, s: Stream) -> Result<(), Fault> {
+    ch.effect(SERVICE, EFFECT_PRINT, |w| {
+        w.u8(s as u8).u8(2);
+        Ok(())
+    })
+}
+
+/// Queues `flush()`.
+pub fn flush<T: Transport>(ch: &mut Channel<T>, s: Stream) -> Result<(), Fault> {
+    ch.effect(SERVICE, EFFECT_FLUSH, |w| {
+        w.u8(s as u8);
+        Ok(())
+    })
+}
+
+/// HTSJDK log levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// `error`.
+    Error = 0,
+    /// `warn`.
+    Warning = 1,
+    /// `info`.
+    Info = 2,
+    /// `debug`.
+    Debug = 3,
+}
+
+/// Queues `Log.getInstance(class).<level>([throwable,] parts...)`.
+pub fn log<T: Transport>(
+    ch: &mut Channel<T>,
+    class: &str,
+    level: Level,
+    throwable: Option<i32>,
+    parts: &[Value],
+) -> Result<(), Fault> {
+    ch.effect(SERVICE, EFFECT_LOG, |w| {
+        w.str(class)?.u8(level as u8).i32(throwable.unwrap_or(0));
+        Value::write_all(parts, w)
+    })
+}
+
+/// Queues `System.setProperty(key, value)`, or `clearProperty` for None.
+pub fn set_property<T: Transport>(
+    ch: &mut Channel<T>,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), Fault> {
+    ch.effect(SERVICE, EFFECT_SET_PROPERTY, |w| {
+        w.str(key)?.str_opt(value)?;
+        Ok(())
+    })
+}
+
+/// The template's global settings (CommandLineProgram.instanceMain).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Global {
+    /// `Log.setGlobalLogLevel(LogLevel.valueOf(name))`.
+    LogLevel(String),
+    /// `BlockCompressedOutputStream.setDefaultCompressionLevel`.
+    BgzfCompression(i32),
+    /// `IOUtil.setCompressionLevel`.
+    IoUtilCompression(i32),
+    /// `VariantContextWriterBuilder.setDefaultOption(Options.valueOf(name))`.
+    VcfDefaultOption(String),
+    /// `SAMFileWriterImpl.setDefaultMaxRecordsInRam`.
+    MaxRecordsInRam(i32),
+    /// `SAMFileWriterFactory.setDefaultCreateIndexWhileWriting`.
+    CreateIndex(bool),
+    /// `SAMFileWriterFactory.setDefaultCreateMd5File`.
+    CreateMd5(bool),
+    /// `BlockCompressedOutputStream.setDefaultDeflaterFactory(new IntelDeflaterFactory())`.
+    IntelDeflater,
+    /// `BlockGunzipper.setDefaultInflaterFactory(new IntelInflaterFactory())`.
+    IntelInflater,
+    /// `SamReaderFactory.setDefaultValidationStringency(ValidationStringency.valueOf(name))`.
+    ValidationStringency(String),
+}
+
+impl Global {
+    fn write(&self, w: &mut Writer) -> Result<(), WireError> {
+        match self {
+            Global::LogLevel(s) => {
+                w.u8(0).str(s)?;
+            }
+            Global::BgzfCompression(n) => {
+                w.u8(1).i32(*n);
+            }
+            Global::IoUtilCompression(n) => {
+                w.u8(2).i32(*n);
+            }
+            Global::VcfDefaultOption(s) => {
+                w.u8(3).str(s)?;
+            }
+            Global::MaxRecordsInRam(n) => {
+                w.u8(4).i32(*n);
+            }
+            Global::CreateIndex(b) => {
+                w.u8(5).bool(*b);
+            }
+            Global::CreateMd5(b) => {
+                w.u8(6).bool(*b);
+            }
+            Global::IntelDeflater => {
+                w.u8(7);
+            }
+            Global::IntelInflater => {
+                w.u8(8);
+            }
+            Global::ValidationStringency(s) => {
+                w.u8(9).str(s)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Queues a global setting.
+pub fn global<T: Transport>(ch: &mut Channel<T>, g: &Global) -> Result<(), Fault> {
+    ch.effect(SERVICE, EFFECT_HTS_GLOBAL, |w| g.write(w))
+}
