@@ -79,6 +79,7 @@ pub fn highestOneBit(i: i32) -> i32 {
     }
 }
 #[inline]
+#[allow(clippy::manual_isolate_lowest_one)] // imported code kept as verified; see status/B4J.md
 pub fn lowestOneBit(i: i32) -> i32 {
     i & i.wrapping_neg()
 }

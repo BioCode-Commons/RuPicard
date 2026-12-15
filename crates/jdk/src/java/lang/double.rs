@@ -43,18 +43,32 @@ pub const BYTES: i32 = 8;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FloatLit {
     NaN,
-    Infinity { neg: bool },
+    Infinity {
+        neg: bool,
+    },
     /// value = 0.DIGITS x 10^exp10; `digits` has no leading or trailing
     /// zeros and is empty for zero.
-    Decimal { neg: bool, digits: Vec<u8>, exp10: i64 },
+    Decimal {
+        neg: bool,
+        digits: Vec<u8>,
+        exp10: i64,
+    },
     /// value = mant x 2^exp2, plus a nonzero fraction below the last bit of
     /// `mant` when `sticky`; `mant == 0` means zero.
-    Hex { neg: bool, mant: u128, sticky: bool, exp2: i64 },
+    Hex {
+        neg: bool,
+        mant: u128,
+        sticky: bool,
+        exp2: i64,
+    },
 }
 
 /// The NPE a null argument raises (a JDK 17 "helpful" message).
 pub(crate) fn null_argument() -> JavaException {
-    JavaException::new(NULL_POINTER_EXCEPTION, "Cannot invoke \"String.trim()\" because \"in\" is null")
+    JavaException::new(
+        NULL_POINTER_EXCEPTION,
+        "Cannot invoke \"String.trim()\" because \"in\" is null",
+    )
 }
 
 const EXP_CAP: i64 = 1_000_000_000_000;
@@ -115,11 +129,18 @@ fn parse_body(u: &[u16]) -> Result<FloatLit, Reject> {
     if rest.iter().copied().eq("Infinity".encode_utf16()) {
         return Ok(FloatLit::Infinity { neg });
     }
-    let lit = if rest.len() >= 2 && rest[0] == b'0' as u16 && (rest[1] == b'x' as u16 || rest[1] == b'X' as u16) {
+    let lit = if rest.len() >= 2
+        && rest[0] == b'0' as u16
+        && (rest[1] == b'x' as u16 || rest[1] == b'X' as u16)
+    {
         i += 2;
         parse_hex(u, &mut i, neg).ok_or(Reject::Generic)?
     } else {
-        let points = rest.iter().take_while(|&&c| is_digit(c) || c == b'.' as u16).filter(|&&c| c == b'.' as u16).count();
+        let points = rest
+            .iter()
+            .take_while(|&&c| is_digit(c) || c == b'.' as u16)
+            .filter(|&&c| c == b'.' as u16)
+            .count();
         if points > 1 {
             return Err(Reject::MultiplePoints);
         }
@@ -160,7 +181,9 @@ fn parse_decimal(u: &[u16], i: &mut usize, neg: bool) -> Option<FloatLit> {
         exp = parse_exponent(u, i)?;
     }
     // Significant digits.
-    let all = u[int_start..int_end].iter().chain(u[frac_start..frac_end].iter());
+    let all = u[int_start..int_end]
+        .iter()
+        .chain(u[frac_start..frac_end].iter());
     let mut digits: Vec<u8> = Vec::new();
     let mut leading = 0i64; // zeros skipped before the first nonzero digit
     for &c in all {
@@ -175,7 +198,11 @@ fn parse_decimal(u: &[u16], i: &mut usize, neg: bool) -> Option<FloatLit> {
         digits.pop();
     }
     if digits.is_empty() {
-        return Some(FloatLit::Decimal { neg, digits, exp10: 0 });
+        return Some(FloatLit::Decimal {
+            neg,
+            digits,
+            exp10: 0,
+        });
     }
     let int_len = (int_end - int_start) as i64;
     let exp10 = (int_len - leading).saturating_add(exp);
@@ -211,7 +238,10 @@ fn parse_hex(u: &[u16], i: &mut usize, neg: bool) -> Option<FloatLit> {
     let mut kept = 0u32;
     let mut dropped: i64 = 0;
     let mut sticky = false;
-    for &c in u[int_start..int_end].iter().chain(u[frac_start..frac_end].iter()) {
+    for &c in u[int_start..int_end]
+        .iter()
+        .chain(u[frac_start..frac_end].iter())
+    {
         let d = hex_val(c).unwrap();
         if kept == 0 && d == 0 {
             continue;
@@ -225,7 +255,12 @@ fn parse_hex(u: &[u16], i: &mut usize, neg: bool) -> Option<FloatLit> {
         }
     }
     let exp2 = pexp - 4 * frac_len + 4 * dropped;
-    Some(FloatLit::Hex { neg, mant, sticky, exp2 })
+    Some(FloatLit::Hex {
+        neg,
+        mant,
+        sticky,
+        exp2,
+    })
 }
 
 /// Trims and parses the literal; errors carry Java's exact exception.
@@ -244,7 +279,15 @@ pub(crate) fn parse_literal(s: Option<&JStr>) -> JResult<FloatLit> {
 /// Rounds mant x 2^exp2 (+ sticky) to a binary format with `p` significand
 /// bits, smallest exponent of the last place `min_lsb`, and exponent bias
 /// `bias`. Returns the unsigned bit pattern.
-pub(crate) fn round_binary(mant: u128, sticky: bool, exp2: i64, p: u32, min_lsb: i64, bias: i64) -> u64 {
+#[allow(clippy::int_plus_one)] // imported code kept as verified; see status/B4J.md
+pub(crate) fn round_binary(
+    mant: u128,
+    sticky: bool,
+    exp2: i64,
+    p: u32,
+    min_lsb: i64,
+    bias: i64,
+) -> u64 {
     if mant == 0 {
         return 0;
     }
@@ -318,15 +361,18 @@ pub fn parseDouble<'a>(s: impl Into<Option<&'a JStr>>) -> JResult<f64> {
                 f64::INFINITY
             } else {
                 // Rust's float parsing is correctly rounded for any length.
-                decimal_text(&digits, exp10).parse::<f64>().expect("valid literal")
+                decimal_text(&digits, exp10)
+                    .parse::<f64>()
+                    .expect("valid literal")
             };
-            if neg {
-                -mag
-            } else {
-                mag
-            }
+            if neg { -mag } else { mag }
         }
-        FloatLit::Hex { neg, mant, sticky, exp2 } => {
+        FloatLit::Hex {
+            neg,
+            mant,
+            sticky,
+            exp2,
+        } => {
             let bits = round_binary(mant, sticky, exp2, 53, -1074, 1023);
             f64::from_bits(bits | if neg { 1u64 << 63 } else { 0 })
         }

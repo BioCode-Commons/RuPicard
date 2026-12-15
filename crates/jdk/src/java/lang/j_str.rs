@@ -16,7 +16,7 @@ use std::fmt;
 
 use super::character as Character;
 use super::throwable::{
-    JResult, JavaException, ILLEGAL_ARGUMENT_EXCEPTION, OUT_OF_MEMORY_ERROR,
+    ILLEGAL_ARGUMENT_EXCEPTION, JResult, JavaException, OUT_OF_MEMORY_ERROR,
     STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION,
 };
 
@@ -36,7 +36,11 @@ pub struct LoneSurrogate {
 
 impl fmt::Display for LoneSurrogate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "lone surrogate U+{:04X} at index {}", self.unit, self.index)
+        write!(
+            f,
+            "lone surrogate U+{:04X} at index {}",
+            self.unit, self.index
+        )
     }
 }
 impl std::error::Error for LoneSurrogate {}
@@ -55,7 +59,9 @@ impl JStr {
     }
 
     pub fn with_capacity(n: usize) -> Self {
-        JStr { v: Vec::with_capacity(n) }
+        JStr {
+            v: Vec::with_capacity(n),
+        }
     }
 
     pub fn from_units(v: Vec<u16>) -> Self {
@@ -83,7 +89,10 @@ impl JStr {
                 Err(e) => {
                     // decode_utf16 yields one item per scalar; recompute the unit index.
                     let idx = self.unit_index_of_scalar(i);
-                    return Err(LoneSurrogate { index: idx, unit: e.unpaired_surrogate() });
+                    return Err(LoneSurrogate {
+                        index: idx,
+                        unit: e.unpaired_surrogate(),
+                    });
                 }
             }
         }
@@ -146,7 +155,9 @@ impl JStr {
                 if i + 2 >= b.len() || b[i + 1] & 0xC0 != 0x80 || b[i + 2] & 0xC0 != 0x80 {
                     return None;
                 }
-                let cp = ((c0 & 0x0F) << 12) | ((b[i + 1] as u32 & 0x3F) << 6) | (b[i + 2] as u32 & 0x3F);
+                let cp = ((c0 & 0x0F) << 12)
+                    | ((b[i + 1] as u32 & 0x3F) << 6)
+                    | (b[i + 2] as u32 & 0x3F);
                 if cp < 0x800 {
                     return None;
                 }
@@ -185,13 +196,17 @@ impl JStr {
         Some(JStr { v })
     }
 
+    #[allow(clippy::collapsible_if)] // imported code kept as verified; see status/B4J.md
     fn encode_utf8_into(&self, out: &mut Vec<u8>, lone: Option<u8>) {
         let v = &self.v;
         let mut i = 0;
         while i < v.len() {
             let c = v[i] as u32;
             let cp;
-            if Character::isHighSurrogate(v[i]) && i + 1 < v.len() && Character::isLowSurrogate(v[i + 1]) {
+            if Character::isHighSurrogate(v[i])
+                && i + 1 < v.len()
+                && Character::isLowSurrogate(v[i + 1])
+            {
                 cp = Character::toCodePoint(v[i], v[i + 1]) as u32;
                 i += 2;
             } else {
@@ -292,7 +307,10 @@ impl JStr {
         }
         let i = index as usize;
         let c = self.v[i];
-        if Character::isHighSurrogate(c) && i + 1 < self.v.len() && Character::isLowSurrogate(self.v[i + 1]) {
+        if Character::isHighSurrogate(c)
+            && i + 1 < self.v.len()
+            && Character::isLowSurrogate(self.v[i + 1])
+        {
             Ok(Character::toCodePoint(c, self.v[i + 1]))
         } else {
             Ok(c as i32)
@@ -308,7 +326,10 @@ impl JStr {
     pub fn substring_range(&self, begin: i32, end: i32) -> JResult<JStr> {
         let len = self.length();
         if begin < 0 || begin > end || end > len {
-            return Err(sioobe(format!("begin {}, end {}, length {}", begin, end, len)));
+            return Err(sioobe(format!(
+                "begin {}, end {}, length {}",
+                begin, end, len
+            )));
         }
         Ok(JStr::from_slice(&self.v[begin as usize..end as usize]))
     }
@@ -319,6 +340,7 @@ impl JStr {
     }
 
     /// `indexOf(int ch, int fromIndex)`.
+    #[allow(clippy::needless_range_loop)] // imported code kept as verified; see status/B4J.md
     pub fn indexOf_char_from(&self, ch: i32, from: i32) -> i32 {
         let n = self.v.len();
         let from = if from < 0 { 0 } else { from as usize };
@@ -447,6 +469,7 @@ impl JStr {
     }
 
     /// `equals(Object)` with a String or null argument.
+    #[allow(clippy::unnecessary_map_or)] // imported code kept as verified; see status/B4J.md
     pub fn equals(&self, other: Option<&JStr>) -> bool {
         other.map_or(false, |o| self.v == o.v)
     }
@@ -507,12 +530,20 @@ impl JStr {
     /// `toUpperCase(Locale.ROOT)` (and `toUpperCase()` under a non-Turkic
     /// default locale) for pure-ASCII strings; `None` otherwise (JVM call).
     pub fn toUpperCase_ascii(&self) -> Option<JStr> {
-        self.v.iter().map(|&c| Character::toUpperCase(c)).collect::<Option<Vec<u16>>>().map(JStr::from_units)
+        self.v
+            .iter()
+            .map(|&c| Character::toUpperCase(c))
+            .collect::<Option<Vec<u16>>>()
+            .map(JStr::from_units)
     }
 
     /// `toLowerCase(Locale.ROOT)` for pure-ASCII strings; `None` otherwise.
     pub fn toLowerCase_ascii(&self) -> Option<JStr> {
-        self.v.iter().map(|&c| Character::toLowerCase(c)).collect::<Option<Vec<u16>>>().map(JStr::from_units)
+        self.v
+            .iter()
+            .map(|&c| Character::toLowerCase(c))
+            .collect::<Option<Vec<u16>>>()
+            .map(JStr::from_units)
     }
 
     /// `trim()`: strips leading and trailing code units <= U+0020.
@@ -582,11 +613,17 @@ impl JStr {
     /// `repeat(int count)`.
     pub fn repeat(&self, count: i32) -> JResult<JStr> {
         if count < 0 {
-            return Err(JavaException::new(ILLEGAL_ARGUMENT_EXCEPTION, format!("count is negative: {}", count)));
+            return Err(JavaException::new(
+                ILLEGAL_ARGUMENT_EXCEPTION,
+                format!("count is negative: {}", count),
+            ));
         }
         let bytes_per_unit: i64 = if self.is_latin1() { 1 } else { 2 };
         if self.v.len() as i64 * count as i64 * bytes_per_unit > i32::MAX as i64 {
-            return Err(JavaException::new(OUT_OF_MEMORY_ERROR, "Required length exceeds implementation limit"));
+            return Err(JavaException::new(
+                OUT_OF_MEMORY_ERROR,
+                "Required length exceeds implementation limit",
+            ));
         }
         let mut r = JStr::with_capacity(self.v.len() * count as usize);
         for _ in 0..count {
@@ -686,7 +723,9 @@ impl<T: JavaValueOf + ?Sized> JavaValueOf for &T {
 
 impl From<&str> for JStr {
     fn from(s: &str) -> Self {
-        JStr { v: s.encode_utf16().collect() }
+        JStr {
+            v: s.encode_utf16().collect(),
+        }
     }
 }
 impl From<String> for JStr {

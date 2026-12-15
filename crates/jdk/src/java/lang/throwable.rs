@@ -35,11 +35,17 @@ pub const OUT_OF_MEMORY_ERROR: &str = "java.lang.OutOfMemoryError";
 
 impl JavaException {
     pub fn new(class: &'static str, message: impl Into<JStr>) -> Self {
-        JavaException { class, message: Some(message.into()) }
+        JavaException {
+            class,
+            message: Some(message.into()),
+        }
     }
 
     pub fn without_message(class: &'static str) -> Self {
-        JavaException { class, message: None }
+        JavaException {
+            class,
+            message: None,
+        }
     }
 
     pub fn number_format(message: impl Into<JStr>) -> Self {
@@ -52,6 +58,7 @@ impl JavaException {
 
     /// `NumberFormatException: For input string: "<s>"`, plus
     /// ` under radix <r>` when `radix != 10` (the integer parsers' form).
+    #[allow(clippy::collapsible_if)] // imported code kept as verified; see status/B4J.md
     pub fn for_input_string(s: &JStr, radix: Option<i32>) -> Self {
         let mut m = JStr::from("For input string: \"");
         m.push_jstr(s);

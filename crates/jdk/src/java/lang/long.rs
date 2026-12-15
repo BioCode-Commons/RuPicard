@@ -68,10 +68,16 @@ pub(crate) fn parse_signed(s: Option<&JStr>, radix: i32, min: i64, max: i64) -> 
         Some(s) => s,
     };
     if radix < Character::MIN_RADIX {
-        return Err(JavaException::number_format(format!("radix {} less than Character.MIN_RADIX", radix)));
+        return Err(JavaException::number_format(format!(
+            "radix {} less than Character.MIN_RADIX",
+            radix
+        )));
     }
     if radix > Character::MAX_RADIX {
-        return Err(JavaException::number_format(format!("radix {} greater than Character.MAX_RADIX", radix)));
+        return Err(JavaException::number_format(format!(
+            "radix {} greater than Character.MAX_RADIX",
+            radix
+        )));
     }
     let bad = || JavaException::for_input_string(s, Some(radix));
     let u = s.as_units();
@@ -90,7 +96,11 @@ pub(crate) fn parse_signed(s: Option<&JStr>, radix: i32, min: i64, max: i64) -> 
         return Err(bad());
     }
     // Accumulate the magnitude; i128 cannot overflow before the range check fires.
-    let limit: i128 = if negative { -(min as i128) } else { max as i128 };
+    let limit: i128 = if negative {
+        -(min as i128)
+    } else {
+        max as i128
+    };
     let mut acc: i128 = 0;
     for &c in &u[i..] {
         let d = Character::digit(c, radix);
@@ -173,6 +183,7 @@ pub fn highestOneBit(i: i64) -> i64 {
     }
 }
 #[inline]
+#[allow(clippy::manual_isolate_lowest_one)] // imported code kept as verified; see status/B4J.md
 pub fn lowestOneBit(i: i64) -> i64 {
     i & i.wrapping_neg()
 }

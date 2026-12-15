@@ -99,11 +99,7 @@ impl JavaHash for f32 {
 }
 impl JavaHash for bool {
     fn java_hash(&self) -> i32 {
-        if *self {
-            1231
-        } else {
-            1237
-        }
+        if *self { 1231 } else { 1237 }
     }
 }
 impl JavaHash for char {

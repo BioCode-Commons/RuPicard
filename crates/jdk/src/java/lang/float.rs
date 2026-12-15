@@ -5,7 +5,7 @@
 //! value is rounded once, directly from the literal, to `float`.
 #![allow(non_snake_case)]
 
-use super::double::{decimal_text, parse_literal, round_binary, FloatLit};
+use super::double::{FloatLit, decimal_text, parse_literal, round_binary};
 use super::j_str::JStr;
 use super::throwable::JResult;
 
@@ -40,15 +40,18 @@ pub fn parseFloat<'a>(s: impl Into<Option<&'a JStr>>) -> JResult<f32> {
             } else if exp10 > 400 {
                 f32::INFINITY
             } else {
-                decimal_text(&digits, exp10).parse::<f32>().expect("valid literal")
+                decimal_text(&digits, exp10)
+                    .parse::<f32>()
+                    .expect("valid literal")
             };
-            if neg {
-                -mag
-            } else {
-                mag
-            }
+            if neg { -mag } else { mag }
         }
-        FloatLit::Hex { neg, mant, sticky, exp2 } => {
+        FloatLit::Hex {
+            neg,
+            mant,
+            sticky,
+            exp2,
+        } => {
             let bits = round_binary(mant, sticky, exp2, 24, -149, 127) as u32;
             f32::from_bits(bits | if neg { 1u32 << 31 } else { 0 })
         }

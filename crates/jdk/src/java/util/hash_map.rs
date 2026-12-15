@@ -602,6 +602,7 @@ impl<K, V> HashMap<K, V> {
     }
 
     /// Remove a node known to be present, logging it as `remove(key)`.
+    #[allow(clippy::collapsible_if)] // imported code kept as verified; see status/B4J.md
     fn removeNodeAt(&mut self, i: u32)
     where
         K: JavaHash + JavaEq,
@@ -933,6 +934,7 @@ impl<K: JavaHash + JavaEq, V> HashMap<K, V> {
     }
 
     /// `computeIfPresent(key, f)`.
+    #[allow(clippy::collapsible_if)] // imported code kept as verified; see status/B4J.md
     pub fn computeIfPresent<Q>(
         &mut self,
         key: &Q,
@@ -1062,6 +1064,7 @@ impl<K: JavaHash + JavaEq, V> HashMap<K, V> {
     }
 
     /// `remove(key)`: returns the removed entry.
+    #[allow(clippy::collapsible_if)] // imported code kept as verified; see status/B4J.md
     pub fn removeEntry<Q>(&mut self, key: &Q) -> Option<(K, V)>
     where
         K: Borrow<Q>,
@@ -1178,6 +1181,7 @@ impl<K: JavaHash + JavaEq, V> HashMap<K, V> {
         self.putAllInner(it, None, true)
     }
 
+    #[allow(clippy::collapsible_if)] // imported code kept as verified; see status/B4J.md
     fn putAllInner<I: ExactSizeIterator<Item = (K, V)>>(
         &mut self,
         it: I,

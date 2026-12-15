@@ -47,7 +47,9 @@ pub fn abs_f64(a: f64) -> f64 {
 /// `Math.absExact(int)`.
 pub fn absExact_i32(a: i32) -> JResult<i32> {
     if a == i32::MIN {
-        Err(JavaException::arithmetic("Overflow to represent absolute value of Integer.MIN_VALUE"))
+        Err(JavaException::arithmetic(
+            "Overflow to represent absolute value of Integer.MIN_VALUE",
+        ))
     } else {
         Ok(a.abs())
     }
@@ -55,7 +57,9 @@ pub fn absExact_i32(a: i32) -> JResult<i32> {
 /// `Math.absExact(long)`.
 pub fn absExact_i64(a: i64) -> JResult<i64> {
     if a == i64::MIN {
-        Err(JavaException::arithmetic("Overflow to represent absolute value of Long.MIN_VALUE"))
+        Err(JavaException::arithmetic(
+            "Overflow to represent absolute value of Long.MIN_VALUE",
+        ))
     } else {
         Ok(a.abs())
     }
@@ -93,11 +97,7 @@ macro_rules! minmax {
             if a == 0.0 && b == 0.0 {
                 return if a.is_sign_negative() { b } else { a };
             }
-            if a >= b {
-                a
-            } else {
-                b
-            }
+            if a >= b { a } else { b }
         }
         /// `Math.min`: NaN if either argument is NaN (the first NaN argument
         /// is returned); -0.0 is less than +0.0.
@@ -112,11 +112,7 @@ macro_rules! minmax {
             if a == 0.0 && b == 0.0 {
                 return if a.is_sign_negative() { a } else { b };
             }
-            if a <= b {
-                a
-            } else {
-                b
-            }
+            if a <= b { a } else { b }
         }
     };
 }
@@ -429,7 +425,8 @@ macro_rules! scalb_impl {
             } else {
                 ((frac | (1 << ($p - 1))) as u128, biased - $bias - ($p - 1))
             };
-            let mag = super::double::round_binary(m, false, e + scaleFactor as i64, $p, $min_lsb, $bias);
+            let mag =
+                super::double::round_binary(m, false, e + scaleFactor as i64, $p, $min_lsb, $bias);
             <$t>::from_bits(mag as $u | sign)
         }
     };

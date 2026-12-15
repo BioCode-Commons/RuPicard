@@ -9,7 +9,7 @@
 
 use super::character_data as data;
 use super::j_str::JStr;
-use super::throwable::{JResult, JavaException, ILLEGAL_ARGUMENT_EXCEPTION};
+use super::throwable::{ILLEGAL_ARGUMENT_EXCEPTION, JResult, JavaException};
 
 pub const MIN_RADIX: i32 = 2;
 pub const MAX_RADIX: i32 = 36;
@@ -92,11 +92,7 @@ pub fn digit(c: u16, radix: i32) -> i32 {
         return -1;
     }
     let v = digit36(c);
-    if v >= 0 && v < radix {
-        v
-    } else {
-        -1
-    }
+    if v >= 0 && v < radix { v } else { -1 }
 }
 
 /// `Character.digit(c, 36)`, the digit value in the largest radix, or -1.
@@ -187,7 +183,10 @@ pub fn lowSurrogate(cp: i32) -> u16 {
 }
 
 fn invalid_code_point(cp: i32) -> JavaException {
-    JavaException::new(ILLEGAL_ARGUMENT_EXCEPTION, format!("Not a valid Unicode code point: 0x{:X}", cp as u32))
+    JavaException::new(
+        ILLEGAL_ARGUMENT_EXCEPTION,
+        format!("Not a valid Unicode code point: 0x{:X}", cp as u32),
+    )
 }
 
 /// `Character.toChars(int)`.
