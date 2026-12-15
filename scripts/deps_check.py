@@ -42,7 +42,8 @@ and fails when:
   - `unsafe` (the keyword, outside comments and strings) appears in any .rs
     file of an approved member other than UNSAFE_FILE; a target root (lib,
     bin, proc-macro source) other than UNSAFE_FILE lacks the inner attribute
-    #![forbid(unsafe_code)]; any file other than UNSAFE_FILE names unsafe_code
+    #![forbid(unsafe_code)] (in UNSAFE_PACKAGE its build script too); any file
+    other than UNSAFE_FILE names unsafe_code
     in a lint attribute other than forbid; UNSAFE_FILE lacks #![no_main] or
     #![allow(unsafe_code)], has an unsafe site that is not on the documented
     list UNSAFE_SITES, or an unsafe site without a `// SAFETY:` comment directly
@@ -871,7 +872,10 @@ def run(root, env=None, meta=None, trees=None):
             errs.append("%s: must inherit the workspace lints ([lints] workspace = true)" % p["name"])
         errs += target_errors(p, d, real_root, scripts_allow, layout_rows, seen_scripts)
         for t in p.get("targets", []):
-            if set(t.get("kind", [])) & {"lib", "bin", "proc-macro"}:
+            # every lib, bin and proc-macro root; in the L30 package (deny, not forbid) its
+            # build script's root as well
+            kinds = set(t.get("kind", []))
+            if kinds & {"lib", "bin", "proc-macro"} or (p["name"] == UNSAFE_PACKAGE and "custom-build" in kinds):
                 unsafe_roots.add(os.path.relpath(os.path.realpath(t["src_path"]), real_root))
         unsafe_dirs.add(d)
     errs += unsafe_errors(real_root, unsafe_dirs, unsafe_roots)
