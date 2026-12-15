@@ -8,24 +8,14 @@
 #![allow(non_snake_case)]
 
 use super::character_data as data;
-use super::j_str::JStr;
-use super::throwable::{ILLEGAL_ARGUMENT_EXCEPTION, JResult, JavaException};
 
-pub const MIN_RADIX: i32 = 2;
-pub const MAX_RADIX: i32 = 36;
-pub const MIN_VALUE: u16 = 0;
-pub const MAX_VALUE: u16 = 0xFFFF;
-pub const MIN_HIGH_SURROGATE: u16 = 0xD800;
-pub const MAX_HIGH_SURROGATE: u16 = 0xDBFF;
-pub const MIN_LOW_SURROGATE: u16 = 0xDC00;
-pub const MAX_LOW_SURROGATE: u16 = 0xDFFF;
-pub const MIN_SURROGATE: u16 = 0xD800;
-pub const MAX_SURROGATE: u16 = 0xDFFF;
-pub const MIN_SUPPLEMENTARY_CODE_POINT: i32 = 0x10000;
-pub const MIN_CODE_POINT: i32 = 0;
-pub const MAX_CODE_POINT: i32 = 0x10FFFF;
-pub const SIZE: i32 = 16;
-pub const BYTES: i32 = 2;
+pub(crate) const MIN_RADIX: i32 = 2;
+pub(crate) const MAX_RADIX: i32 = 36;
+pub(crate) const MIN_HIGH_SURROGATE: u16 = 0xD800;
+pub(crate) const MAX_HIGH_SURROGATE: u16 = 0xDBFF;
+pub(crate) const MIN_LOW_SURROGATE: u16 = 0xDC00;
+pub(crate) const MAX_LOW_SURROGATE: u16 = 0xDFFF;
+pub(crate) const MAX_CODE_POINT: i32 = 0x10FFFF;
 
 #[inline]
 fn flags(c: u16) -> u8 {
@@ -40,54 +30,12 @@ pub fn isDigit(c: u16) -> bool {
     flags(c) & data::DIGIT != 0
 }
 #[inline]
-pub fn isLetter(c: u16) -> bool {
-    flags(c) & data::LETTER != 0
-}
-#[inline]
-pub fn isLetterOrDigit(c: u16) -> bool {
-    flags(c) & data::LETTER_OR_DIGIT != 0
-}
-#[inline]
-pub fn isWhitespace(c: u16) -> bool {
-    flags(c) & data::WHITESPACE != 0
-}
-#[inline]
-pub fn isSpaceChar(c: u16) -> bool {
-    flags(c) & data::SPACE_CHAR != 0
-}
-#[inline]
-pub fn isUpperCase(c: u16) -> bool {
-    flags(c) & data::UPPER != 0
-}
-#[inline]
 pub fn isLowerCase(c: u16) -> bool {
     flags(c) & data::LOWER != 0
 }
-#[inline]
-pub fn isAlphabetic(c: u16) -> bool {
-    flags(c) & data::ALPHABETIC != 0
-}
-
-/// `Character.isWhitespace(int codePoint)`: no supplementary code point is
-/// whitespace (checked against the JVM when the tables were generated).
-#[inline]
-pub fn isWhitespace_codePoint(cp: i32) -> bool {
-    (0..=0xFFFF).contains(&cp) && isWhitespace(cp as u16)
-}
-
-/// `Character.isSpaceChar(int codePoint)`, same reasoning as above.
-#[inline]
-pub fn isSpaceChar_codePoint(cp: i32) -> bool {
-    (0..=0xFFFF).contains(&cp) && isSpaceChar(cp as u16)
-}
-
-#[inline]
-pub fn isISOControl(c: u16) -> bool {
-    c <= 0x1F || (0x7F..=0x9F).contains(&c)
-}
 
 /// `Character.digit(char, int)`.
-pub fn digit(c: u16, radix: i32) -> i32 {
+pub(crate) fn digit(c: u16, radix: i32) -> i32 {
     if !(MIN_RADIX..=MAX_RADIX).contains(&radix) {
         return -1;
     }
@@ -119,124 +67,35 @@ pub(crate) fn digit36(c: u16) -> i32 {
     }
 }
 
-/// `Character.forDigit(int digit, int radix)`.
-pub fn forDigit(digit: i32, radix: i32) -> u16 {
-    if digit >= radix || digit < 0 || !(MIN_RADIX..=MAX_RADIX).contains(&radix) {
-        return 0;
-    }
-    if digit < 10 {
-        b'0' as u16 + digit as u16
-    } else {
-        b'a' as u16 - 10 + digit as u16
-    }
-}
-
 #[inline]
-pub fn isHighSurrogate(c: u16) -> bool {
+pub(crate) fn isHighSurrogate(c: u16) -> bool {
     (MIN_HIGH_SURROGATE..=MAX_HIGH_SURROGATE).contains(&c)
 }
 #[inline]
-pub fn isLowSurrogate(c: u16) -> bool {
+pub(crate) fn isLowSurrogate(c: u16) -> bool {
     (MIN_LOW_SURROGATE..=MAX_LOW_SURROGATE).contains(&c)
 }
 #[inline]
-pub fn isSurrogate(c: u16) -> bool {
-    (MIN_SURROGATE..=MAX_SURROGATE).contains(&c)
-}
-#[inline]
-pub fn isSurrogatePair(high: u16, low: u16) -> bool {
-    isHighSurrogate(high) && isLowSurrogate(low)
-}
-#[inline]
-pub fn isValidCodePoint(cp: i32) -> bool {
+pub(crate) fn isValidCodePoint(cp: i32) -> bool {
     (0..=MAX_CODE_POINT).contains(&cp)
 }
 #[inline]
-pub fn isBmpCodePoint(cp: i32) -> bool {
+pub(crate) fn isBmpCodePoint(cp: i32) -> bool {
     (0..=0xFFFF).contains(&cp)
 }
 #[inline]
-pub fn isSupplementaryCodePoint(cp: i32) -> bool {
-    (MIN_SUPPLEMENTARY_CODE_POINT..=MAX_CODE_POINT).contains(&cp)
-}
-/// `Character.charCount(int)`: 2 for cp >= 0x10000, else 1 (no validation).
-#[inline]
-pub fn charCount(cp: i32) -> i32 {
-    if cp >= MIN_SUPPLEMENTARY_CODE_POINT {
-        2
-    } else {
-        1
-    }
-}
-/// `Character.toCodePoint(high, low)` (no validation, as in Java).
-#[inline]
-pub fn toCodePoint(high: u16, low: u16) -> i32 {
-    ((high as i32 - 0xD800) << 10) + (low as i32 - 0xDC00) + MIN_SUPPLEMENTARY_CODE_POINT
-}
-#[inline]
-pub fn highSurrogate(cp: i32) -> u16 {
+pub(crate) fn highSurrogate(cp: i32) -> u16 {
     ((cp as u32 >> 10).wrapping_add(0xD800 - 0x40)) as u16
 }
 #[inline]
-pub fn lowSurrogate(cp: i32) -> u16 {
+pub(crate) fn lowSurrogate(cp: i32) -> u16 {
     ((cp & 0x3FF) as u16) + MIN_LOW_SURROGATE
 }
 
-fn invalid_code_point(cp: i32) -> JavaException {
-    JavaException::new(
-        ILLEGAL_ARGUMENT_EXCEPTION,
-        format!("Not a valid Unicode code point: 0x{:X}", cp as u32),
-    )
-}
-
-/// `Character.toChars(int)`.
-pub fn toChars(cp: i32) -> JResult<Vec<u16>> {
-    if isBmpCodePoint(cp) {
-        Ok(vec![cp as u16])
-    } else if isValidCodePoint(cp) {
-        Ok(vec![highSurrogate(cp), lowSurrogate(cp)])
-    } else {
-        Err(invalid_code_point(cp))
-    }
-}
-
-/// `Character.toString(char)`.
-pub fn toString(c: u16) -> JStr {
-    JStr::from_units(vec![c])
-}
-
-/// `Character.toString(int codePoint)`.
-pub fn toString_codePoint(cp: i32) -> JResult<JStr> {
-    toChars(cp).map(JStr::from_units)
-}
-
-/// `Character.compare(x, y)`.
-#[inline]
-pub fn compare(x: u16, y: u16) -> i32 {
-    x as i32 - y as i32
-}
-#[inline]
-pub fn hashCode(c: u16) -> i32 {
-    c as i32
-}
-#[inline]
-pub fn reverseBytes(c: u16) -> u16 {
-    c.swap_bytes()
-}
-
 /// `Character.toUpperCase(char)` for ASCII; `None` (a JVM call) otherwise.
-pub fn toUpperCase(c: u16) -> Option<u16> {
+pub(crate) fn toUpperCase(c: u16) -> Option<u16> {
     match c {
         0x61..=0x7A => Some(c - 32),
-        0..=0x7F => Some(c),
-        _ => None,
-    }
-}
-
-/// `Character.toLowerCase(char)` for ASCII; `None` (a JVM call) otherwise.
-pub fn toLowerCase(c: u16) -> Option<u16> {
-    match c {
-        0x41..=0x5A => Some(c + 32),
         0..=0x7F => Some(c),
         _ => None,
     }

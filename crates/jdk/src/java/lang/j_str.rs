@@ -16,8 +16,7 @@ use std::fmt;
 
 use super::character as Character;
 use super::throwable::{
-    ILLEGAL_ARGUMENT_EXCEPTION, JResult, JavaException, OUT_OF_MEMORY_ERROR,
-    STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION,
+    JResult, JavaException, JdkUnsupported, STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION,
 };
 
 /// A Java string: a sequence of UTF-16 code units.
@@ -56,12 +55,6 @@ impl JStr {
 
     pub const fn new() -> Self {
         JStr { v: Vec::new() }
-    }
-
-    pub fn with_capacity(n: usize) -> Self {
-        JStr {
-            v: Vec::with_capacity(n),
-        }
     }
 
     pub fn from_units(v: Vec<u16>) -> Self {
@@ -124,120 +117,6 @@ impl JStr {
         String::from_utf16_lossy(&self.v)
     }
 
-    /// Lossless byte form: WTF-8 (UTF-8, with each lone surrogate encoded as a
-    /// three-byte sequence). Valid strings give plain UTF-8.
-    pub fn to_wtf8(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.v.len());
-        self.encode_utf8_into(&mut out, None);
-        out
-    }
-
-    /// Inverse of [`JStr::to_wtf8`]; `None` if `b` is not WTF-8 (a surrogate
-    /// pair encoded as two three-byte sequences is rejected, as WTF-8 requires).
-    pub fn from_wtf8(b: &[u8]) -> Option<JStr> {
-        let mut v = Vec::with_capacity(b.len());
-        let mut i = 0;
-        let mut prev_high = false;
-        while i < b.len() {
-            let c0 = b[i] as u32;
-            let (cp, n) = if c0 < 0x80 {
-                (c0, 1)
-            } else if c0 & 0xE0 == 0xC0 {
-                if i + 1 >= b.len() || b[i + 1] & 0xC0 != 0x80 {
-                    return None;
-                }
-                let cp = ((c0 & 0x1F) << 6) | (b[i + 1] as u32 & 0x3F);
-                if cp < 0x80 {
-                    return None;
-                }
-                (cp, 2)
-            } else if c0 & 0xF0 == 0xE0 {
-                if i + 2 >= b.len() || b[i + 1] & 0xC0 != 0x80 || b[i + 2] & 0xC0 != 0x80 {
-                    return None;
-                }
-                let cp = ((c0 & 0x0F) << 12)
-                    | ((b[i + 1] as u32 & 0x3F) << 6)
-                    | (b[i + 2] as u32 & 0x3F);
-                if cp < 0x800 {
-                    return None;
-                }
-                (cp, 3)
-            } else if c0 & 0xF8 == 0xF0 {
-                if i + 3 >= b.len()
-                    || b[i + 1] & 0xC0 != 0x80
-                    || b[i + 2] & 0xC0 != 0x80
-                    || b[i + 3] & 0xC0 != 0x80
-                {
-                    return None;
-                }
-                let cp = ((c0 & 0x07) << 18)
-                    | ((b[i + 1] as u32 & 0x3F) << 12)
-                    | ((b[i + 2] as u32 & 0x3F) << 6)
-                    | (b[i + 3] as u32 & 0x3F);
-                if !(0x10000..=0x10FFFF).contains(&cp) {
-                    return None;
-                }
-                (cp, 4)
-            } else {
-                return None;
-            };
-            if (0xDC00..=0xDFFF).contains(&cp) && prev_high {
-                return None; // would re-pair: not WTF-8
-            }
-            prev_high = (0xD800..=0xDBFF).contains(&cp);
-            if cp >= 0x10000 {
-                v.push(Character::highSurrogate(cp as i32));
-                v.push(Character::lowSurrogate(cp as i32));
-            } else {
-                v.push(cp as u16);
-            }
-            i += n;
-        }
-        Some(JStr { v })
-    }
-
-    #[allow(clippy::collapsible_if)] // imported code kept as verified; see status/B4J.md
-    fn encode_utf8_into(&self, out: &mut Vec<u8>, lone: Option<u8>) {
-        let v = &self.v;
-        let mut i = 0;
-        while i < v.len() {
-            let c = v[i] as u32;
-            let cp;
-            if Character::isHighSurrogate(v[i])
-                && i + 1 < v.len()
-                && Character::isLowSurrogate(v[i + 1])
-            {
-                cp = Character::toCodePoint(v[i], v[i + 1]) as u32;
-                i += 2;
-            } else {
-                if Character::isSurrogate(v[i]) {
-                    if let Some(r) = lone {
-                        out.push(r);
-                        i += 1;
-                        continue;
-                    }
-                }
-                cp = c;
-                i += 1;
-            }
-            if cp < 0x80 {
-                out.push(cp as u8);
-            } else if cp < 0x800 {
-                out.push(0xC0 | (cp >> 6) as u8);
-                out.push(0x80 | (cp & 0x3F) as u8);
-            } else if cp < 0x10000 {
-                out.push(0xE0 | (cp >> 12) as u8);
-                out.push(0x80 | ((cp >> 6) & 0x3F) as u8);
-                out.push(0x80 | (cp & 0x3F) as u8);
-            } else {
-                out.push(0xF0 | (cp >> 18) as u8);
-                out.push(0x80 | ((cp >> 12) & 0x3F) as u8);
-                out.push(0x80 | ((cp >> 6) & 0x3F) as u8);
-                out.push(0x80 | (cp & 0x3F) as u8);
-            }
-        }
-    }
-
     pub fn push_str(&mut self, s: &str) {
         self.v.extend(s.encode_utf16());
     }
@@ -262,16 +141,13 @@ impl JStr {
         r
     }
 
-    /// `String.valueOf(x)` for int, long, short, byte, char (`u16`), boolean,
-    /// String and null (`Option::None` gives `"null"`).
-    pub fn valueOf<T: JavaValueOf + ?Sized>(x: &T) -> JStr {
-        let mut r = JStr::new();
-        x.append_java_string(&mut r);
-        r
+    /// `String.valueOf(int)`.
+    pub fn valueOf_int(i: i32) -> JStr {
+        JStr::from(i.to_string())
     }
 
     /// Whether every code unit is <= U+00FF (the JVM stores it Latin-1 coded).
-    pub fn is_latin1(&self) -> bool {
+    fn is_latin1(&self) -> bool {
         self.v.iter().all(|&c| c <= 0xFF)
     }
 
@@ -300,23 +176,6 @@ impl JStr {
         }
     }
 
-    /// `codePointAt(int)`.
-    pub fn codePointAt(&self, index: i32) -> JResult<i32> {
-        if index < 0 || index as usize >= self.v.len() {
-            return Err(sioobe(format!("index {}, length {}", index, self.v.len())));
-        }
-        let i = index as usize;
-        let c = self.v[i];
-        if Character::isHighSurrogate(c)
-            && i + 1 < self.v.len()
-            && Character::isLowSurrogate(self.v[i + 1])
-        {
-            Ok(Character::toCodePoint(c, self.v[i + 1]))
-        } else {
-            Ok(c as i32)
-        }
-    }
-
     /// `substring(int beginIndex)`.
     pub fn substring(&self, begin: i32) -> JResult<JStr> {
         self.substring_range(begin, self.length())
@@ -341,7 +200,7 @@ impl JStr {
 
     /// `indexOf(int ch, int fromIndex)`.
     #[allow(clippy::needless_range_loop)] // imported code kept as verified; see status/B4J.md
-    pub fn indexOf_char_from(&self, ch: i32, from: i32) -> i32 {
+    fn indexOf_char_from(&self, ch: i32, from: i32) -> i32 {
         let n = self.v.len();
         let from = if from < 0 { 0 } else { from as usize };
         if from >= n {
@@ -371,7 +230,7 @@ impl JStr {
     }
 
     /// `lastIndexOf(int ch, int fromIndex)`.
-    pub fn lastIndexOf_char_from(&self, ch: i32, from: i32) -> i32 {
+    fn lastIndexOf_char_from(&self, ch: i32, from: i32) -> i32 {
         let n = self.v.len() as i64;
         if from < 0 || n == 0 {
             return -1;
@@ -405,13 +264,13 @@ impl JStr {
     }
 
     /// `indexOf(String str)`.
-    pub fn indexOf(&self, s: &JStr) -> i32 {
+    fn indexOf(&self, s: &JStr) -> i32 {
         self.indexOf_from(s, 0)
     }
 
     /// `indexOf(String str, int fromIndex)`: the smallest k with
     /// `k >= min(fromIndex, length())` and `startsWith(str, k)`, or -1.
-    pub fn indexOf_from(&self, s: &JStr, from: i32) -> i32 {
+    fn indexOf_from(&self, s: &JStr, from: i32) -> i32 {
         let n = self.v.len() as i64;
         let m = s.v.len() as i64;
         let lo = std::cmp::max(0, std::cmp::min(from as i64, n));
@@ -421,26 +280,6 @@ impl JStr {
                 return k as i32;
             }
             k += 1;
-        }
-        -1
-    }
-
-    /// `lastIndexOf(String str)`.
-    pub fn lastIndexOf(&self, s: &JStr) -> i32 {
-        self.lastIndexOf_from(s, self.length())
-    }
-
-    /// `lastIndexOf(String str, int fromIndex)`: the largest k with
-    /// `k <= min(fromIndex, length())` and `startsWith(str, k)`, or -1.
-    pub fn lastIndexOf_from(&self, s: &JStr, from: i32) -> i32 {
-        let n = self.v.len() as i64;
-        let m = s.v.len() as i64;
-        let mut k = std::cmp::min(std::cmp::min(from as i64, n), n - m);
-        while k >= 0 {
-            if self.region_eq(k as usize, &s.v) {
-                return k as i32;
-            }
-            k -= 1;
         }
         -1
     }
@@ -456,7 +295,7 @@ impl JStr {
     }
 
     /// `startsWith(String prefix, int toffset)`.
-    pub fn startsWith_offset(&self, prefix: &JStr, toffset: i32) -> bool {
+    fn startsWith_offset(&self, prefix: &JStr, toffset: i32) -> bool {
         if toffset < 0 || toffset as i64 > self.v.len() as i64 - prefix.v.len() as i64 {
             return false;
         }
@@ -481,33 +320,6 @@ impl JStr {
             h = h.wrapping_mul(31).wrapping_add(c as i32);
         }
         h
-    }
-
-    /// `compareTo(String)`: difference of the first differing code units,
-    /// else the difference of the lengths.
-    pub fn compareTo(&self, other: &JStr) -> i32 {
-        for (a, b) in self.v.iter().zip(other.v.iter()) {
-            if a != b {
-                return *a as i32 - *b as i32;
-            }
-        }
-        self.length() - other.length()
-    }
-
-    /// `compareToIgnoreCase(String)`. `None` when the answer needs case
-    /// mapping outside Latin-1 (a JVM call): that is, when the first unequal
-    /// code unit pair that decides the result involves a unit above U+00FF.
-    pub fn compareToIgnoreCase(&self, other: &JStr) -> Option<i32> {
-        for (&a, &b) in self.v.iter().zip(other.v.iter()) {
-            if a != b {
-                let fa = Character::fold_latin1(a)?;
-                let fb = Character::fold_latin1(b)?;
-                if fa != fb {
-                    return Some(fa as i32 - fb as i32);
-                }
-            }
-        }
-        Some(self.length() - other.length())
     }
 
     /// `equalsIgnoreCase(String)`; `None` when a JVM case-mapping call is needed.
@@ -537,15 +349,6 @@ impl JStr {
             .map(JStr::from_units)
     }
 
-    /// `toLowerCase(Locale.ROOT)` for pure-ASCII strings; `None` otherwise.
-    pub fn toLowerCase_ascii(&self) -> Option<JStr> {
-        self.v
-            .iter()
-            .map(|&c| Character::toLowerCase(c))
-            .collect::<Option<Vec<u16>>>()
-            .map(JStr::from_units)
-    }
-
     /// `trim()`: strips leading and trailing code units <= U+0020.
     pub fn trim(&self) -> JStr {
         let v = &self.v;
@@ -560,107 +363,48 @@ impl JStr {
         JStr::from_slice(&v[a..b])
     }
 
-    /// `strip()`: strips leading and trailing `Character.isWhitespace` code points.
-    pub fn strip(&self) -> JStr {
-        let (a, b) = self.strip_bounds();
-        JStr::from_slice(&self.v[a..b])
-    }
-
-    /// `stripLeading()`.
-    pub fn stripLeading(&self) -> JStr {
-        let (a, _) = self.strip_bounds();
-        JStr::from_slice(&self.v[a..])
-    }
-
-    /// `stripTrailing()`.
-    pub fn stripTrailing(&self) -> JStr {
-        let v = &self.v;
-        let mut b = v.len();
-        while b > 0 && Character::isWhitespace(v[b - 1]) {
-            b -= 1;
-        }
-        JStr::from_slice(&v[..b])
-    }
-
-    // No whitespace code point is a surrogate or supplementary, so testing
-    // single code units is the same as testing code points.
-    fn strip_bounds(&self) -> (usize, usize) {
-        let v = &self.v;
-        let mut a = 0;
-        let mut b = v.len();
-        while a < b && Character::isWhitespace(v[a]) {
-            a += 1;
-        }
-        while b > a && Character::isWhitespace(v[b - 1]) {
-            b -= 1;
-        }
-        (a, b)
-    }
-
-    /// `isBlank()`.
-    pub fn isBlank(&self) -> bool {
-        self.v.iter().all(|&c| Character::isWhitespace(c))
-    }
-
-    /// `concat(String)` (the argument must be non-null in Java).
-    pub fn concat(&self, s: &JStr) -> JStr {
-        let mut r = JStr::with_capacity(self.v.len() + s.v.len());
-        r.v.extend_from_slice(&self.v);
-        r.v.extend_from_slice(&s.v);
-        r
-    }
-
-    /// `repeat(int count)`.
-    pub fn repeat(&self, count: i32) -> JResult<JStr> {
-        if count < 0 {
-            return Err(JavaException::new(
-                ILLEGAL_ARGUMENT_EXCEPTION,
-                format!("count is negative: {}", count),
-            ));
-        }
-        let bytes_per_unit: i64 = if self.is_latin1() { 1 } else { 2 };
-        if self.v.len() as i64 * count as i64 * bytes_per_unit > i32::MAX as i64 {
-            return Err(JavaException::new(
-                OUT_OF_MEMORY_ERROR,
-                "Required length exceeds implementation limit",
-            ));
-        }
-        let mut r = JStr::with_capacity(self.v.len() * count as usize);
-        for _ in 0..count {
-            r.v.extend_from_slice(&self.v);
-        }
-        Ok(r)
-    }
-
-    /// `String.join(CharSequence delimiter, CharSequence... elements)`;
-    /// a null element (`None`) contributes `"null"`.
-    pub fn join_nullable<'a, I>(delimiter: &JStr, elements: I) -> JStr
+    /// `String.join(CharSequence delimiter, Iterable elements)` and
+    /// `String.join(CharSequence delimiter, CharSequence... elements)`; a null element (`None`)
+    /// contributes `"null"`.
+    ///
+    /// Stock Java 17 throws `OutOfMemoryError` whatever the heap when the result's compact-string
+    /// byte length (code units, doubled if any unit of the delimiter or the elements is above
+    /// U+00FF) exceeds `Integer.MAX_VALUE - 2` (black-box probe, Temurin 17.0.21.1; B4J fix round
+    /// M2). That is a strict failure here ([`JdkUnsupported::StringTooLong`], exit 70), checked
+    /// before anything is built. Below the limit, a JVM can still run out of heap; heap exhaustion
+    /// is not modelled.
+    pub fn join<'a, I>(delimiter: &JStr, elements: I) -> Result<JStr, JdkUnsupported>
     where
         I: IntoIterator<Item = Option<&'a JStr>>,
     {
-        let mut r = JStr::new();
-        for (i, e) in elements.into_iter().enumerate() {
-            if i > 0 {
-                r.push_jstr(delimiter);
-            }
-            match e {
-                Some(s) => r.push_jstr(s),
-                None => r.push_str("null"),
-            }
+        const NULL: &[u16] = &[b'n' as u16, b'u' as u16, b'l' as u16, b'l' as u16];
+        let parts: Vec<&[u16]> = elements
+            .into_iter()
+            .map(|e| e.map_or(NULL, |s| s.as_units()))
+            .collect();
+        let gaps = parts.len().saturating_sub(1) as u128;
+        let units =
+            parts.iter().map(|p| p.len() as u128).sum::<u128>() + gaps * delimiter.v.len() as u128;
+        let wide = (gaps > 0 && !delimiter.is_latin1())
+            || parts.iter().any(|p| p.iter().any(|&c| c > 0xFF));
+        let bytes = if wide { units * 2 } else { units };
+        if bytes > (i32::MAX - 2) as u128 {
+            return Err(JdkUnsupported::StringTooLong.raise());
         }
-        r
-    }
-
-    /// `String.join` over non-null elements.
-    pub fn join<'a, I>(delimiter: &JStr, elements: I) -> JStr
-    where
-        I: IntoIterator<Item = &'a JStr>,
-    {
-        Self::join_nullable(delimiter, elements.into_iter().map(Some))
+        let mut r = Vec::with_capacity(units as usize);
+        for (i, p) in parts.iter().enumerate() {
+            if i > 0 {
+                r.extend_from_slice(&delimiter.v);
+            }
+            r.extend_from_slice(p);
+        }
+        Ok(JStr { v: r })
     }
 }
 
-/// Types whose `String.valueOf` text Rust can produce exactly.
+/// Operands of the Phase 1a string-concatenation recipes (`StringConcatFactory`, J1 rows):
+/// `int`, `long`, `byte`, `char` (`u16`), `String` and `Integer`/`Long` boxes, where a null
+/// operand (`None`) gives `"null"`. Not `String.valueOf(Object)`, which is not a J1 member.
 pub trait JavaValueOf {
     fn append_java_string(&self, out: &mut JStr);
 }
@@ -675,11 +419,6 @@ impl JavaValueOf for i64 {
         out.push_str(&self.to_string());
     }
 }
-impl JavaValueOf for i16 {
-    fn append_java_string(&self, out: &mut JStr) {
-        out.push_str(&self.to_string());
-    }
-}
 impl JavaValueOf for i8 {
     fn append_java_string(&self, out: &mut JStr) {
         out.push_str(&self.to_string());
@@ -689,11 +428,6 @@ impl JavaValueOf for i8 {
 impl JavaValueOf for u16 {
     fn append_java_string(&self, out: &mut JStr) {
         out.push_unit(*self);
-    }
-}
-impl JavaValueOf for bool {
-    fn append_java_string(&self, out: &mut JStr) {
-        out.push_str(if *self { "true" } else { "false" });
     }
 }
 impl JavaValueOf for JStr {
@@ -786,5 +520,54 @@ impl fmt::Debug for JStr {
             }
         }
         f.write_str("\"")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn j(s: &str) -> JStr {
+        JStr::from(s)
+    }
+
+    /// Astra M2: `String.join("a".repeat(65536), Collections.nCopies(32769, ""))` is 2^31 Latin-1
+    /// bytes; Java 17 throws OutOfMemoryError at once. Here a strict failure, before allocating.
+    #[test]
+    fn join_over_the_vm_limit_is_strict() {
+        let before = JdkUnsupported::StringTooLong.occurrences();
+        let d = JStr::from_units(vec![b'a' as u16; 65536]);
+        let e = JStr::new();
+        assert_eq!(
+            JStr::join(&d, std::iter::repeat_n(Some(&e), 32769)),
+            Err(JdkUnsupported::StringTooLong)
+        );
+        assert_eq!(JdkUnsupported::StringTooLong.occurrences(), before + 1);
+        // Latin-1 length Integer.MAX_VALUE - 1: still over (Java: "Requested array size exceeds
+        // VM limit").
+        let last = JStr::from_units(vec![b'a' as u16; 65535]);
+        let parts = std::iter::once(Some(&last)).chain(std::iter::repeat_n(Some(&e), 32767));
+        assert_eq!(JStr::join(&d, parts), Err(JdkUnsupported::StringTooLong));
+        // UTF-16: 2^30 units are 2^31 bytes.
+        let w = JStr::from_units(vec![0x100; 32768]);
+        assert_eq!(
+            JStr::join(&w, std::iter::repeat_n(Some(&e), 32769)),
+            Err(JdkUnsupported::StringTooLong)
+        );
+    }
+
+    #[test]
+    fn join_values() {
+        let d = j(", ");
+        let a = j("a");
+        assert_eq!(JStr::join(&d, []).unwrap(), j(""));
+        assert_eq!(JStr::join(&d, [Some(&a)]).unwrap(), j("a"));
+        assert_eq!(
+            JStr::join(&d, [Some(&a), None, Some(&a)]).unwrap(),
+            j("a, null, a")
+        );
+        // A wide delimiter with a single element does not widen the result (probe JoinProbe3).
+        let w = JStr::from_units(vec![0x100]);
+        assert_eq!(JStr::join(&w, [Some(&a)]).unwrap(), a);
     }
 }

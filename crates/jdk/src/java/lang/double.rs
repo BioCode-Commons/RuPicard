@@ -21,20 +21,6 @@
 use super::j_str::JStr;
 use super::throwable::{JResult, JavaException, NULL_POINTER_EXCEPTION};
 
-pub const POSITIVE_INFINITY: f64 = f64::INFINITY;
-pub const NEGATIVE_INFINITY: f64 = f64::NEG_INFINITY;
-/// `Double.NaN`, bits 0x7ff8000000000000.
-#[allow(non_upper_case_globals)]
-pub const NaN: f64 = f64::NAN;
-pub const MAX_VALUE: f64 = f64::MAX;
-pub const MIN_NORMAL: f64 = f64::MIN_POSITIVE;
-/// `Double.MIN_VALUE` = 2^-1074 (the smallest positive subnormal).
-pub const MIN_VALUE: f64 = 4.9e-324;
-pub const MAX_EXPONENT: i32 = 1023;
-pub const MIN_EXPONENT: i32 = -1022;
-pub const SIZE: i32 = 64;
-pub const BYTES: i32 = 8;
-
 // --------------------------------------------------------------------
 // Literal grammar shared with Float
 // --------------------------------------------------------------------
@@ -384,66 +370,7 @@ pub fn valueOf<'a>(s: impl Into<Option<&'a JStr>>) -> JResult<f64> {
     parseDouble(s)
 }
 
-/// `Double.doubleToLongBits`: every NaN becomes 0x7ff8000000000000.
-#[inline]
-pub fn doubleToLongBits(d: f64) -> i64 {
-    if d.is_nan() {
-        0x7ff8000000000000
-    } else {
-        d.to_bits() as i64
-    }
-}
-#[inline]
-pub fn doubleToRawLongBits(d: f64) -> i64 {
-    d.to_bits() as i64
-}
-#[inline]
-pub fn longBitsToDouble(bits: i64) -> f64 {
-    f64::from_bits(bits as u64)
-}
 #[inline]
 pub fn isNaN(d: f64) -> bool {
     d.is_nan()
-}
-#[inline]
-pub fn isInfinite(d: f64) -> bool {
-    d.is_infinite()
-}
-#[inline]
-pub fn isFinite(d: f64) -> bool {
-    d.is_finite()
-}
-/// `Double.compare`: numeric order, with -0.0 < 0.0 and NaN above +Infinity
-/// and equal to itself.
-#[inline]
-pub fn compare(a: f64, b: f64) -> i32 {
-    if a < b {
-        return -1;
-    }
-    if a > b {
-        return 1;
-    }
-    let (x, y) = (doubleToLongBits(a), doubleToLongBits(b));
-    (x > y) as i32 - (x < y) as i32
-}
-/// `Double.hashCode(double)`.
-#[inline]
-pub fn hashCode(d: f64) -> i32 {
-    let b = doubleToLongBits(d);
-    (b ^ ((b as u64) >> 32) as i64) as i32
-}
-/// `Double.equals` on two boxed values: equal `doubleToLongBits`.
-#[inline]
-pub fn equals(a: f64, b: f64) -> bool {
-    doubleToLongBits(a) == doubleToLongBits(b)
-}
-#[inline]
-pub fn sum(a: f64, b: f64) -> f64 {
-    a + b
-}
-pub fn max(a: f64, b: f64) -> f64 {
-    super::math::max_f64(a, b)
-}
-pub fn min(a: f64, b: f64) -> f64 {
-    super::math::min_f64(a, b)
 }

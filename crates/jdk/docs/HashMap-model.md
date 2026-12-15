@@ -1,4 +1,12 @@
 <!-- Imported from BioCode-Commons/RuGATK 5ad05b3 staging/j2; relicensed MIT by the owner for RuPicard. -->
+
+> **RuPicard B4J fix round (2026-12-15).** This document records RuGATK's model and evidence as
+> imported. In rupicard-jdk: tree bins are a strict failure (`JdkUnsupported::Treeify`, lead
+> ruling L19.2), not a JVM fallback, so the op log and `needsJvmFallback()` described below were
+> removed; access order, `removeEldestEntry`, `putIfAbsent`, `compute`, `merge`,
+> `computeIfPresent`, `replace`, `putAll`, the copy constructors, `clone` and `removeIf` were
+> removed because no Phase 1a mapping row uses them (Astra M3/M4). The rules for the operations
+> that remain are unchanged.
 # java.util.HashMap iteration order on Temurin 17.0.21.1+2: inferred model
 
 Clean room. The Javadoc does not specify HashMap iteration order. This model was derived only

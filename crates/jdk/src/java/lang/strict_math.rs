@@ -17,10 +17,13 @@
 //! It is verified bit for bit against `StrictMath.log` on the reference JVM. `sqrt` is IEEE 754
 //! correctly rounded in both Java and Rust.
 //!
-//! RuPicard (B4J): both functions are crate-private. Their only user is
-//! `java.util.Random.nextGaussian`, a J2 member of the Phase 1a mapping, whose Javadoc algorithm
-//! calls `StrictMath.log` and `StrictMath.sqrt`. Picard's own `Math.log`, `exp` and `pow` calls
-//! are evaluated by the JVM (B4); no StrictMath member is mapped to J1 or J2.
+//! RuPicard (B4J, lead ruling L19.1): both functions are crate-private. Their only user is
+//! `java.util.Random.nextGaussian` (util/random.rs), a J2 member of the Phase 1a mapping, whose
+//! Javadoc algorithm calls `StrictMath.log` and `StrictMath.sqrt`. The verify worktree's
+//! `rust-tests/jdk/checks/strict_math_callers.py` (a B4J gate check, with a negative control)
+//! fails on any other use, and nextGaussian has oracle vectors over 10^5 seeds x 100 consecutive
+//! draws. Picard's own `Math.log`, `exp` and `pow` calls are evaluated by the JVM (B4); no
+//! StrictMath member is mapped to J1 or J2.
 #![allow(non_snake_case)]
 
 /// `StrictMath.sqrt(double)`.

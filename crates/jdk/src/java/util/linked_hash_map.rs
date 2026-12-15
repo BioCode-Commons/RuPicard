@@ -1,26 +1,23 @@
 // Imported from BioCode-Commons/RuGATK 5ad05b3 staging/j2; relicensed MIT by the owner for RuPicard.
-//! `java.util.LinkedHashMap` (insertion or access order) and its use as a bounded cache through
-//! `removeEldestEntry`. Order is specified by the Javadoc and confirmed by black-box observation:
-//! - Insertion order: a new key goes to the end; re-inserting an existing key does not move it.
-//! - Access order (`accessOrder = true`): `get`, `getOrDefault`, `put`, `putIfAbsent`,
-//!   `computeIfAbsent`, `computeIfPresent`, `compute`, `merge` (when the entry exists afterwards),
-//!   `replace` (when the value is replaced, even by an equal value) and `putAll` (per entry) move the
-//!   entry to the end. `containsKey`, a failed conditional `replace`, `Entry.setValue` and iteration
-//!   do not.
-//! - `removeEldestEntry(eldest)` is consulted after each insertion of a new key (not during the
-//!   copy constructor or `clone`), with the size after the insertion.
+//! `java.util.LinkedHashMap` in insertion order, as the Javadoc specifies: a new key goes to the
+//! end; re-inserting an existing key does not move it; lookups do not reorder (insertion order is
+//! the only order `LinkedHashMap()` gives).
 //!
-//! Tree bins do not affect linked order, so linked maps never need the JVM fallback.
+//! Tree bins do not affect linked order, so a linked map never fails on treeification.
+//!
+//! Surface (B4J fix round, M3/M4): `LinkedHashMap()` and the `Map` operations `get`, `put`,
+//! `containsKey`, `computeIfAbsent`, `remove`, `clear`, `size`, `isEmpty`, `entrySet`, `keySet`,
+//! `values`. Access order and `removeEldestEntry` are not offered (no mapping row).
 
 #![allow(non_snake_case)]
 
 use std::borrow::Borrow;
 
-use super::hash_map::{HashMap, IllegalArgumentException, Iter, LinkOrder, RemoveEldest};
+use super::hash_map::{Iter, LinkOrder, Table};
 use crate::java::lang::object::{JavaEq, JavaHash};
 
 pub struct LinkedHashMap<K, V> {
-    map: HashMap<K, V>,
+    t: Table<K, V>,
 }
 
 impl<K, V> Default for LinkedHashMap<K, V> {
@@ -30,200 +27,106 @@ impl<K, V> Default for LinkedHashMap<K, V> {
 }
 
 impl<K, V> LinkedHashMap<K, V> {
-    fn wrap(mut map: HashMap<K, V>, access: bool) -> Self {
-        map.order = if access {
-            LinkOrder::Access
-        } else {
-            LinkOrder::Insertion
-        };
-        LinkedHashMap { map }
-    }
-
     /// `LinkedHashMap()`.
     pub fn new() -> Self {
-        Self::wrap(HashMap::new(), false)
+        LinkedHashMap {
+            t: Table::new(LinkOrder::Insertion),
+        }
     }
 
-    /// `LinkedHashMap(int initialCapacity)`.
-    pub fn withCapacity(c: i32) -> Result<Self, IllegalArgumentException> {
-        Ok(Self::wrap(HashMap::withCapacity(c)?, false))
-    }
-
-    /// `LinkedHashMap(int initialCapacity, float loadFactor)`.
-    pub fn withCapacityAndLoadFactor(c: i32, lf: f32) -> Result<Self, IllegalArgumentException> {
-        Ok(Self::wrap(
-            HashMap::withCapacityAndLoadFactor(c, lf)?,
-            false,
-        ))
-    }
-
-    /// `LinkedHashMap(int initialCapacity, float loadFactor, boolean accessOrder)`.
-    pub fn withAccessOrder(
-        c: i32,
-        lf: f32,
-        accessOrder: bool,
-    ) -> Result<Self, IllegalArgumentException> {
-        Ok(Self::wrap(
-            HashMap::withCapacityAndLoadFactor(c, lf)?,
-            accessOrder,
-        ))
-    }
-
-    /// Install `removeEldestEntry(eldest)`: called as `f(eldestKey, eldestValue, size())`.
-    /// GATK's `LRUCache` is `f = |_, _, size| size > maxCapacity`. Not carried over by `javaClone`.
-    pub fn setRemoveEldestEntry(&mut self, f: RemoveEldest<K, V>) {
-        self.map.removeEldest = Some(f);
-    }
-
-    pub fn isAccessOrder(&self) -> bool {
-        self.map.order == LinkOrder::Access
-    }
+    /// `size()`.
     pub fn size(&self) -> usize {
-        self.map.size()
+        self.t.size()
     }
+
+    /// `isEmpty()`.
     pub fn isEmpty(&self) -> bool {
-        self.map.isEmpty()
+        self.t.size() == 0
     }
-    pub fn iter(&self) -> Iter<'_, K, V> {
-        self.map.iter()
-    }
-    pub fn keySet(&self) -> impl Iterator<Item = &K> + '_ {
-        self.map.keySet()
-    }
-    pub fn values(&self) -> impl Iterator<Item = &V> + '_ {
-        self.map.values()
-    }
+
+    /// `entrySet()` iteration (also `forEach`), in insertion order.
     pub fn entrySet(&self) -> Iter<'_, K, V> {
-        self.map.iter()
+        self.t.iter()
     }
-    /// The underlying table (capacity diagnostics).
-    pub fn backingMap(&self) -> &HashMap<K, V> {
-        &self.map
+
+    /// `keySet()` iteration.
+    pub fn keySet(&self) -> impl ExactSizeIterator<Item = &K> + '_ {
+        self.t.iter().map(|(k, _)| k)
+    }
+
+    /// `values()` iteration.
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &V> + '_ {
+        self.t.iter().map(|(_, v)| v)
     }
 }
 
 impl<K: JavaHash + JavaEq, V> LinkedHashMap<K, V> {
-    /// `LinkedHashMap(Map m)` from a source iterated in `entries`' order.
-    pub fn fromOrdered<I>(entries: I) -> Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        I::IntoIter: ExactSizeIterator,
-    {
-        Self::wrap(HashMap::fromOrdered(entries), false)
-    }
-
-    /// `new LinkedHashMap<>(m)` (insertion order, the source's order).
-    pub fn fromMap(src: &LinkedHashMap<K, V>) -> Self
-    where
-        K: Clone,
-        V: Clone,
-    {
-        Self::fromOrdered(
-            src.iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect::<Vec<_>>(),
-        )
-    }
-
-    /// `clone()`: same order and access mode.
-    pub fn javaClone(&self) -> Self
-    where
-        K: Clone,
-        V: Clone,
-    {
-        LinkedHashMap {
-            map: self.map.javaClone(),
-        }
-    }
-
-    /// `get(key)`, with the access-order effect.
-    pub fn get<Q>(&mut self, key: &Q) -> Option<&mut V>
+    /// `get(key)`.
+    pub fn get<Q>(&self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
         Q: JavaHash + JavaEq + ?Sized,
     {
-        self.map.getAccess(key)
+        self.t.get(key)
     }
 
-    /// Lookup without any access-order effect (like `containsKey` followed by reading the entry
-    /// through iteration).
-    pub fn peek<Q>(&self, key: &Q) -> Option<&V>
+    /// `get(key)` for a caller that then changes the value object in place.
+    pub fn getMut<Q>(&mut self, key: &Q) -> Option<&mut V>
     where
         K: Borrow<Q>,
         Q: JavaHash + JavaEq + ?Sized,
     {
-        self.map.get(key)
+        self.t.getMut(key)
     }
 
+    /// `containsKey(key)`.
     pub fn containsKey<Q>(&self, key: &Q) -> bool
     where
         K: Borrow<Q>,
         Q: JavaHash + JavaEq + ?Sized,
     {
-        self.map.containsKey(key)
+        self.t.containsKey(key)
     }
 
+    /// `put(key, value)`: the previous value; an existing key keeps its place.
     pub fn put(&mut self, key: K, value: V) -> Option<V> {
-        self.map.put(key, value)
+        self.t.put(key, value).old
     }
-    pub fn putIfAbsent(&mut self, key: K, value: V) -> bool {
-        self.map.putIfAbsent(key, value)
-    }
+
+    /// `computeIfAbsent(key, f)`; `f` returning `None` inserts nothing.
     pub fn computeIfAbsent(&mut self, key: K, f: impl FnOnce(&K) -> Option<V>) -> Option<&mut V> {
-        self.map.computeIfAbsent(key, f)
+        let (i, _) = self.t.computeIfAbsent(key, f);
+        i.map(|i| self.t.valueAt(i))
     }
-    pub fn computeIfPresent<Q>(
-        &mut self,
-        key: &Q,
-        f: impl FnOnce(&K, &V) -> Option<V>,
-    ) -> Option<&mut V>
-    where
-        K: Borrow<Q>,
-        Q: JavaHash + JavaEq + ?Sized,
-    {
-        self.map.computeIfPresent(key, f)
-    }
-    pub fn compute(
-        &mut self,
-        key: K,
-        f: impl FnOnce(&K, Option<&V>) -> Option<V>,
-    ) -> Option<&mut V> {
-        self.map.compute(key, f)
-    }
-    pub fn merge(
-        &mut self,
-        key: K,
-        value: V,
-        f: impl FnOnce(&V, V) -> Option<V>,
-    ) -> Option<&mut V> {
-        self.map.merge(key, value, f)
-    }
-    pub fn replace<Q>(&mut self, key: &Q, value: V) -> Option<V>
-    where
-        K: Borrow<Q>,
-        Q: JavaHash + JavaEq + ?Sized,
-    {
-        self.map.replace(key, value)
-    }
+
+    /// `remove(key)`: the removed value.
     pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
         Q: JavaHash + JavaEq + ?Sized,
     {
-        self.map.remove(key)
+        self.t.remove(key)
     }
-    pub fn removeIf(&mut self, pred: impl FnMut(&K, &V) -> bool) -> usize {
-        self.map.removeIf(pred)
-    }
+
+    /// `clear()`.
     pub fn clear(&mut self) {
-        self.map.clear()
+        self.t.clear()
     }
-    /// `putAll(m)` from a source iterated in `entries`' order.
-    pub fn putAllOrdered<I>(&mut self, entries: I)
-    where
-        I: IntoIterator<Item = (K, V)>,
-        I::IntoIter: ExactSizeIterator,
-    {
-        self.map.putAllOrdered(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tree bins do not matter for linked order: no failure, insertion order kept.
+    #[test]
+    fn treeify_does_not_fail_linked() {
+        let mut m: LinkedHashMap<i32, i32> = LinkedHashMap::new();
+        for k in (0..40).rev() {
+            m.put(k * 64, k);
+        }
+        let keys: Vec<i32> = m.keySet().copied().collect();
+        assert_eq!(keys, (0..40).rev().map(|k| k * 64).collect::<Vec<_>>());
+        assert_eq!(m.get(&64), Some(&1));
     }
 }

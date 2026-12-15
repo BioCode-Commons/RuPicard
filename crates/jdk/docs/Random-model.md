@@ -1,4 +1,8 @@
 <!-- Imported from BioCode-Commons/RuGATK 5ad05b3 staging/j2; relicensed MIT by the owner for RuPicard. -->
+
+> **RuPicard B4J fix round (2026-12-15).** rupicard-jdk keeps only `Random(long)`, `nextDouble`
+> and `nextGaussian` (the Phase 1a J2 rows; Astra M3/M4). The other rules below are RuGATK's record
+> and are not implemented here; `Collections.shuffle` was removed (no Phase 1a row).
 # java.util.Random, Collections.shuffle and StrictMath.log: sources of each rule
 
 ## From the Java SE 17 Javadoc (java.util.Random, "implemented ... as if by")

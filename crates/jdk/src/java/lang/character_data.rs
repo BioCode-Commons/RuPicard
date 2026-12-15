@@ -4,13 +4,7 @@
 // java.lang.Character on OpenJDK 64-Bit Server VM 17.0.21.1+2. Do not edit.
 
 pub(crate) const DIGIT: u8 = 1;
-pub(crate) const LETTER: u8 = 2;
-pub(crate) const WHITESPACE: u8 = 4;
-pub(crate) const LETTER_OR_DIGIT: u8 = 8;
-pub(crate) const SPACE_CHAR: u8 = 16;
-pub(crate) const UPPER: u8 = 32;
 pub(crate) const LOWER: u8 = 64;
-pub(crate) const ALPHABETIC: u8 = 128;
 
 /// Runs of equal property flags over the BMP: (first code unit, flags).
 #[rustfmt::skip] // generated table, kept as generated
