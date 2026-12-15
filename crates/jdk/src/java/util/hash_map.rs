@@ -228,6 +228,12 @@ impl JavaKeyEncode for [u16] {
         }
     }
 }
+// B4J addition: a J1 string is logged like any other String key.
+impl JavaKeyEncode for crate::java::lang::j_str::JStr {
+    fn encodeKey(&self, out: &mut Vec<u8>) {
+        self.as_units().encodeKey(out)
+    }
+}
 impl JavaKeyEncode for i32 {
     fn encodeKey(&self, out: &mut Vec<u8>) {
         out.push(b'I');

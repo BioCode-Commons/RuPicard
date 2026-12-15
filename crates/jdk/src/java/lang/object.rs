@@ -247,3 +247,17 @@ impl<T: JavaEq> JavaEq for WithHash<T> {
         self.value.java_equals(&other.value)
     }
 }
+
+// B4J addition (an integration item of RuGATK's handoff): a J1 string is a J2 key.
+impl JavaHash for crate::java::lang::j_str::JStr {
+    /// `String.hashCode()`.
+    fn java_hash(&self) -> i32 {
+        self.hashCode()
+    }
+}
+impl JavaEq for crate::java::lang::j_str::JStr {
+    /// `String.equals(Object)` with a `String` argument: equal code units.
+    fn java_equals(&self, other: &Self) -> bool {
+        self.as_units() == other.as_units()
+    }
+}
