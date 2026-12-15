@@ -17,7 +17,15 @@
 //! java_runtime_version = "17.0.21.1+2"   # JAVA_RUNTIME_VERSION in <JDK home>/release
 //! picard_jar = "/abs/picard.jar"
 //! picard_jar_sha256 = "<64 hex>"
+//! exec_shell = "/usr/bin/dash"           # runs the launcher's entry stub (see `stub`)
+//! exec_shell_sha256 = "<64 hex>"
+//! exec_env = "/usr/bin/gnuenv"           # GNU env: execs java with the exact environment
+//! exec_env_sha256 = "<64 hex>"
 //! ```
+//!
+//! `exec_shell` and `exec_env` are hashed when the stub is written
+//! (`rupicard-launch --write-stub`) and by `rupicard-route pins`; java and the
+//! jar on the native route. No path may contain `=` or white space.
 
 use std::path::{Path, PathBuf};
 
@@ -27,7 +35,7 @@ use crate::toml_subset::{self, Value};
 /// Schema tag of the pins file.
 pub const SCHEMA: &str = "rupicard-launcher-pins/1";
 
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 12] = [
     "schema",
     "java",
     "java_sha256",
@@ -36,6 +44,10 @@ const KEYS: [&str; 8] = [
     "java_runtime_version",
     "picard_jar",
     "picard_jar_sha256",
+    "exec_shell",
+    "exec_shell_sha256",
+    "exec_env",
+    "exec_env_sha256",
 ];
 
 /// The pins.
@@ -55,6 +67,14 @@ pub struct Pins {
     pub picard_jar: PathBuf,
     /// Its sha256.
     pub picard_jar_sha256: String,
+    /// The shell that runs the entry stub.
+    pub exec_shell: PathBuf,
+    /// Its sha256.
+    pub exec_shell_sha256: String,
+    /// GNU env, which execs java with the exact environment.
+    pub exec_env: PathBuf,
+    /// Its sha256.
+    pub exec_env_sha256: String,
 }
 
 /// Root of the checkout this launcher was built from. The pins and the routing
@@ -110,6 +130,9 @@ pub fn parse(bytes: &[u8]) -> Result<Pins, String> {
                 "{k} must be an absolute path without . or .. components"
             ));
         }
+        if v.contains('=') || v.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(format!("{k} must not contain '=' or white space"));
+        }
         Ok(PathBuf::from(v))
     };
     let hex = |k: &str| -> Result<String, String> {
@@ -135,6 +158,10 @@ pub fn parse(bytes: &[u8]) -> Result<Pins, String> {
         java_runtime_version: s("java_runtime_version")?,
         picard_jar: abs("picard_jar")?,
         picard_jar_sha256: hex("picard_jar_sha256")?,
+        exec_shell: abs("exec_shell")?,
+        exec_shell_sha256: hex("exec_shell_sha256")?,
+        exec_env: abs("exec_env")?,
+        exec_env_sha256: hex("exec_env_sha256")?,
     })
 }
 
@@ -155,6 +182,8 @@ impl Pins {
             ("java", &self.java, &self.java_sha256),
             ("libjvm", &self.libjvm, &self.libjvm_sha256),
             ("picard_jar", &self.picard_jar, &self.picard_jar_sha256),
+            ("exec_shell", &self.exec_shell, &self.exec_shell_sha256),
+            ("exec_env", &self.exec_env, &self.exec_env_sha256),
         ] {
             match sha256::hex_of_file(path) {
                 Ok(got) if &got == want => {}

@@ -3,19 +3,25 @@
 #   scripts/routing_tests <slug>
 # 1. every routing/<Tool>.toml of this checkout passes the launcher's own table check
 #    (rupicard-route check: schema, names, rules, states and their records);
-# 2. the launcher suites (stock-default check and routing-language tests, with their
-#    negative controls) pass against this checkout's binaries. They live in the verify
-#    worktree (src/test -> <vwt>/rust-tests), never in this repository.
-# Needs the release build (`cargo build --workspace --release`), which the gate makes first.
+# 2. layout/args-schema.tsv is the one scripts/gen_args_schema.py generates from the
+#    oracle's dump-args output (src/test/../oracle/schemas/args-schema.jsonl);
+# 3. the launcher suites (stock-default check, routing-language tests, and the real-execution
+#    tests of the stock route: signal state, closed descriptors, environment) pass against
+#    this checkout's launcher. They live in the verify worktree (src/test -> <vwt>/rust-tests),
+#    never in this repository.
+# Needs the release build (`cargo build --workspace --release`), which the gate makes first;
+# the entry stub target/release/rupicard is (re)written here from that build, exactly as
+# scripts/build_launcher writes it.
 # Not yet here (gate Q, with the first native command): per-envelope tests that every
 # invocation class outside a tool's envelope goes to stock under auto and exits 69 under rust.
 set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: scripts/routing_tests <slug>" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 BIN="$ROOT/target/release"
-for b in rupicard rupicard-route; do
+for b in rupicard-launch rupicard-route rupicard-native; do
   test -x "$BIN/$b" || { echo "routing_tests: $BIN/$b is missing: build the workspace (release) first" >&2; exit 1; }
 done
+"$BIN/rupicard-launch" --write-stub "$BIN/rupicard"
 shopt -s nullglob
 tables=("$ROOT"/routing/*.toml)
 if [ ${#tables[@]} -gt 0 ]; then
@@ -25,5 +31,6 @@ else
 fi
 SUITE="$ROOT/src/test/launch"
 test -f "$SUITE/test_routing.py" || { echo "routing_tests: no launcher suite at $SUITE (link src/test to the verify worktree's rust-tests)" >&2; exit 1; }
+python3 "$ROOT/scripts/gen_args_schema.py" "$(readlink -f "$ROOT/src/test")/../oracle/schemas/args-schema.jsonl" --check
 cd "$SUITE"
-RUPICARD_ROOT="$ROOT" LAUNCH_TEST_BIN_DIR="$BIN" exec nice python3 -m unittest test_stock_default test_routing
+RUPICARD_ROOT="$ROOT" LAUNCH_TEST_BIN_DIR="$BIN" exec nice python3 -m unittest test_stock_default test_routing test_stock_exec

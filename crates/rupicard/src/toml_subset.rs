@@ -20,9 +20,15 @@
 //!
 //! Refused: multi-line strings, floats, dates and times, inline tables,
 //! integers with underscores or a base prefix, dotted keys, a byte order mark,
-//! and any document that is not UTF-8.
+//! any document that is not UTF-8, and nesting deeper than [`MAX_DEPTH`]
+//! (arrays within arrays, or components of a table header): a malformed input
+//! gets an error, never a stack overflow.
 
 use std::fmt::Write as _;
+
+/// The deepest nesting accepted: arrays within arrays, and the components of
+/// a `[header]` path.
+pub const MAX_DEPTH: usize = 32;
 
 /// A TOML value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +134,12 @@ pub fn parse(bytes: &[u8]) -> Result<Table, Error> {
                 }
                 p.skip_ws();
                 let path = p.key_path()?;
+                if path.len() > MAX_DEPTH {
+                    return Err(Error {
+                        line,
+                        message: format!("table headers deeper than {MAX_DEPTH} are not supported"),
+                    });
+                }
                 p.skip_ws();
                 p.expect(b']')?;
                 if array {
@@ -150,7 +162,7 @@ pub fn parse(bytes: &[u8]) -> Result<Table, Error> {
                 }
                 p.expect(b'=')?;
                 p.skip_ws();
-                let value = p.value()?;
+                let value = p.value(0)?;
                 p.skip_ws();
                 if p.peek() == Some(b'#') {
                     p.skip_comment()?;
@@ -366,7 +378,7 @@ impl Parser<'_> {
         }
     }
 
-    fn value(&mut self) -> Result<Value, Error> {
+    fn value(&mut self, depth: usize) -> Result<Value, Error> {
         match self.peek() {
             Some(b'"') => {
                 if self.s[self.i..].starts_with(b"\"\"\"") {
@@ -381,6 +393,11 @@ impl Parser<'_> {
                 Ok(Value::Str(self.literal_string()?))
             }
             Some(b'[') => {
+                if depth >= MAX_DEPTH {
+                    return Err(self.err(&format!(
+                        "arrays nested deeper than {MAX_DEPTH} are not supported"
+                    )));
+                }
                 self.i += 1;
                 let mut items = Vec::new();
                 loop {
@@ -389,7 +406,7 @@ impl Parser<'_> {
                         self.i += 1;
                         return Ok(Value::Array(items));
                     }
-                    items.push(self.value()?);
+                    items.push(self.value(depth + 1)?);
                     self.skip_array_space()?;
                     match self.peek() {
                         Some(b',') => self.i += 1,

@@ -4,8 +4,8 @@
 //!
 //! A rule looks only at the tool name (the table's), the JVM options, the
 //! environment, the argument tokens (a weak grammar over exact names) and the
-//! syntax of path values. It never opens an input and never looks at the file
-//! system. Whatever the weak grammar does not recognise is outside every rule.
+//! spelling of path values. It never opens an input and never resolves a path.
+//! Whatever the weak grammar does not recognise is outside every rule.
 //!
 //! Table format (`schema = "rupicard-routing/1"`; unknown keys are errors):
 //!
@@ -14,17 +14,19 @@
 //! tool = "SortSam"                      # = the file name and a registry name
 //!
 //! [names]                               # the arguments the weak grammar knows:
-//! INPUT = ["I"]                         # canonical (long) name = [short names]
-//! OUTPUT = ["O"]
+//! INPUT = ["I"]                         # Barclay long name = [other names], all checked
+//! OUTPUT = ["O"]                        # against the pinned jar's argument schema
 //! SORT_ORDER = ["SO"]
 //!
 //! [[rule]]
 //! id = "coordinate-bam"                 # [a-z0-9][a-z0-9._-]*, unique in the table
-//! state = "implemented"                 # implemented | verified | eligible
+//! state = "implemented"                 # implemented | verified | eligible (a claim)
 //! syntax = "modern"                     # modern | legacy
 //! jvm = ["heap", "tmpdir"]              # JVM option classes: heap, stack, gc, tmpdir
-//! locale = ["C.UTF-8"]                  # effective locale of the environment, or "unset"
-//! timezone = ["UTC"]                    # TZ, or "unset"
+//! locale = ["C.UTF-8"]                  # effective locale values admitted
+//! locale_unset = false                  # also admit no locale at all (default false)
+//! timezone = ["UTC"]                    # TZ values admitted (exact; "" is a value)
+//! timezone_unset = false                # also admit TZ absent (default false)
 //! require = ["INPUT", "OUTPUT"]         # must be present
 //! allow = ["SORT_ORDER"]                # may be present
 //! [rule.properties]                     # -D<name>=<value> admitted, with their values
@@ -33,33 +35,40 @@
 //! INPUT = 1
 //! [rule.values]                         # literal values (every occurrence)
 //! SORT_ORDER = ["coordinate"]
-//! [rule.paths]                          # path syntax (every occurrence matches one)
+//! [rule.paths]                          # path spelling (every occurrence matches one)
 //! INPUT = ["suffix:.bam", "special:/dev/stdin"]   # plain | suffix:S | scheme:S | special:/dev/...
-//! [rule.verified]                       # required for verified and eligible; set by the lead
-//! report_sha256 = "<64 hex>"
-//! commit = "<40 hex>"
-//! review = "reviews/<slug>/..."
-//! [rule.eligible]                       # required for eligible; set by the user only
-//! by = "user"
-//! decision = "<reference to the user's decision>"
 //! ```
 //!
 //! The arguments a rule admits are `require`, `allow` and the keys of `count`,
 //! `values` and `paths`. Any other argument present means the rule does not
-//! match: an envelope is a closed set.
+//! match: an envelope is a closed set. A rule must admit at least one locale
+//! (a value or `locale_unset`) and one time zone.
 //!
-//! A state is never inferred: a rule is verified only if it says
-//! `state = "verified"` (or `"eligible"`) and carries a well-formed verification
-//! record; eligible only if it says `"eligible"` and carries the user's record.
-//! A table that claims more than it records is refused as a whole.
+//! States are never inferred and never recorded in the table. `state` is a
+//! claim; `verified` and `eligible` hold only when the lead's and the user's
+//! approval files back them for the rule's exact envelope (see
+//! [`crate::approvals`] and [`envelope_sha256`]). A claim without its record
+//! refuses the whole table.
+//!
+//! Names are checked against the pinned jar's argument schema
+//! ([`crate::argschema`]): every `[names]` key must be a long name of the tool,
+//! every alias one of that argument's names, never one of Barclay's special
+//! arguments (`arguments_file`, `help`, `version`, `showHidden`) or
+//! `OPTIONS_FILE`. A non-collection argument can occur at most once.
 
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
+use crate::approvals::Approvals;
+use crate::argschema::ArgSchema;
 use crate::sha256;
-use crate::toml_subset::{self, Table as TomlTable, Value};
+use crate::toml_subset::{self, Table as TomlTable, Value, json_string};
 
 /// Schema tag of a routing table.
 pub const SCHEMA: &str = "rupicard-routing/1";
+
+/// Tag of the canonical envelope text that [`envelope_sha256`] hashes.
+pub const ENVELOPE: &str = "rupicard-envelope/1";
 
 /// Environment variables whose presence alone sends an invocation to stock.
 pub const STOCK_ENV: [&str; 4] = [
@@ -72,12 +81,37 @@ pub const STOCK_ENV: [&str; 4] = [
 /// Special paths a `special:` pattern may name.
 pub const SPECIAL_PATHS: [&str; 4] = ["/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/null"];
 
+/// Directories whose entries are never plain paths.
+pub const SPECIAL_ROOTS: [&str; 3] = ["/dev", "/proc", "/sys"];
+
+/// Argument names no table may declare, in any case: Barclay and Picard read
+/// further arguments from their values.
+pub const NEVER_NAMES: [&str; 2] = ["arguments_file", "OPTIONS_FILE"];
+
+/// Value suffixes that Barclay expands for a collection argument.
+pub const EXPANSION_SUFFIXES: [&str; 2] = [".list", ".args"];
+
+/// Locales under which the pinned JVM decodes its arguments as UTF-8 on every
+/// glibc system (the built-in C.UTF-8 locale).
+pub const UTF8_LOCALES: [&str; 2] = ["C.UTF-8", "C.utf8"];
+
+/// Heap sizes a heap option may name (`-Xmx<size>`, `-Xms<size>`).
+pub const HEAP_SIZES: [&str; 12] = [
+    "256m", "512m", "1g", "2g", "3g", "4g", "6g", "8g", "12g", "16g", "24g", "32g",
+];
+
+/// Thread stack sizes a stack option may name (`-Xss<size>`).
+pub const STACK_SIZES: [&str; 6] = ["256k", "512k", "1m", "2m", "4m", "8m"];
+
+/// The garbage collectors a gc option may select.
+pub const GC_OPTIONS: [&str; 3] = ["-XX:+UseSerialGC", "-XX:+UseParallelGC", "-XX:+UseG1GC"];
+
 /// The three recorded states (PLAN-v2 2.4, item 1). Ordered: each includes the one before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State {
     /// Merged; strict `rust` mode may run it; nothing is claimed.
     Implemented,
-    /// Verified for this envelope (gate report, commit, review).
+    /// Verified for this envelope (the lead's record).
     Verified,
     /// Marked eligible for automatic routing by the user.
     Eligible,
@@ -116,13 +150,13 @@ impl Syntax {
 /// JVM option classes a rule may admit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JvmClass {
-    /// `-Xmx<size>`, `-Xms<size>`.
+    /// `-Xmx<size>`, `-Xms<size>` with a size from [`HEAP_SIZES`].
     Heap,
-    /// `-Xss<size>`.
+    /// `-Xss<size>` with a size from [`STACK_SIZES`].
     Stack,
-    /// `-XX:+UseSerialGC`, `-XX:+UseParallelGC`, `-XX:+UseG1GC`.
+    /// One of [`GC_OPTIONS`].
     Gc,
-    /// `-Djava.io.tmpdir=<path>`.
+    /// `-Djava.io.tmpdir=<absolute plain path>`.
     Tmpdir,
 }
 
@@ -151,7 +185,7 @@ impl JvmClass {
 /// A path-syntax pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PathPattern {
-    /// No URI scheme and not under `/dev/` or `/proc/`.
+    /// A canonical plain path (see [`is_plain_path`]).
     Plain,
     /// Plain, ending in this suffix.
     Suffix(String),
@@ -194,10 +228,20 @@ impl PathPattern {
         Err(format!("unknown path pattern {s:?}"))
     }
 
-    fn matches(&self, v: &str) -> bool {
+    /// The pattern as written in a table.
+    pub fn as_string(&self) -> String {
         match self {
-            PathPattern::Plain => is_plain_path(v),
-            PathPattern::Suffix(x) => is_plain_path(v) && v.ends_with(x.as_str()),
+            PathPattern::Plain => "plain".to_string(),
+            PathPattern::Suffix(x) => format!("suffix:{x}"),
+            PathPattern::Scheme(x) => format!("scheme:{x}"),
+            PathPattern::Special(x) => format!("special:{x}"),
+        }
+    }
+
+    fn matches(&self, v: &str, cwd: Option<&Path>) -> bool {
+        match self {
+            PathPattern::Plain => is_plain_path(v, cwd),
+            PathPattern::Suffix(x) => is_plain_path(v, cwd) && v.ends_with(x.as_str()),
             PathPattern::Scheme(x) => v
                 .strip_prefix(x.as_str())
                 .is_some_and(|rest| rest.starts_with("://")),
@@ -206,16 +250,55 @@ impl PathPattern {
     }
 }
 
-/// No URI scheme (`x:` before any `/`), not under `/dev/` or `/proc/`, not empty.
-fn is_plain_path(v: &str) -> bool {
-    if v.is_empty() || v.starts_with("/dev/") || v.starts_with("/proc/") {
-        return false;
-    }
-    let head = v.split('/').next().unwrap_or("");
-    !head.contains(':')
+fn under_special_root(p: &str) -> bool {
+    SPECIAL_ROOTS
+        .iter()
+        .any(|r| p == *r || p.strip_prefix(r).is_some_and(|rest| rest.starts_with('/')))
 }
 
-/// The lead's verification record of a rule.
+/// A path in canonical spelling, judged without resolving it: not empty; no
+/// control character; no empty component (so no repeated or trailing slash);
+/// no `.` or `..` component; no URI scheme (`x:` in the first component); not
+/// `/dev`, `/proc` or `/sys` or below. A relative path is plain only if the
+/// working directory is known and is not under those directories either.
+pub fn is_plain_path(v: &str, cwd: Option<&Path>) -> bool {
+    if v.is_empty() || v.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let (absolute, rest) = match v.strip_prefix('/') {
+        Some(r) => (true, r),
+        None => (false, v),
+    };
+    if rest
+        .split('/')
+        .any(|c| c.is_empty() || c == "." || c == "..")
+    {
+        return false;
+    }
+    if rest.split('/').next().is_some_and(|c| c.contains(':')) {
+        return false;
+    }
+    if absolute {
+        return !under_special_root(v);
+    }
+    match cwd.and_then(Path::to_str) {
+        Some(d) if d.starts_with('/') => !under_special_root(d) && d != "/",
+        _ => false,
+    }
+}
+
+/// One argument the weak grammar knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameDef {
+    /// Barclay's long name.
+    pub canonical: String,
+    /// Other names (short name, aliases) the table admits.
+    pub aliases: Vec<String>,
+    /// A collection argument (from the schema).
+    pub collection: bool,
+}
+
+/// The lead's verification record of a rule (from `layout/verified.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verification {
     /// sha256 of the gate report.
@@ -226,7 +309,7 @@ pub struct Verification {
     pub review: String,
 }
 
-/// The user's eligibility record of a rule.
+/// The user's eligibility record of a rule (from `layout/eligible.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Eligibility {
     /// Reference to the user's decision.
@@ -238,7 +321,7 @@ pub struct Eligibility {
 pub struct Rule {
     /// Unique id within the table.
     pub id: String,
-    /// Recorded state.
+    /// Claimed state, backed by the approval files.
     pub state: State,
     /// Argument syntax.
     pub syntax: Syntax,
@@ -246,10 +329,14 @@ pub struct Rule {
     pub jvm: Vec<JvmClass>,
     /// Admitted `-D` properties and their values.
     pub properties: Vec<(String, Vec<String>)>,
-    /// Admitted effective locales ("unset" for none).
+    /// Admitted effective locales.
     pub locale: Vec<String>,
-    /// Admitted `TZ` values ("unset" for none).
+    /// No locale at all is admitted.
+    pub locale_unset: bool,
+    /// Admitted `TZ` values.
     pub timezone: Vec<String>,
+    /// `TZ` absent is admitted.
+    pub timezone_unset: bool,
     /// Arguments that must be present.
     pub require: Vec<String>,
     /// Arguments that may be present.
@@ -260,6 +347,8 @@ pub struct Rule {
     pub values: Vec<(String, Vec<String>)>,
     /// Path syntax.
     pub paths: Vec<(String, Vec<PathPattern>)>,
+    /// sha256 of the rule's envelope (see [`envelope_sha256`]).
+    pub envelope_sha256: String,
     /// Present iff the state is verified or eligible.
     pub verification: Option<Verification>,
     /// Present iff the state is eligible.
@@ -267,12 +356,12 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// True if the rule records verification.
+    /// True if the rule's verification is recorded for its envelope.
     pub fn is_verified(&self) -> bool {
         self.state >= State::Verified && self.verification.is_some()
     }
 
-    /// True if the rule records the user's eligibility.
+    /// True if the user's eligibility is recorded for its envelope.
     pub fn is_eligible(&self) -> bool {
         self.state == State::Eligible && self.verification.is_some() && self.eligibility.is_some()
     }
@@ -291,12 +380,22 @@ impl Rule {
 pub struct Table {
     /// The tool.
     pub tool: String,
-    /// Canonical names and their short names.
-    pub names: Vec<(String, Vec<String>)>,
+    /// The arguments the weak grammar knows.
+    pub names: Vec<NameDef>,
     /// Rules in file order.
     pub rules: Vec<Rule>,
     /// sha256 of the table file's bytes.
     pub sha256: String,
+}
+
+/// What a table is checked against.
+pub struct Context<'a> {
+    /// Every registered tool name.
+    pub registry: &'a [&'a str],
+    /// The pinned jar's argument schema.
+    pub schema: &'a ArgSchema,
+    /// The approval records.
+    pub approvals: &'a Approvals,
 }
 
 const TABLE_KEYS: [&str; 4] = ["schema", "tool", "names", "rule"];
@@ -307,19 +406,40 @@ const RULE_KEYS: [&str; 14] = [
     "jvm",
     "properties",
     "locale",
+    "locale_unset",
     "timezone",
+    "timezone_unset",
     "require",
     "allow",
     "count",
     "values",
     "paths",
-    "verified",
-    "eligible",
 ];
 
-/// Parses and validates a table. `tool` is the name the file is for (its
-/// stem); `registry` lists every registered tool name.
-pub fn parse_table(bytes: &[u8], tool: &str, registry: &[&str]) -> Result<Table, String> {
+/// A rule id: `[a-z0-9][a-z0-9._-]*`, at most 64 bytes.
+pub fn is_rule_id(id: &str) -> bool {
+    id.bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && id.len() <= 64
+        && id.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+/// Parses and validates a table, including its state claims. `tool` is the
+/// name the file is for (its stem).
+pub fn parse_table(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Table, String> {
+    let mut t = parse_envelopes(bytes, tool, ctx)?;
+    for (i, r) in t.rules.iter_mut().enumerate() {
+        back_claim(r, &t.tool, ctx.approvals).map_err(|e| format!("rule {}: {e}", i + 1))?;
+    }
+    Ok(t)
+}
+
+/// Parses and validates a table and computes every rule's envelope, without
+/// looking at the approval records (every rule is left unverified).
+pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Table, String> {
     let doc = toml_subset::parse(bytes).map_err(|e| e.to_string())?;
     for (k, _) in doc.entries() {
         if !TABLE_KEYS.contains(&k.as_str()) {
@@ -339,10 +459,15 @@ pub fn parse_table(bytes: &[u8], tool: &str, registry: &[&str]) -> Result<Table,
             "tool {table_tool:?} is not the table's file name {tool:?}"
         ));
     }
-    if !registry.contains(&tool) {
+    if !ctx.registry.contains(&tool) {
         return Err(format!("{tool:?} is not a registered tool"));
     }
-    let names = parse_names(doc.get("names"))?;
+    if !ctx.schema.has_tool(tool) {
+        return Err(format!(
+            "{tool:?} is not in the pinned jar's argument schema"
+        ));
+    }
+    let names = parse_names(doc.get("names"), tool, ctx.schema)?;
     let rules_v = match doc.get("rule") {
         Some(Value::TableArray(list)) => list,
         Some(_) => return Err("rule must be written as [[rule]] tables".to_string()),
@@ -356,6 +481,11 @@ pub fn parse_table(bytes: &[u8], tool: &str, registry: &[&str]) -> Result<Table,
         }
         rules.push(r);
     }
+    let schema_sha = ctx.schema.tool_sha256(tool);
+    let body = canonical_body(&names, &rules);
+    for r in rules.iter_mut() {
+        r.envelope_sha256 = envelope_hash(tool, &r.id, &schema_sha, &body);
+    }
     Ok(Table {
         tool: table_tool,
         names,
@@ -364,17 +494,207 @@ pub fn parse_table(bytes: &[u8], tool: &str, registry: &[&str]) -> Result<Table,
     })
 }
 
+/// Attaches the approval records that back a rule's claimed state, or refuses.
+fn back_claim(r: &mut Rule, tool: &str, approvals: &Approvals) -> Result<(), String> {
+    if r.state == State::Implemented {
+        return Ok(());
+    }
+    let Some(v) = approvals.verified_for(tool, &r.id, &r.envelope_sha256) else {
+        return Err(format!(
+            "state {} needs the lead's verification record for this exact envelope \
+             (layout/verified.toml: tool {tool}, rule {}, envelope_sha256 {}); none matches",
+            r.state.as_str(),
+            r.id,
+            r.envelope_sha256
+        ));
+    };
+    r.verification = Some(Verification {
+        report_sha256: v.report_sha256.clone(),
+        commit: v.commit.clone(),
+        review: v.review.clone(),
+    });
+    if r.state == State::Eligible {
+        let Some(e) = approvals.eligible_for(v) else {
+            return Err(format!(
+                "state eligible needs the user's eligibility record for this exact envelope \
+                 (layout/eligible.toml: tool {tool}, rule {}, envelope_sha256 {}); none matches",
+                r.id, r.envelope_sha256
+            ));
+        };
+        r.eligibility = Some(Eligibility {
+            decision: e.decision.clone(),
+        });
+    }
+    Ok(())
+}
+
+fn json_list(items: &[String], out: &mut String) {
+    out.push('[');
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json_string(s, out);
+    }
+    out.push(']');
+}
+
+/// The table body an envelope depends on: the names and every rule's
+/// predicates in order, without the state claims, as canonical JSON.
+fn canonical_body(names: &[NameDef], rules: &[Rule]) -> String {
+    let mut s = String::from("\"names\":[");
+    for (i, n) in names.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push('[');
+        json_string(&n.canonical, &mut s);
+        s.push(',');
+        json_list(&n.aliases, &mut s);
+        s.push(',');
+        s.push_str(if n.collection { "true" } else { "false" });
+        s.push(']');
+    }
+    s.push_str("],\"rules\":[");
+    for (i, r) in rules.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str("{\"id\":");
+        json_string(&r.id, &mut s);
+        s.push_str(",\"syntax\":");
+        json_string(r.syntax.as_str(), &mut s);
+        s.push_str(",\"jvm\":");
+        json_list(
+            &r.jvm
+                .iter()
+                .map(|c| c.as_str().to_string())
+                .collect::<Vec<_>>(),
+            &mut s,
+        );
+        s.push_str(",\"properties\":[");
+        for (j, (n, v)) in r.properties.iter().enumerate() {
+            if j > 0 {
+                s.push(',');
+            }
+            s.push('[');
+            json_string(n, &mut s);
+            s.push(',');
+            json_list(v, &mut s);
+            s.push(']');
+        }
+        s.push_str("],\"locale\":");
+        json_list(&r.locale, &mut s);
+        s.push_str(if r.locale_unset {
+            ",\"locale_unset\":true"
+        } else {
+            ",\"locale_unset\":false"
+        });
+        s.push_str(",\"timezone\":");
+        json_list(&r.timezone, &mut s);
+        s.push_str(if r.timezone_unset {
+            ",\"timezone_unset\":true"
+        } else {
+            ",\"timezone_unset\":false"
+        });
+        s.push_str(",\"require\":");
+        json_list(&r.require, &mut s);
+        s.push_str(",\"allow\":");
+        json_list(&r.allow, &mut s);
+        s.push_str(",\"count\":[");
+        for (j, (n, lo, hi)) in r.count.iter().enumerate() {
+            if j > 0 {
+                s.push(',');
+            }
+            s.push('[');
+            json_string(n, &mut s);
+            s.push_str(&format!(",{lo},{hi}]"));
+        }
+        s.push_str("],\"values\":[");
+        for (j, (n, v)) in r.values.iter().enumerate() {
+            if j > 0 {
+                s.push(',');
+            }
+            s.push('[');
+            json_string(n, &mut s);
+            s.push(',');
+            json_list(v, &mut s);
+            s.push(']');
+        }
+        s.push_str("],\"paths\":[");
+        for (j, (n, v)) in r.paths.iter().enumerate() {
+            if j > 0 {
+                s.push(',');
+            }
+            s.push('[');
+            json_string(n, &mut s);
+            s.push(',');
+            json_list(
+                &v.iter().map(PathPattern::as_string).collect::<Vec<_>>(),
+                &mut s,
+            );
+            s.push(']');
+        }
+        s.push_str("]}");
+    }
+    s.push(']');
+    s
+}
+
+fn envelope_text(tool: &str, rule: &str, schema_sha: &str, body: &str) -> String {
+    let mut s = String::from("{\"envelope\":");
+    json_string(ENVELOPE, &mut s);
+    s.push_str(",\"grammar\":");
+    json_string(SCHEMA, &mut s);
+    s.push_str(",\"tool\":");
+    json_string(tool, &mut s);
+    s.push_str(",\"rule\":");
+    json_string(rule, &mut s);
+    s.push_str(",\"args_schema_sha256\":");
+    json_string(schema_sha, &mut s);
+    s.push(',');
+    s.push_str(body);
+    s.push('}');
+    s
+}
+
+fn envelope_hash(tool: &str, rule: &str, schema_sha: &str, body: &str) -> String {
+    sha256::hex_of(envelope_text(tool, rule, schema_sha, body).as_bytes())
+}
+
+/// The canonical envelope text of one rule of a parsed table:
+/// `{"envelope":"rupicard-envelope/1","grammar":"rupicard-routing/1","tool":..,
+/// "rule":..,"args_schema_sha256":..,"names":[..],"rules":[..]}`, with every
+/// rule's predicates (not its state) in file order.
+pub fn envelope_of(table: &Table, rule: &str, schema: &ArgSchema) -> String {
+    envelope_text(
+        &table.tool,
+        rule,
+        &schema.tool_sha256(&table.tool),
+        &canonical_body(&table.names, &table.rules),
+    )
+}
+
+/// sha256 of [`envelope_of`]: what an approval record names.
+pub fn envelope_sha256(table: &Table, rule: &str, schema: &ArgSchema) -> String {
+    sha256::hex_of(envelope_of(table, rule, schema).as_bytes())
+}
+
 fn is_arg_name(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn parse_names(v: Option<&Value>) -> Result<Vec<(String, Vec<String>)>, String> {
+fn never_name(n: &str) -> bool {
+    NEVER_NAMES.iter().any(|x| n.eq_ignore_ascii_case(x))
+}
+
+fn parse_names(v: Option<&Value>, tool: &str, schema: &ArgSchema) -> Result<Vec<NameDef>, String> {
     let t = match v {
         None => return Ok(Vec::new()),
         Some(Value::Table(t)) => t,
         Some(_) => return Err("names must be a table".to_string()),
     };
-    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut out: Vec<NameDef> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for (k, v) in t.entries() {
         let aliases =
@@ -383,9 +703,10 @@ fn parse_names(v: Option<&Value>) -> Result<Vec<(String, Vec<String>)>, String> 
             if !is_arg_name(n) {
                 return Err(format!("names.{k}: {n:?} is not an argument name"));
             }
-            if n.eq_ignore_ascii_case("arguments_file") {
+            if never_name(n) {
                 return Err(format!(
-                    "names.{k}: {n} is never recognised (--arguments_file goes to stock)"
+                    "names.{k}: {n} is never recognised (Barclay reads more arguments from its \
+                     value; such an invocation goes to stock)"
                 ));
             }
             if seen.iter().any(|s| s == n) {
@@ -393,7 +714,26 @@ fn parse_names(v: Option<&Value>) -> Result<Vec<(String, Vec<String>)>, String> 
             }
             seen.push(n.clone());
         }
-        out.push((k.clone(), aliases));
+        let def = schema.arg(tool, k).ok_or_else(|| {
+            format!("names.{k}: {tool} has no argument with the long name {k} in the pinned jar's schema")
+        })?;
+        if def.special {
+            return Err(format!(
+                "names.{k}: {k} is one of Barclay's special arguments and is never recognised"
+            ));
+        }
+        for a in &aliases {
+            if !def.aliases.contains(a) {
+                return Err(format!(
+                    "names.{k}: {a:?} is not a name of {k} in the pinned jar's schema"
+                ));
+            }
+        }
+        out.push(NameDef {
+            canonical: k.clone(),
+            aliases,
+            collection: def.collection,
+        });
     }
     Ok(out)
 }
@@ -427,12 +767,6 @@ fn unique(key: &str, v: Vec<String>) -> Result<Vec<String>, String> {
     Ok(v)
 }
 
-fn is_hex(s: &str, n: usize) -> bool {
-    s.len() == n
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// A `-D` property a rule may admit: the locale and time-zone properties and
 /// listed `samjdk.*` properties. Never `picard.*` or anything else.
 pub fn property_allowed(name: &str) -> bool {
@@ -444,9 +778,15 @@ pub fn property_allowed(name: &str) -> bool {
     })
 }
 
-fn parse_rule(t: &TomlTable, names: &[(String, Vec<String>)]) -> Result<Rule, String> {
+fn parse_rule(t: &TomlTable, names: &[NameDef]) -> Result<Rule, String> {
     for (k, _) in t.entries() {
         if !RULE_KEYS.contains(&k.as_str()) {
+            if k == "verified" || k == "eligible" {
+                return Err(format!(
+                    "a table never records its own approval: [rule.{k}] is not allowed \
+                     (the records live in layout/verified.toml and layout/eligible.toml)"
+                ));
+            }
             return Err(format!("unknown key {k:?}"));
         }
     }
@@ -465,12 +805,18 @@ fn parse_rule(t: &TomlTable, names: &[(String, Vec<String>)]) -> Result<Rule, St
                 .ok_or_else(|| format!("{k} must be an array of strings")),
         }
     };
-    let canonical = |key: &str, n: &str| -> Result<(), String> {
-        if names.iter().any(|(c, _)| c == n) {
-            Ok(())
-        } else {
-            Err(format!("{key}: {n:?} is not a canonical name in [names]"))
+    let get_bool = |k: &str| -> Result<bool, String> {
+        match t.get(k) {
+            None => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(format!("{k} must be true or false")),
         }
+    };
+    let def = |key: &str, n: &str| -> Result<&NameDef, String> {
+        names
+            .iter()
+            .find(|d| d.canonical == n)
+            .ok_or_else(|| format!("{key}: {n:?} is not a canonical name in [names]"))
     };
     let sub = |k: &str| -> Result<Option<&TomlTable>, String> {
         match t.get(k) {
@@ -481,15 +827,7 @@ fn parse_rule(t: &TomlTable, names: &[(String, Vec<String>)]) -> Result<Rule, St
     };
 
     let id = get_str("id")?;
-    let id_ok = id
-        .bytes()
-        .next()
-        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && id.len() <= 64
-        && id.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-        });
-    if !id_ok {
+    if !is_rule_id(&id) {
         return Err(format!(
             "id {id:?} must match [a-z0-9][a-z0-9._-]* (at most 64)"
         ));
@@ -532,22 +870,30 @@ fn parse_rule(t: &TomlTable, names: &[(String, Vec<String>)]) -> Result<Rule, St
             ));
         }
     }
-    let locale = nonempty_unique(
-        "locale",
-        get_list("locale")?.ok_or("locale is missing (list the verified locales, or \"unset\")")?,
-    )?;
-    let timezone = nonempty_unique(
-        "timezone",
-        get_list("timezone")?
-            .ok_or("timezone is missing (list the verified TZ values, or \"unset\")")?,
-    )?;
+    let settings = |key: &str, what: &str| -> Result<(Vec<String>, bool), String> {
+        let list = unique(key, get_list(key)?.unwrap_or_default())?;
+        let unset = get_bool(&format!("{key}_unset"))?;
+        if list.iter().any(|v| v == "unset") {
+            return Err(format!(
+                "{key}: the literal \"unset\" is a value, not absence; write {key}_unset = true"
+            ));
+        }
+        if list.is_empty() && !unset {
+            return Err(format!(
+                "{key} is missing (list the verified {what} values, or {key}_unset = true)"
+            ));
+        }
+        Ok((list, unset))
+    };
+    let (locale, locale_unset) = settings("locale", "locale")?;
+    let (timezone, timezone_unset) = settings("timezone", "TZ")?;
     let require = unique("require", get_list("require")?.unwrap_or_default())?;
     let allow = unique("allow", get_list("allow")?.unwrap_or_default())?;
     for n in &require {
-        canonical("require", n)?;
+        def("require", n)?;
     }
     for n in &allow {
-        canonical("allow", n)?;
+        def("allow", n)?;
         if require.contains(n) {
             return Err(format!("{n:?} is in both require and allow"));
         }
@@ -555,7 +901,7 @@ fn parse_rule(t: &TomlTable, names: &[(String, Vec<String>)]) -> Result<Rule, St
     let mut count = Vec::new();
     if let Some(c) = sub("count")? {
         for (k, v) in c.entries() {
-            canonical("count", k)?;
+            let d = def("count", k)?;
             let (lo, hi) = match v {
                 Value::Int(n) => (*n, *n),
                 Value::Array(a) => match a.as_slice() {
@@ -567,13 +913,18 @@ fn parse_rule(t: &TomlTable, names: &[(String, Vec<String>)]) -> Result<Rule, St
             if lo < 0 || hi < lo || hi > i64::from(u32::MAX) {
                 return Err(format!("count.{k}: need 0 <= min <= max"));
             }
+            if hi > 1 && !d.collection {
+                return Err(format!(
+                    "count.{k}: {k} is not a collection argument, so it occurs at most once"
+                ));
+            }
             count.push((k.clone(), lo as u32, hi as u32));
         }
     }
     let mut values = Vec::new();
     if let Some(c) = sub("values")? {
         for (k, v) in c.entries() {
-            canonical("values", k)?;
+            def("values", k)?;
             let vals =
                 str_list(v).ok_or_else(|| format!("values.{k} must be an array of strings"))?;
             values.push((k.clone(), nonempty_unique(&format!("values.{k}"), vals)?));
@@ -582,7 +933,7 @@ fn parse_rule(t: &TomlTable, names: &[(String, Vec<String>)]) -> Result<Rule, St
     let mut paths = Vec::new();
     if let Some(c) = sub("paths")? {
         for (k, v) in c.entries() {
-            canonical("paths", k)?;
+            def("paths", k)?;
             let pats =
                 str_list(v).ok_or_else(|| format!("paths.{k} must be an array of strings"))?;
             let pats = nonempty_unique(&format!("paths.{k}"), pats)?
@@ -592,84 +943,6 @@ fn parse_rule(t: &TomlTable, names: &[(String, Vec<String>)]) -> Result<Rule, St
             paths.push((k.clone(), pats));
         }
     }
-    let verification = match sub("verified")? {
-        None => None,
-        Some(v) => {
-            for (k, _) in v.entries() {
-                if !["report_sha256", "commit", "review"].contains(&k.as_str()) {
-                    return Err(format!("verified: unknown key {k:?}"));
-                }
-            }
-            let s = |k: &str| match v.get(k) {
-                Some(Value::Str(x)) => Ok(x.clone()),
-                _ => Err(format!("verified.{k} must be a string")),
-            };
-            let rec = Verification {
-                report_sha256: s("report_sha256")?,
-                commit: s("commit")?,
-                review: s("review")?,
-            };
-            if !is_hex(&rec.report_sha256, 64) {
-                return Err("verified.report_sha256 must be 64 lowercase hex digits".to_string());
-            }
-            if !is_hex(&rec.commit, 40) {
-                return Err("verified.commit must be 40 lowercase hex digits".to_string());
-            }
-            if rec.review.trim().is_empty() {
-                return Err("verified.review must name the review".to_string());
-            }
-            Some(rec)
-        }
-    };
-    let eligibility =
-        match sub("eligible")? {
-            None => None,
-            Some(v) => {
-                for (k, _) in v.entries() {
-                    if !["by", "decision"].contains(&k.as_str()) {
-                        return Err(format!("eligible: unknown key {k:?}"));
-                    }
-                }
-                match v.get("by") {
-                    Some(Value::Str(b)) if b == "user" => {}
-                    _ => return Err(
-                        "eligible.by must be \"user\": only the user marks an envelope eligible"
-                            .to_string(),
-                    ),
-                }
-                let decision = match v.get("decision") {
-                    Some(Value::Str(d)) if !d.trim().is_empty() => d.clone(),
-                    _ => return Err("eligible.decision must name the user's decision".to_string()),
-                };
-                Some(Eligibility { decision })
-            }
-        };
-    // The recorded state and the records must agree exactly: nothing is inferred.
-    match (state, verification.is_some(), eligibility.is_some()) {
-        (State::Implemented, false, false) => {}
-        (State::Verified, true, false) => {}
-        (State::Eligible, true, true) => {}
-        (State::Implemented, _, _) => {
-            return Err(
-                "state implemented must not carry a verified or eligible record".to_string(),
-            );
-        }
-        (State::Verified, false, _) => {
-            return Err("state verified needs a [rule.verified] record".to_string());
-        }
-        (State::Verified, true, true) => {
-            return Err(
-                "state verified must not carry an eligible record (state eligible does)"
-                    .to_string(),
-            );
-        }
-        (State::Eligible, false, _) => {
-            return Err("state eligible needs a [rule.verified] record".to_string());
-        }
-        (State::Eligible, true, false) => {
-            return Err("state eligible needs the user's [rule.eligible] record".to_string());
-        }
-    }
     Ok(Rule {
         id,
         state,
@@ -677,14 +950,17 @@ fn parse_rule(t: &TomlTable, names: &[(String, Vec<String>)]) -> Result<Rule, St
         jvm,
         properties,
         locale,
+        locale_unset,
         timezone,
+        timezone_unset,
         require,
         allow,
         count,
         values,
         paths,
-        verification,
-        eligibility,
+        envelope_sha256: String::new(),
+        verification: None,
+        eligibility: None,
     })
 }
 
@@ -693,48 +969,57 @@ fn parse_rule(t: &TomlTable, names: &[(String, Vec<String>)]) -> Result<Rule, St
 /// A JVM option as the routing language sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JvmOption {
-    /// An option of a fixed class.
-    Class(JvmClass),
+    /// An option of a fixed class; the slot says which setting it makes
+    /// (`Xmx`, `Xms`, `Xss`, `gc`, `tmpdir`), and the value is in bytes for
+    /// sizes.
+    Class(JvmClass, &'static str, u64),
     /// `-D<name>=<value>` with a property that rules may admit.
     Property(String, String),
 }
 
-fn is_size(s: &str) -> bool {
-    let digits = s.strip_suffix(['k', 'K', 'm', 'M', 'g', 'G']).unwrap_or(s);
-    !digits.is_empty() && !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit())
+fn size_bytes(s: &str) -> u64 {
+    let (digits, unit) = s.split_at(s.len() - 1);
+    let n: u64 = digits.parse().unwrap_or(0);
+    n << match unit {
+        "k" => 10,
+        "m" => 20,
+        _ => 30,
+    }
 }
 
-/// Classifies one JVM option, or explains why no rule can admit it.
+/// Classifies one JVM option, or explains why no rule can admit it. Only the
+/// exact forms listed in [`HEAP_SIZES`], [`STACK_SIZES`], [`GC_OPTIONS`], an
+/// absolute plain `java.io.tmpdir` and the admissible `-D` properties are
+/// recognised.
 pub fn classify_jvm_option(opt: &OsStr) -> Result<JvmOption, String> {
     let s = opt
         .to_str()
         .ok_or_else(|| format!("JVM option {opt:?} is not UTF-8"))?;
     let off = || format!("JVM option {s} is not on the whitelist");
-    if let Some(x) = s.strip_prefix("-Xmx").or_else(|| s.strip_prefix("-Xms")) {
-        return if is_size(x) {
-            Ok(JvmOption::Class(JvmClass::Heap))
-        } else {
-            Err(off())
-        };
+    for (prefix, slot) in [("-Xmx", "Xmx"), ("-Xms", "Xms")] {
+        if let Some(x) = s.strip_prefix(prefix) {
+            return if HEAP_SIZES.contains(&x) {
+                Ok(JvmOption::Class(JvmClass::Heap, slot, size_bytes(x)))
+            } else {
+                Err(off())
+            };
+        }
     }
     if let Some(x) = s.strip_prefix("-Xss") {
-        return if is_size(x) {
-            Ok(JvmOption::Class(JvmClass::Stack))
+        return if STACK_SIZES.contains(&x) {
+            Ok(JvmOption::Class(JvmClass::Stack, "Xss", size_bytes(x)))
         } else {
             Err(off())
         };
     }
-    if matches!(
-        s,
-        "-XX:+UseSerialGC" | "-XX:+UseParallelGC" | "-XX:+UseG1GC"
-    ) {
-        return Ok(JvmOption::Class(JvmClass::Gc));
+    if GC_OPTIONS.contains(&s) {
+        return Ok(JvmOption::Class(JvmClass::Gc, "gc", 0));
     }
     if let Some(x) = s.strip_prefix("-Djava.io.tmpdir=") {
-        return if x.is_empty() {
-            Err(off())
+        return if x.starts_with('/') && is_plain_path(x, None) {
+            Ok(JvmOption::Class(JvmClass::Tmpdir, "tmpdir", 0))
         } else {
-            Ok(JvmOption::Class(JvmClass::Tmpdir))
+            Err(off())
         };
     }
     if let Some(x) = s.strip_prefix("-D")
@@ -746,6 +1031,40 @@ pub fn classify_jvm_option(opt: &OsStr) -> Result<JvmOption, String> {
     Err(off())
 }
 
+/// Classifies the JVM options and refuses conflicting ones: one setting per
+/// slot (each of -Xmx, -Xms, -Xss, the collector, the temporary directory and
+/// each property at most once), and -Xms no larger than -Xmx.
+pub fn classify_jvm_options(opts: &[OsString]) -> Result<Vec<JvmOption>, String> {
+    let mut out: Vec<JvmOption> = Vec::new();
+    for o in opts {
+        let c = classify_jvm_option(o)?;
+        let dup = out.iter().any(|x| match (x, &c) {
+            (JvmOption::Class(_, a, _), JvmOption::Class(_, b, _)) => a == b,
+            (JvmOption::Property(a, _), JvmOption::Property(b, _)) => a == b,
+            _ => false,
+        });
+        if dup {
+            return Err(format!(
+                "JVM option {} sets what an earlier option already set",
+                o.to_string_lossy()
+            ));
+        }
+        out.push(c);
+    }
+    let size = |slot: &str| {
+        out.iter().find_map(|x| match x {
+            JvmOption::Class(_, s, n) if *s == slot => Some(*n),
+            _ => None,
+        })
+    };
+    if let (Some(ms), Some(mx)) = (size("Xms"), size("Xmx"))
+        && ms > mx
+    {
+        return Err("JVM options: -Xms is larger than -Xmx".to_string());
+    }
+    Ok(out)
+}
+
 /// One argument occurrence: canonical name and value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Arg {
@@ -755,13 +1074,31 @@ pub struct Arg {
     pub value: String,
 }
 
+/// Why Barclay would read a value as more than one literal value, if it would:
+/// `null` (Barclay's reset value, in any case here) for any argument, and a
+/// value ending in `.list` or `.args` (any case here) for a collection.
+fn expansion(def: &NameDef, v: &str) -> Option<String> {
+    if v.eq_ignore_ascii_case("null") {
+        return Some(format!("{v}: Barclay reads \"null\" as no value"));
+    }
+    let lower = v.to_ascii_lowercase();
+    if def.collection && EXPANSION_SUFFIXES.iter().any(|s| lower.ends_with(s)) {
+        return Some(format!(
+            "{v}: Barclay expands a .list or .args value of the collection argument {} from the file",
+            def.canonical
+        ));
+    }
+    None
+}
+
 /// The weak grammar (PLAN-v2 2.4): all-modern (`--NAME value`, `-N value`) or
-/// all-legacy (`NAME=value`), exact names from the table only. Returns the
-/// syntax (None for no arguments) and the occurrences, or why the tokens are
-/// not recognised.
+/// all-legacy (`NAME=value`), exact names from the table only, no value that
+/// Barclay would expand or reset, and a non-collection argument at most once.
+/// Returns the syntax (None for no arguments) and the occurrences, or why the
+/// tokens are not recognised.
 pub fn weak_grammar(
     args: &[OsString],
-    names: &[(String, Vec<String>)],
+    names: &[NameDef],
 ) -> Result<(Option<Syntax>, Vec<Arg>), String> {
     let mut toks = Vec::with_capacity(args.len());
     for a in args {
@@ -773,20 +1110,31 @@ pub fn weak_grammar(
     if toks.is_empty() {
         return Ok((None, Vec::new()));
     }
-    let long = |n: &str| names.iter().find(|(c, _)| c == n).map(|(c, _)| c.clone());
-    let short = |n: &str| {
-        names
-            .iter()
-            .find(|(_, a)| a.iter().any(|x| x == n))
-            .map(|(c, _)| c.clone())
-    };
+    let long = |n: &str| names.iter().find(|d| d.canonical == n);
+    let short = |n: &str| names.iter().find(|d| d.aliases.iter().any(|x| x == n));
     let looks_legacy = |t: &str| !t.starts_with('-') && t.contains('=');
-    let mut out = Vec::new();
-    if toks[0].starts_with('-') {
+    let mut out: Vec<Arg> = Vec::new();
+    let mut push = |def: &NameDef, t: &str, v: &str| -> Result<(), String> {
+        if let Some(why) = expansion(def, v) {
+            return Err(format!("{t}: {why}"));
+        }
+        if !def.collection && out.iter().any(|a| a.name == def.canonical) {
+            return Err(format!(
+                "{t}: {} is not a collection argument and is given twice",
+                def.canonical
+            ));
+        }
+        out.push(Arg {
+            name: def.canonical.clone(),
+            value: v.to_string(),
+        });
+        Ok(())
+    };
+    let syntax = if toks[0].starts_with('-') {
         let mut i = 0;
         while i < toks.len() {
             let t = toks[i];
-            let canon = if let Some(n) = t.strip_prefix("--") {
+            let def = if let Some(n) = t.strip_prefix("--") {
                 if n.contains('=') {
                     return Err(format!("{t}: the --NAME=value form is not recognised"));
                 }
@@ -820,13 +1168,10 @@ pub fn weak_grammar(
                     "{t} {v}: a value with '=' makes Picard see mixed syntax"
                 ));
             }
-            out.push(Arg {
-                name: canon,
-                value: v.to_string(),
-            });
+            push(def, t, v)?;
             i += 2;
         }
-        Ok((Some(Syntax::Modern), out))
+        Syntax::Modern
     } else {
         for t in &toks {
             if t.starts_with('-') {
@@ -838,7 +1183,7 @@ pub fn weak_grammar(
             if !is_arg_name(n) {
                 return Err(format!("{t}: not an argument name"));
             }
-            let canon = long(n)
+            let def = long(n)
                 .or_else(|| short(n))
                 .ok_or_else(|| format!("{t}: {n} is not a name in the table"))?;
             if v.starts_with('-') {
@@ -849,28 +1194,42 @@ pub fn weak_grammar(
             if v.is_empty() {
                 return Err(format!("{t}: an empty value is not recognised"));
             }
-            out.push(Arg {
-                name: canon,
-                value: v.to_string(),
-            });
+            push(def, t, v)?;
         }
-        Ok((Some(Syntax::Legacy), out))
-    }
+        Syntax::Legacy
+    };
+    Ok((Some(syntax), out))
+}
+
+/// An environment setting: absent, or set to a value. Absence is never
+/// spelled as a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Setting {
+    /// Not set (for the locale: no locale variable is set to a non-empty value).
+    Absent,
+    /// Set to this value.
+    Value(String),
+}
+
+fn env_get<'a>(env: &'a [(OsString, OsString)], k: &str) -> Option<&'a OsString> {
+    env.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v)
+}
+
+fn nonempty<'a>(env: &'a [(OsString, OsString)], k: &str) -> Option<&'a OsString> {
+    env_get(env, k).filter(|v| !v.is_empty())
 }
 
 /// The effective locale of an environment: `LC_ALL` if set and non-empty;
-/// otherwise, if any other `LC_*` is set and non-empty, none (mixed); otherwise
-/// `LANG` if set and non-empty; otherwise "unset".
-pub fn effective_locale(env: &[(OsString, OsString)]) -> Option<String> {
-    let get = |k: &str| {
-        env.iter()
-            .rev()
-            .find(|(n, _)| n == k)
-            .map(|(_, v)| v.clone())
-            .filter(|v| !v.is_empty())
+/// otherwise, if any other `LC_*` is set and non-empty, none (mixed, an
+/// error); otherwise `LANG` if set and non-empty; otherwise absent.
+pub fn effective_locale(env: &[(OsString, OsString)]) -> Result<Setting, String> {
+    let utf8 = |v: &OsString| {
+        v.to_str()
+            .map(|s| Setting::Value(s.to_string()))
+            .ok_or_else(|| "the locale environment is not UTF-8".to_string())
     };
-    if let Some(v) = get("LC_ALL") {
-        return v.into_string().ok();
+    if let Some(v) = nonempty(env, "LC_ALL") {
+        return utf8(v);
     }
     let other_lc = env.iter().any(|(n, v)| {
         n.to_str()
@@ -878,20 +1237,36 @@ pub fn effective_locale(env: &[(OsString, OsString)]) -> Option<String> {
             && !v.is_empty()
     });
     if other_lc {
-        return None;
+        return Err(
+            "the locale environment is mixed (an LC_* other than LC_ALL is set)".to_string(),
+        );
     }
-    match get("LANG") {
-        Some(v) => v.into_string().ok(),
-        None => Some("unset".to_string()),
+    match nonempty(env, "LANG") {
+        Some(v) => utf8(v),
+        None => Ok(Setting::Absent),
     }
 }
 
-/// `TZ`, or "unset".
-pub fn effective_timezone(env: &[(OsString, OsString)]) -> Option<String> {
-    match env.iter().rev().find(|(n, _)| n == "TZ") {
-        None => Some("unset".to_string()),
-        Some((_, v)) => v.clone().into_string().ok(),
+/// `TZ`: absent, or its exact value (the empty string is a value).
+pub fn effective_timezone(env: &[(OsString, OsString)]) -> Result<Setting, String> {
+    match env_get(env, "TZ") {
+        None => Ok(Setting::Absent),
+        Some(v) => v
+            .to_str()
+            .map(|s| Setting::Value(s.to_string()))
+            .ok_or_else(|| "TZ is not UTF-8".to_string()),
     }
+}
+
+/// True if the JVM will decode its arguments as UTF-8, as far as can be
+/// established before it starts: the effective `LC_CTYPE` (`LC_ALL`, else
+/// `LC_CTYPE`, else `LANG`, each if non-empty) is one of [`UTF8_LOCALES`].
+pub fn jvm_charset_is_utf8(env: &[(OsString, OsString)]) -> bool {
+    let v = nonempty(env, "LC_ALL")
+        .or_else(|| nonempty(env, "LC_CTYPE"))
+        .or_else(|| nonempty(env, "LANG"));
+    v.and_then(|v| v.to_str())
+        .is_some_and(|v| UTF8_LOCALES.contains(&v))
 }
 
 /// The invocation as the routing language sees it.
@@ -902,6 +1277,8 @@ pub struct Invocation<'a> {
     pub args: &'a [OsString],
     /// The environment.
     pub env: &'a [(OsString, OsString)],
+    /// The working directory (for relative plain paths), if known.
+    pub cwd: Option<&'a Path>,
 }
 
 /// Result of evaluating a table.
@@ -918,19 +1295,25 @@ pub enum Evaluation {
 pub type Checked = (Vec<JvmOption>, Option<Syntax>, Vec<Arg>);
 
 /// Checks that come before any rule: environment injection, the JVM-option
-/// whitelist and the weak grammar.
-pub fn global_checks(
-    inv: &Invocation<'_>,
-    names: &[(String, Vec<String>)],
-) -> Result<Checked, String> {
+/// whitelist and conflicts, the argument charset and the weak grammar.
+pub fn global_checks(inv: &Invocation<'_>, names: &[NameDef]) -> Result<Checked, String> {
     for v in STOCK_ENV {
         if inv.env.iter().any(|(n, _)| n == v) {
             return Err(format!("environment variable {v} is set"));
         }
     }
-    let mut jvm = Vec::new();
-    for o in inv.jvm {
-        jvm.push(classify_jvm_option(o)?);
+    let jvm = classify_jvm_options(inv.jvm)?;
+    let non_ascii = inv
+        .jvm
+        .iter()
+        .chain(inv.args)
+        .any(|a| !a.as_encoded_bytes().is_ascii());
+    if non_ascii && !jvm_charset_is_utf8(inv.env) {
+        return Err(
+            "an argument is not ASCII and the JVM's charset cannot be established as UTF-8 \
+             before it starts (the effective LC_CTYPE is not C.UTF-8)"
+                .to_string(),
+        );
     }
     let (syntax, args) = weak_grammar(inv.args, names).map_err(|e| format!("weak grammar: {e}"))?;
     Ok((jvm, syntax, args))
@@ -942,7 +1325,7 @@ pub fn rule_mismatch(
     jvm: &[JvmOption],
     syntax: Option<Syntax>,
     args: &[Arg],
-    env: &[(OsString, OsString)],
+    inv: &Invocation<'_>,
 ) -> Option<String> {
     if let Some(s) = syntax
         && s != rule.syntax
@@ -955,7 +1338,7 @@ pub fn rule_mismatch(
     }
     for o in jvm {
         match o {
-            JvmOption::Class(c) => {
+            JvmOption::Class(c, _, _) => {
                 if !rule.jvm.contains(c) {
                     return Some(format!("JVM option class {} is not admitted", c.as_str()));
                 }
@@ -969,15 +1352,23 @@ pub fn rule_mismatch(
             },
         }
     }
-    match effective_locale(env) {
-        Some(l) if rule.locale.contains(&l) => {}
-        Some(l) => return Some(format!("locale {l:?} is not admitted")),
-        None => return Some("the locale environment is mixed or not UTF-8".to_string()),
+    match effective_locale(inv.env) {
+        Ok(Setting::Value(l)) if rule.locale.contains(&l) => {}
+        Ok(Setting::Value(l)) => return Some(format!("locale {l:?} is not admitted")),
+        Ok(Setting::Absent) if rule.locale_unset => {}
+        Ok(Setting::Absent) => {
+            return Some("no locale is set, and the rule does not admit that".to_string());
+        }
+        Err(e) => return Some(e),
     }
-    match effective_timezone(env) {
-        Some(z) if rule.timezone.contains(&z) => {}
-        Some(z) => return Some(format!("TZ {z:?} is not admitted")),
-        None => return Some("TZ is not UTF-8".to_string()),
+    match effective_timezone(inv.env) {
+        Ok(Setting::Value(z)) if rule.timezone.contains(&z) => {}
+        Ok(Setting::Value(z)) => return Some(format!("TZ {z:?} is not admitted")),
+        Ok(Setting::Absent) if rule.timezone_unset => {}
+        Ok(Setting::Absent) => {
+            return Some("TZ is not set, and the rule does not admit that".to_string());
+        }
+        Err(e) => return Some(e),
     }
     for a in args {
         if !rule.admits(&a.name) {
@@ -1005,7 +1396,7 @@ pub fn rule_mismatch(
     }
     for (n, pats) in &rule.paths {
         for a in args.iter().filter(|a| &a.name == n) {
-            if !pats.iter().any(|p| p.matches(&a.value)) {
+            if !pats.iter().any(|p| p.matches(&a.value, inv.cwd)) {
                 return Some(format!("{n}={} does not match its path patterns", a.value));
             }
         }
@@ -1036,7 +1427,7 @@ pub fn evaluate(table: &Table, inv: &Invocation<'_>, min_state: State) -> Evalua
             ));
             continue;
         }
-        match rule_mismatch(r, &jvm, syntax, &args, inv.env) {
+        match rule_mismatch(r, &jvm, syntax, &args, inv) {
             None => return Evaluation::Matched(Box::new(r.clone())),
             Some(w) => why.push(format!("{}: {w}", r.id)),
         }

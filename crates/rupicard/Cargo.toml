@@ -16,9 +16,11 @@ name = "rupicard"
 name = "rupicard-native"
 path = "src/main.rs"
 
-# The launcher (P0-LAUNCH, PLAN-v1 4.2 and PLAN-v2 2.4).
+# The launcher's decision maker (P0-LAUNCH, PLAN-v1 4.2 and PLAN-v2 2.4). The
+# launcher itself is the stub it writes at target/release/rupicard
+# (scripts/build_launcher; see src/stub.rs).
 [[bin]]
-name = "rupicard"
+name = "rupicard-launch"
 path = "src/bin/rupicard.rs"
 
 # Routing-table checker (P0-LAUNCH); never starts a JVM.
