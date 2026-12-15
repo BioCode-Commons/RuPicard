@@ -6,15 +6,20 @@ license.workspace = true
 publish.workspace = true
 autobins = false
 
-# Lead ruling L30: this package does not inherit the workspace's
-# unsafe_code = "forbid" (rustc would then refuse the one allowed file) but
-# denies it; every target root except src/bin/rupicard.rs carries
-# #![forbid(unsafe_code)], and the gate (deps_check, build_check) checks both.
+# Lead rulings L30 and L34: this package does not inherit the workspace's
+# unsafe_code = "forbid" (rustc would then refuse its two allowed files,
+# src/bin/rupicard.rs and src/jni.rs) but denies it; every target root except
+# src/bin/rupicard.rs carries #![forbid(unsafe_code)], except the library root,
+# which denies it and forbids it on every module but jni (generated), and the
+# gate (deps_check, build_check) checks all of it.
 [lints.rust]
 unsafe_code = "deny"
 
+# The library is also the core library (L34): target/<profile>/librupicard.so,
+# which Boot.main loads with System.load.
 [lib]
 name = "rupicard"
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "rupicard-native"
