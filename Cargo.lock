@@ -18,6 +18,10 @@ version = "0.0.0"
 [[package]]
 name = "rupicard-core"
 version = "0.0.0"
+dependencies = [
+ "rupicard-boundary",
+ "rupicard-spi",
+]
 
 [[package]]
 name = "rupicard-jdk"
