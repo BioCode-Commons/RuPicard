@@ -24,6 +24,7 @@
 //! ```
 //!
 //! Exit status: 0 ok, 1 a check failed or nothing matched, 2 usage.
+#![forbid(unsafe_code)]
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -254,7 +255,7 @@ fn run(args: &[OsString]) -> i32 {
                 );
                 return 1;
             }
-            let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+            let env = launch::env_pairs(&launch::process_env());
             let cwd = std::env::current_dir().ok();
             let inv = routing::Invocation {
                 jvm: &cl.jvm,
@@ -287,13 +288,8 @@ fn run(args: &[OsString]) -> i32 {
             let [dir] = o.rest.as_slice() else {
                 return usage();
             };
-            let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-            let backend = env
-                .iter()
-                .rev()
-                .find(|(n, _)| n == "RUPICARD_BACKEND")
-                .map(|(_, v)| v.as_os_str());
-            let mode = match launch::mode(backend) {
+            let env = launch::env_pairs(&launch::process_env());
+            let mode = match launch::backend_value(&env).and_then(launch::mode) {
                 Ok(m) => m,
                 Err(e) => {
                     print!("usage-error {e}");

@@ -1302,6 +1302,20 @@ pub fn global_checks(inv: &Invocation<'_>, names: &[NameDef]) -> Result<Checked,
             return Err(format!("environment variable {v} is set"));
         }
     }
+    // A variable set twice is read differently by C (the first) and by
+    // java.lang.System.getenv (the last); an empty name breaks stock Picard's
+    // logging. No envelope covers either.
+    for (i, (n, _)) in inv.env.iter().enumerate() {
+        if n.is_empty() {
+            return Err("the environment has a variable with an empty name".to_string());
+        }
+        if inv.env[..i].iter().any(|(m, _)| m == n) {
+            return Err(format!(
+                "environment variable {} is set more than once",
+                n.to_string_lossy()
+            ));
+        }
+    }
     let jvm = classify_jvm_options(inv.jvm)?;
     let non_ascii = inv
         .jvm

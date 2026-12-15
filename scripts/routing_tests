@@ -9,19 +9,16 @@
 #    tests of the stock route: signal state, closed descriptors, environment) pass against
 #    this checkout's launcher. They live in the verify worktree (src/test -> <vwt>/rust-tests),
 #    never in this repository.
-# Needs the release build (`cargo build --workspace --release`), which the gate makes first;
-# the entry stub target/release/rupicard is (re)written here from that build, exactly as
-# scripts/build_launcher writes it.
+# Needs the release build (`cargo build --workspace --release`), which the gate makes first.
 # Not yet here (gate Q, with the first native command): per-envelope tests that every
 # invocation class outside a tool's envelope goes to stock under auto and exits 69 under rust.
 set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: scripts/routing_tests <slug>" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 BIN="$ROOT/target/release"
-for b in rupicard-launch rupicard-route rupicard-native; do
+for b in rupicard rupicard-route rupicard-native; do
   test -x "$BIN/$b" || { echo "routing_tests: $BIN/$b is missing: build the workspace (release) first" >&2; exit 1; }
 done
-"$BIN/rupicard-launch" --write-stub "$BIN/rupicard"
 shopt -s nullglob
 tables=("$ROOT"/routing/*.toml)
 if [ ${#tables[@]} -gt 0 ]; then

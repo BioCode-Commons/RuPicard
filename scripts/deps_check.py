@@ -36,7 +36,17 @@ and fails when:
     L14, so the default and all-features builds are every configuration;
   - an approved member does not inherit the workspace lints with
     unsafe_code = "forbid", or is not edition 2024 (so no `extern` block can
-    link a native library);
+    link a native library). The one exception (lead ruling L30, user-approved)
+    is UNSAFE_PACKAGE, which must declare exactly UNSAFE_PACKAGE_LINTS
+    (unsafe_code = "deny") so that its one file UNSAFE_FILE can allow it;
+  - `unsafe` (the keyword, outside comments and strings) appears in any .rs
+    file of an approved member other than UNSAFE_FILE; a target root (lib,
+    bin, proc-macro source) other than UNSAFE_FILE lacks the inner attribute
+    #![forbid(unsafe_code)]; any file other than UNSAFE_FILE names unsafe_code
+    in a lint attribute other than forbid; UNSAFE_FILE lacks #![no_main] or
+    #![allow(unsafe_code)], has an unsafe site that is not on the documented
+    list UNSAFE_SITES, or an unsafe site without a `// SAFETY:` comment directly
+    above it;
   - a member target is not a lib or bin (or an approved build script), is not
     edition 2024, or its source is not the member's generated src/lib.rs, a
     module row with a binary role, or the member's approved build.rs; a
@@ -90,6 +100,135 @@ DENY_NATIVE_STEMS = ("zlib", "deflate", "libdeflate", "isal", "igzip", "hts", "b
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 # A build-script instruction inside a string literal: cargo:KEY=VALUE or cargo::KEY=VALUE.
 BUILD_INSTR_RE = re.compile(r"(?:^|[^\w-])rustc-([a-z-]+)=(\S*)")
+
+
+# Lead ruling L30 (user-approved): the one file of the workspace allowed `unsafe`,
+# named by exact path (docs/SCOPE.md), its package, and that package's lints.
+UNSAFE_FILE = "crates/rupicard/src/bin/rupicard.rs"
+UNSAFE_PACKAGE = "rupicard"
+UNSAFE_PACKAGE_DIR = "crates/rupicard"
+UNSAFE_PACKAGE_LINTS = {"rust": {"unsafe_code": "deny"}}
+# The documented unsafe operations of UNSAFE_FILE (its module documentation lists
+# them), as token sequences: comments and white space do not count, string
+# literals appear as their bodies. Any other unsafe site fails the check.
+UNSAFE_SITES = (
+    "# [ unsafe ( no_mangle ) ]",
+    "unsafe extern C { fn execve ( path : * const c_char , argv : * const * const c_char , "
+    "envp : * const * const c_char ) -> c_int ; }",
+    "unsafe { CStr :: from_ptr ( p ) }",
+    "unsafe { * argv . add ( i ) }",
+    "unsafe { * envp . add ( i ) }",
+    "unsafe { execve ( c_path . as_ptr ( ) , c_argv . as_ptr ( ) , envp ) }",
+)
+
+
+def unsafe_sites(src):
+    """(first line, token text) of every unsafe site of a tokenized file: an
+    #[unsafe(...)] attribute, an unsafe block, an unsafe extern block, or any
+    other use of the keyword (unsafe fn, impl, trait: never documented)."""
+    out = []
+    toks = src.toks
+    for i, t in enumerate(toks):
+        if not src.is_kw(i, "unsafe"):
+            continue
+        if src.is_p(i - 1, "[") and src.is_p(i - 2, "#"):
+            a, b = i - 2, src.match.get(i - 1, i)
+        elif src.is_p(i + 1, "{"):
+            a, b = i, src.match[i + 1]
+        elif src.is_kw(i + 1, "extern"):
+            j = i + 1
+            while j < len(toks) and not src.is_p(j, "{"):
+                j += 1
+            a, b = i, src.match.get(j, j)
+        else:
+            a, b = i, min(i + 1, len(toks) - 1)
+        out.append((toks[a].line, " ".join(x.value for x in toks[a:b + 1])))
+    return out
+
+
+def has_inner_attr(src, name, arg):
+    """True if the file has the top-level inner attribute #![name(arg)] (or #![name] for arg None)."""
+    for i in src.top_level():
+        if src.is_p(i, "#") and src.is_p(i + 1, "!") and src.is_p(i + 2, "[") and src.is_id(i + 3, name):
+            if arg is None:
+                if src.is_p(i + 4, "]"):
+                    return True
+            elif src.is_p(i + 4, "(") and src.is_id(i + 5, arg) and src.is_p(i + 6, ")") and src.is_p(i + 7, "]"):
+                return True
+    return False
+
+
+def lint_attr_levels(src):
+    """Lint levels (allow, warn, deny, forbid, expect) under which the file names unsafe_code."""
+    levels = set()
+    toks = src.toks
+    for i, t in enumerate(toks):
+        if t.kind == "ident" and t.value == "unsafe_code":
+            j = i
+            while j > 0 and not src.is_p(j, "("):
+                j -= 1
+            if src.is_id(j - 1):
+                levels.add(toks[j - 1].value)
+            else:
+                levels.add("?")
+    return levels
+
+
+def safety_commented(lines, line):
+    """True if the comment lines directly above line `line` (1-based) contain `// SAFETY:`."""
+    k = line - 2
+    found = False
+    while k >= 0 and lines[k].strip().startswith("//"):
+        if lines[k].strip().startswith("// SAFETY:"):
+            found = True
+        k -= 1
+    return found
+
+
+def unsafe_errors(real_root, member_dirs, root_files):
+    """The L30 checks over the sources of the approved members. root_files: the
+    repository-relative sources of every lib, bin and proc-macro target."""
+    errs = []
+    for d in sorted(member_dirs):
+        for dirpath, dirnames, filenames in os.walk(d):
+            dirnames[:] = sorted(x for x in dirnames if x != "target")
+            for fn in sorted(filenames):
+                if not fn.endswith(".rs"):
+                    continue
+                full = os.path.join(dirpath, fn)
+                rel = os.path.relpath(full, real_root)
+                try:
+                    with open(full, "rb") as fh:
+                        text = fh.read().decode("utf-8", "replace")
+                    src = rust_lex.Source(text)
+                except (OSError, rust_lex.LexError) as e:
+                    errs.append("%s: cannot tokenize for the unsafe check: %s" % (rel, e))
+                    continue
+                sites = unsafe_sites(src)
+                levels = lint_attr_levels(src)
+                if rel != UNSAFE_FILE:
+                    for line, _ in sites:
+                        errs.append("%s:%d: `unsafe` is allowed only in %s (L30)" % (rel, line, UNSAFE_FILE))
+                    if levels - {"forbid"}:
+                        errs.append("%s: names unsafe_code under %s; only forbid is allowed outside %s (L30)" % (
+                            rel, "/".join(sorted(levels - {"forbid"})), UNSAFE_FILE))
+                    if rel in root_files and not has_inner_attr(src, "forbid", "unsafe_code"):
+                        errs.append("%s: a target root must carry #![forbid(unsafe_code)] (L30)" % rel)
+                    continue
+                if not has_inner_attr(src, "no_main", None):
+                    errs.append("%s: must be #![no_main] (L30)" % rel)
+                if not has_inner_attr(src, "allow", "unsafe_code"):
+                    errs.append("%s: must carry #![allow(unsafe_code)] (L30)" % rel)
+                lines = text.split("\n")
+                for line, site in sites:
+                    if site not in UNSAFE_SITES:
+                        errs.append("%s:%d: unsafe site not on the documented list (L30): %s" % (rel, line, site))
+                    if not safety_commented(lines, line):
+                        errs.append("%s:%d: unsafe site without a `// SAFETY:` comment directly above it" % (
+                            rel, line))
+    if not os.path.isfile(os.path.join(real_root, UNSAFE_FILE)):
+        errs.append("%s: the file L30 names does not exist" % UNSAFE_FILE)
+    return errs
 
 
 def tokens(name):
@@ -712,6 +851,7 @@ def run(root, env=None, meta=None, trees=None):
     if ws_unsafe != "forbid":
         errs.append("Cargo.toml: [workspace.lints.rust] unsafe_code must be \"forbid\"")
     seen_scripts = set()
+    unsafe_roots, unsafe_dirs = set(), set()
     layout_rows = load_layout_rows(root)
     for pid in sorted(approved_ids):
         p = pkgs[pid]
@@ -723,9 +863,18 @@ def run(root, env=None, meta=None, trees=None):
                 mdata = tomllib.load(f)
         except (OSError, tomllib.TOMLDecodeError):
             mdata = {}
-        if mdata.get("lints", {}).get("workspace") is not True:
+        if p["name"] == UNSAFE_PACKAGE:
+            if mdata.get("lints") != UNSAFE_PACKAGE_LINTS:
+                errs.append("%s: [lints] must be exactly %s (lead ruling L30), not %s" % (
+                    p["name"], UNSAFE_PACKAGE_LINTS, mdata.get("lints")))
+        elif mdata.get("lints", {}).get("workspace") is not True:
             errs.append("%s: must inherit the workspace lints ([lints] workspace = true)" % p["name"])
         errs += target_errors(p, d, real_root, scripts_allow, layout_rows, seen_scripts)
+        for t in p.get("targets", []):
+            if set(t.get("kind", [])) & {"lib", "bin", "proc-macro"}:
+                unsafe_roots.add(os.path.relpath(os.path.realpath(t["src_path"]), real_root))
+        unsafe_dirs.add(d)
+    errs += unsafe_errors(real_root, unsafe_dirs, unsafe_roots)
     # every workspace member, approved or not: no feature subsets (L14)
     for pid in sorted(ws_ids):
         try:

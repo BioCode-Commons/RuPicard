@@ -6,8 +6,12 @@ license.workspace = true
 publish.workspace = true
 autobins = false
 
-[lints]
-workspace = true
+# Lead ruling L30: this package does not inherit the workspace's
+# unsafe_code = "forbid" (rustc would then refuse the one allowed file) but
+# denies it; every target root except src/bin/rupicard.rs carries
+# #![forbid(unsafe_code)], and the gate (deps_check, build_check) checks both.
+[lints.rust]
+unsafe_code = "deny"
 
 [lib]
 name = "rupicard"
@@ -16,12 +20,13 @@ name = "rupicard"
 name = "rupicard-native"
 path = "src/main.rs"
 
-# The launcher's decision maker (P0-LAUNCH, PLAN-v1 4.2 and PLAN-v2 2.4). The
-# launcher itself is the stub it writes at target/release/rupicard
-# (scripts/build_launcher; see src/stub.rs).
+# The launcher (P0-LAUNCH, PLAN-v1 4.2 and PLAN-v2 2.4): target/release/rupicard,
+# a #![no_main] binary (L30; see src/bin/rupicard.rs).
 [[bin]]
-name = "rupicard-launch"
+name = "rupicard"
 path = "src/bin/rupicard.rs"
+# no test harness: it would define a second C `main`
+test = false
 
 # Routing-table checker (P0-LAUNCH); never starts a JVM.
 [[bin]]

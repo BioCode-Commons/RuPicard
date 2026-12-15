@@ -19,13 +19,13 @@
 //! `--explain-route`, and an unknown or disabled `RUPICARD_BACKEND`. An `@`
 //! argument after the tool is Picard's and passes through untouched.
 //!
-//! The launcher's entry point is the stub (`crate::stub`); this module is the
-//! decision maker it runs. Modes (`RUPICARD_BACKEND`, from the stub's original
-//! environment):
-//! - unset or `stock`: the stub execs `<pinned java> [JVM options] -jar
-//!   <pinned picard.jar> [Picard arguments]` with the exact environment, fds,
-//!   signal dispositions and mask it was started with, printing nothing of
-//!   its own;
+//! The launcher's entry point is `src/bin/rupicard.rs` (`#![no_main]`, the one
+//! module allowed `unsafe`, L30): it hands the arguments, the exact
+//! environment and the closed standard descriptors to [`run`], and execs the
+//! [`Outcome`]. Modes (`RUPICARD_BACKEND`):
+//! - unset or `stock`: exec `<pinned java> [JVM options] -jar <pinned
+//!   picard.jar> [Picard arguments]` with the process's own environment
+//!   pointer, fds, signal dispositions and mask, printing nothing of its own;
 //! - `rust`: strict. The commit point: inside an implemented envelope the
 //!   native JVM starts; otherwise exit 69 before any side effect, with one
 //!   fixed line on stderr (and the refusal record when the harness asks for
@@ -42,7 +42,6 @@ use crate::argschema::ArgSchema;
 use crate::pins::{self, Pins};
 use crate::routing::{self, Evaluation, State};
 use crate::sha256;
-use crate::stub;
 use crate::tool::{Route, Tool};
 
 /// Exit status of a strict-mode refusal (EX_UNAVAILABLE).
@@ -475,14 +474,13 @@ impl Artifact {
 }
 
 /// The refusal record (schema rupicard-provenance/1, route refused), written
-/// when `RUPICARD_PROVENANCE_OUT` is set. `launcher` is the entry stub,
-/// `launcher_binary` the decision maker, `pins` the pins file (L18).
+/// when `RUPICARD_PROVENANCE_OUT` is set. `launcher` is the launcher binary,
+/// `pins` the pins file (L18).
 pub fn refusal_record(
     nonce: &str,
     tool: &str,
     tool_args: &[OsString],
     launcher: &Artifact,
-    launcher_binary: &Artifact,
     pins: &Artifact,
 ) -> String {
     use crate::toml_subset::json_string;
@@ -493,14 +491,7 @@ pub fn refusal_record(
     s.push_str("},\"argv_sha256\":\"");
     s.push_str(&argv_sha256(tool_args));
     s.push_str("\",\"artifacts\":{");
-    for (i, (k, a)) in [
-        ("launcher", launcher),
-        ("launcher_binary", launcher_binary),
-        ("pins", pins),
-    ]
-    .iter()
-    .enumerate()
-    {
+    for (i, (k, a)) in [("launcher", launcher), ("pins", pins)].iter().enumerate() {
         if i > 0 {
             s.push(',');
         }
@@ -518,8 +509,7 @@ pub fn refusal_record(
 /// Writes a file through a temporary name in the same directory and a rename.
 /// The temporary file is created exclusively; only a temporary file this call
 /// created is ever removed, so an existing file of that name is left alone.
-pub fn write_atomically(path: &Path, data: &[u8], mode: Option<u32>) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path
         .file_name()
@@ -535,9 +525,6 @@ pub fn write_atomically(path: &Path, data: &[u8], mode: Option<u32>) -> std::io:
     // From here on the temporary file is ours.
     let r = (|| {
         f.write_all(data)?;
-        if let Some(m) = mode {
-            f.set_permissions(std::fs::Permissions::from_mode(m))?;
-        }
         f.sync_all()?;
         std::fs::rename(&tmp, path)
     })();
@@ -554,15 +541,40 @@ fn env_value<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsSt
         .map(|(_, v)| v.as_os_str())
 }
 
-/// Standard output as the launcher may use it: an error if it was closed when
-/// the launcher started, and every write error reported.
+/// What the launcher does after deciding: exit with a status, or exec a
+/// program (the entry point, `src/bin/rupicard.rs`, does the exec with the
+/// process's original environment pointer).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Exit with this status.
+    Exit(i32),
+    /// Exec `path` with this exact argv (argv[0] included).
+    Exec {
+        /// The program.
+        path: PathBuf,
+        /// Its argument vector.
+        argv: Vec<OsString>,
+    },
+}
+
+/// The process's standard descriptors as they were when it started: true for
+/// a closed one. Found with `readlink` on `/proc/self/fd/N`, which opens
+/// nothing.
+pub fn closed_std_fds() -> [bool; 3] {
+    let gone = |n: u8| std::fs::read_link(format!("/proc/self/fd/{n}")).is_err();
+    [gone(0), gone(1), gone(2)]
+}
+
+/// Standard output and error as the launcher may use them: never written when
+/// closed at entry (a file the launcher opened may hold that number), and
+/// every write error reported.
 struct Out {
-    closed: bool,
+    closed: [bool; 3],
 }
 
 impl Out {
     fn write(&self, what: &str, bytes: &[u8]) -> Result<(), String> {
-        if self.closed {
+        if self.closed[1] {
             return Err(format!(
                 "rupicard: cannot write the {what}: standard output is closed\n"
             ));
@@ -572,88 +584,93 @@ impl Out {
             .and_then(|()| o.flush())
             .map_err(|e| format!("rupicard: cannot write the {what}: {e}\n"))
     }
-}
 
-fn say(msg: &str) {
-    let _ = std::io::stderr().write_all(msg.as_bytes());
-}
-
-/// The launcher binary's entry: `--stub-v1 ...` when the stub runs it,
-/// `--write-stub PATH` to write the stub. Returns the exit status.
-pub fn entry(argv: &[OsString]) -> i32 {
-    match argv.first().map(|a| a.as_bytes()) {
-        Some(b) if b == stub::WRITE_STUB.as_bytes() && argv.len() == 2 => {
-            let r =
-                pins::load(&pins::pins_path()).and_then(|p| stub::write(&p, Path::new(&argv[1])));
-            match r {
-                Ok(()) => 0,
-                Err(e) => {
-                    say(&format!("rupicard-launch: cannot write the stub: {e}\n"));
-                    EXIT_INTERNAL
-                }
-            }
-        }
-        Some(b) if b == stub::PROTOCOL.as_bytes() => stub_main(&argv[1..]),
-        _ => {
-            say(
-                "rupicard-launch is the launcher's decision step and is run by the launcher \
-                 stub (target/release/rupicard). To write the stub: rupicard-launch \
-                 --write-stub <absolute path>\n",
-            );
-            EXIT_USAGE
+    fn say(&self, msg: &str) {
+        if !self.closed[2] {
+            let mut e = std::io::stderr().lock();
+            let _ = e.write_all(msg.as_bytes()).and_then(|()| e.flush());
         }
     }
 }
 
-fn stub_main(rest: &[OsString]) -> i32 {
-    let internal = |e: String| {
-        say(&format!("rupicard: internal error: {e}\n"));
-        EXIT_INTERNAL
-    };
-    let (ent, argv) = match stub::Entry::parse(rest) {
-        Ok(x) => x,
-        Err(e) => return internal(e),
-    };
-    let env_raw = match stub::original_env(ent.stub_pid) {
-        Ok(e) => e,
-        Err(e) => return internal(e),
+/// This process's environment entries exactly as it was started with them
+/// (`/proc/self/environ`), for the route checker; the launcher has them from
+/// its entry point. Empty if unreadable.
+pub fn process_env() -> Vec<Vec<u8>> {
+    std::fs::read("/proc/self/environ")
+        .map(|b| {
+            b.split(|&c| c == 0)
+                .filter(|e| !e.is_empty())
+                .map(<[u8]>::to_vec)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The environment's variables, in order (entries without `=` are not
+/// variables).
+pub fn env_pairs(entries: &[Vec<u8>]) -> Vec<(OsString, OsString)> {
+    use std::os::unix::ffi::OsStringExt;
+    entries
+        .iter()
+        .filter_map(|e| {
+            let i = e.iter().position(|&b| b == b'=')?;
+            Some((
+                OsString::from_vec(e[..i].to_vec()),
+                OsString::from_vec(e[i + 1..].to_vec()),
+            ))
+        })
+        .collect()
+}
+
+/// The value of `RUPICARD_BACKEND`: None if unset; an error if it is set more
+/// than once with different values (which one a program sees depends on how
+/// it reads its environment).
+pub fn backend_value(env: &[(OsString, OsString)]) -> Result<Option<&OsStr>, String> {
+    let mut vals = env
+        .iter()
+        .filter(|(n, _)| n == "RUPICARD_BACKEND")
+        .map(|(_, v)| v.as_os_str());
+    let first = vals.next();
+    if let Some(f) = first
+        && vals.any(|v| v != f)
+    {
+        return Err(
+            "rupicard: RUPICARD_BACKEND is set more than once with different values; set it once\n"
+                .to_string(),
+        );
+    }
+    Ok(first)
+}
+
+/// The launcher (`src/bin/rupicard.rs` calls this): `args` without argv[0],
+/// `env` the process's environment entries exactly as received, `closed` the
+/// standard descriptors closed at start. Decides, prints what it has to, and
+/// returns the exit status or the stock exec.
+pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome {
+    let out = Out { closed };
+    let env = env_pairs(env_raw);
+    let exit = |msg: &str, code: i32| {
+        out.say(msg);
+        Outcome::Exit(code)
     };
     let pins_path = pins::pins_path();
     let p = match pins::load(&pins_path) {
         Ok(p) => p,
-        Err(e) => return internal(format!("pins: {e}")),
+        Err(e) => {
+            return exit(
+                &format!("rupicard: internal error: pins: {e}\n"),
+                EXIT_INTERNAL,
+            );
+        }
     };
-    if let Err(e) = ent.check_fresh(&p) {
-        return internal(e);
-    }
-    let env = stub::env_pairs(&env_raw);
-    run(&ent, argv, &env, &env_raw, &p, &pins_path)
-}
-
-fn run(
-    ent: &stub::Entry,
-    argv: &[OsString],
-    env: &[(OsString, OsString)],
-    env_raw: &[Vec<u8>],
-    p: &Pins,
-    pins_path: &Path,
-) -> i32 {
-    let out = Out {
-        closed: ent.closed[1],
-    };
-    let mode = match mode(env_value(env, "RUPICARD_BACKEND")) {
+    let mode = match backend_value(&env).and_then(mode) {
         Ok(m) => m,
-        Err(msg) => {
-            say(&msg);
-            return EXIT_USAGE;
-        }
+        Err(msg) => return exit(&msg, EXIT_USAGE),
     };
-    let cl = match split(argv) {
+    let cl = match split(args) {
         Ok(c) => c,
-        Err(msg) => {
-            say(&msg);
-            return EXIT_USAGE;
-        }
+        Err(msg) => return exit(&msg, EXIT_USAGE),
     };
     let cwd = std::env::current_dir().ok();
     let jar_sha = p.picard_jar_sha256.clone();
@@ -667,7 +684,7 @@ fn run(
     let decision = decide(
         mode,
         &cl,
-        env,
+        &env,
         cwd.as_deref(),
         crate::registry::TOOLS,
         &TableDir(pins::routing_dir()),
@@ -677,46 +694,33 @@ fn run(
     if cl.explain
         && let Err(e) = out.write("route explanation", explain(mode, &decision).as_bytes())
     {
-        say(&e);
-        return EXIT_INTERNAL;
+        return exit(&e, EXIT_INTERNAL);
     }
     match decision {
         Decision::Stock { .. } => {
+            let cmd = stock_command(&p, &cl);
             if cl.dry_run {
-                let cmd = stock_command(p, &cl);
                 if let Err(e) = out.write("dry-run command", &dry_run_line(&cmd)) {
-                    say(&e);
-                    return EXIT_INTERNAL;
+                    return exit(&e, EXIT_INTERNAL);
                 }
-                return 0;
+                return Outcome::Exit(0);
             }
             if !runs {
-                return 0;
+                return Outcome::Exit(0);
             }
-            let plan = match stub::plan(p, &cl, env_raw) {
-                Ok(x) => x,
-                Err((code, msg)) => {
-                    say(&msg);
-                    return code;
-                }
-            };
-            match stub::send_plan(&plan) {
-                Ok(()) => 0,
-                Err(e) => {
-                    say(&format!("rupicard: internal error: {e}\n"));
-                    EXIT_INTERNAL
-                }
+            Outcome::Exec {
+                path: p.java.clone(),
+                argv: cmd,
             }
         }
         Decision::Refused { .. } => {
             if runs
-                && let Some(o) = env_value(env, "RUPICARD_PROVENANCE_OUT")
-                && let Err(e) = write_refusal(o, env, &cl, ent, pins_path)
+                && let Some(o) = env_value(&env, "RUPICARD_PROVENANCE_OUT")
+                && let Err(e) = write_refusal(o, &env, &cl, &pins_path)
             {
-                say(&format!("rupicard: cannot write the refusal record: {e}\n"));
+                out.say(&format!("rupicard: cannot write the refusal record: {e}\n"));
             }
-            say(REFUSAL_LINE);
-            EXIT_REFUSED
+            exit(REFUSAL_LINE, EXIT_REFUSED)
         }
         Decision::Native { .. } => {
             // Reached only for a tool registered native with an implemented
@@ -728,34 +732,44 @@ fn run(
             match p.verify() {
                 Err(mismatches) => {
                     for m in mismatches {
-                        say(&format!("rupicard: pins: {m}\n"));
+                        out.say(&format!("rupicard: pins: {m}\n"));
                     }
-                    say(REFUSAL_LINE);
-                    EXIT_REFUSED
+                    exit(REFUSAL_LINE, EXIT_REFUSED)
                 }
-                Ok(()) => {
-                    say("rupicard: internal error: the native runtime is not part of this build\n");
-                    EXIT_INTERNAL
-                }
+                Ok(()) => exit(
+                    "rupicard: internal error: the native runtime is not part of this build\n",
+                    EXIT_INTERNAL,
+                ),
             }
         }
-        Decision::Internal { reason } => {
-            say(&format!("rupicard: internal error: {reason}\n"));
-            EXIT_INTERNAL
-        }
+        Decision::Internal { reason } => exit(
+            &format!("rupicard: internal error: {reason}\n"),
+            EXIT_INTERNAL,
+        ),
     }
+}
+
+/// The stock exec failed: says so (unless stderr was closed at start) and
+/// returns the internal-error status.
+pub fn exec_failed(path: &Path, e: std::io::Error) -> i32 {
+    Out {
+        closed: closed_std_fds(),
+    }
+    .say(&format!(
+        "rupicard: internal error: cannot exec {}: {e}\n",
+        path.display()
+    ));
+    EXIT_INTERNAL
 }
 
 fn write_refusal(
     out: &OsStr,
     env: &[(OsString, OsString)],
     cl: &CommandLine,
-    ent: &stub::Entry,
     pins_path: &Path,
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("own executable: {e}"))?;
-    let launcher = Artifact::of(&ent.stub)?;
-    let binary = Artifact::of(&exe)?;
+    let launcher = Artifact::of(&exe)?;
     let pins = Artifact::of(pins_path)?;
     let nonce = env_value(env, "RUPICARD_PROVENANCE_NONCE")
         .map(|n| n.to_string_lossy().into_owned())
@@ -764,6 +778,6 @@ fn write_refusal(
         .tool()
         .map(|t| t.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let rec = refusal_record(&nonce, &tool, cl.tool_args(), &launcher, &binary, &pins);
-    write_atomically(Path::new(out), rec.as_bytes(), None).map_err(|e| e.to_string())
+    let rec = refusal_record(&nonce, &tool, cl.tool_args(), &launcher, &pins);
+    write_atomically(Path::new(out), rec.as_bytes()).map_err(|e| e.to_string())
 }

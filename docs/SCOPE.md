@@ -93,7 +93,21 @@ Dependencies (`vt deps check`, `scripts/deps_check.py`):
   with an absolute directory, `rustc-flags`, response files); the argument
   audit and the native outcome check below do not depend on that scan.
 - Members must use edition 2024 and inherit `unsafe_code = "forbid"`, so no
-  `extern` block and no `global_asm!` compiles. Every member target must be a
+  `extern` block and no `global_asm!` compiles. One exception, by exact path
+  (lead ruling L30, user-approved): `crates/rupicard/src/bin/rupicard.rs`, the
+  launcher's `#![no_main]` entry point, may contain `unsafe`. Its unsafe
+  operations are exactly: the unmangled C entry point `main`
+  (`#[unsafe(no_mangle)]`), the `unsafe extern "C"` declaration of `execve`,
+  reading `argv` and `envp` as C strings in that entry point, and the `execve`
+  call; each unsafe block carries a `// SAFETY:` comment. Its package
+  (`rupicard`) declares `unsafe_code = "deny"` instead of inheriting the
+  workspace lints, and every other target root of the workspace carries
+  `#![forbid(unsafe_code)]` in its own source. `vt deps check` refuses
+  `unsafe` in any other file, any other lint level for `unsafe_code`, a
+  missing `#![forbid(unsafe_code)]`, and any unsafe site of the allowed file
+  that is not on that list or lacks its `// SAFETY:` comment; `vt build check`
+  accepts `--deny=unsafe_code` only for that package's units and checks the
+  in-source forbid of each of its other crate roots. Every member target must be a
   lib (the generated `src/lib.rs`) or a bin (a `module` row), edition 2024;
   build scripts must be approved; a proc-macro target needs a `macro` row.
 - `[patch]` and `[replace]` in any `Cargo.toml` fail.

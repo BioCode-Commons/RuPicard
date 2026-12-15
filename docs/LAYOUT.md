@@ -21,13 +21,15 @@ gen/                          generated tables: registry.tsv, modules.tsv, owned
 boot/src/main/java/org/rupicard/boot/   boot jar sources (S0A); empty package for now
 crates/core/src/picard/**     one Rust file per Java file, same path, snake_case
 crates/core/src/helpers/<id>.rs   member-level helpers, one owner each
-crates/rupicard/              shared library and native binary; src/registry.rs is generated
+crates/rupicard/              shared library and native binary; src/registry.rs is generated;
+                              src/bin/rupicard.rs is the launcher (target/release/rupicard, P0-LAUNCH),
+                              the one file allowed `unsafe` (L30, see SCOPE)
 crates/{jdk,boundary,spi,model}/  skeleton crates owned by later packages
 docs/                         LAYOUT, SCOPE
 licenses/                     Picard MIT notice
 ```
 
-Not here yet: `bin/rupicard` (P0-LAUNCH), the boot classes (S0A),
+Not here yet: the boot classes (S0A),
 `routing/<Tool>.toml` (tool packages).
 
 ## Ownership: every `.rs` file has one row

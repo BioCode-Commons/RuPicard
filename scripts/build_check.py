@@ -35,7 +35,9 @@ way, so nothing the gate compiles escapes the checks:
   target directory or the pinned toolchain's sysroot, except native= to a
   directory a [[native_lib]] entry approves (`search`). Workspace units also:
   no --cap-lints, no lint flag other than [workspace.lints] and cargo's own
-  --force-warn=unused_crate_dependencies, --forbid=unsafe_code present,
+  --force-warn=unused_crate_dependencies, --forbid=unsafe_code present (for
+  the one L30 package --deny=unsafe_code instead, and then every crate root
+  but deps_check.UNSAFE_FILE must carry #![forbid(unsafe_code)] in its source),
   edition 2024, crate type lib or bin (staticlib in step 4).
 
   Rust crate inputs. Every --extern path, and every Rust crate file (.rlib,
@@ -88,6 +90,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import deps_check  # noqa: E402
 import gate_env  # noqa: E402
 import gen_layout  # noqa: E402
+import rust_lex  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 # The build configurations the gate compiles (lead decision, round 3).
@@ -270,11 +273,33 @@ def audit(cmd, ctx, ws, step):
             ok = (v == "proc-macro" and (rel, cmd.name) in ctx["macros"]) or (v == "staticlib" and step == "staticlib")
             if not ok:
                 errs.append("%s: crate type %s; workspace units are lib or bin" % (where, v))
-    extra = lints - ctx["lints"] - CARGO_OWN_LINTS
+    # Lead ruling L30: the units of deps_check.UNSAFE_PACKAGE get --deny=unsafe_code
+    # (its package lints) instead of the workspace's --forbid, so that its one file
+    # deps_check.UNSAFE_FILE can allow unsafe code; each of its other target roots
+    # must forbid unsafe code in its own source.
+    special = under(cmd.src, os.path.join(root, deps_check.UNSAFE_PACKAGE_DIR))
+    want = ctx["lints"]
+    if special:
+        want = (want - {("--forbid", "unsafe_code")}) | {("--deny", "unsafe_code")}
+    extra = lints - want - CARGO_OWN_LINTS
     for f, v in sorted(extra, key=str):
-        errs.append("%s: lint flag %s=%s is not from [workspace.lints]" % (where, f, v))
-    if ("--forbid", "unsafe_code") not in lints:
+        errs.append("%s: lint flag %s=%s is not from [workspace.lints]%s" % (
+            where, f, v, " or the L30 package lints" if special else ""))
+    if not special and ("--forbid", "unsafe_code") not in lints:
         errs.append("%s: --forbid=unsafe_code is missing" % where)
+    if special:
+        if ("--deny", "unsafe_code") not in lints:
+            errs.append("%s: --deny=unsafe_code is missing (L30 package lints)" % where)
+        if rel != deps_check.UNSAFE_FILE:
+            try:
+                with open(cmd.src, "rb") as fh:
+                    src = rust_lex.Source(fh.read().decode("utf-8", "replace"))
+                ok = deps_check.has_inner_attr(src, "forbid", "unsafe_code")
+            except (OSError, rust_lex.LexError):
+                ok = False
+            if not ok:
+                errs.append("%s: the crate root must carry #![forbid(unsafe_code)] (L30): only %s may allow "
+                            "unsafe code" % (where, deps_check.UNSAFE_FILE))
     return errs
 
 
