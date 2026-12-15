@@ -1,5 +1,7 @@
 package org.rupicard.boot.svc;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
@@ -19,6 +21,12 @@ import org.rupicard.boot.Tokens;
  * Service family 15, Tests: hooks for the boundary self-tests. Enabled only when the JVM starts
  * with {@code -Drupicard.selftest=true}; otherwise every call and every effect of this family is
  * a PROTOCOL error. Uses JDK classes only.
+ *
+ * <p>CALL_VALIDATION and CALL_DOWORK are the S0C template probe (lead ruling on S0C Q1): they run
+ * a stock tool's own {@code customCommandLineValidation()} or {@code doWork()} on its carrier, so
+ * that the native template can be compared with stock on every path without a ported tool body.
+ * Like the whole family they exist only under {@code -Drupicard.selftest=true}; no production
+ * route reaches them.
  */
 public final class Family15 implements Family {
     /** Loaded by {@link Boot} through its name. */
@@ -43,6 +51,8 @@ public final class Family15 implements Family {
     static final int SOURCE_OPEN = 6;
     static final int SOURCE_NEXT = 7;
     static final int APPLIED = 8;
+    static final int CALL_VALIDATION = 9;
+    static final int CALL_DOWORK = 10;
 
     static final int E_RECORD = 0;
     static final int E_FAIL = 1;
@@ -112,9 +122,61 @@ public final class Family15 implements Family {
                     out.i32(applied[i]);
                 }
                 return Status.OK;
+            case CALL_VALIDATION:
+            case CALL_DOWORK:
+                in.end();
+                return callBody(op == CALL_DOWORK, Handles.get(handle), out);
             default:
                 throw new ProtocolError("service 15 has no operation " + op);
         }
+    }
+
+    /**
+     * CALL_VALIDATION / CALL_DOWORK (handle = the tool's carrier): the no-argument method
+     * {@code customCommandLineValidation} or {@code doWork}, the most derived declaration found
+     * from the carrier's class upwards, called reflectively. CALL_VALIDATION answers i32 -1 for
+     * null, else i32 n and n nullable strings; CALL_DOWORK answers i32. A Throwable of the method
+     * answers EXCEPTION with that Throwable.
+     */
+    private static int callBody(final boolean doWork, final Object carrier, final Out out) {
+        final String name = doWork ? "doWork" : "customCommandLineValidation";
+        Method m = null;
+        for (Class<?> c = carrier.getClass(); c != null && m == null; c = c.getSuperclass()) {
+            try {
+                m = c.getDeclaredMethod(name);
+            } catch (final NoSuchMethodException e) {
+                // look in the superclass
+            }
+        }
+        if (m == null) {
+            throw new ProtocolError(carrier.getClass().getName() + " has no method " + name + "()");
+        }
+        final Object r;
+        try {
+            m.setAccessible(true);
+            r = m.invoke(carrier);
+        } catch (final InvocationTargetException e) {
+            return Tokens.raise(out, e.getCause());
+        } catch (final ReflectiveOperationException | RuntimeException e) {
+            throw new ProtocolError("cannot call " + name + "(): " + e);
+        }
+        if (doWork) {
+            if (!(r instanceof Integer)) {
+                throw new ProtocolError(name + "() did not return an int");
+            }
+            out.i32((Integer) r);
+        } else if (r == null) {
+            out.i32(-1);
+        } else if (r instanceof String[]) {
+            final String[] a = (String[]) r;
+            out.i32(a.length);
+            for (final String x : a) {
+                out.str(x);
+            }
+        } else {
+            throw new ProtocolError(name + "() did not return a String[]");
+        }
+        return Status.OK;
     }
 
     /**

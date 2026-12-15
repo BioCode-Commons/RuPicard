@@ -433,6 +433,8 @@ call and effect of family 15 is PROTOCOL. Its operations:
 | 6 | SOURCE_OPEN | opens a test record source |
 | 7 | SOURCE_NEXT | the source's next batch |
 | 8 | APPLIED | ids recorded by RECORD effects |
+| 9 | CALL_VALIDATION | the S0C template probe: the carrier's (handle) own `customCommandLineValidation()`, most derived declaration, called reflectively; i32 -1 for null, else n nullable strings; or EXCEPTION |
+| 10 | CALL_DOWORK | the S0C template probe: the carrier's own `doWork()`; i32, or EXCEPTION |
 
 Its effects are RECORD (0) and FAIL (1).
 

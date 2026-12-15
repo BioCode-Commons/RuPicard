@@ -6,7 +6,7 @@
 use rupicard_boundary::batch::{self, Batch, Caps};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::session::{self, Step};
-use rupicard_boundary::wire::Reader;
+use rupicard_boundary::wire::{JavaString, Reader};
 
 /// The family number.
 pub const SERVICE: u8 = 15;
@@ -29,6 +29,10 @@ pub const OP_SOURCE_OPEN: u8 = 6;
 pub const OP_SOURCE_NEXT: u8 = 7;
 /// Ids recorded by RECORD effects, in the order they ran.
 pub const OP_APPLIED: u8 = 8;
+/// The S0C template probe: the carrier's own `customCommandLineValidation()`.
+pub const OP_CALL_VALIDATION: u8 = 9;
+/// The S0C template probe: the carrier's own `doWork()`.
+pub const OP_CALL_DOWORK: u8 = 10;
 
 /// Records its id.
 pub const EFFECT_RECORD: u8 = 0;
@@ -205,4 +209,38 @@ pub fn record<T: Transport>(ch: &mut Channel<T>, id: i32) -> Result<(), Fault> {
 /// Queues FAIL(message).
 pub fn fail<T: Transport>(ch: &mut Channel<T>, message: &str) -> Result<(), Fault> {
     ch.effect(SERVICE, EFFECT_FAIL, |w| w.str(message).map(|_| ()))
+}
+
+/// CALL_VALIDATION (template probe, self-test only): the stock tool's own
+/// `customCommandLineValidation()` on its carrier (a family 1 handle). None
+/// for null; a Throwable of the method is `Fault::Thrown`.
+pub fn call_validation<T: Transport>(
+    ch: &mut Channel<T>,
+    carrier: i64,
+) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
+    ch.req();
+    let mut r = ch.call_ok(SERVICE, OP_CALL_VALIDATION, carrier)?;
+    let n = r.i32()?;
+    if n == -1 {
+        r.end()?;
+        return Ok(None);
+    }
+    let n =
+        usize::try_from(n).map_err(|_| Fault::Internal(format!("CALL_VALIDATION: count {n}")))?;
+    let mut v = Vec::new();
+    for _ in 0..n {
+        v.push(r.java_opt()?);
+    }
+    r.end()?;
+    Ok(Some(v))
+}
+
+/// CALL_DOWORK (template probe, self-test only): the stock tool's own
+/// `doWork()` on its carrier. A Throwable of the method is `Fault::Thrown`.
+pub fn call_do_work<T: Transport>(ch: &mut Channel<T>, carrier: i64) -> Result<i32, Fault> {
+    ch.req();
+    let mut r = ch.call_ok(SERVICE, OP_CALL_DOWORK, carrier)?;
+    let code = r.i32()?;
+    r.end()?;
+    Ok(code)
 }
