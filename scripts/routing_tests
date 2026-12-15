@@ -1,0 +1,29 @@
+#!/bin/bash
+# Routing tests (P0-LAUNCH; PLAN-v2 2.4). The `routing` hook of `vt gate`:
+#   scripts/routing_tests <slug>
+# 1. every routing/<Tool>.toml of this checkout passes the launcher's own table check
+#    (rupicard-route check: schema, names, rules, states and their records);
+# 2. the launcher suites (stock-default check and routing-language tests, with their
+#    negative controls) pass against this checkout's binaries. They live in the verify
+#    worktree (src/test -> <vwt>/rust-tests), never in this repository.
+# Needs the release build (`cargo build --workspace --release`), which the gate makes first.
+# Not yet here (gate Q, with the first native command): per-envelope tests that every
+# invocation class outside a tool's envelope goes to stock under auto and exits 69 under rust.
+set -euo pipefail
+[ $# -eq 1 ] || { echo "usage: scripts/routing_tests <slug>" >&2; exit 2; }
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+BIN="$ROOT/target/release"
+for b in rupicard rupicard-route; do
+  test -x "$BIN/$b" || { echo "routing_tests: $BIN/$b is missing: build the workspace (release) first" >&2; exit 1; }
+done
+shopt -s nullglob
+tables=("$ROOT"/routing/*.toml)
+if [ ${#tables[@]} -gt 0 ]; then
+  "$BIN/rupicard-route" check "${tables[@]}"
+else
+  echo "routing_tests: no routing tables in $ROOT/routing"
+fi
+SUITE="$ROOT/src/test/launch"
+test -f "$SUITE/test_routing.py" || { echo "routing_tests: no launcher suite at $SUITE (link src/test to the verify worktree's rust-tests)" >&2; exit 1; }
+cd "$SUITE"
+RUPICARD_ROOT="$ROOT" LAUNCH_TEST_BIN_DIR="$BIN" exec nice python3 -m unittest test_stock_default test_routing
