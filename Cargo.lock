@@ -6,7 +6,9 @@ version = 4
 name = "rupicard"
 version = "0.0.0"
 dependencies = [
+ "rupicard-boundary",
  "rupicard-core",
+ "rupicard-spi",
 ]
 
 [[package]]
@@ -28,3 +30,6 @@ version = "0.0.0"
 [[package]]
 name = "rupicard-spi"
 version = "0.0.0"
+dependencies = [
+ "rupicard-boundary",
+]

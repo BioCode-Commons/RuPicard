@@ -1,3 +1,12 @@
+crates/boundary/src/batch.rs	module:boundary	S0A
+crates/boundary/src/channel.rs	module:boundary	S0A
+crates/boundary/src/effects.rs	module:boundary	S0A
+crates/boundary/src/session.rs	module:boundary	S0A
+crates/boundary/src/status.rs	module:boundary	S0A
+crates/boundary/src/tally.rs	module:boundary	S0A
+crates/boundary/src/token.rs	module:boundary	S0A
+crates/boundary/src/value.rs	module:boundary	S0A
+crates/boundary/src/wire.rs	module:boundary	S0A
 crates/core/src/helpers/h_barcode.rs	helper	T15
 crates/core/src/helpers/h_discover.rs	helper	S0C
 crates/core/src/helpers/h_fpreads.rs	helper	U-FP
@@ -509,8 +518,14 @@ crates/rupicard/src/bin/rupicard_route.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/cli.rs	module:cli	P0-LAYOUT
 crates/rupicard/src/launch.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/main.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/native.rs	module:cli	S0A
 crates/rupicard/src/pins.rs	module:cli	P0-LAUNCH
+crates/rupicard/src/platform.rs	module:cli	S0A
+crates/rupicard/src/provenance.rs	module:cli	S0A
 crates/rupicard/src/routing.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/sha256.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/toml_subset.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/tool.rs	module:registry	P0-LAYOUT
+crates/spi/src/arguments.rs	module:spi	S0A
+crates/spi/src/runtime.rs	module:spi	S0A
+crates/spi/src/selftest.rs	module:spi	S0A

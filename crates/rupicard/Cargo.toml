@@ -34,4 +34,6 @@ name = "rupicard-route"
 path = "src/bin/rupicard_route.rs"
 
 [dependencies]
+rupicard-boundary = { path = "../boundary" }
 rupicard-core = { path = "../core" }
+rupicard-spi = { path = "../spi" }
