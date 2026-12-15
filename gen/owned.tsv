@@ -502,6 +502,8 @@ crates/core/src/picard/vcf/update_vcf_sequence_dictionary.rs	file	T05
 crates/core/src/picard/vcf/vcf_format_converter.rs	file	T05
 crates/core/src/picard/vcf/vcf_to_interval_list.rs	file	T05
 crates/core/src/picard/vcf/vcf_utils.rs	file	U-VCFUTIL
+crates/rupicard/src/approvals.rs	module:cli	P0-LAUNCH
+crates/rupicard/src/argschema.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard_route.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/cli.rs	module:cli	P0-LAYOUT
@@ -510,5 +512,6 @@ crates/rupicard/src/main.rs	module:cli	P0-LAYOUT
 crates/rupicard/src/pins.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/routing.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/sha256.rs	module:cli	P0-LAUNCH
+crates/rupicard/src/stub.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/toml_subset.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/tool.rs	module:registry	P0-LAYOUT

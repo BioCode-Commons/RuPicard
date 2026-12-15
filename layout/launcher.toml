@@ -10,3 +10,10 @@ libjvm_sha256 = "94e3812c6ae400244c2333d6a7e2d45c56dfde010a102d2316a53146df269e0
 java_runtime_version = "17.0.21.1+2"
 picard_jar = "/home/wxedward/opt/picard-3.5.0/picard.jar"
 picard_jar_sha256 = "b7d97861c3a54ba5a421f5a317f38382f955803862d30ef4aca2bcdc54943631"
+# The launcher's entry stub (target/release/rupicard, written by scripts/build_launcher) runs
+# under exec_shell and execs java through exec_env (GNU env -i) with the exact original
+# environment; see crates/rupicard/src/stub.rs. Both are hashed when the stub is written.
+exec_shell = "/usr/bin/dash"
+exec_shell_sha256 = "c626229526bb58ec2d0f585f3c3ae1412e6f973b4353385042d11c38d8426917"
+exec_env = "/usr/bin/gnuenv"
+exec_env_sha256 = "d04fe689b718e25d083f8a438d1a903b9384c1588dbd7e8b88fdb384ef46fc49"
