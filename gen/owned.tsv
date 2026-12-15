@@ -512,6 +512,7 @@ crates/jdk/src/java/lang/long.rs	module:jdk	B4J
 crates/jdk/src/java/lang/math.rs	module:jdk	B4J
 crates/jdk/src/java/lang/object.rs	module:jdk	B4J
 crates/jdk/src/java/lang/throwable.rs	module:jdk	B4J
+crates/jdk/src/java/util/gaussian.rs	module:jdk	B4J
 crates/jdk/src/java/util/hash_map.rs	module:jdk	B4J
 crates/jdk/src/java/util/hash_set.rs	module:jdk	B4J
 crates/jdk/src/java/util/linked_hash_map.rs	module:jdk	B4J
