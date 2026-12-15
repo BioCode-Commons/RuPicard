@@ -512,6 +512,5 @@ crates/rupicard/src/main.rs	module:cli	P0-LAYOUT
 crates/rupicard/src/pins.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/routing.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/sha256.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/stub.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/toml_subset.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/tool.rs	module:registry	P0-LAYOUT

@@ -9,6 +9,5 @@ pub mod pins;
 pub mod registry;
 pub mod routing;
 pub mod sha256;
-pub mod stub;
 pub mod toml_subset;
 pub mod tool;

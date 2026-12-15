@@ -14,4 +14,3 @@ module	cli	crates/rupicard/src/sha256.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/toml_subset.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/argschema.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/approvals.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/stub.rs	P0-LAUNCH
