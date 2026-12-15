@@ -15,7 +15,6 @@ module	jdk	crates/jdk/src/java/lang/jls.rs	B4J
 module	jdk	crates/jdk/src/java/lang/long.rs	B4J
 module	jdk	crates/jdk/src/java/lang/math.rs	B4J
 module	jdk	crates/jdk/src/java/lang/object.rs	B4J
-module	jdk	crates/jdk/src/java/lang/strict_math.rs	B4J
 module	jdk	crates/jdk/src/java/lang/throwable.rs	B4J
 module	jdk	crates/jdk/src/java/util/hash_map.rs	B4J
 module	jdk	crates/jdk/src/java/util/hash_set.rs	B4J
@@ -24,3 +23,4 @@ module	jdk	crates/jdk/src/java/util/linked_hash_set.rs	B4J
 module	jdk	crates/jdk/src/java/util/random.rs	B4J
 module	jdk	crates/jdk/src/java/util/tree_map.rs	B4J
 macro	crates/jdk/src/java/lang/object.rs	eq_by_partial_eq	B4J
+module	inline	crates/jdk/src/java/util/random.rs#gaussian	B4J
