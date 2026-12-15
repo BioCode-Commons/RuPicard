@@ -4,9 +4,12 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.Collections;
+import java.util.Set;
+import org.broadinstitute.barclay.argparser.ClassFinder;
 import org.broadinstitute.barclay.argparser.CommandLineArgumentParser;
 import org.broadinstitute.barclay.argparser.CommandLineParser;
 import org.broadinstitute.barclay.argparser.CommandLineParserOptions;
+import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.barclay.argparser.LegacyCommandLineArgumentParser;
 import org.rupicard.boot.Effects;
 import org.rupicard.boot.Family;
@@ -47,6 +50,15 @@ public final class Family1 implements Family {
     static final int FIELD_GET = 7;
     static final int FIELD_SET = 8;
     static final int CLASS_INFO = 9;
+    static final int DISCOVER = 10;
+
+    // DISCOVER: where the stock filter of PicardCommandLine.processAllCommandLinePrograms stopped
+    static final int PASSED = 0;
+    static final int IS_INTERFACE = 1;
+    static final int IS_SYNTHETIC = 2;
+    static final int IS_PRIMITIVE = 3;
+    static final int IS_LOCAL = 4;
+    static final int IS_ABSTRACT = 5;
 
     static int dispatch(final int op, final long handle, final In in, final Out out) {
         switch (op) {
@@ -129,8 +141,87 @@ public final class Family1 implements Family {
                 out.i32(c.getModifiers());
                 return Status.OK;
             }
+            case DISCOVER:
+                return discover(in, out);
             default:
                 throw new ProtocolError("service 1 has no operation " + op);
+        }
+    }
+
+    /**
+     * DISCOVER: the JVM-side half of stock's start-up and class scan (PicardCommandLine.main and
+     * processAllCommandLinePrograms; helper H-DISCOVER ports the rest). Request: str main class
+     * (nullable), i32 n and n package names, str base class.
+     *
+     * <p>In stock order: the main class is initialized (the JVM initializes stock's main class
+     * before {@code main} runs); {@code new ClassFinder()}; the base class is loaded, not
+     * initialized, as the class literal in stock's lambda loads it; {@code find(pkg, base)} for
+     * each package; then, for each class of {@code getClasses()} in its iteration order, stock's
+     * filter chain in its short-circuit order (isInterface, isSynthetic, isPrimitive,
+     * isLocalClass, Modifier.isAbstract(getModifiers())) and, for a class that passes it,
+     * {@code getAnnotation(CommandLineProgramProperties.class)} and, if present,
+     * {@code omitFromCommandLine()}. Evaluating the chain here, call for call, keeps the JVM's
+     * class loading what stock's is; Rust decides what the results mean.
+     *
+     * <p>Response: i32 n, then per class: str binary name, str simple name, u8 filter result
+     * ({@link #PASSED} or the predicate that rejected the class); for PASSED: bool annotated,
+     * and if annotated, bool omitFromCommandLine. A Throwable of the scan answers EXCEPTION.
+     */
+    private static int discover(final In in, final Out out) {
+        final String mainClass = in.str();
+        final String[] packages = in.strings(false);
+        final String base = in.strNonNull();
+        in.end();
+        final ClassLoader loader = Family1.class.getClassLoader();
+        try {
+            if (mainClass != null) {
+                Class.forName(mainClass, true, loader);
+            }
+            final ClassFinder finder = new ClassFinder();
+            final Class<?> baseClass = Class.forName(base, false, loader);
+            for (final String pkg : packages) {
+                finder.find(pkg, baseClass);
+            }
+            final Set<Class<?>> classes = finder.getClasses();
+            out.i32(classes.size());
+            int n = 0;
+            for (final Class<?> c : classes) {
+                n++;
+                out.str(c.getName());
+                out.str(c.getSimpleName());
+                final int stage;
+                if (c.isInterface()) {
+                    stage = IS_INTERFACE;
+                } else if (c.isSynthetic()) {
+                    stage = IS_SYNTHETIC;
+                } else if (c.isPrimitive()) {
+                    stage = IS_PRIMITIVE;
+                } else if (c.isLocalClass()) {
+                    stage = IS_LOCAL;
+                } else if (Modifier.isAbstract(c.getModifiers())) {
+                    stage = IS_ABSTRACT;
+                } else {
+                    stage = PASSED;
+                }
+                out.i8(stage);
+                if (stage == PASSED) {
+                    final CommandLineProgramProperties p = c.getAnnotation(CommandLineProgramProperties.class);
+                    out.bool(p != null);
+                    if (p != null) {
+                        out.bool(p.omitFromCommandLine());
+                    }
+                }
+            }
+            if (n != classes.size()) {
+                throw new ProtocolError("the class set changed while it was written");
+            }
+            return Status.OK;
+        } catch (final ClassNotFoundException e) {
+            throw new ProtocolError("DISCOVER: no class " + e.getMessage());
+        } catch (final ProtocolError e) {
+            throw e;
+        } catch (final Throwable t) {
+            return Tokens.raise(out, t);
         }
     }
 

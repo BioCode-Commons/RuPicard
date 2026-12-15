@@ -410,6 +410,7 @@ The settings, in the order CommandLineProgram.instanceMain makes them:
 | 7 | FIELD_GET | declaring class, field (object, or 0 for static) | value |
 | 8 | FIELD_SET | declaring class, field, value (object, or 0) | none |
 | 9 | CLASS_INFO | class | name, simple name, modifiers (loaded, not initialized) |
+| 10 | DISCOVER | main class?, n packages, base class | stock's start-up and class scan, JVM side (H-DISCOVER): initializes the main class as the JVM initializes stock's, then `new ClassFinder()`, `find(package, base)` per package, and per class of `getClasses()` in iteration order: name, simple name, u8 result of stock's filter chain (0 passed, 1 interface, 2 synthetic, 3 primitive, 4 local, 5 abstract), and for passed classes bool annotated (CommandLineProgramProperties), bool omitFromCommandLine; or EXCEPTION |
 
 Family 1 has no effects.
 

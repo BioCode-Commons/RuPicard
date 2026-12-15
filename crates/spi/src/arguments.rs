@@ -31,6 +31,8 @@ pub const OP_FIELD_GET: u8 = 7;
 pub const OP_FIELD_SET: u8 = 8;
 /// Name, simple name and modifiers of a class (not initialized).
 pub const OP_CLASS_INFO: u8 = 9;
+/// Stock's start-up and class scan (the JVM half of H-DISCOVER).
+pub const OP_DISCOVER: u8 = 10;
 
 /// A Java object under a handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,4 +210,89 @@ pub fn class_info<T: Transport>(ch: &mut Channel<T>, class: &str) -> Result<Clas
     };
     r.end()?;
     Ok(c)
+}
+
+/// Where stock's filter in `PicardCommandLine.processAllCommandLinePrograms`
+/// stopped for a class (`!isInterface() && !isSynthetic() && !isPrimitive()
+/// && !isLocalClass() && !Modifier.isAbstract(getModifiers())`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    /// Passed every test; the annotation was read.
+    Passed {
+        /// `getAnnotation(CommandLineProgramProperties.class) != null`.
+        annotated: bool,
+        /// `omitFromCommandLine()` of the annotation (false when absent).
+        omit_from_command_line: bool,
+    },
+    /// `isInterface()`.
+    Interface,
+    /// `isSynthetic()`.
+    Synthetic,
+    /// `isPrimitive()`.
+    Primitive,
+    /// `isLocalClass()`.
+    Local,
+    /// `Modifier.isAbstract(getModifiers())`.
+    Abstract,
+}
+
+/// One class of the scan, in `ClassFinder.getClasses()` iteration order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// `getName()`.
+    pub name: JavaString,
+    /// `getSimpleName()`.
+    pub simple_name: JavaString,
+    /// The filter's result.
+    pub filter: Filter,
+}
+
+/// DISCOVER: initializes `main_class` (if any) as the JVM initializes stock's
+/// main class, then `new ClassFinder()`, loads `base`, runs
+/// `find(package, base)` for each package, and evaluates stock's filter chain
+/// and annotation read on every class found, call for call. A Throwable of
+/// the scan is `Fault::Thrown`.
+pub fn discover<T: Transport>(
+    ch: &mut Channel<T>,
+    main_class: Option<&str>,
+    packages: &[&str],
+    base: &str,
+) -> Result<Vec<Found>, Fault> {
+    let w = ch.req();
+    w.str_opt(main_class)?;
+    w.count(packages.len())?;
+    for p in packages {
+        w.str(p)?;
+    }
+    w.str(base)?;
+    let mut r = ch.call_ok(SERVICE, OP_DISCOVER, 0)?;
+    let n = r.count(11)?;
+    let mut v = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name = r.java()?;
+        let simple_name = r.java()?;
+        let filter = match r.u8()? {
+            0 => {
+                let annotated = r.bool()?;
+                let omit_from_command_line = if annotated { r.bool()? } else { false };
+                Filter::Passed {
+                    annotated,
+                    omit_from_command_line,
+                }
+            }
+            1 => Filter::Interface,
+            2 => Filter::Synthetic,
+            3 => Filter::Primitive,
+            4 => Filter::Local,
+            5 => Filter::Abstract,
+            k => return Err(Fault::Internal(format!("DISCOVER: filter result {k}"))),
+        };
+        v.push(Found {
+            name,
+            simple_name,
+            filter,
+        });
+    }
+    r.end()?;
+    Ok(v)
 }
