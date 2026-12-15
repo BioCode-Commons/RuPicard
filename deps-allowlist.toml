@@ -1,19 +1,36 @@
 # RuPicard dependency allowlist (D-SCOPE). Only the lead edits this file.
 #
-# Every crate that `cargo metadata` reports (normal, build and dev, transitive
-# included) must be listed here, except the workspace's own members.
-# Each entry needs a written reason. The hard denylist inside
-# scripts/deps_check.py is applied first and cannot be overridden from here.
+# Every non-member package that `cargo metadata --locked --offline
+# --all-features` reports (normal, build and dev, transitive, every target)
+# must be listed here. Only the approved members in layout/members.tsv are
+# exempt. The hard denylist inside scripts/deps_check.py is absolute: no entry
+# here can admit a denylisted crate or native library.
 #
 # Allowed in principle: FFI and plumbing for the boundary (jni and similar),
 # hashing for provenance, and test-only crates. Never a crate that implements
-# third-party library behaviour (HTSJDK, Barclay, GKL, commons-*, JDK).
+# third-party library behaviour (HTSJDK, Barclay, GKL, commons-*, JDK), and
+# never a compression or format native library.
 #
-# Entry format:
+# A crate entry binds the exact identity and the permitted uses:
 #   [[crate]]
-#   name = "jni"
-#   reason = "why this crate is needed and why it implements no third-party library behaviour"
-#   version = "0.21.1"      # optional; if present it must match exactly
+#   name     = "jni"
+#   version  = "0.21.1"                                                 # exact
+#   source   = "registry+https://github.com/rust-lang/crates.io-index" # as in Cargo.lock
+#   checksum = "<the package's Cargo.lock checksum>"
+#   kinds    = ["normal"]                  # any of "normal", "build", "dev"
+#   reason   = "why it is needed and why it implements no third-party library behaviour"
+#   native   = "why its links key or build script is acceptable"  # required if it has either
+#
+# A build script inside the workspace needs its own entry:
+#   [[build_script]]
+#   path   = "crates/boundary/build.rs"    # from the repository root
+#   sha256 = "<sha256 of the file>"
+#   reason = "why it is needed"
+#   native = "why its links key is acceptable"   # required if the package has `links`
+#
+# Git and path sources are never allowlisted. [patch], [replace], source
+# replacement and vendored sources are refused by the checker.
 #
 # The skeleton needs nothing beyond std, so the list is empty.
 crate = []
+build_script = []

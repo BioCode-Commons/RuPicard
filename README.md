@@ -12,8 +12,9 @@ HTSJDK and the other third-party libraries stay in their pinned Java versions,
 reached through batched in-process services. Until a command is verified, the
 launcher runs stock Picard.
 
-Status: no command verified. The workspace skeleton, module-tree generator and
-dependency gate exist; every command still runs stock Picard.
+Status: no command verified. The workspace skeleton (499 mirrored module stubs,
+five helpers, a registry of all 121 tools), the boot jar build, the generator
+and the dependency gate exist; every command still runs stock Picard.
 
 See `docs/SCOPE.md` (what is and is not translated) and `docs/LAYOUT.md`.
 

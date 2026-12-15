@@ -37,16 +37,52 @@ against Java:
 
 ## Enforcement
 
-`vt deps check` (`scripts/deps_check.py`) runs in every gate.
+`vt deps check` (`scripts/deps_check.py`) and `vt layout check`
+(`scripts/gen_layout.py --check`) run first in every gate, on the untouched
+checkout, before anything is built or generated. Neither accepts options.
 
-- Every crate in `cargo metadata`, normal, build and dev, transitive included,
-  must be listed in `deps-allowlist.toml`. Workspace members are exempt.
-- Every allowlist entry needs a written reason. Only the lead edits the file.
-- A hard denylist inside the checker is applied first and cannot be overridden
-  by the allowlist: `noodles*`, `rust-htslib`, `htslib*`, `bio`, `bio-types`,
-  `bam`, `rust-bio`, `flate2`, `libdeflater`, `libdeflate*`, `zlib*`, `miniz*`,
-  `cramtools`, `bigtools`, `vcf`, and any crate name containing `sam`, `bam`,
-  `cram`, `vcf`, `bgzf`, `fasta`, `fastq`, `tabix` or `htsjdk`.
-- Every Rust module under `crates/core/src/picard/` must map, through
-  `ownership.tsv`, to a `picard/**` source file; helpers map to a helper row.
-  `scripts/gen_layout.py --check` (`vt layout check`) rejects anything else.
+Dependencies:
+
+- Cargo is run with `--locked --offline --all-features` (`cargo metadata`, and
+  `cargo tree -e all --target all` as a cross-check). Every package it reports,
+  normal, build and dev, transitive and target-specific included, is checked.
+- Only the six approved workspace members listed in `layout/members.tsv` (by
+  package name and canonical manifest path) need no allowlist entry. Any other
+  workspace member or path package, including one vendored inside the
+  repository, fails. So does any git source.
+- Every other package must match a `deps-allowlist.toml` entry on name, exact
+  version, registry source string and Cargo.lock checksum, and may be used only
+  in the kinds (normal, build, dev) that its entry permits. Each entry needs a
+  written reason. Only the lead edits the file.
+- A dependency with a `links` key or a build script needs a `native` reason in
+  its entry. FFI plumbing such as `jni-sys` can be approved that way; a
+  compression or format native library (zlib, libdeflate, ISA-L, htslib and
+  the like) never can.
+- A `build.rs` anywhere in the workspace fails unless a `[[build_script]]`
+  entry approves it with a reason and its sha256; it may not emit a link
+  instruction for a denied native library. Members must use edition 2024 and
+  inherit `unsafe_code = "forbid"`, so no `extern` block can link a library.
+- `[patch]` and `[replace]` in any `Cargo.toml`, and source replacement,
+  vendored or local sources, `[patch]`, `paths` overrides, native link
+  overrides and link flags in any `.cargo/config*` that cargo would read, fail.
+- A hard denylist is applied to every package, library and target name, every
+  dependency name and alias, and every `links` value. It is absolute: the
+  allowlist cannot override it. A name is denied when the whole name or any of
+  its `-`/`_`-separated tokens is one of: sam, bam, cram, vcf, bcf, bgzf,
+  bgzip, fasta, fastq, fai, tabix, tribble, htsjdk, hts, htslib, noodles, bio,
+  picard, gatk, twobit, bigwig, flate2, deflate, libdeflate, libdeflater, zlib,
+  libz, miniz, gzip, zopfli, cloudflare-zlib; and these exact names are denied:
+  libz-sys, libz-ng-sys, zlib-rs, libz-rs-sys, miniz_oxide, rust-htslib,
+  rust-bio, bio-types. Token matching means `same-file` or `walkdir` are not
+  caught by accident.
+
+Modules:
+
+- every `.rs` file in the repository must be generated or named by exactly one
+  row: a `file` row of `layout/ownership.tsv` (a `picard/**` source file), a
+  `helper` row, or a `module` row of `layout/modules.tsv` (an approved
+  boundary, spi, jdk, model, cli, registry or helpers module, with its owning
+  package). `layout/ownership.tsv` is P0-INVENTORY's file, copied verbatim and
+  pinned by its sha256.
+- Symlinks, `#[path]` and `include!` in hand-written files, and rows that
+  collide with generated names are refused. See `docs/LAYOUT.md`.

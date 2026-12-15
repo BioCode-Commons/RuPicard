@@ -1,0 +1,7 @@
+# Approved non-mirrored Rust modules (D-SCOPE). Only the lead edits this file.
+# module <area> <path from the repository root> <owning package>
+# area: boundary, spi, jdk, model, cli, registry, helpers. Generated files
+# (lib.rs, mod.rs, registry.rs) are not listed: scripts/gen_layout.py owns them.
+module	cli	crates/rupicard/src/main.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli.rs	P0-LAYOUT
+module	registry	crates/rupicard/src/tool.rs	P0-LAYOUT
