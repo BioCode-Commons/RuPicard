@@ -1,5 +1,6 @@
 package org.rupicard.boot.svc;
 
+import java.io.File;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.URL;
@@ -60,6 +61,16 @@ public final class Family0 implements Family {
     static final int GET_ENV = 17;
     static final int HTS_QUERY = 18;
     static final int TO_STRING = 19;
+    static final int FILE = 20;
+    static final int DEFAULT_TMP_DIR = 21;
+
+    // FILE kinds: u8 kind, str path; each on new File(path)
+    static final int F_EXISTS = 0;
+    static final int F_MKDIRS = 1;
+    static final int F_SET_READABLE_ALL = 2;
+    static final int F_SET_WRITABLE_ALL = 3;
+    static final int F_ABSOLUTE_PATH = 4;
+    static final int F_PATH = 5;
 
     // effects
     static final int E_PRINT = 0;
@@ -181,8 +192,55 @@ public final class Family0 implements Family {
                     return Tokens.raise(out, t);
                 }
             }
+            case FILE:
+                return file(in, out);
+            case DEFAULT_TMP_DIR:
+                in.end();
+                return Family0Hts.defaultTmpDir(out);
             default:
                 throw new ProtocolError("service 0 has no operation " + op);
+        }
+    }
+
+    /**
+     * FILE: u8 kind, str path; the operation on {@code new File(path)}. F_EXISTS, F_MKDIRS,
+     * F_SET_READABLE_ALL ({@code setReadable(true, false)}) and F_SET_WRITABLE_ALL
+     * ({@code setWritable(true, false)}) answer bool; F_ABSOLUTE_PATH answers
+     * {@code getAbsolutePath()}, F_PATH {@code getPath()} (the normalized path). A Throwable
+     * answers EXCEPTION.
+     */
+    private static int file(final In in, final Out out) {
+        final int kind = in.u8();
+        final String path = in.strNonNull();
+        in.end();
+        if (kind > F_PATH) {
+            throw new ProtocolError("unknown file operation " + kind);
+        }
+        try {
+            final File f = new File(path);
+            switch (kind) {
+                case F_EXISTS:
+                    out.bool(f.exists());
+                    break;
+                case F_MKDIRS:
+                    out.bool(f.mkdirs());
+                    break;
+                case F_SET_READABLE_ALL:
+                    out.bool(f.setReadable(true, false));
+                    break;
+                case F_SET_WRITABLE_ALL:
+                    out.bool(f.setWritable(true, false));
+                    break;
+                case F_ABSOLUTE_PATH:
+                    out.str(f.getAbsolutePath());
+                    break;
+                default:
+                    out.str(f.getPath());
+                    break;
+            }
+            return Status.OK;
+        } catch (final Throwable t) {
+            return Tokens.raise(out, t);
         }
     }
 

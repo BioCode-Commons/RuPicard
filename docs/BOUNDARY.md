@@ -370,6 +370,8 @@ Operations:
 | 17 | GET_ENV | name | string? |
 | 18 | HTS_QUERY | u8: 0 index/md5 defaults, 1 using Intel deflater/inflater, 2 PathProvider values | bools, or (name, available) list |
 | 19 | TO_STRING | value | `String.valueOf` |
+| 20 | FILE | u8 kind, path | on `new File(path)`: 0 `exists()`, 1 `mkdirs()`, 2 `setReadable(true, false)`, 3 `setWritable(true, false)` (bool); 4 `getAbsolutePath()`, 5 `getPath()` (string); or EXCEPTION |
+| 21 | DEFAULT_TMP_DIR | none | `IOUtil.getDefaultTmpDir().getPath()`, or EXCEPTION |
 
 Effects:
 

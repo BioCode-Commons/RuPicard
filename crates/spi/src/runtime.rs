@@ -54,6 +54,10 @@ pub const OP_GET_ENV: u8 = 17;
 pub const OP_HTS_QUERY: u8 = 18;
 /// `String.valueOf` of a typed value.
 pub const OP_TO_STRING: u8 = 19;
+/// An operation on `new File(path)`.
+pub const OP_FILE: u8 = 20;
+/// `IOUtil.getDefaultTmpDir()`.
+pub const OP_DEFAULT_TMP_DIR: u8 = 21;
 
 /// Print to System.out or System.err.
 pub const EFFECT_PRINT: u8 = 0;
@@ -515,4 +519,64 @@ impl Global {
 /// Queues a global setting.
 pub fn global<T: Transport>(ch: &mut Channel<T>, g: &Global) -> Result<(), Fault> {
     ch.effect(SERVICE, EFFECT_HTS_GLOBAL, |w| g.write(w))
+}
+
+/// What FILE does with `new File(path)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileOp {
+    /// `exists()`.
+    Exists = 0,
+    /// `mkdirs()`.
+    Mkdirs = 1,
+    /// `setReadable(true, false)`.
+    SetReadableAll = 2,
+    /// `setWritable(true, false)`.
+    SetWritableAll = 3,
+}
+
+/// FILE with a boolean answer: `new File(path).<op>`.
+pub fn file_test<T: Transport>(
+    ch: &mut Channel<T>,
+    op: FileOp,
+    path: &JavaString,
+) -> Result<bool, Fault> {
+    ch.req().u8(op as u8).java(path)?;
+    let mut r = ch.call_ok(SERVICE, OP_FILE, 0)?;
+    let b = r.bool()?;
+    r.end()?;
+    Ok(b)
+}
+
+fn file_string<T: Transport>(
+    ch: &mut Channel<T>,
+    kind: u8,
+    path: &JavaString,
+) -> Result<JavaString, Fault> {
+    ch.req().u8(kind).java(path)?;
+    non_null(one_string(ch.call_ok(SERVICE, OP_FILE, 0)?)?, "FILE")
+}
+
+/// FILE: `new File(path).getAbsolutePath()`.
+pub fn file_absolute_path<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<JavaString, Fault> {
+    file_string(ch, 4, path)
+}
+
+/// FILE: `new File(path).getPath()` (the path as `File` normalizes it).
+pub fn file_path<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<JavaString, Fault> {
+    file_string(ch, 5, path)
+}
+
+/// DEFAULT_TMP_DIR: `IOUtil.getDefaultTmpDir().getPath()`.
+pub fn default_tmp_dir<T: Transport>(ch: &mut Channel<T>) -> Result<JavaString, Fault> {
+    ch.req();
+    non_null(
+        one_string(ch.call_ok(SERVICE, OP_DEFAULT_TMP_DIR, 0)?)?,
+        "DEFAULT_TMP_DIR",
+    )
 }

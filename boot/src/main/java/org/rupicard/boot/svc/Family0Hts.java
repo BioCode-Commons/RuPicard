@@ -192,4 +192,14 @@ final class Family0Hts {
             return Tokens.raise(out, t);
         }
     }
+
+    /** DEFAULT_TMP_DIR: {@code IOUtil.getDefaultTmpDir().getPath()}, or EXCEPTION. */
+    static int defaultTmpDir(final Out out) {
+        try {
+            out.str(IOUtil.getDefaultTmpDir().getPath());
+            return Status.OK;
+        } catch (final Throwable t) {
+            return Tokens.raise(out, t);
+        }
+    }
 }
