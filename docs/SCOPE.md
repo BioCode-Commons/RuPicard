@@ -72,6 +72,10 @@ Dependencies (`vt deps check`, `scripts/deps_check.py`):
   package name and canonical manifest path) need no allowlist entry. Any other
   workspace member or path package, including one vendored inside the
   repository, fails. So does any git source.
+- No workspace member declares a feature other than `default`, a non-empty
+  `default`, or an optional dependency (an implicit feature): lead ruling
+  L14. The default and all-features builds are then every configuration
+  there is.
 - Every other package must match a `deps-allowlist.toml` entry on name, exact
   version, registry source string and Cargo.lock checksum, and may be used only
   in the kinds (normal, build, dev) that its entry permits. Each entry needs a

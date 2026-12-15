@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Build gate (D-SCOPE): `vt build check`.
 
-  scripts/build_check.py [check]
+  scripts/build_check.py [check [--keep-binaries DIR]]
 
-Takes no options. Runs scripts/gate_env.py's preflight first (nothing runs if
+Takes no options that change what is checked. --keep-binaries DIR (the full
+gate's) names an existing empty directory to receive copies of the verified
+binaries, made before the session lock is released. Runs scripts/gate_env.py's preflight first (nothing runs if
 it refuses), then cargo fmt --all --check once, then, for each build
 configuration in CONFIGS (all features, and default features: the set the gate
 compiles), in the controlled environment and a fresh gate-owned target
@@ -64,6 +66,10 @@ way, so nothing the gate compiles escapes the checks:
 
 Prints `build check: artifact <bin name> <path> sha256 <hex>` for every binary
 target of the default-features build, hashed while the session lock is held.
+With --keep-binaries DIR, <path> is DIR/<bin name>: the binary is copied there
+and the copy hashed (and compared with the original) while the lock is still
+held, so a concurrent build check that replaces target/gate/ afterwards cannot
+take away or swap the verified file.
 """
 import collections
 import hashlib
@@ -701,11 +707,36 @@ class Inspector:
 
 # ----------------------------------------------------------------------------- run
 
-def run(root, env=None, out=sys.stdout):
+def keep_binary(path, name, keep):
+    """Copy a verified binary into keep (called with the session lock held).
+    Returns (reported path, sha256, errors)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    digest = hashlib.sha256(data).hexdigest()
+    if keep is None:
+        return path, digest, []
+    dest = os.path.join(keep, name)
+    try:
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        with open(dest, "rb") as f:
+            copied = hashlib.sha256(f.read()).hexdigest()
+    except OSError as e:
+        return dest, digest, ["cannot keep the verified binary %s as %s: %s" % (path, dest, e)]
+    if copied != digest:
+        return dest, digest, ["the copy %s of the verified binary %s differs from it" % (dest, path)]
+    return dest, digest, []
+
+
+def run(root, env=None, out=sys.stdout, keep=None):
+    """keep: directory for copies of the verified binaries (see keep_binary)."""
     real_root = os.path.realpath(root)
     errs = gate_env.preflight(real_root, env)
     if errs:
         return errs
+    if keep is not None and (not os.path.isdir(keep) or os.path.islink(keep) or os.listdir(keep)):
+        return ["--keep-binaries %s: must be an existing empty directory (not a symbolic link)" % keep]
     allow_path = os.path.join(real_root, deps_check.ALLOWLIST)
     natives_extra, search_dirs, e = deps_check.load_native_entries(allow_path)
     if e:
@@ -770,20 +801,27 @@ def run(root, env=None, out=sys.stdout):
                                                        natives)
             errs += insp.errs
             if not errs and config == PRODUCTION:
+                # still inside the session: the lock on target/gate/build-<config> is held
                 for _, name, path in sorted(b for b in bins if b[0] == config):
-                    with open(path, "rb") as f:
-                        digest = hashlib.sha256(f.read()).hexdigest()
-                    print("build check: artifact %s %s sha256 %s" % (name, path, digest), file=out)
+                    shown, digest, e = keep_binary(path, name, keep)
+                    if e:
+                        errs += e
+                        continue
+                    print("build check: artifact %s %s sha256 %s" % (name, shown, digest), file=out)
     return sorted(set(errs), key=errs.index)
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv not in ([], ["check"]):
-        print("usage: build_check.py [check]   (no options: the gate checks this repository only)", file=sys.stderr)
+    keep = None
+    if len(argv) == 3 and argv[:2] == ["check", "--keep-binaries"] and argv[2]:
+        keep = os.path.abspath(argv[2])
+    elif argv not in ([], ["check"]):
+        print("usage: build_check.py [check [--keep-binaries DIR]]   (the gate checks this repository only)",
+              file=sys.stderr)
         return 2
     try:
-        errs = run(ROOT)
+        errs = run(ROOT, keep=keep)
     except gate_env.Refused as e:
         errs = [str(e)]
     if errs:

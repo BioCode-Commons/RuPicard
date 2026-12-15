@@ -169,6 +169,7 @@ scripts/vt env check             # controlled-environment preflight only
 scripts/vt deps check            # dependency gate, no options
 scripts/vt layout check          # = gen_layout.py --check --expect-tools 121, no options
 scripts/vt build check           # fmt; per configuration: check, clippy, build, staticlib, all audited
+scripts/vt build check --keep-binaries DIR   # the same; copies the verified binaries into empty DIR under the build lock
 scripts/gen_layout.py            # validate, then write generated files and stubs
 scripts/build_boot.sh [DIR]      # boot jar into DIR (default target/boot)
 ```

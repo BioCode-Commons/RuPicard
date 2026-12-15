@@ -31,6 +31,9 @@ and fails when:
     flag overrides from the caller, any unapproved .cargo/config* in or above
     the repository, a toolchain other than the pinned one (this runs before
     the first cargo call; cargo itself then runs under env -i);
+  - a workspace member declares a feature other than `default`, a non-empty
+    `default`, or an optional dependency (an implicit feature): lead ruling
+    L14, so the default and all-features builds are every configuration;
   - an approved member does not inherit the workspace lints with
     unsafe_code = "forbid", or is not edition 2024 (so no `extern` block can
     link a native library);
@@ -380,6 +383,42 @@ def walk_manifests_and_build_scripts(root):
     return sorted(manifests), sorted(scripts)
 
 
+DEP_TABLES = ("dependencies", "build-dependencies", "dev-dependencies", "build_dependencies", "dev_dependencies")
+
+
+def feature_errors(p, mdata):
+    """Lead ruling L14: a workspace crate declares no Cargo feature other than
+    `default`, and `default` enables nothing (there is nothing for it to
+    enable). An optional dependency creates an implicit feature, so it is
+    refused too. With no feature subsets, the default and all-features
+    configurations the build check compiles are every configuration there is.
+    Reads both what cargo reports (p, from cargo metadata) and the member's
+    own manifest (mdata)."""
+    name = p["name"]
+    rule = "workspace crates may declare no features other than `default` (L14)"
+    feats = dict(mdata.get("features") or {}) if isinstance(mdata.get("features"), dict) else {}
+    for k, v in (p.get("features") or {}).items():
+        feats.setdefault(k, v)
+    errs = []
+    for k in sorted(feats):
+        if k != "default":
+            errs.append("%s: declares feature '%s'; %s" % (name, k, rule))
+    if feats.get("default"):
+        errs.append("%s: feature 'default' enables %s; it must be empty, since %s" % (
+            name, ", ".join(map(str, feats["default"])), rule))
+    optional = {d.get("rename") or d["name"] for d in p.get("dependencies", []) if d.get("optional")}
+    tables = [mdata]
+    tables += [t for t in (mdata.get("target") or {}).values() if isinstance(t, dict)]
+    for t in tables:
+        for sec in DEP_TABLES:
+            for dname, spec in (t.get(sec) or {}).items():
+                if isinstance(spec, dict) and spec.get("optional"):
+                    optional.add(dname)
+    for d in sorted(optional):
+        errs.append("%s: optional dependency '%s' creates an implicit feature; %s" % (name, d, rule))
+    return errs
+
+
 def check_manifests(manifests):
     errs = []
     for p in manifests:
@@ -687,6 +726,14 @@ def run(root, env=None, meta=None, trees=None):
         if mdata.get("lints", {}).get("workspace") is not True:
             errs.append("%s: must inherit the workspace lints ([lints] workspace = true)" % p["name"])
         errs += target_errors(p, d, real_root, scripts_allow, layout_rows, seen_scripts)
+    # every workspace member, approved or not: no feature subsets (L14)
+    for pid in sorted(ws_ids):
+        try:
+            with open(pkgs[pid]["manifest_path"], "rb") as f:
+                mdata = tomllib.load(f)
+        except (OSError, tomllib.TOMLDecodeError):
+            mdata = {}
+        errs += feature_errors(pkgs[pid], mdata)
     for f in build_files:
         rel = os.path.relpath(os.path.realpath(f), real_root)
         if rel not in scripts_allow:

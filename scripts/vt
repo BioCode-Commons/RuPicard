@@ -6,8 +6,12 @@
   vt layout check   the layout and ownership gate (scripts/gen_layout.py --check)
   vt build check    preflight, then fmt, check with dep-info ownership, clippy,
                     build and the native outcome check (scripts/build_check.py)
+  vt build check --keep-binaries DIR
+                    the same check; also copies the verified binaries into the
+                    existing empty DIR while the build lock is held (the full
+                    gate's form: an output location, not a check input)
 
-The entry points take no options: they always check this repository, with the
+Apart from that output directory, the entry points take no options: they always check this repository, with the
 real inputs (layout/, deps-allowlist.toml) and, for the layout, the stock tool
 count. Fixture inputs are for the test harness only, which calls the
 checkers' run() functions directly. Every cargo call runs under env -i in a
@@ -37,8 +41,10 @@ elif args == ["layout", "check"]:
     cmd = py + [os.path.join(here, "gen_layout.py"), "--check", "--expect-tools", STOCK_TOOLS]
 elif args == ["build", "check"]:
     cmd = py + [os.path.join(here, "build_check.py"), "check"]
+elif len(args) == 4 and args[:3] == ["build", "check", "--keep-binaries"] and args[3]:
+    cmd = py + [os.path.join(here, "build_check.py"), "check", "--keep-binaries", os.path.abspath(args[3])]
 else:
-    print("usage: vt env check | vt deps check | vt layout check | vt build check   (no further arguments)",
+    print("usage: vt env check | vt deps check | vt layout check | vt build check [--keep-binaries DIR]",
           file=sys.stderr)
     sys.exit(2)
 sys.exit(subprocess.call(cmd))
