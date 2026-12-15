@@ -58,6 +58,8 @@ pub const OP_TO_STRING: u8 = 19;
 pub const OP_FILE: u8 = 20;
 /// `IOUtil.getDefaultTmpDir()`.
 pub const OP_DEFAULT_TMP_DIR: u8 = 21;
+/// An operation on `new HtsPath(raw)` or `IOUtil.getPath(uri)`.
+pub const OP_HTS_PATH: u8 = 22;
 
 /// Print to System.out or System.err.
 pub const EFFECT_PRINT: u8 = 0;
@@ -578,5 +580,37 @@ pub fn default_tmp_dir<T: Transport>(ch: &mut Channel<T>) -> Result<JavaString, 
     non_null(
         one_string(ch.call_ok(SERVICE, OP_DEFAULT_TMP_DIR, 0)?)?,
         "DEFAULT_TMP_DIR",
+    )
+}
+
+/// HTS_PATH: `new HtsPath(raw).getScheme()`.
+pub fn hts_path_scheme<T: Transport>(
+    ch: &mut Channel<T>,
+    raw: &JavaString,
+) -> Result<Option<JavaString>, Fault> {
+    ch.req().u8(0).java(raw)?;
+    one_string(ch.call_ok(SERVICE, OP_HTS_PATH, 0)?)
+}
+
+/// HTS_PATH: `new HtsPath(raw).getURIString()`.
+pub fn hts_path_uri_string<T: Transport>(
+    ch: &mut Channel<T>,
+    raw: &JavaString,
+) -> Result<Option<JavaString>, Fault> {
+    ch.req().u8(1).java(raw)?;
+    one_string(ch.call_ok(SERVICE, OP_HTS_PATH, 0)?)
+}
+
+/// HTS_PATH: `IOUtil.getPath(uri).toFile().getPath()`. The IOException of
+/// `getPath` comes back as `Fault::Thrown` unwrapped: wrapping it (as
+/// PicardHtsPath.toPath does) is Picard's logic, in Rust.
+pub fn io_util_path_file<T: Transport>(
+    ch: &mut Channel<T>,
+    uri: &JavaString,
+) -> Result<JavaString, Fault> {
+    ch.req().u8(2).java(uri)?;
+    non_null(
+        one_string(ch.call_ok(SERVICE, OP_HTS_PATH, 0)?)?,
+        "HTS_PATH",
     )
 }

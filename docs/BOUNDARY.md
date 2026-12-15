@@ -372,6 +372,7 @@ Operations:
 | 19 | TO_STRING | value | `String.valueOf` |
 | 20 | FILE | u8 kind, path | on `new File(path)`: 0 `exists()`, 1 `mkdirs()`, 2 `setReadable(true, false)`, 3 `setWritable(true, false)` (bool); 4 `getAbsolutePath()`, 5 `getPath()` (string); or EXCEPTION |
 | 21 | DEFAULT_TMP_DIR | none | `IOUtil.getDefaultTmpDir().getPath()`, or EXCEPTION |
+| 22 | HTS_PATH | u8 kind, string | 0 `new HtsPath(raw).getScheme()`, 1 `new HtsPath(raw).getURIString()` (string?), 2 `IOUtil.getPath(uri).toFile().getPath()`; or EXCEPTION (an IOException of `getPath` unwrapped: the wrapping of PicardHtsPath.toPath is Picard's, in Rust) |
 
 Effects:
 

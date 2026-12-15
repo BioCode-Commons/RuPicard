@@ -63,6 +63,7 @@ public final class Family0 implements Family {
     static final int TO_STRING = 19;
     static final int FILE = 20;
     static final int DEFAULT_TMP_DIR = 21;
+    static final int HTS_PATH = 22;
 
     // FILE kinds: u8 kind, str path; each on new File(path)
     static final int F_EXISTS = 0;
@@ -197,6 +198,8 @@ public final class Family0 implements Family {
             case DEFAULT_TMP_DIR:
                 in.end();
                 return Family0Hts.defaultTmpDir(out);
+            case HTS_PATH:
+                return Family0Hts.htsPath(in, out);
             default:
                 throw new ProtocolError("service 0 has no operation " + op);
         }

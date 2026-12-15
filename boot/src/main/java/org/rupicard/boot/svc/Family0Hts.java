@@ -1,7 +1,9 @@
 package org.rupicard.boot.svc;
 
+import java.io.File;
 import com.intel.gkl.compression.IntelDeflaterFactory;
 import com.intel.gkl.compression.IntelInflaterFactory;
+import htsjdk.io.HtsPath;
 import htsjdk.samtools.SAMFileWriterFactory;
 import htsjdk.samtools.SAMFileWriterImpl;
 import htsjdk.samtools.SamReaderFactory;
@@ -46,6 +48,11 @@ final class Family0Hts {
     static final int Q_INDEX_MD5_DEFAULTS = 0;
     static final int Q_USING_INTEL = 1;
     static final int Q_PATH_PROVIDERS = 2;
+
+    // HTS_PATH kinds: u8 kind, str argument
+    static final int P_SCHEME = 0;
+    static final int P_URI_STRING = 1;
+    static final int P_IOUTIL_FILE = 2;
 
     // log levels, in Log.LogLevel order
     static final int ERROR = 0;
@@ -197,6 +204,40 @@ final class Family0Hts {
     static int defaultTmpDir(final Out out) {
         try {
             out.str(IOUtil.getDefaultTmpDir().getPath());
+            return Status.OK;
+        } catch (final Throwable t) {
+            return Tokens.raise(out, t);
+        }
+    }
+
+    /**
+     * HTS_PATH: u8 kind, str argument. P_SCHEME answers {@code new HtsPath(raw).getScheme()},
+     * P_URI_STRING {@code new HtsPath(raw).getURIString()} (both nullable strings), and
+     * P_IOUTIL_FILE {@code IOUtil.getPath(uri).toFile().getPath()} for a URI string. A Throwable
+     * (for P_IOUTIL_FILE also the IOException that PicardHtsPath.toPath wraps) answers
+     * EXCEPTION. The boot jar never calls PicardHtsPath code: Rust ports it (PLAN-v2 M15).
+     */
+    static int htsPath(final In in, final Out out) {
+        final int kind = in.u8();
+        final String arg = in.strNonNull();
+        in.end();
+        if (kind > P_IOUTIL_FILE) {
+            throw new ProtocolError("unknown HtsPath operation " + kind);
+        }
+        try {
+            switch (kind) {
+                case P_SCHEME:
+                    out.str(new HtsPath(arg).getScheme());
+                    break;
+                case P_URI_STRING:
+                    out.str(new HtsPath(arg).getURIString());
+                    break;
+                default: {
+                    final File f = IOUtil.getPath(arg).toFile();
+                    out.str(f.getPath());
+                    break;
+                }
+            }
             return Status.OK;
         } catch (final Throwable t) {
             return Tokens.raise(out, t);
