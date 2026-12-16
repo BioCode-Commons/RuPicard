@@ -315,6 +315,13 @@ impl Drop for Open {
 }
 
 /// The elements of a loop `while (it.hasNext()) { x = it.next(); ... }`.
+///
+/// It stays on the thread that opened it:
+///
+/// ```compile_fail,E0277
+/// fn moves<T: Send>() {}
+/// moves::<rupicard_spi::pull::Rows>();
+/// ```
 pub struct Rows {
     _open: Open,
     service: u8,
@@ -519,6 +526,13 @@ const COLUMN_BASES: u8 = 1;
 const RAISE: u8 = 255;
 
 /// A pull session.
+///
+/// It stays on the thread that opened it:
+///
+/// ```compile_fail,E0277
+/// fn moves<T: Send>() {}
+/// moves::<rupicard_spi::pull::Pull>();
+/// ```
 pub struct Pull {
     _open: Open,
     session: i64,

@@ -586,9 +586,9 @@ Throwable ends the shipment, and the next request raises it. Caps are those of
 reaches one of the caps, so a shipment can exceed the byte cap by part of its
 last item. The byte cap holds for the sum of the items' bytes, what the elements
 hold in the heap while they are slots (`Held`, an argument of every `Rows`), and
-64 bytes for each element (its slot and positions). An element larger than the
-cap goes alone. Rust refuses a shipment with more items, or with a full cap before
-its last item. Both sides count, per source kind, the shipments, the items and
+64 bytes for each element (its slot and positions). So an element larger than the
+cap is the last of its batch, and two of them never share one. Rust refuses a
+shipment with more items, or with a full cap before its last item. Both sides count, per source kind, the shipments, the items and
 the largest shipment.
 
 What a family may rely on (L102):
@@ -662,16 +662,21 @@ do their own work outside ("What may become a token"). `Rows.next` with its
 `keep` is the example. Our code that HTSJDK calls in a session (the verdict
 filters, the reader) runs in `Stock.callback`.
 
-**Memory.** A command runs in the heap in which stock runs, with at most 1 MiB
-more. Only elements larger than a source's share of the cap need more than that,
-because a batch holds at least one: each open source holds its element, also
-where a Java loop would hold only the current one, and the source that delivers
-needs three copies of that element's columns (two, and what the heap can't use
-between them). Measured: 20 sources of reads of 100,000 bases ran in 13 MiB in
-stock and in 21 here; reads of up to 3 million bases, with their bases as columns,
-in 21 and 37. A package that reads several sources in turn itself measures its own
-smallest heap against stock's. What reading ahead holds beside that is bounded by
-a few times the cap:
+**Memory.** The loops of the proofs run in the heap in which stock's loop runs,
+with at most 1 MiB more. That is not so for every command (below). Near the limit
+a run ends well or not by chance, in stock too, so a smallest heap is the one
+from which on five of five runs end well.
+
+Elements larger than a source's share of the cap need more, because a batch holds
+at least one: each open source holds its element, also where a Java loop would
+hold only the current one, and the source that delivers needs three copies of that
+element's columns (two, and what the heap can't use between them). Measured: 20
+sources of reads of 100,000 bases ran in 13 MiB in stock and in 21 here; reads of
+up to 3 million bases, with their bases as columns, in 21 and 37. A package that
+reads several sources in turn itself measures its own smallest heap against
+stock's.
+
+What reading ahead holds beside that is bounded by a few times the cap:
 
 - the elements and their columns, by the estimate of `Held`;
 - the array that the columns grow in: at most a quarter larger than they are,
@@ -681,6 +686,22 @@ a few times the cap:
   session's answer has no array of its own: main writes it into the response
   while the pump waits (`Pump.need(Answer)`);
 - the effects of one log.
+
+*Not reached yet: commands with spill structures at very small heaps.*
+MarkDuplicates' loops over family 8, without the reads (1,000,000 elements with
+duplicate-set tags, record cap 65,536), runs that end well out of 5:
+
+| `-Xmx`, MiB | 44 | 46 | 48 | 50 | 52 | 56 | 60 |
+|---|---|---|---|---|---|---|---|
+| stock | 3 | 4 | 2 | 5 | 5 | 5 | 5 |
+| the services, Java in Rust's place | 0 | 4 | 0 | 1 | 4 | 5 | 5 |
+
+Stock is safe from 50 MiB on, these services from 56. The cap isn't the cause: at
+50 MiB, 1/128, 1/512 and 1/4096 of the heap each ended well in 2 of 6 runs. Both
+fail in stock's own sort, when stock's data fill 83% of the heap, and here about
+0.4 MB stands beside them. SortingCollection's limits grow with the heap, so 1 MB
+more of `-Xmx` frees only about 0.2 MB. This is an open point of family 8 (L237):
+the first native run of MarkDuplicates measures it again, five runs at each heap.
 
 A family makes its estimate from lengths that the element knows without
 decoding anything, and it asks for nothing that decodes or stores a value in the
