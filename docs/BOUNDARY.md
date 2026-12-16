@@ -672,12 +672,24 @@ not measured (L266):
 
 - the bytes of all batches that are open at once, less what stock's loop holds
   itself, rounded up to whole MiB. A batch is its elements, with everything that was
-  asked of them, and its shipment. Together the batches stay below the cap, except
-  that each open source holds at least one element, however large it is;
+  asked of them, and its shipment. The sources that are open share the cap, but a
+  batch ends with the element that reaches its share, so each open source holds at
+  least one element, however large it is;
 - 2 MiB more if an element has an array larger than half a region of the collector,
   which is 512 KiB in a small heap. Such an array needs whole regions in a row, and
   JDK 17's G1 doesn't move it. So whether one finds room is partly chance, in stock
   too.
+
+What stock's loop holds itself:
+
+| loop | stock holds | ours beyond that |
+|---|---|---|
+| over the elements of one source | the element it works on | the rest of the batch, and the shipment |
+| over several sources in turn | the element it works on, of one source | the batches of all sources but that element, and their shipments |
+| over a locus iterator | the reads over its locus, and the last one it read | the window of reads ahead of that one, and a shipment of loci up to the cap |
+
+The proofs compute the allowance of each case from the sizes of the reads in its
+input (`beyond` and `allowed` in `rust-tests/s0p/proofs.py`); none is set by hand.
 
 The JVM rounds `-Xmx` up to the next even number of MiB, so every heap here is even
 and an allowance ends at the next even one. Near the limit a run ends well or not by
@@ -686,13 +698,13 @@ end well.
 
 Two examples. 20 sources of reads of 100,000 bases: each holds one of 350,000 bytes
 (150,000 as it was read, and its bases and qualities decoded), where a Java loop
-holds one in all. So stock's 14 MiB become 14 + 7, and the next even number is 22.
+holds one in all. So the allowance is 7 MiB, and a stock heap of 14 becomes 22.
 
 A read of 3 million bases with its bases and qualities as columns, in regions of
 1 MiB. Stock needs 21: 4 for the JDK's directory of picard.jar, 5 for the
 record as it was read, 3 and 3 for the decoded bases and qualities, 5 for small
 objects and the JVM's archive, 1 for new objects. Stock's loop holds the element too,
-so only the shipment comes on top, 6,000,035 bytes. Stock's 22 MiB become
+so only the shipment comes on top, 6,000,047 bytes. Stock's 22 MiB become
 22 + 6 + 2 = 30.
 
 A package that reads several sources in turn itself derives its allowance the same
@@ -701,6 +713,8 @@ way.
 What reading ahead holds beside that is bounded by a few times the cap:
 
 - the elements and their columns, by the estimate of `Held`;
+- what HTSJDK printed while it read them, which counts as well: a lenient reader
+  prints the whole line of a SAM record with each thing that is wrong in it;
 - the columns stand in pieces of at most 64 KiB (`Out`). Nothing is copied when a
   shipment grows, and no array of ours is large for the collector;
 - the answer: written straight into Rust's response buffer. Only while that is still
@@ -727,14 +741,38 @@ the first native run of MarkDuplicates measures it again, five runs at each heap
 
 A family makes its estimate from lengths that the element knows without
 decoding anything, and it asks for nothing that decodes or stores a value in the
-element: that can raise or print where stock never looks, and `equals()` sees some of it. What counts is the element after everything was
-asked of it: the columns and the loop's effects decode it while it is a slot.
-`Held` has the estimates for reads and variants; another kind of element gets
-its own, measured once against the heap. Measured on 20 kinds of reads and
-variants (`HeldSizes`), the estimate is 1.0 to 1.4 times what they hold. An
-estimate that is too low costs memory, one that is too high makes batches
-smaller. Neither can change a result, because no result depends on where a batch
-or a window ends: that is what the proofs compare over all W and L.
+element: that can raise or print where stock never looks, and `equals()` sees some
+of it. What counts is the element after everything was asked of it: the columns and
+the loop's effects decode it while it is a slot. `Held` has the estimates for reads
+and variants; another kind of element gets its own, measured once against the heap.
+
+An estimate counts each part of an element by its own length (L268). No length
+follows from another one: a lenient reader accepts a read with one base and 100,000
+qualities, and an estimate of twice the bases let 65,536 of them into a batch. So the
+proofs have an input for each part, in which only that part is large (`Parts`):
+
+| element | parts |
+|---|---|
+| read from text or CRAM | name, reference and mate reference, bases, qualities, the CIGAR's text and its operators, each tag by its type |
+| read from BAM | its bytes, and what is decoded from them |
+| variant | ID, bases of the alleles and their number, filters, INFO keys, texts, lists and entries, samples, numbers and other fields of the genotypes; the same in BCF, and in a file whose samples aren't in the order of their names, whose genotypes the codec decodes at once |
+
+Measured on these and on 20 usual kinds of reads and variants (`HeldSizes`), the
+estimate is 0.95 to 1.55 times what they hold. It is off by more where the length
+alone doesn't tell:
+
+- the tags of a BAM record: only their bytes are known, not their number. With 1,600
+  tags of 5 bytes each the estimate is a third of what they hold once decoded, with
+  tags of one byte at worst about a quarter;
+- the genotypes of a BCF file: neither the names nor the types of their fields are
+  known. The estimate is up to 2.1 times what they hold, and for numbers of one byte
+  that become four it can be half;
+- text of a VCF file that isn't Latin-1 takes two bytes for a letter: half.
+
+The cap is at most 1/128 of the heap, so a quarter means 1/32 of it. An estimate that
+is too high makes batches smaller. Neither can change a result, because no result
+depends on where a batch or a window ends: that is what the proofs compare over all W
+and L.
 
 The byte cap doesn't bound what the chain builds up on the way to a locus: a
 pump that works through 65,536 loci ahead fills HTSJDK's accumulator with
