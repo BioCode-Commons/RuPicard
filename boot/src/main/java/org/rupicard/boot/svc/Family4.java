@@ -22,6 +22,7 @@ public final class Family4 implements Family {
     /** Loaded by {@link org.rupicard.boot.Boot} through its name. */
     public Family4() {}
 
+    static final int TEXT = 2;
     static final int REGEX = 3;
     // 8 is reserved for DECIMAL (L140, L176)
     static final int CIGAR_CLIP = 9;
@@ -29,6 +30,8 @@ public final class Family4 implements Family {
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
         switch (op) {
+            case TEXT:
+                return Family4Text.call(in, out);
             case REGEX:
                 return Family4Regex.call(in, out);
             case CIGAR_CLIP:

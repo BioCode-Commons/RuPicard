@@ -16,6 +16,8 @@ use std::borrow::Borrow;
 /// The family number.
 pub const SERVICE: u8 = 4;
 
+/// Helpers on strings and byte arrays.
+pub const OP_TEXT: u8 = 2;
 /// `Pattern` and the methods of `String` that take a regex.
 pub const OP_REGEX: u8 = 3;
 /// `CigarUtil.softClipEndOfRead`. Number 8 is reserved (L140, L176).
@@ -144,6 +146,33 @@ fn put_text<S: Borrow<JavaString>>(w: &mut Writer, s: Option<&S>) -> Result<(), 
         None => w.i32(-1),
     };
     Ok(())
+}
+
+fn bytes_size<B: AsRef<[u8]>>(b: Option<&B>) -> usize {
+    4 + b.map_or(0, |b| b.as_ref().len())
+}
+
+fn put_bytes<B: AsRef<[u8]>>(w: &mut Writer, b: Option<&B>) -> Result<(), WireError> {
+    match b {
+        Some(b) => w.count(b.as_ref().len())?.bytes(b.as_ref()),
+        None => w.i32(-1),
+    };
+    Ok(())
+}
+
+/// A byte string; length -1 is None.
+fn read_bytes(r: &mut Reader<'_>) -> Result<Option<Vec<u8>>, WireError> {
+    let mut ahead = r.clone();
+    if ahead.i32()? == -1 {
+        *r = ahead;
+        return Ok(None);
+    }
+    let n = r.count(1)?;
+    Ok(Some(r.bytes(n)?.to_vec()))
+}
+
+fn read_f64(r: &mut Reader<'_>) -> Result<f64, WireError> {
+    Ok(f64::from_bits(r.i64()? as u64))
 }
 
 /// A list with a count of its own; -1 is None.
@@ -310,4 +339,326 @@ pub fn soft_clip_ends<T: Transport, C: AsRef<[CigarElement]>>(
             (0..n).map(|_| Ok((r.i32()?, r.u8()?))).collect()
         },
     )
+}
+
+/// A helper from a string to a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextToText {
+    /// `SequenceUtil.reverseComplement`.
+    ReverseComplement = 0,
+    /// `StringUtil.reverseString`.
+    ReverseString = 1,
+    /// `SequenceUtil.getSamReadNameFromFastqHeader`.
+    FastqReadName = 2,
+    /// `IOUtil.makeFileNameSafe`.
+    FileNameSafe = 3,
+    /// `StringUtil.asEmptyIfNull`.
+    EmptyIfNull = 4,
+    /// `String.toUpperCase()`, in the JVM's locale. No text may be None.
+    ToUpperCase = 5,
+}
+
+/// A helper from a string to bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextToBytes {
+    /// `StringUtil.stringToBytes`.
+    StringToBytes = 6,
+    /// `SAMUtils.fastqToPhred(String)`. Also for a read whose bytes the kernel
+    /// refuses: ask with the same bytes as Latin-1 text (L197).
+    FastqToPhred = 7,
+    /// `String.getBytes()`, in the JVM's charset. No text may be None.
+    GetBytes = 20,
+}
+
+/// A helper from bytes to a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BytesToText {
+    /// `SAMUtils.phredToFastq(byte[])`.
+    PhredToFastq = 8,
+    /// `StringUtil.bytesToString(byte[])`.
+    BytesToString = 9,
+}
+
+/// A conversion that stock does in place; the result is the changed copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BytesToBytes {
+    /// `SolexaQualityConverter.convertSolexaQualityCharsToPhredBinary`.
+    SolexaToPhred = 10,
+    /// `SolexaQualityConverter.convertSolexa_1_3_QualityCharsToPhredBinary`.
+    Solexa13ToPhred = 11,
+}
+
+/// A test of a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextTest {
+    /// `StringUtil.isBlank`.
+    IsBlank = 14,
+    /// `StringUtils.isNotBlank` of Commons.
+    IsNotBlank = 15,
+    /// `IOUtil.hasBlockCompressedExtension(Path)`, for the path's text.
+    BlockCompressedName = 19,
+}
+
+const GC: u8 = 12;
+const TRIM_POINT: u8 = 13;
+const EQUALS_IGNORE_CASE: u8 = 16;
+const REPEAT: u8 = 17;
+const JOIN: u8 = 18;
+const INTS_TO_STRING: u8 = 21;
+const VALIDATE_ARG: u8 = 22;
+
+/// A call of TEXT for each item.
+fn text_list<T: Transport, I, R>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    call: u8,
+    items: &[I],
+    size: impl Fn(&I) -> usize,
+    put: impl Fn(&mut Writer, &I) -> Result<(), WireError>,
+    read: impl Fn(&mut Reader<'_>) -> Result<R, WireError>,
+) -> Result<Results<R>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_TEXT,
+        items,
+        size,
+        |w, part| {
+            w.u8(call).count(part.len())?;
+            part.iter().try_for_each(|i| put(w, i))
+        },
+        read,
+    )
+}
+
+/// `call(text)` for each text. None is a Java null, as in the result.
+pub fn texts<T: Transport, S: Borrow<JavaString>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    call: TextToText,
+    texts: &[Option<S>],
+) -> Result<Results<Option<JavaString>>, Fault> {
+    text_list(
+        ch,
+        caps,
+        call as u8,
+        texts,
+        |t| text_size(t.as_ref()),
+        |w, t| put_text(w, t.as_ref()),
+        |r| r.java_opt(),
+    )
+}
+
+/// `call(text)` for each text.
+pub fn text_bytes<T: Transport, S: Borrow<JavaString>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    call: TextToBytes,
+    texts: &[Option<S>],
+) -> Result<Results<Option<Vec<u8>>>, Fault> {
+    text_list(
+        ch,
+        caps,
+        call as u8,
+        texts,
+        |t| text_size(t.as_ref()),
+        |w, t| put_text(w, t.as_ref()),
+        read_bytes,
+    )
+}
+
+/// `call(text)` for each text.
+pub fn text_tests<T: Transport, S: Borrow<JavaString>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    call: TextTest,
+    texts: &[Option<S>],
+) -> Result<Results<bool>, Fault> {
+    text_list(
+        ch,
+        caps,
+        call as u8,
+        texts,
+        |t| text_size(t.as_ref()),
+        |w, t| put_text(w, t.as_ref()),
+        |r| r.bool(),
+    )
+}
+
+/// `call(bytes)` for each byte array.
+pub fn bytes_texts<T: Transport, B: AsRef<[u8]>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    call: BytesToText,
+    arrays: &[Option<B>],
+) -> Result<Results<Option<JavaString>>, Fault> {
+    bytes_list(ch, caps, call as u8, arrays, |r| r.java_opt())
+}
+
+/// `call(bytes)` for each byte array.
+pub fn bytes_bytes<T: Transport, B: AsRef<[u8]>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    call: BytesToBytes,
+    arrays: &[Option<B>],
+) -> Result<Results<Option<Vec<u8>>>, Fault> {
+    bytes_list(ch, caps, call as u8, arrays, read_bytes)
+}
+
+/// `SequenceUtil.calculateGc(bases)` for each array of bases.
+pub fn gc_fractions<T: Transport, B: AsRef<[u8]>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    bases: &[Option<B>],
+) -> Result<Results<f64>, Fault> {
+    bytes_list(ch, caps, GC, bases, read_f64)
+}
+
+fn bytes_list<T: Transport, B: AsRef<[u8]>, R>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    call: u8,
+    arrays: &[Option<B>],
+    read: impl Fn(&mut Reader<'_>) -> Result<R, WireError>,
+) -> Result<Results<R>, Fault> {
+    text_list(
+        ch,
+        caps,
+        call,
+        arrays,
+        |b| bytes_size(b.as_ref()),
+        |w, b| put_bytes(w, b.as_ref()),
+        read,
+    )
+}
+
+/// `TrimmingUtil.findQualityTrimPoint(qualities, quality)`.
+pub fn trim_points<T: Transport, B: AsRef<[u8]>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    reads: &[(Option<B>, i32)],
+) -> Result<Results<i32>, Fault> {
+    text_list(
+        ch,
+        caps,
+        TRIM_POINT,
+        reads,
+        |(b, _)| 4 + bytes_size(b.as_ref()),
+        |w, (b, quality)| {
+            put_bytes(w, b.as_ref())?;
+            w.i32(*quality);
+            Ok(())
+        },
+        |r| r.i32(),
+    )
+}
+
+/// `a.equalsIgnoreCase(b)`.
+pub fn equals_ignore_case<T: Transport, S: Borrow<JavaString>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    pairs: &[(S, Option<S>)],
+) -> Result<Vec<bool>, Fault> {
+    text_list(
+        ch,
+        caps,
+        EQUALS_IGNORE_CASE,
+        pairs,
+        |(a, b)| text_size(Some(a)) + text_size(b.as_ref()),
+        |w, (a, b)| {
+            put_text(w, Some(a))?;
+            put_text(w, b.as_ref())
+        },
+        |r| r.bool(),
+    )?
+    .all()
+}
+
+/// `StringUtils.repeat(text, times)` of Commons.
+pub fn repeat<T: Transport, S: Borrow<JavaString>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    texts: &[(Option<S>, i32)],
+) -> Result<Vec<Option<JavaString>>, Fault> {
+    text_list(
+        ch,
+        caps,
+        REPEAT,
+        texts,
+        |(t, _)| 4 + text_size(t.as_ref()),
+        |w, (t, times)| {
+            put_text(w, t.as_ref())?;
+            w.i32(*times);
+            Ok(())
+        },
+        |r| r.java_opt(),
+    )?
+    .all()
+}
+
+/// `CollectionUtil.join(texts, separator)`, which is no plain join: no separator
+/// follows as long as the result is empty.
+pub fn join<T: Transport, S: Borrow<JavaString>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    lists: &[(Vec<Option<S>>, Option<S>)],
+) -> Result<Vec<JavaString>, Fault> {
+    text_list(
+        ch,
+        caps,
+        JOIN,
+        lists,
+        |(l, s)| 4 + text_size(s.as_ref()) + l.iter().map(|t| text_size(t.as_ref())).sum::<usize>(),
+        |w, (l, s)| {
+            w.count(l.len())?;
+            for t in l {
+                put_text(w, t.as_ref())?;
+            }
+            put_text(w, s.as_ref())
+        },
+        |r| r.java(),
+    )?
+    .all()
+}
+
+/// `StringUtil.intValuesToString(int[])`.
+pub fn ints_to_string<T: Transport, N: AsRef<[i32]>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    arrays: &[N],
+) -> Result<Vec<JavaString>, Fault> {
+    text_list(
+        ch,
+        caps,
+        INTS_TO_STRING,
+        arrays,
+        |a| 4 + 4 * a.as_ref().len(),
+        |w, a| {
+            w.count(a.as_ref().len())?;
+            for v in a.as_ref() {
+                w.i32(*v);
+            }
+            Ok(())
+        },
+        |r| r.java(),
+    )?
+    .all()
+}
+
+/// What `ValidationUtils.validateArg(false, message)` throws. The port tests the
+/// condition and makes the message only when it is false, as stock's Supplier
+/// does; then it raises this.
+pub fn validate_arg_failure<T: Transport>(
+    ch: &mut Channel<T>,
+    message: Option<&JavaString>,
+) -> Fault {
+    let w = ch.req();
+    w.u8(VALIDATE_ARG).i32(1);
+    if let Err(e) = put_text(w, message) {
+        return e.into();
+    }
+    match ch.call_ok(SERVICE, OP_TEXT, 0) {
+        Err(f) => f,
+        Ok(_) => Fault::Internal("validateArg(false, ...) threw nothing".into()),
+    }
 }
