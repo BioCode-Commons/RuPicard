@@ -340,13 +340,70 @@ takes `i32 records, i32 bytes` and answers `i32 generation` and a shipment. A
 Throwable ends the shipment, and the next request raises it. Caps are those of
 "Batches". Java fills a shipment greedily and contiguously until an item
 reaches one of the caps, so a shipment can exceed the byte cap by part of its
-last item. Rust refuses a shipment with more items, or with a full cap before
+last item. The byte cap holds twice: for the items' bytes, and for what the
+elements hold in the heap while they are slots (`Held`, an argument of every
+`Rows`). Rust refuses a shipment with more items, or with a full cap before
 its last item. Both sides count, per source kind, the shipments, the items and
 the largest shipment.
 
-The columns of a row may use only accessors without an effect. An accessor
-that decodes, caches or can raise (genotypes of a variant, bases of a record)
-is asked for the rows that stock asks, when stock asks.
+What a family may rely on (L102):
+
+1. Its column writer runs directly after the `next()` that returned the
+   element, before any other call on the source. `Ahead.Reader.read` does too.
+2. Every NEXT starts the next generation, also one that raises.
+3. `Slots.get` and `Slots.generation()` are public; `get` refuses a name of
+   another generation.
+
+**Where reading runs.** `Rows` reads on the thread that makes the call, main,
+and only inside a NEXT. A pull session reads on its pump, and only while main
+waits in the call that resumed it. So nothing is read while a family handles
+another request or an effect. HTSJDK's own threads are the exception, and
+native routes don't turn them on: the properties
+`samjdk.use_async_io_read_samtools`, `samjdk.use_async_io_write_samtools` and
+`samjdk.use_async_io_write_tribble`, MergeSamFiles USE_THREADING, `htsget://`
+inputs, and what Picard's Illumina commands build themselves.
+
+**The reader's state.** Between two calls the reader can stand further on than
+the loop. A record of a SAM, BAM or CRAM file answers every accessor from
+itself and its header, so that doesn't show. A text VCF record decodes its
+genotypes through its reader's codec, and the error text names the codec's
+current line. Such an operation also names where the loop stands
+(`spi::pull::Rows::position()`: the element handed out last, or none when the
+reader stands where the loop does), and the family restores the state it noted
+in its column writer for that element, not for the record asked about.
+
+**Columns** use only accessors without an effect. An accessor that decodes,
+caches, prints or can raise (genotypes of a variant, CIGAR and bases of a
+record) is asked for the rows that stock asks, when stock asks. Which
+accessors are free of effects is the oracle's table
+(`oracle/schemas/effects-*.jsonl`, class `pure`). The rule is checked on the
+compiled classes: from everything that implements `Rows.Columns` or `Held`,
+lambdas included, each call that leaves RuPicard must be in that table or in a
+reviewed list with a reason (`rust-tests/s0p/bytecode.py`).
+
+**Errors.** Every Throwable of HTSJDK's own calls comes where the loop gets to
+that call, OutOfMemoryError and StackOverflowError included. A Throwable of
+the boundary's own work on an element (its columns, the window, a shipment) is
+a protocol error, exit 70: a tool could otherwise catch it and go on without
+the element.
+
+**Memory.** Reading ahead holds up to the byte cap per source in the heap, by
+an estimate that decoding can exceed two or three times, plus the shipment and
+its copies. A command with n sources open at once asks each for 1/n of the cap.
+A heap in which stock just runs can be too small.
+
+The byte cap doesn't bound what the chain builds up on the way to a locus: a
+pump that works through 65,536 loci ahead fills HTSJDK's accumulator with
+every read up to there. So a loop that can stop before the end (STOP_AFTER)
+asks for an L of at most the loci it can still take. With that, 400 reads of
+100,000 bases and a stop after 50 loci run in stock's heap of 96m; with the
+default L they need twice that, or fail.
+
+**What the command writes** must not reach what it still reads: reading ahead
+doesn't see it, stock does. An output opened on the input empties it before
+the loop starts, the same for both. Anything appended to an input while it is
+read differs, also stdout or stderr redirected to it. So a file that is both,
+by device and inode, belongs to stock.
 
 **References.** An operation or effect names a record by `u8 0, i64 handle`, or
 by its window slot: `u8 1, i64 source, i32 generation, i32 index`. A slot
@@ -396,6 +453,8 @@ Rules for the Rust side:
   for which that isn't true runs with W = 1.
 - Where stock catches a Throwable, Rust flushes its effects at both edges of
   the `try` block.
+- `pull::open` and `Limits` hold the caps of both directions; Rust refuses more
+  items, or more records in a demand, than it asked for.
 - W = 1 with L = 1 reads nothing ahead. A source that isn't a regular file and
   may be left before its end runs with W = 1: what was read can't be put back.
 - Filtering by pair, and SamReader methods other than `iterator()`,

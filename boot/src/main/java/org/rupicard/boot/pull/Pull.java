@@ -247,10 +247,16 @@ public final class Pull {
         if (shipment.items() > 0) {
             Tally.batch("pull-items", shipment.items());
         }
-        final Out d = Out.onHeap();
-        d.i8(NEED_ITEMS);
-        shipment.write(tail, d);
-        go(pump.need(d.toByteArray()));
+        final byte[] demand;
+        try {
+            final Out d = Out.onHeap();
+            d.i8(NEED_ITEMS);
+            shipment.write(tail, d);
+            demand = d.toByteArray();
+        } catch (final Throwable t) {
+            throw misuse(ProtocolError.of("pull session: nothing shipped", t).getMessage());
+        }
+        go(pump.need(demand));
     }
 
     private static In input(final byte[] b) {
@@ -288,8 +294,7 @@ public final class Pull {
         final int i = at(count++);
         records[i] = r;
         codes[i] = (byte) UNKNOWN;
-        return 128L + r.getReadNameLength() + 4L * r.getCigarLength() + 2L * r.getReadLength()
-                + Math.max(0, r.getAttributesBinarySize());
+        return Held.read(r);
     }
 
     private void grow() {
@@ -450,7 +455,13 @@ public final class Pull {
             }
             final int i = locate(r);
             if ((codes[i] & 0xFF) == UNKNOWN) {
-                demand();
+                try {
+                    demand();
+                } catch (final Sessions.Closed c) {
+                    throw c;
+                } catch (final Throwable t) {
+                    throw misuse(ProtocolError.of("pull session: no verdicts", t).getMessage());
+                }
             }
             // what reading this filter's column printed happens here
             Cell c = cells[i];

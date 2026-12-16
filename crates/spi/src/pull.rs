@@ -293,6 +293,9 @@ pub struct Rows {
     bytes: u32,
     kind: &'static str,
     generation: i32,
+    /// The index of the element handed out last, while more may have been
+    /// read than was handed out.
+    last: Option<i32>,
     shipment: Shipment,
 }
 
@@ -315,6 +318,7 @@ impl Rows {
             bytes,
             kind,
             generation: 0,
+            last: None,
             shipment: Shipment::empty(),
         }
     }
@@ -333,9 +337,13 @@ impl Rows {
                     generation: self.generation,
                     index: i as i32,
                 };
+                self.last = Some(i as i32);
                 return Ok(Some((slot, self.shipment.item(i))));
             }
             self.shipment.commit_rest(ch, &mut |_| {})?;
+            // from here to the next element nothing is read that the loop has
+            // not reached: at the end, and after an error
+            self.last = None;
             if self.shipment.tail == Tail::End {
                 return Ok(None);
             }
@@ -348,6 +356,21 @@ impl Rows {
                 ch.tally_mut().batch(self.kind, n as u64);
             }
         }
+    }
+}
+
+impl Rows {
+    /// Where the loop stands: the element handed out last. Java may have read
+    /// further, so an operation whose answer depends on the reader's state
+    /// names this position too, whichever element it is about (L102). None
+    /// when the reader stands where the loop does: before the first element,
+    /// at the end and after an error.
+    pub fn position(&self) -> Option<Ref> {
+        self.last.map(|index| Ref::Slot {
+            source: self.source,
+            generation: self.generation,
+            index,
+        })
     }
 }
 

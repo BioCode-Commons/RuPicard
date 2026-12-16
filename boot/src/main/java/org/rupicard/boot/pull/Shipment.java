@@ -2,6 +2,7 @@ package org.rupicard.boot.pull;
 
 import org.rupicard.boot.Capture;
 import org.rupicard.boot.Out;
+import org.rupicard.boot.ProtocolError;
 
 /**
  * What one answer carries to Rust: items (records, loci), what was printed, and the consumption log,
@@ -77,6 +78,14 @@ public final class Shipment {
 
     /** Writes everything and starts the next shipment. */
     void write(final int tail, final Out out) {
+        try {
+            put(tail, out);
+        } catch (final Throwable t) {
+            throw ProtocolError.of("a shipment could not be written", t);
+        }
+    }
+
+    private void put(final int tail, final Out out) {
         out.i8(tail);
         printed.write(out);
         out.i32(entries);

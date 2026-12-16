@@ -296,7 +296,7 @@ public final class Family15 implements Family {
                 return r;
             }
         };
-        out.i64(Handles.put(new Rows<>(kind, src, (r, item) -> item.bytes(r))));
+        out.i64(Handles.put(new Rows<>(kind, src, r -> r.length, (r, item) -> item.bytes(r))));
         return Status.OK;
     }
 

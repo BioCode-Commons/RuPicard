@@ -11,4 +11,13 @@ public final class ProtocolError extends RuntimeException {
     public ProtocolError(final String message) {
         super(message, null, false, false);
     }
+
+    /**
+     * What to throw when the boundary's own work on an element failed, for example for lack of memory.
+     * Passed on as it is, {@code t} would look like an error of HTSJDK at that place: a tool could
+     * catch it and go on without the element.
+     */
+    public static ProtocolError of(final String what, final Throwable t) {
+        return t instanceof ProtocolError ? (ProtocolError) t : new ProtocolError(what + ": " + t);
+    }
 }

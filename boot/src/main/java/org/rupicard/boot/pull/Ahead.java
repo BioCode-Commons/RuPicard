@@ -2,6 +2,7 @@ package org.rupicard.boot.pull;
 
 import java.util.Iterator;
 import org.rupicard.boot.Capture;
+import org.rupicard.boot.ProtocolError;
 
 /**
  * Performs an iterator's {@code hasNext()} and {@code next()} up to a window of elements ahead, and
@@ -121,6 +122,15 @@ public final class Ahead<T> {
     }
 
     private void fill() {
+        try {
+            perform();
+        } catch (final Throwable t) {
+            // what the source raised is an outcome; this is not
+            throw ProtocolError.of("reading ahead", t);
+        }
+    }
+
+    private void perform() {
         long bytes = 0;
         for (int n = 0; n < window && bytes < windowBytes; n++) {
             final Outcome<T> h = perform(false);
