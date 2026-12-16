@@ -66,6 +66,9 @@ public final class Family0 implements Family {
     static final int FILE = 20;
     static final int DEFAULT_TMP_DIR = 21;
     static final int HTS_PATH = 22;
+    static final int TOKEN_SUPPRESS = 23;
+    static final int CHECK_FIELDS = 24;
+    static final int PARSE_NUMBER = 25;
 
     // FILE kinds: u8 kind, str path; each on new File(path)
     static final int F_EXISTS = 0;
@@ -75,6 +78,12 @@ public final class Family0 implements Family {
     static final int F_ABSOLUTE_PATH = 4;
     static final int F_PATH = 5;
     static final int F_TO_URI = 6;
+
+    // PARSE_NUMBER types: u8 type, str text
+    static final int N_INTEGER = 0;
+    static final int N_LONG = 1;
+    static final int N_FLOAT = 2;
+    static final int N_DOUBLE = 3;
 
     // effects
     static final int E_PRINT = 0;
@@ -146,8 +155,12 @@ public final class Family0 implements Family {
                 return Status.OK;
             }
             case MEMORY: {
+                final boolean collect = in.bool();
                 in.end();
                 final Runtime r = Runtime.getRuntime();
+                if (collect) {
+                    System.gc();
+                }
                 out.i64(r.totalMemory());
                 out.i64(r.freeMemory());
                 out.i64(r.maxMemory());
@@ -192,6 +205,37 @@ public final class Family0 implements Family {
                 return Family0Hts.defaultTmpDir(out);
             case HTS_PATH:
                 return Family0Hts.htsPath(in, out);
+            case TOKEN_SUPPRESS: {
+                final Throwable second = Tokens.get(in.i64());
+                in.end();
+                final Throwable first = Tokens.get(handle);
+                Stock.run(() -> first.addSuppressed(second));
+                return Status.OK;
+            }
+            case CHECK_FIELDS:
+                return checkFields(in);
+            case PARSE_NUMBER: {
+                final int kind = in.u8();
+                final String text = in.strNonNull();
+                in.end();
+                if (kind > N_DOUBLE) {
+                    throw new ProtocolError("unknown number type " + kind);
+                }
+                final Object n = Stock.call(() -> {
+                    switch (kind) {
+                        case N_INTEGER:
+                            return Integer.valueOf(text);
+                        case N_LONG:
+                            return Long.valueOf(text);
+                        case N_FLOAT:
+                            return Float.valueOf(text);
+                        default:
+                            return Double.valueOf(text);
+                    }
+                });
+                Values.write(out, n);
+                return Status.OK;
+            }
             default:
                 throw new ProtocolError("service 0 has no operation " + op);
         }
@@ -272,6 +316,31 @@ public final class Family0 implements Family {
         for (final String a : args) {
             out.str(a);
         }
+        return Status.OK;
+    }
+
+    /**
+     * CHECK_FIELDS: i32 n, then n x (str class, str field, str type). Empty answer if each class
+     * declares the field with this type; otherwise an internal error that names the first field
+     * that doesn't fit. Initializes no class.
+     */
+    private static int checkFields(final In in) {
+        final int n = in.count(12);
+        for (int i = 0; i < n; i++) {
+            final String cls = in.strNonNull();
+            final String field = in.strNonNull();
+            final String type = in.strNonNull();
+            final String found;
+            try {
+                found = Class.forName(cls, false, Boot.class.getClassLoader()).getDeclaredField(field).getType().getName();
+            } catch (final ReflectiveOperationException e) {
+                throw new ProtocolError("the field " + cls + "." + field + " is missing: " + e);
+            }
+            if (!found.equals(type)) {
+                throw new ProtocolError("the field " + cls + "." + field + " is a " + found + ", not a " + type);
+            }
+        }
+        in.end();
         return Status.OK;
     }
 

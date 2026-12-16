@@ -28,7 +28,7 @@ public final class Boot {
     private Boot() {}
 
     /** Version of the wire protocol; the handshake refuses any other. */
-    public static final int PROTOCOL = 1;
+    public static final int PROTOCOL = 2;
 
     /** Family 0's FETCH: delivers a parked response; answered here, before any family loads. */
     static final int FETCH = 0;

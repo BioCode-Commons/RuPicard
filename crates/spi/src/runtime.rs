@@ -12,7 +12,7 @@ use rupicard_boundary::wire::{JavaString, Reader, WireError, Writer};
 /// The family number.
 pub const SERVICE: u8 = 0;
 /// The protocol version both sides speak.
-pub const PROTOCOL: i32 = 1;
+pub const PROTOCOL: i32 = 2;
 
 /// Delivers a parked response (answered by `Boot.call` itself).
 pub const OP_FETCH: u8 = 0;
@@ -60,6 +60,12 @@ pub const OP_FILE: u8 = 20;
 pub const OP_DEFAULT_TMP_DIR: u8 = 21;
 /// An operation on `new HtsPath(raw)` or `IOUtil.getPath(uri)`.
 pub const OP_HTS_PATH: u8 = 22;
+/// `first.addSuppressed(second)`.
+pub const OP_TOKEN_SUPPRESS: u8 = 23;
+/// Checks fields that a family reads by reflection.
+pub const OP_CHECK_FIELDS: u8 = 24;
+/// A number from a text, as the JDK reads it.
+pub const OP_PARSE_NUMBER: u8 = 25;
 
 /// Print to System.out or System.err.
 pub const EFFECT_PRINT: u8 = 0;
@@ -209,6 +215,93 @@ pub fn token_instanceof<T: Transport>(
     Ok(b)
 }
 
+/// TOKEN_SUPPRESS: `first.addSuppressed(second)`, for a port of a
+/// try-with-resources block: the body or an earlier close raised `first`, and
+/// this close raised `second`. Both tokens stay valid. What the call itself
+/// raises (both are the same object) is `Fault::Thrown`.
+pub fn token_suppress<T: Transport>(
+    ch: &mut Channel<T>,
+    first: i64,
+    second: i64,
+) -> Result<(), Fault> {
+    ch.req().i64(second);
+    unit(ch, OP_TOKEN_SUPPRESS, first)
+}
+
+/// A field that a family reads or writes by reflection, because no public
+/// method gives it: class, name and type, by their binary names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Field {
+    /// The declaring class.
+    pub class: &'static str,
+    /// The field.
+    pub name: &'static str,
+    /// Its type, as `Class.getName` gives it.
+    pub ty: &'static str,
+}
+
+/// The fields that a VCF reader needs for genotypes decoded later (L102).
+pub const VCF_CODEC_FIELDS: [Field; 4] = [
+    Field {
+        class: "htsjdk.variant.variantcontext.LazyGenotypesContext",
+        name: "parser",
+        ty: "htsjdk.variant.variantcontext.LazyGenotypesContext$LazyParser",
+    },
+    Field {
+        class: "htsjdk.variant.vcf.AbstractVCFCodec$LazyVCFGenotypesParser",
+        name: "this$0",
+        ty: "htsjdk.variant.vcf.AbstractVCFCodec",
+    },
+    Field {
+        class: "htsjdk.variant.vcf.AbstractVCFCodec",
+        name: "lineNo",
+        ty: "int",
+    },
+    Field {
+        class: "htsjdk.variant.vcf.AbstractVCFCodec",
+        name: "parts",
+        ty: "[Ljava.lang.String;",
+    },
+];
+
+/// The number types of PARSE_NUMBER.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Number {
+    /// `Integer.valueOf(text)`.
+    Integer = 0,
+    /// `Long.valueOf(text)`.
+    Long = 1,
+    /// `Float.valueOf(text)`.
+    Float = 2,
+    /// `Double.valueOf(text)`.
+    Double = 3,
+}
+
+/// PARSE_NUMBER: the number that the JDK reads in `text`, which is also what
+/// `new Integer(text)` and the like make of it; or its NumberFormatException.
+pub fn parse_number<T: Transport>(
+    ch: &mut Channel<T>,
+    number: Number,
+    text: &JavaString,
+) -> Result<Value, Fault> {
+    ch.req().u8(number as u8).java(text)?;
+    let mut r = ch.call_ok(SERVICE, OP_PARSE_NUMBER, 0)?;
+    let v = Value::read(&mut r)?;
+    r.end()?;
+    Ok(v)
+}
+
+/// CHECK_FIELDS: an internal error unless every class declares its field with
+/// this type.
+pub fn check_fields<T: Transport>(ch: &mut Channel<T>, fields: &[Field]) -> Result<(), Fault> {
+    let w = ch.req();
+    w.count(fields.len())?;
+    for f in fields {
+        w.str(f.class)?.str(f.name)?.str(f.ty)?;
+    }
+    unit(ch, OP_CHECK_FIELDS, 0)
+}
+
 /// NEW_THROWABLE: `new <class>(message[, cause])`; answers the new token. A
 /// constructor that throws answers that Throwable as `Fault::Thrown`.
 pub fn new_throwable<T: Transport>(
@@ -290,9 +383,18 @@ pub struct Memory {
     pub processors: i32,
 }
 
-/// MEMORY.
+/// MEMORY: the figures now.
 pub fn memory<T: Transport>(ch: &mut Channel<T>) -> Result<Memory, Fault> {
-    ch.req();
+    read_memory(ch, false)
+}
+
+/// MEMORY with `collect`: `System.gc()`, then the figures.
+pub fn memory_after_gc<T: Transport>(ch: &mut Channel<T>) -> Result<Memory, Fault> {
+    read_memory(ch, true)
+}
+
+fn read_memory<T: Transport>(ch: &mut Channel<T>, collect: bool) -> Result<Memory, Fault> {
+    ch.req().bool(collect);
     let mut r = ch.call_ok(SERVICE, OP_MEMORY, 0)?;
     let m = Memory {
         total: r.i64()?,
