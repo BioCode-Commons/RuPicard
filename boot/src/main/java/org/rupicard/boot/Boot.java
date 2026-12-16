@@ -89,7 +89,7 @@ public final class Boot {
             throw new IllegalStateException("Boot.prepare called twice");
         }
         prepared = true;
-        appArgs = args.clone();
+        appArgs = args; // no copy: stock has one array besides this, the one for its parser
         mainThread = Thread.currentThread();
         Runtime.getRuntime().addShutdownHook(END_HOOK);
         rehearse();
