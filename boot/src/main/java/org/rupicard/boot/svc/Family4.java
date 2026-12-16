@@ -33,6 +33,8 @@ public final class Family4 implements Family {
     // 8 is reserved for DECIMAL (L140, L176)
     static final int CIGAR_CLIP = 9;
     static final int DIGEST = 10;
+    static final int ORDERS = 11;
+    static final int GAUSSIAN = 12;
 
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
@@ -57,6 +59,10 @@ public final class Family4 implements Family {
                 return Family4Cigar.softClipEnd(in, out);
             case DIGEST:
                 return Family4Digest.call(handle, in, out);
+            case ORDERS:
+                return Family4Orders.call(in, out);
+            case GAUSSIAN:
+                return Family4Gaussian.next(handle, in, out);
             default:
                 throw new ProtocolError("service 4 has no operation " + op);
         }
