@@ -16,7 +16,8 @@
 //! different program instead of the pinned jar (`-jar`, `-m`, `--module`,
 //! `--source`, and any `@argfile` before the tool: java expands those), a
 //! separate-value option without its value, `--dry-run` together with
-//! `--explain-route`, and an unknown or disabled `RUPICARD_BACKEND`. An `@`
+//! `--explain-route`, an unknown or disabled `RUPICARD_BACKEND`, and under
+//! `rust` an invalid `RUPICARD_BATCH_SIZE`. An `@`
 //! argument after the tool is Picard's and passes through untouched.
 //!
 //! The launcher's entry point is `src/bin/rupicard.rs` (`#![no_main]`, the one
@@ -680,6 +681,17 @@ pub fn backend_value(env: &[(OsString, OsString)]) -> Result<Option<&OsStr>, Str
     Ok(first)
 }
 
+/// Checks `RUPICARD_BATCH_SIZE` in `env` (every value it has there); the
+/// error is the one-line message without its newline.
+pub fn batch_size(env: &[(OsString, OsString)]) -> Result<(), String> {
+    let values: Vec<&OsStr> = env
+        .iter()
+        .filter(|(n, _)| n == rupicard_boundary::batch::ENV)
+        .map(|(_, v)| v.as_os_str())
+        .collect();
+    rupicard_boundary::batch::requested(&values).map(|_| ())
+}
+
 /// The launcher (`src/bin/rupicard.rs` calls this): `args` without argv[0],
 /// `env` the process's environment entries exactly as received, `closed` the
 /// standard descriptors closed at start. Decides, prints what it has to, and
@@ -705,6 +717,15 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
         Ok(m) => m,
         Err(msg) => return exit(&msg, EXIT_USAGE),
     };
+    // Under RUPICARD_BACKEND=rust an invalid RUPICARD_BATCH_SIZE is a usage
+    // error before anything else, as a conflicting RUPICARD_BACKEND is: no
+    // routing, no JVM, no record. Stock never reads it. The core checks it
+    // again, first, for a JVM started without the launcher.
+    if matches!(mode, Mode::Rust)
+        && let Err(msg) = batch_size(&env)
+    {
+        return exit(&format!("{msg}\n"), EXIT_USAGE);
+    }
     let cl = match split(args) {
         Ok(c) => c,
         Err(msg) => return exit(&msg, EXIT_USAGE),
