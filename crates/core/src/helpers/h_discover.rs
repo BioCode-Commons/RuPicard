@@ -106,7 +106,7 @@ pub fn extract_command_line_program<T: Transport>(
         Err(Fault::Thrown(t))
             if runtime::token_instanceof(ch, t.id, "java.lang.ReflectiveOperationException")? =>
         {
-            let m = t.chain[0].to_string.clone();
+            let m = t.text().clone();
             Err(throwable(ch, RUNTIME_EXCEPTION, Some(&m), Some(&t)))
         }
         Err(f) => Err(f),

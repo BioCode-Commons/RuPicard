@@ -27,7 +27,9 @@ pub struct Token {
     pub id: i64,
     /// The failing effect's index, when the Throwable came from a replay.
     pub context: Option<u32>,
-    /// The cause chain, outermost first (cut at 64 levels or a cycle).
+    /// The cause chain, outermost first. It is cut at 64 levels, at a cycle, and
+    /// before a level whose `getMessage()`, `toString()` or `getCause()` raises:
+    /// empty if that is the Throwable itself.
     pub chain: Vec<Level>,
 }
 
@@ -52,7 +54,7 @@ impl Token {
             return Err(WireError(format!("token id {id}")));
         }
         let n = r.count(15)?;
-        if n == 0 || n > MAX_CHAIN {
+        if n > MAX_CHAIN {
             return Err(WireError(format!("cause chain of {n} levels")));
         }
         let mut chain = Vec::with_capacity(n);
@@ -67,9 +69,32 @@ impl Token {
         Ok(Token { id, context, chain })
     }
 
+    /// The Throwable's own level. Without one its text can't be had: stock's
+    /// code would raise here, so going on with another text would be wrong, and
+    /// the panic ends the command with exit 70. Raising the token needs no text.
+    fn own(&self) -> &Level {
+        match self.chain.first() {
+            Some(l) => l,
+            None => panic!(
+                "token {}: its Throwable raises when it is asked for its text",
+                self.id
+            ),
+        }
+    }
+
     /// The Throwable's own class.
     pub fn class(&self) -> &JavaString {
-        &self.chain[0].class
+        &self.own().class
+    }
+
+    /// `getMessage()`, None for null.
+    pub fn message(&self) -> Option<&JavaString> {
+        self.own().message.as_ref()
+    }
+
+    /// `toString()`.
+    pub fn text(&self) -> &JavaString {
+        &self.own().to_string
     }
 
     /// True when the Throwable's own class has this binary name (exact
@@ -114,10 +139,29 @@ mod tests {
         assert_eq!(t.chain[1].message, None);
     }
 
+    /// Its Throwable raises when it is asked for its text.
+    fn silent() -> Token {
+        Token::read(&mut Reader::new(&payload(-1, 9, &[]))).unwrap()
+    }
+
+    #[test]
+    fn a_token_without_texts_can_be_raised() {
+        assert_eq!(silent().id, 9);
+        let f = crate::channel::Fault::Thrown(silent());
+        assert_eq!(f.to_string(), "Java exception (token 9, no text)");
+    }
+
+    #[test]
+    #[should_panic(expected = "token 9: its Throwable raises when it is asked for its text")]
+    fn the_text_of_a_token_without_texts_is_refused() {
+        silent().message();
+    }
+
     #[test]
     fn refuses_bad_tokens() {
         assert!(Token::read(&mut Reader::new(&payload(-1, 0, &[("a", None, "a")]))).is_err());
-        assert!(Token::read(&mut Reader::new(&payload(-1, 1, &[]))).is_err());
+        let long = vec![("a", None, "a"); MAX_CHAIN + 1];
+        assert!(Token::read(&mut Reader::new(&payload(-1, 1, &long))).is_err());
         assert!(Token::read(&mut Reader::new(&payload(-5, 1, &[("a", None, "a")]))).is_err());
         let mut b = payload(-1, 1, &[("a", None, "a")]);
         b.push(0);

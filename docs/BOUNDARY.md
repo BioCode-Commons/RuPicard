@@ -293,7 +293,14 @@ A token is a Throwable that stays in Java. The EXCEPTION payload is:
 - `i64 token`;
 - `i32 n`;
 - `n` times: class, message (nullable), `toString()`, outermost first. The
-  chain is cut at 64 levels or at a cycle.
+  chain is cut at 64 levels or at a cycle, and before a level whose
+  `getMessage()`, `toString()` or `getCause()` raises itself.
+
+`n` is 0 if the Throwable itself raises when it is asked for its text. Picard's
+MultiException does for a child without a message. The token is good: Rust can
+raise it, test its type or release it, and at the end the JVM prints what it
+prints in stock. Asking the token for its class or text ends the command with
+exit 70, because stock's code would raise there.
 
 Rust raises the token where stock would throw (`Fault::Thrown`). Rust can then
 handle it three ways:

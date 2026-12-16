@@ -93,30 +93,49 @@ public final class Tokens {
      * length, then per level str class, str message (nullable), str toString. Anything written
      * before is dropped. There is no such method for a plain Throwable: only {@link Stock} can say
      * that it came from stock's code.
+     *
+     * A class may compute its message, and that may raise (Picard's MultiException does for a child
+     * without a message). Stock meets it only where it asks for the text, so the chain ends before
+     * such a level; with the Throwable itself it has length 0. The token is good all the same.
      */
     public static void write(final Out out, final Stock.Raised raised, final int context) {
         out.reset();
         final Throwable t = raised.thrown();
         final long id = put(t);
+        final Throwable[] chain = new Throwable[MAX_CHAIN];
+        final String[] texts = new String[2 * MAX_CHAIN];
+        final int n = levels(t, chain, texts);
         out.i32(context);
         out.i64(id);
-        final Throwable[] chain = new Throwable[MAX_CHAIN];
-        int n = 0;
-        for (Throwable c = t; c != null && n < MAX_CHAIN; c = c.getCause()) {
-            boolean seen = false;
-            for (int i = 0; i < n && !seen; i++) {
-                seen = chain[i] == c;
-            }
-            if (seen) {
-                break;
-            }
-            chain[n++] = c;
-        }
         out.i32(n);
         for (int i = 0; i < n; i++) {
             out.str(chain[i].getClass().getName());
-            out.str(chain[i].getMessage());
-            out.str(chain[i].toString());
+            out.str(texts[2 * i]);
+            out.str(texts[2 * i + 1]);
         }
+    }
+
+    /** Fills in the levels of the chain with their messages and toString(), and returns their number. */
+    private static int levels(final Throwable t, final Throwable[] chain, final String[] texts) {
+        final int[] n = new int[1];
+        try {
+            Stock.run(() -> {
+                for (Throwable c = t; c != null && n[0] < MAX_CHAIN; c = c.getCause()) {
+                    final int at = n[0];
+                    for (int i = 0; i < at; i++) {
+                        if (chain[i] == c) {
+                            return;
+                        }
+                    }
+                    texts[2 * at] = c.getMessage();
+                    texts[2 * at + 1] = c.toString();
+                    chain[at] = c;
+                    n[0]++;
+                }
+            });
+        } catch (final Stock.Raised e) {
+            return n[0]; // the levels before the one that raised
+        }
+        return n[0];
     }
 }

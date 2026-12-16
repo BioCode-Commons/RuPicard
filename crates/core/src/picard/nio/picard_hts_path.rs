@@ -63,7 +63,7 @@ impl PicardHtsPath {
                 if runtime::token_instanceof(ch, t.id, "java.io.IOException")? =>
             {
                 // new RuntimeIOException(e): its message is e.toString()
-                let message = t.chain[0].to_string.clone();
+                let message = t.text().clone();
                 Err(throwable(
                     ch,
                     RUNTIME_IO_EXCEPTION,

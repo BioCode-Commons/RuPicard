@@ -776,7 +776,7 @@ impl<T: Transport> Clp<'_, T> {
 
 /// `e.getMessage()` of a token's Throwable.
 fn message(t: &Token) -> Option<JavaString> {
-    t.chain[0].message.clone()
+    t.message().cloned()
 }
 
 /// `useLegacyParser()`: the static flag, read from the property once.

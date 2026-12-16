@@ -211,10 +211,13 @@ pub fn entry_symbol(modules_tsv: &std::path::Path, java_path: &str) -> Result<St
 fn fault(f: Fault) -> String {
     match f {
         Fault::Internal(m) => m,
-        Fault::Thrown(t) => format!(
-            "unexpected Java exception at the boundary: {}",
-            t.chain[0].to_string
-        ),
+        Fault::Thrown(t) => match t.chain.first() {
+            Some(l) => format!("unexpected Java exception at the boundary: {}", l.to_string),
+            None => format!(
+                "unexpected Java exception at the boundary: token {}, no text",
+                t.id
+            ),
+        },
     }
 }
 

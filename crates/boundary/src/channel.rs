@@ -65,7 +65,10 @@ pub enum Fault {
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Fault::Thrown(t) => write!(f, "Java exception {}", t.chain[0].to_string),
+            Fault::Thrown(t) => match t.chain.first() {
+                Some(l) => write!(f, "Java exception {}", l.to_string),
+                None => write!(f, "Java exception (token {}, no text)", t.id),
+            },
             Fault::Internal(m) => f.write_str(m),
         }
     }
