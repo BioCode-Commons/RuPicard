@@ -30,6 +30,8 @@ pub const OP_REGEX: u8 = 3;
 pub const OP_HASH: u8 = 4;
 /// The iteration order of a hash map or set.
 pub const OP_ORDER: u8 = 5;
+/// `BinomialDistribution.sample`.
+pub const OP_BINOMIAL: u8 = 6;
 /// `CigarUtil.softClipEndOfRead`. Number 8 is reserved (L140, L176).
 pub const OP_CIGAR_CLIP: u8 = 9;
 
@@ -1071,4 +1073,76 @@ pub fn upper_case<T: Transport>(
         w.bytes(part);
     };
     column_list(ch, caps, (UPPER_CASE, 1), bytes, put, |r| r.u8())?.all()
+}
+
+/// `new BinomialDistribution(new Well19937c(seed), trials, p)`.
+#[derive(Debug)]
+pub struct Binomial {
+    seed: i64,
+    trials: i32,
+    p: f64,
+    handle: i64,
+    /// The last answer said that a Throwable follows.
+    follows: bool,
+}
+
+impl Binomial {
+    /// Java makes the generator and the distribution with the first samples, so
+    /// what the constructor throws comes from [`Binomial::sample`].
+    pub fn new(seed: i64, trials: i32, p: f64) -> Binomial {
+        Binomial {
+            seed,
+            trials,
+            p,
+            handle: 0,
+            follows: false,
+        }
+    }
+
+    /// The next samples: `count`, or fewer because of the caps or because stock's
+    /// code threw at the one after them. In both cases work off these and ask for
+    /// the rest; that raises the Throwable at its place. Only a `count` of 0 gives
+    /// none. Nothing may be asked after a Throwable.
+    pub fn sample<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        count: usize,
+    ) -> Result<Vec<i32>, Fault> {
+        if !self.follows {
+            let samples = self.request(ch, count.min(caps.records as usize))?;
+            if !self.follows || !samples.is_empty() {
+                return Ok(samples);
+            }
+        }
+        self.request(ch, 0)?;
+        Err(Fault::Internal("the announced Throwable is gone".into()))
+    }
+
+    fn request<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        count: usize,
+    ) -> Result<Vec<i32>, Fault> {
+        let w = ch.req();
+        if self.handle == 0 {
+            put_f64(w.i64(self.seed).i32(self.trials), self.p);
+        }
+        w.count(count)?;
+        let mut r = ch.call_ok(SERVICE, OP_BINOMIAL, self.handle)?;
+        self.handle = read_handle(&mut r, self.handle)?;
+        let done = r.count(4)?;
+        let samples = (0..done).map(|_| r.i32()).collect::<Result<_, _>>()?;
+        self.follows = r.bool()?;
+        r.end()?;
+        if done > count || done < count && !self.follows {
+            return Err(Fault::Internal(format!("{done} samples of {count}")));
+        }
+        Ok(samples)
+    }
+
+    /// Frees Java's object.
+    pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        release(ch, self.handle)
+    }
 }
