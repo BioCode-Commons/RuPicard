@@ -765,8 +765,10 @@ goes from the heap with 60 of them agrees with it. On these inputs the estimate 
 off by more where the length alone doesn't tell:
 
 - the tags of a BAM record: only their bytes are known, not their number. With 1,600
-  tags of 5 bytes each the estimate is a third of what they hold once decoded, with
-  tags of one byte at worst about a quarter;
+  tags of 5 bytes each the estimate is a third of what they hold once decoded. The
+  worst case is a record of empty texts, the smallest tags there are: 0.24 times with
+  4,096 of them. A loop that decodes them all in full batches still ends in the same
+  smallest heap as stock's, 10 MiB, five runs of five (L289), so this stays;
 - the genotypes of a BCF file: neither the names nor the types of their fields are
   known. The estimate is up to 2.1 times what they hold, and for numbers of one byte
   that become four it can be half.
@@ -808,9 +810,9 @@ after the effects before it have taken place.
 No cap counts what these slots hold. So they keep the objects of one call only,
 which for effects is one log: the first object that a later call makes drops all
 before it. Their generation is the number of that call; both sides count the
-calls (`Boot.calls`, `Channel::next_call`), so a replay that stops at an error
-leaves them in step. What the slots hold is then bounded by what one log carries
-and, for copies, by the window that they were copied from.
+calls (`Boot.calls`, `Made`), so a replay that stops at an error leaves them in
+step. What the slots hold is then bounded by what one log carries and, for
+copies, by the window that they were copied from.
 
 A port uses them through `spi::pull::Made` and in no other way:
 
@@ -819,22 +821,38 @@ made.group(ch, |ch, made| {
     let a = made.make(ch, MAKE, |w| ...)?;       // queues the effect, gives the name
     ch.effect(service, ADD, |w| ...)             // names it: Ref::from(a)
 })?;
+let (answer, names) = made.filled(ch, |ch, names| ...)?;   // an operation makes them
 ```
 
 - What one element needs of such objects stands in one group. Its effects go into
-  one log, also beyond the cap of the log (`Channel::together`): so a name never
-  ends where the log happens to be full, and a group that runs on one input runs
-  on each. A name can't leave its group.
-- A call inside the group replays the log. The objects made before it are then
-  dropped by the next one that is made. One that is needed beyond that gets a
-  handle before, also one from which the next is made (LiftoverVcf). Without the
-  handle the run ends with exit 70, on any input.
+  one log, also beyond the cap of the log: so a name never ends where the log
+  happens to be full.
+- A call inside the group replays the log. The next object that is made then drops
+  those from before the call, once it is made: it can still be made from one of
+  them. One that is used after that gets a handle before (LiftoverVcf). Without the
+  handle that use gives exit 70, however full the log is.
 - An object that the loop keeps beyond its element gets a handle too.
+- An operation may fill such slots as well. It is the first call in
+  `Made::filled`, and its request can name already what it is to make. Objects of
+  two operations that are needed together have slots of their own.
 - `Made::clear` queues the family's effect that empties the slots. A loop that needs
   none of them any more does it before it asks for the next batch, so that they
   don't stay in the heap beside the new window.
-- An operation may fill such slots as well (`Made::by_call` names those). Two
-  objects that come from two calls and are needed together have slots of their own.
+
+Only `Made` gives names (L289). A name can't leave its group, and what `filled`
+gives can't be used once something else is done with the slots: the compiler
+refuses both, also after `Ref::from`. Neither the number of a call nor the fields
+of a window slot can be had or set outside of `rupicard-boundary` and `spi::pull`.
+What types don't stop is a port that writes the 21 bytes of a reference by hand,
+so a port writes none: its requests and effects are functions of its family.
+
+A name that is out of date gives exit 70 and never another object. The number of a
+call has 64 bits on both sides and on the wire and is only compared for equality, so
+it would have to come round 2^64 calls later. An index isn't given out twice in one
+call, also after `clear`, and a log of at most 2 GiB can't make 2^31 objects. Two
+rules of a family stand behind this, because Rust counts what Java makes: each handle
+has one `Made`, and an effect that makes adds exactly one object or raises (`null`
+where there is none: its name is then refused).
 
 **Read your writes.** A setter is an effect. If it is a plain assignment, Rust
 changes its own copy of the column too. Any other setter makes the columns

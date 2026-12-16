@@ -103,8 +103,6 @@ pub struct Channel<T: Transport> {
     together: bool,
     /// The calls made so far, FETCH too, as Java counts them (`Boot.calls`).
     calls: u64,
-    /// The number of the last one that wasn't a FETCH.
-    last_call: u64,
     tally: Tally,
 }
 
@@ -112,7 +110,7 @@ pub struct Channel<T: Transport> {
 /// response does not fit. Returns the final status word.
 fn exchange<T: Transport>(
     t: &mut T,
-    (tally, calls, last): (&mut Tally, &mut u64, &mut u64),
+    (tally, calls): (&mut Tally, &mut u64),
     resp: &mut Vec<u8>,
     service: u8,
     op: u8,
@@ -121,7 +119,6 @@ fn exchange<T: Transport>(
 ) -> Result<Word, Fault> {
     tally.call(service, op);
     *calls += 1;
-    *last = *calls;
     let mut word = decode(t.call(service, op, handle, req, resp), service, op)?;
     let mut fetches = 0;
     while let Word::TooSmall { ticket, needed } = word {
@@ -192,7 +189,6 @@ impl<T: Transport> Channel<T> {
             effects: EffectLog::new(),
             together: false,
             calls: 0,
-            last_call: 0,
             tally: Tally::default(),
         }
     }
@@ -230,9 +226,9 @@ impl<T: Transport> Channel<T> {
 
     /// Runs `f`, whose effects go into one log, also beyond its byte cap: only
     /// a call that `f` makes divides them. What one element needs of objects
-    /// that effects make belongs in here (`spi::pull::Made`): else the names of
+    /// that effects make belongs in here (`effects::Made`): else the names of
     /// one log would end wherever it happens to be full.
-    pub fn together<R>(
+    pub(crate) fn together<R>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<R, Fault>,
     ) -> Result<R, Fault> {
@@ -250,13 +246,8 @@ impl<T: Transport> Channel<T> {
 
     /// The number of the call that will replay the effects queued now, as
     /// `Boot.calls` gives it there: every other call replays them first.
-    pub fn next_call(&self) -> u64 {
+    pub(crate) fn next_call(&self) -> u64 {
         self.calls + 1
-    }
-
-    /// The number of the operation called last.
-    pub fn last_call(&self) -> u64 {
-        self.last_call
     }
 
     /// Queues an effect, flushing first if the log is full.
@@ -288,7 +279,7 @@ impl<T: Transport> Channel<T> {
         let req = self.effects.request()?;
         let r = exchange(
             &mut self.t,
-            (&mut self.tally, &mut self.calls, &mut self.last_call),
+            (&mut self.tally, &mut self.calls),
             &mut self.resp,
             RUNTIME,
             REPLAY,
@@ -329,7 +320,7 @@ impl<T: Transport> Channel<T> {
         let req = self.req.finish_request()?;
         let w = exchange(
             &mut self.t,
-            (&mut self.tally, &mut self.calls, &mut self.last_call),
+            (&mut self.tally, &mut self.calls),
             &mut self.resp,
             service,
             op,
@@ -351,7 +342,7 @@ impl<T: Transport> Channel<T> {
         let req = self.req.finish_request()?;
         let w = exchange(
             &mut self.t,
-            (&mut self.tally, &mut self.calls, &mut self.last_call),
+            (&mut self.tally, &mut self.calls),
             &mut self.resp,
             service,
             op,
@@ -373,7 +364,7 @@ impl<T: Transport> Channel<T> {
         self.flush()?;
         let w = exchange(
             &mut self.t,
-            (&mut self.tally, &mut self.calls, &mut self.last_call),
+            (&mut self.tally, &mut self.calls),
             &mut self.resp,
             service,
             op,
@@ -504,7 +495,7 @@ mod tests {
         ch.req();
         ch.call_ok(15, 2, 0).unwrap();
         assert_eq!(ch.tally().calls.get(&(0, 0)), Some(&1));
-        assert_eq!((ch.last_call(), ch.next_call()), (1, 3));
+        assert_eq!(ch.next_call(), 3);
     }
 
     #[test]
