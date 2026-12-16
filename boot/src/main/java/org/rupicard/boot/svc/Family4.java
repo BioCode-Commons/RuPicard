@@ -24,12 +24,15 @@ public final class Family4 implements Family {
 
     static final int REGEX = 3;
     // 8 is reserved for DECIMAL (L140, L176)
+    static final int CIGAR_CLIP = 9;
 
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
         switch (op) {
             case REGEX:
                 return Family4Regex.call(in, out);
+            case CIGAR_CLIP:
+                return Family4Cigar.softClipEnd(in, out);
             default:
                 throw new ProtocolError("service 4 has no operation " + op);
         }

@@ -18,6 +18,8 @@ pub const SERVICE: u8 = 4;
 
 /// `Pattern` and the methods of `String` that take a regex.
 pub const OP_REGEX: u8 = 3;
+/// `CigarUtil.softClipEndOfRead`. Number 8 is reserved (L140, L176).
+pub const OP_CIGAR_CLIP: u8 = 9;
 
 /// What stock's code gave for a list of items.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,5 +276,38 @@ pub fn replace_all<T: Transport, S: Borrow<JavaString>>(
             part.iter().try_for_each(|t| put_text(w, Some(t)))
         },
         |r| r.java(),
+    )
+}
+
+/// An element of a CIGAR: the length and the operator's number in BAM.
+pub type CigarElement = (i32, u8);
+
+/// `CigarUtil.softClipEndOfRead(from, elements)`. An operator is 0 to 8 and a
+/// length not negative.
+pub fn soft_clip_ends<T: Transport, C: AsRef<[CigarElement]>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    reads: &[(i32, C)],
+) -> Result<Results<Vec<CigarElement>>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_CIGAR_CLIP,
+        reads,
+        |(_, c)| 8 + 5 * c.as_ref().len(),
+        |w, part| {
+            w.count(part.len())?;
+            for (from, cigar) in part {
+                w.i32(*from).count(cigar.as_ref().len())?;
+                for (length, operator) in cigar.as_ref() {
+                    w.i32(*length).u8(*operator);
+                }
+            }
+            Ok(())
+        },
+        |r| {
+            let n = r.count(5)?;
+            (0..n).map(|_| Ok((r.i32()?, r.u8()?))).collect()
+        },
     )
 }
