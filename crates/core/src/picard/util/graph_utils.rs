@@ -1,7 +1,8 @@
 //! Port of `picard/util/GraphUtils.java` (owner: U-BASE).
-//!
-//! `cluster()` returns a `HashMap` whose iteration order reaches output, so the map itself waits
-//! for B4J; [`Graph::cluster_of_each_node`] has its values.
+
+use rupicard_jdk::java::lang::object::{JavaEq, JavaHash};
+use rupicard_jdk::java::lang::throwable::JdkUnsupported;
+use rupicard_jdk::java::util::hash_map::HashMap;
 
 /// An undirected graph and its connected components. `Node`'s `==` must be Java's `equals`: for a
 /// floating-point node that is not Rust's `==` (NaN, -0.0). A null node is an `Option`'s `None`.
@@ -79,6 +80,18 @@ impl<Node: PartialEq> Graph<Node> {
             self.add_neighbor(left, right);
             self.add_neighbor(right, left);
         }
+    }
+}
+
+impl<Node: PartialEq + Clone + JavaHash + JavaEq> Graph<Node> {
+    /// The cluster of every node, in a `HashMap` as stock's collector makes it: its iteration order
+    /// reaches output.
+    pub fn cluster(&self) -> Result<HashMap<Node, i32>, JdkUnsupported> {
+        let mut clusters = HashMap::new();
+        for (node, cluster) in self.nodes.iter().zip(self.cluster_of_each_node()) {
+            clusters.put(node.clone(), cluster)?;
+        }
+        Ok(clusters)
     }
 }
 

@@ -10,4 +10,5 @@ workspace = true
 
 [dependencies]
 rupicard-boundary = { path = "../boundary" }
+rupicard-jdk = { path = "../jdk" }
 rupicard-spi = { path = "../spi" }
