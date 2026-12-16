@@ -375,6 +375,9 @@ fn found_beside(v: &str, cwd: Option<&Path>) -> Result<Vec<String>, String> {
 /// - `<name>.md5`: `SAMFileWriterFactory`, `BamFileIoUtils`, `IOUtil`;
 /// - `x.bai` for `x.bam` and `<name>.bai` for any other name
 ///   (`BAMFileWriter.createBamIndex`), CRAM included (`SAMFileWriterFactory`);
+/// - `x.bam.bai` for `x.bam` too, when blocks are copied to a file with another
+///   header (`BamFileIoUtils.buildOutputStream`: AddCommentsToBam,
+///   ReplaceSamHeader);
 /// - `<name>.idx` and `<name>.tbi`: the VCF writers; which of the two can depend
 ///   on where a link leads, so both count;
 /// - `<name>.incomplete`: VcfToIntervalList, after a write error;
