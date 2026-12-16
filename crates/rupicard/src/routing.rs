@@ -33,7 +33,7 @@
 //! require = ["INPUT", "OUTPUT"]         # must be present
 //! allow = ["SORT_ORDER"]                # may be present
 //! [rule.properties]                     # -D<name>=<value> admitted, with their values
-//! "samjdk.compression_level" = ["1", "5"]
+//! "user.variant" = ["POSIX"]           # a name on the reviewed list, PROPERTIES
 //! [rule.count]                          # occurrences: n, or [min, max]
 //! INPUT = 1
 //! [rule.values]                         # literal values (every occurrence)
@@ -71,7 +71,7 @@ use std::path::Path;
 
 use crate::approvals::Approvals;
 use crate::argschema::{self, ArgSchema};
-use crate::ioargs::{IoArgs, IoUse};
+use crate::ioargs::{IoArgs, IoUse, MadeOutput};
 use crate::preflight::Check;
 use crate::sha256;
 use crate::toml_subset::{self, Table as TomlTable, Value, json_string};
@@ -412,6 +412,9 @@ pub struct Table {
     /// The inputs and outputs that have a value when they are not given (by
     /// long name), whether or not the table names them.
     pub defaults: Vec<(String, IoUse)>,
+    /// The outputs the tool makes when their arguments are not given, whether
+    /// or not the table names them.
+    pub made: Vec<MadeOutput>,
     /// Rules in file order.
     pub rules: Vec<Rule>,
     /// sha256 of the table file's bytes.
@@ -526,6 +529,7 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
     Ok(Table {
         tool: table_tool,
         defaults: defaults(tool, ctx.schema, ctx.io),
+        made: ctx.io.made(tool),
         names,
         rules,
         sha256: sha256::hex_of(bytes),
@@ -695,8 +699,8 @@ fn rule_json(r: &Rule, s: &mut String) {
 /// state), the [names] entries the rule references (long name, aliases,
 /// collection), the argument-schema rows of those names, and the tool's `needs`
 /// row and those names' rows in the table of input and output arguments (with
-/// the rows of inputs and outputs that have a default: the preflight looks at
-/// them in every invocation). Other rules and
+/// the rows of inputs and outputs that have a default and the tool's `made`
+/// rows: the preflight looks at them in every invocation). Other rules and
 /// other names are not part of it: a rule admits an invocation by its own
 /// predicates alone (an invocation using any other name is not admitted), so
 /// editing another rule never changes what this one admits.
@@ -849,15 +853,25 @@ fn unique(key: &str, v: Vec<String>) -> Result<Vec<String>, String> {
     Ok(v)
 }
 
-/// A `-D` property a rule may admit: the locale and time-zone properties and
-/// listed `samjdk.*` properties. Never `picard.*` or anything else.
+/// The `-D` properties a rule may admit, each with the reason it was reviewed
+/// for (L98); any other goes to stock. No `samjdk.*` property is here. HTSJDK's
+/// `Defaults` reads them, and each one changes more than a native command
+/// follows: `compression_level` also becomes the default of Picard's
+/// COMPRESSION_LEVEL, which stock prints with the command line and writes into
+/// headers; `use_async_io_*` moves reading, writing and messages to other
+/// threads; `reference_fasta` is an input the preflight cannot see;
+/// `custom_reader` loads a class; `create_index` and `create_md5` make files.
+pub const PROPERTIES: [(&str, &str); 5] = [
+    ("user.language", "part of the default locale"),
+    ("user.country", "part of the default locale"),
+    ("user.region", "part of the default locale"),
+    ("user.variant", "part of the default locale"),
+    ("user.timezone", "the default time zone"),
+];
+
+/// True if a rule may admit this `-D` property.
 pub fn property_allowed(name: &str) -> bool {
-    matches!(
-        name,
-        "user.language" | "user.country" | "user.region" | "user.variant" | "user.timezone"
-    ) || name.strip_prefix("samjdk.").is_some_and(|rest| {
-        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-    })
+    PROPERTIES.iter().any(|(n, _)| *n == name)
 }
 
 fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule, String> {
@@ -940,8 +954,7 @@ fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule,
         for (k, v) in p.entries() {
             if !property_allowed(k) {
                 return Err(format!(
-                    "properties: -D{k} may never be admitted (only user.* locale and time-zone \
-                     properties and samjdk.*)"
+                    "properties: -D{k} may never be admitted (it is not on the reviewed list)"
                 ));
             }
             let vals =
