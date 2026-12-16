@@ -60,7 +60,7 @@ public final class Rows<T> implements Slots.Holder {
     }
 
     /**
-     * NEXT: i32 record cap, i32 byte cap. Answers i32 generation and a shipment. The batch ends with the
+     * NEXT: i32 record cap, i32 byte cap. Answers i64 generation and a shipment. The batch ends with the
      * element that reaches a cap; the byte cap holds for the columns and for what the elements hold.
      * Starts the next generation, also when it raises.
      */
@@ -100,7 +100,7 @@ public final class Rows<T> implements Slots.Holder {
         if (shipment.items() > 0) {
             Tally.batch(kind, shipment.items());
         }
-        out.i32(slots.generation());
+        out.i64(slots.generation());
         shipment.write(error != null ? Shipment.THREW : ended ? Shipment.END : Shipment.MORE, out);
         return Status.OK;
     }

@@ -150,7 +150,9 @@ The status word is laid out as follows:
 RESPONSE_TOO_SMALL never runs anything twice. Rust grows its buffer to at
 least `needed` and calls family 0 FETCH (op 0, handle = ticket, empty
 request). FETCH delivers the parked response once, with its original status.
-Tickets run from 1 to 2^24-1, and a ticket is reused after delivery.
+Tickets run from 1 to 2^24-1, and a ticket is reused after delivery. No old one
+is ever used: the channel fetches the response in the same call and shows the
+ticket to nobody.
 
 PROTOCOL becomes `Fault::Internal`. So does a malformed word or payload, or a
 transport error. The command then ends with `rupicard: internal error: ...`
@@ -236,8 +238,10 @@ behind that place would end the command with exit 70.
 ## Handles, tokens
 
 Java keeps its objects in arrays, never hash maps, so it takes no identity
-hash. Handles start at 1, and 0 is never a handle. RELEASE (0.6) frees a
-handle.
+hash. A handle is a positive `i64`, and 0 is never one. RELEASE (0.6) frees a
+handle. The number of a handle, a token, a session or a generation of slots is
+never used again in a JVM, and an old one is refused as an internal error (L171).
+Rust treats them as opaque.
 
 A handle that another family may take holds stock's object itself, never a
 wrapper. What a family wants to know besides is kept beside it. Two handles may
@@ -521,7 +525,7 @@ A Throwable ends a shipment, and tail 2 says so. What follows is in "Exceptions
 that come later".
 
 **Rows** (`pull.Rows`, `spi::pull::Rows`) is the source of a plain loop. NEXT
-takes `i32 records, i32 bytes` and answers `i32 generation` and a shipment. A
+takes `i32 records, i32 bytes` and answers `i64 generation` and a shipment. A
 Throwable ends the shipment, and the next request raises it. Caps are those of
 "Batches". Java fills a shipment greedily and contiguously until an item
 reaches one of the caps, so a shipment can exceed the byte cap by part of its
@@ -636,7 +640,7 @@ read differs, also stdout or stderr redirected to it. So a file that is both,
 by device and inode, belongs to stock.
 
 **References.** An operation or effect names a record by `u8 0, i64 handle`, or
-by its window slot: `u8 1, i64 source, i32 generation, i32 index`. A slot
+by its window slot: `u8 1, i64 source, i64 generation, i32 index`. A slot
 lives until the next batch of its source; after that the name is refused
 (protocol error, exit 70) and never means another record. A record that lives
 longer gets a handle from a family operation, and Rust releases it.

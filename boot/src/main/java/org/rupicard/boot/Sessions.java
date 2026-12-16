@@ -233,29 +233,43 @@ public final class Sessions {
         }
     }
 
+    /** The open sessions. They are numbered 1, 2, ... and no number is given out twice (L171). */
     private static Session[] table = new Session[8];
+    private static int next = 1;
 
     private static synchronized int register(final Body body) {
-        int id = 0;
-        for (int i = 1; i < table.length && id == 0; i++) {
-            if (table[i] == null) {
-                id = i;
-            }
+        if (next == Integer.MAX_VALUE) {
+            throw new ProtocolError("no session numbers are left");
         }
-        if (id == 0) {
-            id = table.length;
-            table = Arrays.copyOf(table, 2 * table.length);
+        int i = 0;
+        while (i < table.length && table[i] != null) {
+            i++;
         }
-        table[id] = new Session(id, body);
+        if (i == table.length) {
+            table = Arrays.copyOf(table, 2 * i);
+        }
+        final Session s = new Session(next, body);
+        next++;
+        table[i] = s;
         Tally.sessionOpened();
-        return id;
+        return s.id;
     }
 
     private static synchronized Session get(final long id) {
-        if (id < 1 || id >= table.length || table[(int) id] == null) {
-            throw new ProtocolError("unknown session " + id);
+        for (final Session s : table) {
+            if (s != null && s.id == id) {
+                return s;
+            }
         }
-        return table[(int) id];
+        throw new ProtocolError("unknown session " + id);
+    }
+
+    private static synchronized void remove(final Session s) {
+        for (int i = 0; i < table.length; i++) {
+            if (table[i] == s) {
+                table[i] = null;
+            }
+        }
     }
 
     /** OPEN (called by a family's open operation): answers OK with i32 session. */
@@ -335,9 +349,7 @@ public final class Sessions {
             throw new ProtocolError("session " + id + " cannot be closed (state " + s.state + ")");
         }
         s.state = CLOSED;
-        synchronized (Sessions.class) {
-            table[(int) id] = null;
-        }
+        remove(s);
         Tally.sessionClosed();
         if (raised != null) {
             throw raised;

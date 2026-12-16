@@ -260,7 +260,7 @@ pub enum Ref {
         /// The source's handle.
         source: i64,
         /// The batch.
-        generation: i32,
+        generation: i64,
         /// The position in the batch.
         index: i32,
     },
@@ -278,7 +278,7 @@ impl Ref {
                 generation,
                 index,
             } => {
-                w.u8(1).i64(source).i32(generation).i32(index);
+                w.u8(1).i64(source).i64(generation).i32(index);
             }
         }
     }
@@ -292,7 +292,7 @@ pub struct Rows {
     records: u32,
     bytes: u32,
     kind: &'static str,
-    generation: i32,
+    generation: i64,
     /// The index of the element handed out last, while more may have been
     /// read than was handed out.
     last: Option<i32>,
@@ -349,7 +349,7 @@ impl Rows {
             }
             ch.req().i32(self.records as i32).i32(self.bytes as i32);
             let mut r = ch.call_ok(self.service, self.op, self.source)?;
-            self.generation = r.i32()?;
+            self.generation = r.i64()?;
             self.shipment = Shipment::read(&mut r, &[])?.within(self.records, self.bytes)?;
             let n = self.shipment.items.len();
             if n > 0 {

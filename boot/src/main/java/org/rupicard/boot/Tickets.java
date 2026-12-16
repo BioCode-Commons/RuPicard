@@ -3,7 +3,9 @@ package org.rupicard.boot;
 /**
  * Responses that did not fit the response buffer (RESPONSE_TOO_SMALL). The operation has run;
  * its response waits here until FETCH (service 0, op 0) delivers it once. Ticket ids are 1 to
- * 2^24 - 1 and are reused after delivery. Arrays, never hash maps.
+ * 2^24 - 1 and are reused after delivery: no old one is ever used, because the call that gets a
+ * ticket fetches the response before it returns, and shows the ticket to nobody. Arrays, never hash
+ * maps.
  */
 final class Tickets {
     private Tickets() {}

@@ -7,7 +7,7 @@ import java.util.Arrays;
  * Rust gets a token: its id, the context (the failing effect's index in a replay), and the cause
  * chain as class, message and toString() per level. Rust raises it where stock would throw: it
  * may catch it (and release it) or end the command by rethrowing the very same object from
- * {@code Boot.main}.
+ * {@code Boot.main}. Tokens are numbered 1, 2, ... and no number is given out twice (L171).
  */
 public final class Tokens {
     private Tokens() {}
@@ -18,6 +18,9 @@ public final class Tokens {
     public static final int MAX_CHAIN = 64;
 
     private static Throwable[] table = new Throwable[16];
+    /** The token of each place in {@code table}; 0 where it is free. */
+    private static int[] ids = new int[16];
+    private static int next = 1;
     private static int live;
     private static int peak;
 
@@ -25,43 +28,53 @@ public final class Tokens {
         if (t == null) {
             throw new ProtocolError("a null Throwable cannot be a token");
         }
-        for (int i = 1; i < table.length; i++) {
-            if (table[i] == null) {
-                return store(i, t);
-            }
+        if (next == Integer.MAX_VALUE) {
+            throw new ProtocolError("no token numbers are left");
         }
-        final int i = table.length;
-        table = Arrays.copyOf(table, 2 * table.length);
-        return store(i, t);
-    }
-
-    private static int store(final int i, final Throwable t) {
+        int i = place(0);
+        if (i < 0) {
+            i = table.length;
+            table = Arrays.copyOf(table, 2 * i);
+            ids = Arrays.copyOf(ids, 2 * i);
+        }
         table[i] = t;
+        ids[i] = next++;
         live++;
         peak = Math.max(peak, live);
-        return i;
+        return ids[i];
+    }
+
+    private static int place(final int id) {
+        for (int i = 0; i < ids.length; i++) {
+            if (ids[i] == id) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     public static synchronized Throwable get(final long id) {
-        if (id < 1 || id >= table.length || table[(int) id] == null) {
+        final int i = id < 1 || id >= next ? -1 : place((int) id);
+        if (i < 0) {
             throw new ProtocolError("unknown token " + id);
         }
-        return table[(int) id];
+        return table[i];
     }
 
     public static synchronized void release(final long id) {
         get(id);
-        table[(int) id] = null;
-        live--;
+        take((int) id);
     }
 
     /** The Throwable of a token, removed from the table; null if there is none. */
     public static synchronized Throwable take(final int id) {
-        if (id < 1 || id >= table.length || table[id] == null) {
+        final int i = id < 1 ? -1 : place(id);
+        if (i < 0) {
             return null;
         }
-        final Throwable t = table[id];
-        table[id] = null;
+        final Throwable t = table[i];
+        table[i] = null;
+        ids[i] = 0;
         live--;
         return t;
     }

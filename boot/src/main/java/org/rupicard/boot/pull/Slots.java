@@ -17,7 +17,8 @@ import org.rupicard.boot.ProtocolError;
 public final class Slots {
     private Object[] objects = new Object[16];
     private int n;
-    private int generation;
+    /** Counted in 64 bits, so that no generation comes back (L171). */
+    private long generation;
     /** Whether effects fill these slots; else a source does. */
     private final boolean made;
 
@@ -69,12 +70,12 @@ public final class Slots {
         objects[n++] = o;
     }
 
-    public int generation() {
+    public long generation() {
         return generation;
     }
 
     /** The object of a slot of the current generation. */
-    public Object get(final int gen, final int index) {
+    public Object get(final long gen, final int index) {
         if (gen != generation) {
             throw new ProtocolError("stale slot: generation " + gen + ", the source is at " + generation);
         }
@@ -86,7 +87,7 @@ public final class Slots {
 
     /**
      * Reads a reference to an object of class {@code type}: u8 0 and i64 handle (a retained
-     * object), or u8 1, i64 handle of the source's slots, i32 generation, i32 index.
+     * object), or u8 1, i64 handle of the source's slots, i64 generation, i32 index.
      */
     public static <T> T read(final In in, final Class<T> type) {
         return readLater(in, type).get();
@@ -108,7 +109,7 @@ public final class Slots {
             throw new ProtocolError("reference kind " + kind);
         }
         final Slots s = Handles.get(in.i64(), Holder.class).slots();
-        final int generation = in.i32();
+        final long generation = in.i64();
         final int index = in.i32();
         if (!s.made) {
             final T o = checked(s.get(generation, index), type);
