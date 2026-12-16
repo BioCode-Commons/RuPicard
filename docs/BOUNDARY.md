@@ -3,7 +3,8 @@
 This document describes the interface between the Rust core and the pinned
 Java runtime. The call signature, the wire format, the tokens, the effect
 opcodes of families 0 and 1 and the provenance schema freeze at G1
-(PLAN-v1 5.2). Code: `boot/` (Java), `crates/boundary` (transport core),
+(PLAN-v1 5.2). Sessions, reading ahead and families 2, 2L, 3, 6, 7 and 8 do not:
+they are reserved, their form is open (L354, "Families"). Code: `boot/` (Java), `crates/boundary` (transport core),
 `crates/spi` (one client per service family), and
 `crates/rupicard/src/{jni,native,native_exec,platform,provenance}.rs` (the
 core's entry and the launcher's native command).
@@ -465,8 +466,11 @@ Effects are side effects with no result. Rust queues them in stock order with
 The channel flushes the log at these points:
 
 - before every other call, so the log never reorders against calls;
-- when it reaches the byte cap ("Batches"), each effect counted as its bytes and
-  64 more, because Java holds all of a log's effects before it runs the first;
+- before the next effect is queued, when it has reached the byte cap ("Batches").
+  It counts as the bytes of its request, the `u32` length and the `i32` count
+  included, and 64 more for each effect, because Java holds all of a log's effects
+  before it runs the first. So a log can exceed the cap by part of its last effect,
+  and by the effects of a `Made::group`, which are never divided (L324);
 - at the end of the run.
 
 Flushing early is unobservable, because effects only ever run in order.
@@ -478,6 +482,9 @@ the same log. Each such place in a port has a case, or a reason why it needs
 none.
 
 ## Sessions
+
+**Reserved, form open (L354).** The core can do what this section says, and the
+proofs hold for it. No family that is built uses it, and it doesn't freeze at G1.
 
 A Java computation that pulls input from Rust runs on its session's pump
 thread (PLAN-v2 2.2). The pump is a daemon thread with stack size 0, which
@@ -531,8 +538,13 @@ The lines are:
 
 The harness's matrix cells are 1, 7, 4096 and the default.
 
-The core sends the caps with every request: `i32 records, i32 bytes`. Java
-(`Caps`) refuses others than these.
+The core sends the caps with every NEXT, `i32 records, i32 bytes`, and to a pull
+session once, when it is opened. Java (`Caps`) refuses a record cap outside of 1 to
+65,536 and a byte cap outside of 1 to 32 MiB. It doesn't know the core's cap, which
+is smaller: that a batch ends where this section says is what the proofs count
+(`caps` in `rust-tests/s0p`), with elements and effects of known sizes on both sides
+of each limit. The cap promises a size, not a smaller heap: on the proofs' inputs a
+cap of a sixteenth of the heap ended well in the same heaps (L323).
 
 Records travel only as `Rows` ("Reading ahead" below), which says for each
 record what was printed before it. A batch without these positions may not be
@@ -571,7 +583,7 @@ A **shipment** carries items to Rust with their positions:
 
 | field | layout |
 |---|---|
-| tail | `u8`: 0 more, 1 the end, 2 the next request raises |
+| tail | `u8`: 0 more, 1 the end, 2 the next request raises, 3 a session's chain is still being built |
 | printed calls | `i32 n`, n x (`u8` stream 1 out, 2 err; `u8` kind 0 print, 1 println, 2 newline, 3 flush; `str` for kinds 0 and 1) |
 | consumption log | `i32` entries, `i32` bytes, then per entry `u8` filter (0: passed), and for a filter with values `i32 n` (-1: computing them threw), n x `i32` |
 | items | `i32 n`, n x (`i32` printed calls before it was complete, `i32` log entries before it, `i32` length), then their bytes |
@@ -588,12 +600,43 @@ takes `i32 records, i32 bytes` and answers `i64 generation` and a shipment. A
 Throwable ends the shipment, and the next request raises it. Caps are those of
 "Batches". Java fills a shipment greedily and contiguously until an item
 reaches one of the caps, so a shipment can exceed the byte cap by part of its
-last item. The byte cap holds for the sum of the items' bytes, what the elements
-hold in the heap while they are slots (`Held`, an argument of every `Rows`), and
-64 bytes for each element (its slot and positions). So an element larger than the
-cap is the last of its batch, and two of them never share one. Rust refuses a
-shipment with more items, or with a full cap before its last item. Both sides count, per source kind, the shipments, the items and
-the largest shipment.
+last item. The byte cap holds for the sum of the items' bytes, what was printed for
+them (48 bytes a text and its letters, 8 a call), what the elements hold in the heap
+while they are slots (`Held`, an argument of every `Rows`), and 64 bytes for each
+element (its slot and positions). So an element larger than the
+cap is the last of its batch, and two of them never share one. Both sides count, per
+source kind, the shipments, the items and the largest shipment.
+
+Rust refuses a shipment with more items, or one whose items before the last, with 12
+bytes of positions for each, reach the byte cap already. That is less than Java
+counts: what the elements hold and how a printed text lies in Java's heap don't show
+on the wire. It is enough for what the check is for, a side that ignores the caps or
+counts the items otherwise. That Java's own count is right is shown by the proofs.
+
+**Sources that can read or print without a bound in one call** (L326, L333, L349).
+The caps are looked at between elements, so what one `hasNext()` or `next()` prints
+waits in the heap until it returns. With LENIENT that has no bound:
+
+- an iterator that drops or groups reads can read a whole file in one call;
+- a SAM line is printed whole for each thing that is wrong in it: 2,000 wrong tags in
+  a line of 50 KB are 122 MB of text;
+- a CIGAR gives a message for each pair of equal indel operators with no M or N
+  between them: 1,000 such operators in one read of a BAM file are 34 MB.
+
+Such a source gives one element at a time and prints at once. The family says what it
+has, and `pull.AtOnce` decides:
+
+| method | for | one at a time when |
+|---|---|---|
+| `AtOnce.reads` | every source of reads, whatever iterator stands before it | the stringency is LENIENT, or a file is neither SAM text nor BAM |
+| `AtOnce.rows` | any other source that can: IntervalListToBed's reader, the lift | always |
+
+Printing at once is right there because nothing waits behind the request: the loop has
+reached this very call, its effects ran before it, and the batch ends with the one
+element. The batch ends by itself (its element counts 32 MiB), so Rust sends its usual
+caps; a second element in it is a protocol error. Batches stay where a call can print
+one message at most: SILENT prints none, and STRICT raises with the first. A CRAM
+reader logs whatever the stringency is, so CRAM is never in batches.
 
 What a family may rely on (L102):
 
@@ -672,7 +715,9 @@ not measured (L266):
 
 - the bytes of all batches that are open at once, less what stock's loop holds
   itself, rounded up to whole MiB. A batch is its elements, with everything that was
-  asked of them, and its shipment. The sources that are open share the cap, but a
+  asked of them, and its shipment. What stands beside an element (64 bytes, and 48 more
+  for the verdict of a read in a session's window) counts towards the cap, so a batch
+  ends that much earlier and it needs no allowance of its own. The sources that are open share the cap, but a
   batch ends with the element that reaches its share, so each open source holds at
   least one element, however large it is;
 - 2 MiB more if an element has an array larger than half a region of the collector,
@@ -710,7 +755,37 @@ so only the shipment comes on top, 6,000,047 bytes. Stock's 22 MiB become
 A package that reads several sources in turn itself derives its allowance the same
 way.
 
-What reading ahead holds beside that is bounded by a few times the cap:
+Everything of the boundary's that can grow during a run, what bounds it, and the proof
+that shows it (groups of `rust-tests/s0p/proofs.py`; "heap" is a row that has to end
+well in stock's smallest heap and the allowance, L335):
+
+| in Java | bound | shown by |
+|---|---|---|
+| handles, tokens (`Handles`, `Tokens`) | those that are live; an entry of 12 bytes stays after each 2^20 releases of one place | 20,000 sources and Throwables in 12 MiB (`memory`) |
+| sessions (`Sessions`) | the open ones | the same, 2,000 of them |
+| the elements of a batch, their columns and what was printed (`Rows`, `Slots`, `Shipment`) | the byte cap and one element | `caps`; heap |
+| a source's array of slots, which stays as large as its largest batch was | 65,536 references, 256 KiB | heap (`read` and `many`) |
+| an element's columns: pieces of 64 KiB (`Out`) | the byte cap and one element | `pieces`; heap |
+| what one call of a source prints | nothing bounds it, so it doesn't wait: such a source prints at once (`AtOnce`, "Reading ahead") | `rules`; heap (`kept`) |
+| a window with its outcomes and verdicts (`Ahead`, `Pull`) | the byte cap and one record | `caps`; heap |
+| what the chain dropped, and what its values printed or raised | three records | heap: the same need before 60,000 and 240,000 reads that no interval overlaps, before secondary reads, between intervals, without a filter of Picard's |
+| what the chain itself holds | as in stock, and 200 bytes for each record that it holds back | heap |
+| a session's shipment: items, positions, text | the byte cap and one item, and 64 KiB of text or 1,024 calls between two reads | `caps`; heap |
+| the consumption log | 64 KiB and what one read adds: a byte for each filter that logs, and four for each alignment block of a rejected one | a million rejected reads in stock's 16 MiB (`memory`) |
+| the bases that a demand asks for | those of one window, so once more the byte cap | heap (`deep0.bam`) |
+| an answer that waits for FETCH | one | `pieces`; heap (`huge.bam`) |
+| the effects of one log (`Effects`) | the byte cap and one effect, or one `Made::group` | `caps`; heap (`mark`) |
+| objects that effects make (`Slots.made`) | those of one log | heap (`mark`, `many`) |
+| the command's arguments | the command line | S0C's table ("Inputs that stay on stock") |
+
+| in Rust, beside Java's heap | bound |
+|---|---|
+| the response buffer and the request (`Channel`) | the largest so far: the byte cap and one element |
+| the effect log | the byte cap and one effect or group |
+| a shipment that the loop works through, the rows and stages of a window | the same as in Java |
+| tallies | the kinds of sources, operations and effects |
+
+What reading ahead holds is bounded by a few times the cap:
 
 - the elements and their columns, by the estimate of `Held`;
 - what HTSJDK printed while it read them, which counts as well: a lenient reader
@@ -861,6 +936,8 @@ value again.
 
 ## Pull sessions (S0P; PLAN-v2 2.2)
 
+**Reserved, form open (L354)**, as "Sessions".
+
 `pull.Pull` runs a real HTSJDK iterator chain on a session's pump, with a
 reader that reads ahead and one verdict filter in the place of each Picard
 filter. `spi::pull::Pull` is the Rust side; `Filters` decides.
@@ -904,11 +981,45 @@ Rules for the Rust side:
 
 - `Filters` sees records the chain never asks about. A verdict depends on
   nothing but the record; counting goes through the consumption log. A filter
-  for which that isn't true runs with W = 1.
+  for which that isn't true runs with W = 1. No verdict is asked for twice: it stays
+  with its record as long as the chain can still ask.
 - `pull::open` and `Limits` hold the caps. Rust refuses a shipment beyond them.
-  A demand can hold more than W records: those of the window, and what the
-  chain took before it and has not asked about (HTSJDK's interval iterator
-  holds one).
+  The window counts what its records hold (`Held`), 112 bytes for each (two outcomes,
+  the verdict and their places), and what was printed while they were read. A shipment
+  counts the bytes of its items, what was printed for them, and 12 bytes for the
+  positions of each item (L328). It doesn't count the consumption log.
+- Before each read that the chain takes, a shipment goes if it has 64 KiB of log, 64 KiB
+  of printed text or 1,024 printed calls, whatever the session's share of the cap is. So
+  a session can hold up to about 128 KiB beside its window and its shipment. The allowance ("Memory") doesn't count them; in each of the proofs' heap
+  rows they stay inside it.
+- What the chain drops is forgotten, however much that is (L335). The session keeps the
+  window, the last three records that the chain took, and the one that the filters were
+  asked about last. Three, because HTSJDK's interval iterator and the peek of its filtering
+  iterator each stand one read ahead of the question. A record that the chain holds
+  longer (the interval iterator holds one back until it has found the next that
+  overlaps an interval, over any number of others) carries its verdict itself, with
+  what its values printed and raised, as a transient attribute under a key of the
+  session: about 200 bytes, which go with the record. The question takes it off. HTSJDK
+  takes a transient attribute into nothing but `clone()`, whose copy shares the map; no
+  chain copies reads, and no record leaves a session.
+- So a demand is for a window and up to three records before it. A record that was held
+  longer and has no verdict yet is asked about alone.
+- Building the chain can read any number of records too: HTSJDK's filtering iterators
+  look for their first read in the constructor. What has to go then goes with tail 3,
+  and what building raises comes back from `start`, before the loop does anything else.
+- A tail out of its place is a protocol error: 3 once the chain is built, or in the
+  answer of a source without a chain; 1 before the chain is used; after 2 anything but
+  the Throwable. So is an input of Rust's other than "go on" after a shipment.
+- **No session with VALIDATION_STRINGENCY=LENIENT: a command over a locus iterator then
+  stays on stock, whatever the type of its files (L351).** One read can print without a
+  bound there ("Sources that can read or print without a bound in one call"), and a
+  session can't print at once: the text has to wait for its place among the effects of
+  the loop. One read with 1,000 adjacent indel operators ends well on stock in 64 MiB
+  and in a session not in 80, but in 96. No such route exists yet, because no session is
+  built (L356): whoever builds one adds it. The family's operation that opens the session
+  refuses LENIENT with a protocol error, so that a missing route can't go unnoticed.
+  `Pull` itself doesn't: it doesn't know the stringency, and the proofs use LENIENT to
+  show that texts keep their place.
 - W = 1 with L = 1 reads nothing ahead. A source that isn't a regular file and
   may be left before its end runs with W = 1: what was read can't be put back.
   Two sources that are read in turn run with a record cap of 1 unless both are
@@ -1065,6 +1176,14 @@ A family is `org.rupicard.boot.svc.Family<N>`, which implements
 family edits no shared file. On the Rust side the client is
 `crates/spi/src/<family>.rs`.
 
+**Families 2, 2L, 3, 6, 7 and 8 are reserved, their form is open (L354).** They were to
+carry records, variants, intervals, metrics files and sorting between HTSJDK and Rust.
+The plan is now to do that natively, with RuHTSJDK (plan/PLAN-RUHTSJDK.md), so no
+service of theirs is built here. Their numbers stay taken. Where this document names
+one of them as an example, or says what such a family must do, that is what a draft
+found out; it binds nobody. It would count again if one of them were taken up after
+all, for a behaviour that can't be had natively.
+
 ### Family 0, Runtime (`svc/Family0`, `svc/Family0Hts`; `spi::runtime`)
 
 Operations:
@@ -1134,7 +1253,7 @@ The settings, in the order CommandLineProgram.instanceMain makes them:
 |---|---|---|---|
 | 0 | NEW_OBJECT | class | i64 handle; `Class.forName(name, false, ...)`, then `getDeclaredConstructor().newInstance()` as stock's PicardCommandLine does; reflective exceptions as tokens |
 | 1 | NEW_PARSER | bool legacy (carrier) | i64 handle: `CommandLineArgumentParser(carrier, emptyList, {APPEND_TO_COLLECTIONS})` or `LegacyCommandLineArgumentParser(carrier)` |
-| 2 | PARSE | strings (parser) | bool `parseArguments(System.err, argv)`, or EXCEPTION |
+| 2 | PARSE | strings (parser) | bool `parseArguments(System.err, argv)`, or EXCEPTION. The parser gets the JVM's own string of an argument where the text at its place is the same (L339) |
 | 3 | COMMAND_LINE | none (parser) | `getCommandLine()` (string?) |
 | 4 | VERSION | none (parser) | `getVersion()` (string?) |
 | 5 | USAGE | bool common, bool hidden (parser) | `usage(common, hidden)` (string?) |

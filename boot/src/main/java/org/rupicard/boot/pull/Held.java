@@ -28,6 +28,8 @@ public interface Held<T> {
 
     /** What a batch or window holds for each element beside it: its slot and its marks, or two outcomes. */
     long BESIDE = 64L;
+    /** What a session's window holds for each read beside that: its verdict, with a place of its own. */
+    long VERDICT = 48L;
     /** A CIGAR operator: in the record's bytes or text, as an element, and the alignment block it makes. */
     int OPERATOR = 48;
     /** A CIGAR of more operators than BAM has room for stands in a tag, with two operators in its place. */

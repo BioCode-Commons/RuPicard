@@ -15,14 +15,21 @@ import org.rupicard.boot.Stock;
  * HTSJDK's frames are above these methods, so what is ours in them runs in {@link Stock#callback}.
  */
 final class WindowReader implements SamReader {
+    /** The session sees both when a record is read and when the chain actually takes it. */
+    interface Records extends Ahead.Reader<SAMRecord> {
+        void opened();
+
+        void taken();
+    }
+
     private final SamReader real;
     private final int window;
     private final long windowBytes;
-    private final Ahead.Reader<SAMRecord> reader;
+    private final Records reader;
     /** Runs before each record is handed to the chain. */
     private final Runnable before;
 
-    WindowReader(final SamReader real, final int window, final long windowBytes, final Ahead.Reader<SAMRecord> reader,
+    WindowReader(final SamReader real, final int window, final long windowBytes, final Records reader,
                  final Runnable before) {
         this.real = real;
         this.window = window;
@@ -69,6 +76,7 @@ final class WindowReader implements SamReader {
         Windowed(final SAMRecordIterator source) {
             this.source = source;
             this.ahead = new Ahead<>(source, window, windowBytes, reader);
+            reader.opened();
         }
 
         @Override
@@ -80,7 +88,9 @@ final class WindowReader implements SamReader {
         public SAMRecord next() {
             return Stock.callback(() -> {
                 before.run();
-                return ahead.next();
+                final SAMRecord r = ahead.next();
+                reader.taken();
+                return r;
             });
         }
 

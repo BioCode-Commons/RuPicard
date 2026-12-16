@@ -9,14 +9,15 @@ import org.rupicard.boot.ProtocolError;
  * with the position in both that held when each item was complete. Rust commits output and log
  * entries only up to the item it has reached; what lies beyond is dropped when it stops.
  *
- * <p>Layout: u8 tail (0 more, 1 end, 2 the next request raises); the printed calls ({@link
- * Capture.Buffer#write}); i32 entries, i32 bytes and the log; i32 items, then per item i32 printed
+ * <p>Layout: u8 tail (0 more, 1 end, 2 the next request raises, 3 a session's chain is still being built);
+ * the printed calls ({@link Capture.Buffer#write}); i32 entries, i32 bytes and the log; i32 items, then per item i32 printed
  * calls before its completion, i32 log entries before it, i32 length; then the items' bytes.
  */
 public final class Shipment {
     public static final int MORE = 0;
     public static final int END = 1;
     public static final int THREW = 2;
+    public static final int OPENING = 3;
 
     /** Delivered without an item from here on: a round trip costs little against this many records. */
     private static final int LOG_BYTES = 1 << 16;
@@ -86,6 +87,11 @@ public final class Shipment {
     /** What it holds: the items, and what was printed. */
     long bytes() {
         return items.size() + printed.bytes();
+    }
+
+    /** Two positions and a length per item. Rows already counts them in {@link Held#BESIDE}. */
+    long marked() {
+        return 12L * n;
     }
 
     /** True when there is nothing to deliver. */
