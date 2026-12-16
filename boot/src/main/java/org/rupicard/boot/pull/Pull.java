@@ -154,6 +154,8 @@ public final class Pull {
     /** Items of all shipments so far. */
     private long shipped;
     private Sessions.Pump pump;
+    /** True once the chain was built, and Rust was told so. */
+    private boolean built;
 
     // records read and not yet passed by the chain, oldest at `head`
     private SAMRecord[] records = new SAMRecord[16];
@@ -239,7 +241,7 @@ public final class Pull {
         for (int j = 1; j <= values.length; j++) {
             filters.add(new VerdictFilter(j));
         }
-        final WindowReader reader = new WindowReader(real, limits.window, limits.windowBytes, this::read);
+        final WindowReader reader = new WindowReader(real, limits.window, limits.windowBytes, this::read, this::due);
         final List<SamRecordFilter> verdicts = Collections.unmodifiableList(filters);
         try {
             chain.open(reader, verdicts);
@@ -249,6 +251,7 @@ public final class Pull {
         }
         // stock does other things between building the iterator and using it
         ship(Shipment.MORE);
+        built = true;
         while (true) {
             final boolean more;
             Object element = null;
@@ -309,6 +312,13 @@ public final class Pull {
             throw new ProtocolError("pull session: input kind " + kind + " where it may only go on");
         }
         in.end();
+    }
+
+    /** The chain reads on, so it writes no item now: what it has rejected since the last one may have to go. */
+    private void due() {
+        if (built && shipment.isDue()) {
+            ship(Shipment.MORE);
+        }
     }
 
     // --- records -----------------------------------------------------------------------------
