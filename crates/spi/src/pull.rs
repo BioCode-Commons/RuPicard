@@ -418,7 +418,21 @@ pub trait Filters {
     fn judge_bases(&mut self, row: Row, filter: u8, bases: Option<&[u8]>) -> Verdict;
 }
 
-/// The limits of a session: W records and L items, each with a byte cap.
+/// How many items the loop takes. Whoever opens a session says it, and there
+/// is no default: what the chain builds up on the way to an item is bounded by
+/// nothing else, so a pump that works on beyond the last item the loop takes
+/// can need any amount of memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// At most so many: the loop stops by then (STOP_AFTER). One that goes on
+    /// gets the same items, one at a time.
+    AtMost(u64),
+    /// Until the end, or a place that only the data decide.
+    ToTheEnd,
+}
+
+/// The limits of a session: W records and L items, each with a byte cap, and
+/// the items the loop takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Records read ahead.
@@ -429,6 +443,8 @@ pub struct Limits {
     pub items: u32,
     /// Bytes per shipment.
     pub item_bytes: u32,
+    /// Items the loop takes.
+    pub take: Take,
 }
 
 impl Limits {
@@ -437,7 +453,23 @@ impl Limits {
         w.i32(self.window as i32)
             .i32(self.window_bytes as i32)
             .i32(self.items as i32)
-            .i32(self.item_bytes as i32);
+            .i32(self.item_bytes as i32)
+            .i64(match self.take {
+                Take::AtMost(n) => i64::try_from(n).unwrap_or(i64::MAX),
+                Take::ToTheEnd => -1,
+            });
+    }
+
+    /// The items the next shipment may hold when the loop has been given
+    /// `shipped`.
+    fn next_items(&self, shipped: u64) -> u32 {
+        match self.take {
+            Take::AtMost(n) => {
+                let left = n.saturating_sub(shipped).max(1);
+                u32::try_from(left).map_or(self.items, |left| left.min(self.items))
+            }
+            Take::ToTheEnd => self.items,
+        }
     }
 }
 
@@ -455,6 +487,8 @@ const RAISE: u8 = 255;
 pub struct Pull {
     session: i32,
     limits: Limits,
+    /// Items of all shipments so far.
+    shipped: u64,
     valued: Vec<bool>,
     shipment: Shipment,
     started: bool,
@@ -474,6 +508,7 @@ impl Pull {
         Pull {
             session,
             limits,
+            shipped: 0,
             valued: valued.to_vec(),
             shipment: Shipment::empty(),
             started: false,
@@ -555,6 +590,7 @@ impl Pull {
                     if n > 0 {
                         ch.tally_mut().batch("pull-items", n as u64);
                     }
+                    self.shipped += n as u64;
                     self.shipment = s;
                     return Ok(());
                 }
@@ -606,16 +642,12 @@ impl Pull {
             Step::Need(mut r) => match r.u8()? {
                 NEED_ITEMS => Ok(Came::Shipment(
                     Shipment::read(&mut r, &self.valued)?
-                        .within(self.limits.items, self.limits.item_bytes)?,
+                        .within(self.limits.next_items(self.shipped), self.limits.item_bytes)?,
                 )),
                 NEED_VERDICTS => {
+                    // a window, and what the chain took before it and has not
+                    // asked about: HTSJDK's interval iterator holds one
                     let n = r.count(3)?;
-                    if n > self.limits.window as usize {
-                        let w = self.limits.window;
-                        return Err(Fault::Internal(format!(
-                            "pull session: {n} records read ahead, the cap is {w}"
-                        )));
-                    }
                     let mut flags = Vec::with_capacity(n);
                     for _ in 0..n {
                         flags.push(r.u16()?);
@@ -790,6 +822,37 @@ mod tests {
             }
         }
         assert!(refused > 256 * 30, "{refused} refused");
+    }
+
+    #[test]
+    fn a_session_ships_what_the_loop_takes_and_then_one_by_one() {
+        let limits = |take| Limits {
+            window: 7,
+            window_bytes: 100,
+            items: 10,
+            item_bytes: 100,
+            take,
+        };
+        let sizes = |take, n: usize| {
+            let (mut all, mut shipped) = (Vec::new(), 0);
+            for _ in 0..n {
+                all.push(limits(take).next_items(shipped));
+                shipped += u64::from(all[all.len() - 1]);
+            }
+            all
+        };
+        assert_eq!(sizes(Take::AtMost(25), 5), [10, 10, 5, 1, 1]);
+        assert_eq!(sizes(Take::AtMost(0), 2), [1, 1]);
+        assert_eq!(sizes(Take::AtMost(u64::MAX), 2), [10, 10]);
+        assert_eq!(sizes(Take::ToTheEnd, 2), [10, 10]);
+        let written = |take| {
+            let mut w = Writer::new();
+            limits(take).write(&mut w);
+            w.as_bytes()[16..].to_vec()
+        };
+        assert_eq!(written(Take::AtMost(25)), 25i64.to_le_bytes());
+        assert_eq!(written(Take::AtMost(u64::MAX)), i64::MAX.to_le_bytes());
+        assert_eq!(written(Take::ToTheEnd), (-1i64).to_le_bytes());
     }
 
     #[test]

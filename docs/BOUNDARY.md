@@ -335,6 +335,36 @@ Rust commits printed calls and log entries only up to the item it hands out,
 and the rest when it goes past the last one. What lies beyond is dropped when
 it stops.
 
+**Answers that end before a Throwable** (L114). Two kinds of answer can hold
+fewer results than were asked for because a Throwable came: a shipment, and
+the answer of an operation that changes state step by step ("remove, else
+put" on a map). Rust can't ask again for what has happened, so both follow one
+rule:
+
+1. The answer is OK. It holds the results before the Throwable, and says that
+   one follows: tail 2 in a shipment; `i32 done`, the answers of those steps
+   and `u8 1` in a stepwise operation (`u8 0`: every step succeeded).
+2. Rust handles these results first, effects included, as stock's loop did
+   before it met the Throwable.
+3. The next request to that object (for a stepwise operation: the same
+   operation with an empty request) raises it, once, and does nothing else. The
+   context is the step's index, or -1 for a shipment, where the next element
+   is the place.
+
+They differ in what it means when nobody makes that request:
+
+- A shipment was read ahead of the loop. A loop that stops before the
+  Throwable never meets it in stock either, so it is dropped without a word.
+  A loop that goes on can't miss it: `spi::pull` makes the request when the
+  loop goes past the last item.
+- A stepwise operation did only what stock's loop does, so stock has thrown.
+  A Throwable that was announced and never fetched is an error at the end of
+  the command, and until it is fetched every other operation on that object is
+  refused: protocol errors, exit 70.
+
+A stepwise operation does the same at step 0: `done` 0 and `u8 1`. A shipment
+with nothing before the Throwable is EXCEPTION at once.
+
 **Rows** (`pull.Rows`, `spi::pull::Rows`) is the source of a plain loop. NEXT
 takes `i32 records, i32 bytes` and answers `i32 generation` and a shipment. A
 Throwable ends the shipment, and the next request raises it. Caps are those of
@@ -388,16 +418,31 @@ a protocol error, exit 70: a tool could otherwise catch it and go on without
 the element.
 
 **Memory.** Reading ahead holds up to the byte cap per source in the heap, by
-an estimate that decoding can exceed two or three times, plus the shipment and
-its copies. A command with n sources open at once asks each for 1/n of the cap.
-A heap in which stock just runs can be too small.
+the estimate of `Held`, plus the shipment and its copies. A command with n
+sources open at once asks each for 1/n of the cap. A heap in which stock just
+runs can be too small.
+
+A family makes its estimate from lengths that the element knows without
+decoding anything: the sum of its arrays and strings as the heap holds them,
+and a constant for the objects around them. `Held` has those for reads and
+variants; another kind of element gets its own there, measured once against
+the heap. Measured on four files, reads hold 0.75 to 3.0 times the estimate as
+read, and up to 3.2 times once everything is decoded; variants of two
+multi-sample files 0.9 and 2.1 times. An estimate that is too low costs
+memory, one that is too high makes batches smaller. Neither can change a
+result, because no result depends on where a batch or a window ends: that is
+what the proofs compare over all W and L.
 
 The byte cap doesn't bound what the chain builds up on the way to a locus: a
 pump that works through 65,536 loci ahead fills HTSJDK's accumulator with
-every read up to there. So a loop that can stop before the end (STOP_AFTER)
-asks for an L of at most the loci it can still take. With that, 400 reads of
-100,000 bases and a stop after 50 loci run in stock's heap of 96m; with the
-default L they need twice that, or fail.
+every read up to there. So whoever opens a pull session says how many items
+the loop takes (`pull::Take`): at most n (STOP_AFTER), or to the end, which is
+also the answer when only the data decide where it stops. There is no default.
+Both sides derive the size of each shipment from it: no shipment goes past the
+n-th item, and a loop that goes on gets one at a time, so a wrong n costs time
+and never a result. With that, 400 reads of
+100,000 bases and a stop after 50 loci run in stock's heap of 96m; to the end
+they run out of memory even in 512m.
 
 **What the command writes** must not reach what it still reads: reading ahead
 doesn't see it, stock does. An output opened on the input empties it before
@@ -425,7 +470,7 @@ filter. `spi::pull::Pull` is the Rust side; `Filters` decides.
 An open operation of a family takes its own arguments, the values of each
 filter (`i32 n`, n x `u8`: 0 none, 1 the lengths of `getAlignmentBlocks()`) and
 the limits (`i32` records and bytes of the window W, `i32` items and bytes of a
-shipment L). It answers as any session. The body never returns: after the end
+shipment L, `i64` items the loop takes at most, -1: to the end). It answers as any session. The body never returns: after the end
 and after a Throwable it stays suspended, so that stock's `close()` (a task),
 or another `hasNext()`, still runs on the pump. Rust closes the session.
 
@@ -453,8 +498,10 @@ Rules for the Rust side:
   for which that isn't true runs with W = 1.
 - Where stock catches a Throwable, Rust flushes its effects at both edges of
   the `try` block.
-- `pull::open` and `Limits` hold the caps of both directions; Rust refuses more
-  items, or more records in a demand, than it asked for.
+- `pull::open` and `Limits` hold the caps. Rust refuses a shipment beyond them.
+  A demand can hold more than W records: those of the window, and what the
+  chain took before it and has not asked about (HTSJDK's interval iterator
+  holds one).
 - W = 1 with L = 1 reads nothing ahead. A source that isn't a regular file and
   may be left before its end runs with W = 1: what was read can't be put back.
 - Filtering by pair, and SamReader methods other than `iterator()`,

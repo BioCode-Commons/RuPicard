@@ -93,15 +93,29 @@ public final class Pull {
         final int windowBytes;
         final int items;
         final int itemBytes;
+        /** The items the loop takes at most; -1: to the end. */
+        final long take;
 
-        /** Reads i32 records and i32 bytes of the window, i32 items and i32 bytes of a shipment. */
+        /**
+         * Reads i32 records and i32 bytes of the window, i32 items and i32 bytes of a shipment, and i64
+         * items the loop takes at most (-1: to the end).
+         */
         public Limits(final In in) {
             window = in.i32();
             windowBytes = in.i32();
             items = in.i32();
             itemBytes = in.i32();
+            take = in.i64();
             Caps.check(window, windowBytes);
             Caps.check(items, itemBytes);
+            if (take < -1) {
+                throw new ProtocolError("pull session: at most " + take + " items");
+            }
+        }
+
+        /** The items the next shipment may hold after {@code shipped}: past what the loop takes, one. */
+        int nextItems(final long shipped) {
+            return take < 0 ? items : (int) Math.min(items, Math.max(1, take - shipped));
         }
     }
 
@@ -124,6 +138,8 @@ public final class Pull {
     private final int[] values;
     private final Limits limits;
     private final Shipment shipment = new Shipment();
+    /** Items of all shipments so far. */
+    private long shipped;
     private Sessions.Pump pump;
     /** A misuse met under HTSJDK frames, which could swallow it: raised at the next suspension. */
     private ProtocolError fault;
@@ -217,7 +233,7 @@ public final class Pull {
                 raise(t);
                 continue;
             }
-            if (shipment.items() >= limits.items || shipment.bytes() >= limits.itemBytes) {
+            if (shipment.items() >= limits.nextItems(shipped) || shipment.bytes() >= limits.itemBytes) {
                 ship(Shipment.MORE);
             }
         }
@@ -246,6 +262,7 @@ public final class Pull {
         }
         if (shipment.items() > 0) {
             Tally.batch("pull-items", shipment.items());
+            shipped += shipment.items();
         }
         final byte[] demand;
         try {
