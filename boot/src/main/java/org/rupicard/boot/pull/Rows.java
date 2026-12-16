@@ -1,6 +1,7 @@
 package org.rupicard.boot.pull;
 
 import java.util.Iterator;
+import org.rupicard.boot.Caps;
 import org.rupicard.boot.Capture;
 import org.rupicard.boot.In;
 import org.rupicard.boot.Out;
@@ -55,7 +56,7 @@ public final class Rows<T> implements Slots.Holder {
         final int maxRecords = in.i32();
         final int maxBytes = in.i32();
         in.end();
-        Pull.Limits.check(maxRecords, maxBytes);
+        Caps.check(maxRecords, maxBytes);
         slots.next();
         if (error != null) {
             final Throwable t = error;

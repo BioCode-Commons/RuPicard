@@ -287,20 +287,12 @@ The lines are:
 The harness's matrix cells are 1, 7, 4096 and the default.
 
 The core sends the caps with every request: `i32 records, i32 bytes`. Java
-fills the batch greedily and contiguously, and every batch holds at least one
-record. A record that would overflow a non-empty batch waits for the next one.
+(`Caps`) refuses others than these.
 
-If producing a record throws, the batch ends at the last good record, and the
-next request raises the exception.
-
-The response is `i32 n`, then `u8 flags` (bit 0: the source is exhausted),
-then `n` times `(i32 length, bytes)`. Both sides count, per source kind, the
-batches, the records and the largest batch.
-
-A loop that does anything between two records uses the batches of "Reading
-ahead" instead: these carry no positions for what HTSJDK prints while a batch
-is read, so a warning about record k + 1 would come out before the caller's
-effects for record k.
+Records travel only as `Rows` ("Reading ahead" below), which says for each
+record what was printed before it. A batch without these positions may not be
+used for any source: a warning about record k + 1 would come out before the
+caller's effects for record k at every batch size above 1 (L94).
 
 ## Captured output (S0P)
 
@@ -346,8 +338,11 @@ it stops.
 **Rows** (`pull.Rows`, `spi::pull::Rows`) is the source of a plain loop. NEXT
 takes `i32 records, i32 bytes` and answers `i32 generation` and a shipment. A
 Throwable ends the shipment, and the next request raises it. Caps are those of
-"Batches"; a shipment ends with the item that reaches the byte cap, so it can
-exceed the cap by part of one item.
+"Batches". Java fills a shipment greedily and contiguously until an item
+reaches one of the caps, so a shipment can exceed the byte cap by part of its
+last item. Rust refuses a shipment with more items, or with a full cap before
+its last item. Both sides count, per source kind, the shipments, the items and
+the largest shipment.
 
 The columns of a row may use only accessors without an effect. An accessor
 that decodes, caches or can raise (genotypes of a variant, bases of a record)

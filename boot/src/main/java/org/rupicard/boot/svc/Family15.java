@@ -5,7 +5,7 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
-import org.rupicard.boot.Batches;
+import java.util.Iterator;
 import org.rupicard.boot.Boot;
 import org.rupicard.boot.Effects;
 import org.rupicard.boot.Family;
@@ -16,6 +16,7 @@ import org.rupicard.boot.ProtocolError;
 import org.rupicard.boot.Sessions;
 import org.rupicard.boot.Status;
 import org.rupicard.boot.Tokens;
+import org.rupicard.boot.pull.Rows;
 
 /**
  * Service family 15, Tests: hooks for the boundary self-tests. Enabled only when the JVM starts
@@ -114,7 +115,7 @@ public final class Family15 implements Family {
             case SOURCE_OPEN:
                 return sourceOpen(in, out);
             case SOURCE_NEXT:
-                return Batches.next(Handles.get(handle, Batches.Cursor.class), in, out);
+                return Handles.get(handle, Rows.class).next(in, out);
             case APPLIED:
                 in.end();
                 out.i32(appliedCount);
@@ -274,14 +275,16 @@ public final class Family15 implements Family {
         if (total < 0) {
             throw new ProtocolError("negative record count");
         }
-        final Batches.Source src = new Batches.Source() {
+        final Iterator<byte[]> src = new Iterator<>() {
             private long i;
 
             @Override
+            public boolean hasNext() {
+                return i < total;
+            }
+
+            @Override
             public byte[] next() {
-                if (i == total) {
-                    return null;
-                }
                 if (i == failAt) {
                     i++;
                     throw new IllegalStateException("test source fails at record " + failAt);
@@ -292,13 +295,8 @@ public final class Family15 implements Family {
                 i++;
                 return r;
             }
-
-            @Override
-            public String kind() {
-                return kind;
-            }
         };
-        out.i64(Handles.put(new Batches.Cursor(src)));
+        out.i64(Handles.put(new Rows<>(kind, src, (r, item) -> item.bytes(r))));
         return Status.OK;
     }
 

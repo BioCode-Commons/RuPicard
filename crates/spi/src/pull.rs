@@ -162,6 +162,22 @@ impl Shipment {
         })
     }
 
+    /// Refuses a shipment beyond the caps that were asked for: it ends with
+    /// the item that reaches one of them.
+    fn within(self, items: u32, bytes: u32) -> Result<Shipment, Fault> {
+        let n = self.items.len();
+        if n > items as usize {
+            return Err(malformed(format!("{n} items, the cap is {items}")));
+        }
+        let before = self.items.last().map_or(0, |last| last.bytes.start);
+        if n > 0 && before >= bytes as usize {
+            return Err(malformed(format!(
+                "{before} bytes before the last item, the cap is {bytes}"
+            )));
+        }
+        Ok(self)
+    }
+
     /// Commits up to these positions.
     fn commit<T: Transport>(
         &mut self,
@@ -326,11 +342,8 @@ impl Rows {
             ch.req().i32(self.records as i32).i32(self.bytes as i32);
             let mut r = ch.call_ok(self.service, self.op, self.source)?;
             self.generation = r.i32()?;
-            self.shipment = Shipment::read(&mut r, &[])?;
+            self.shipment = Shipment::read(&mut r, &[])?.within(self.records, self.bytes)?;
             let n = self.shipment.items.len();
-            if n > self.records as usize {
-                return Err(malformed(format!("{n} rows, the cap is {}", self.records)));
-            }
             if n > 0 {
                 ch.tally_mut().batch(self.kind, n as u64);
             }
@@ -418,6 +431,7 @@ const RAISE: u8 = 255;
 /// A pull session.
 pub struct Pull {
     session: i32,
+    limits: Limits,
     valued: Vec<bool>,
     shipment: Shipment,
     started: bool,
@@ -431,11 +445,12 @@ enum Came {
 }
 
 impl Pull {
-    /// Takes the session a family's open operation answered. `valued` says
-    /// for each filter whether its rejections carry values.
-    pub fn opened(session: i32, valued: &[bool]) -> Pull {
+    /// Takes the session a family's open operation answered for these limits.
+    /// `valued` says for each filter whether its rejections carry values.
+    pub fn opened(session: i32, limits: Limits, valued: &[bool]) -> Pull {
         Pull {
             session,
+            limits,
             valued: valued.to_vec(),
             shipment: Shipment::empty(),
             started: false,
@@ -566,9 +581,18 @@ impl Pull {
                 Err(Fault::Internal("a pull session ended by itself".into()))
             }
             Step::Need(mut r) => match r.u8()? {
-                NEED_ITEMS => Ok(Came::Shipment(Shipment::read(&mut r, &self.valued)?)),
+                NEED_ITEMS => Ok(Came::Shipment(
+                    Shipment::read(&mut r, &self.valued)?
+                        .within(self.limits.items, self.limits.item_bytes)?,
+                )),
                 NEED_VERDICTS => {
                     let n = r.count(3)?;
+                    if n > self.limits.window as usize {
+                        let w = self.limits.window;
+                        return Err(Fault::Internal(format!(
+                            "pull session: {n} records read ahead, the cap is {w}"
+                        )));
+                    }
                     let mut flags = Vec::with_capacity(n);
                     for _ in 0..n {
                         flags.push(r.u16()?);
@@ -638,12 +662,14 @@ fn verdicts<T: Transport>(
     Ok(())
 }
 
-/// The session a family's open operation answered, counted in the tally.
+/// The session a family's open operation answered, counted in the tally. The
+/// caller has written `limits` to the request.
 pub fn open<T: Transport>(
     ch: &mut Channel<T>,
     service: u8,
     op: u8,
     handle: i64,
+    limits: Limits,
     valued: &[bool],
 ) -> Result<Pull, Fault> {
     let id = match ch.call(service, op, handle)? {
@@ -662,7 +688,7 @@ pub fn open<T: Transport>(
     let mut w = Writer::new();
     w.i32(id);
     let id = session::opened(ch, Reader::new(w.as_bytes()))?;
-    Ok(Pull::opened(id, valued))
+    Ok(Pull::opened(id, limits, valued))
 }
 
 #[cfg(test)]
@@ -741,5 +767,68 @@ mod tests {
             }
         }
         assert!(refused > 256 * 30, "{refused} refused");
+    }
+
+    #[test]
+    fn a_shipment_beyond_its_caps_is_refused() {
+        // items of 3 bytes and 1 byte
+        let within = |items, bytes| read(&valid()).expect("valid").within(items, bytes);
+        let refused = |r: Result<Shipment, Fault>, why: &str| match r {
+            Err(Fault::Internal(m)) => assert!(m.contains(why), "{m}"),
+            other => panic!("{other:?}"),
+        };
+        refused(within(1, 100), "2 items, the cap is 1");
+        refused(within(2, 3), "3 bytes before the last item, the cap is 3");
+        assert!(within(2, 4).is_ok(), "both caps reached by the last item");
+        let one = |len: i32| {
+            let mut w = Writer::new();
+            w.u8(1).i32(0).i32(0).i32(0);
+            w.i32(1).i32(0).i32(0).i32(len);
+            w.bytes(&vec![7; len as usize]);
+            w.as_bytes().to_vec()
+        };
+        let large = read(&one(1000)).expect("valid").within(1, 1);
+        assert!(large.is_ok(), "a single item may exceed the byte cap");
+    }
+
+    #[test]
+    fn random_shipments_are_refused_or_read_but_never_a_panic() {
+        let mut x = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let (mut accepted, mut with_items) = (0, 0);
+        for round in 0..400_000 {
+            // random bytes, small ones often; and a valid shipment damaged
+            // in up to four places
+            let mut byte = || match next() {
+                v if v.is_multiple_of(4) => (v >> 8) as u8,
+                v => (v >> 8) as u8 % 5,
+            };
+            let b: Vec<u8> = if round % 2 == 0 {
+                (0..byte() % 64).map(|_| byte()).collect()
+            } else {
+                let mut b = valid();
+                for _ in 0..byte() % 5 {
+                    let at = usize::from(byte()) * 256 + usize::from(byte());
+                    let n = b.len();
+                    b[at % n] = byte();
+                }
+                b
+            };
+            if let Ok(s) = read(&b) {
+                accepted += 1;
+                with_items += usize::from(!s.items.is_empty());
+                (0..s.items.len()).for_each(|i| _ = s.item(i));
+                let _ = s.within(7, 64);
+            }
+        }
+        assert!(
+            accepted > 1000 && with_items > 10,
+            "the generator reaches valid shipments ({accepted}, {with_items} with items)"
+        );
     }
 }
