@@ -8,6 +8,7 @@ import htsjdk.samtools.util.Log;
 import java.io.PrintStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -28,10 +29,10 @@ import org.rupicard.boot.Tokens;
  *
  * <p>The chain gets a reader that reads up to W records ahead and, in place of each Picard filter,
  * a verdict filter. When the chain asks one about a record without a verdict, the pump suspends with
- * the flag words and mapping qualities of the records read so far, and Rust answers one verdict per
- * record, asking first for the bases of the rows that need them. A rejection's values and everything
- * printed are recorded at the point in the chain where stock has them, and travel with the items in a
- * {@link Shipment}.
+ * the flag words and mapping qualities of that record and, if still in the window, those after it.
+ * Rust answers once per record, asking first for the bases of the rows that need them. A rejection's
+ * values and everything printed are recorded at the point in the chain where stock has them, and travel
+ * with the items in a {@link Shipment}.
  *
  * <p>Suspending, pump to Rust: u8 kind, then
  *
@@ -150,22 +151,13 @@ public final class Pull {
     private final SamReader real;
     private final int[] values;
     private final Limits limits;
+    private final Window window = new Window();
     private final Shipment shipment = new Shipment();
     /** Items of all shipments so far. */
     private long shipped;
     private Sessions.Pump pump;
-    /** True once the chain was built, and Rust was told so. */
+    /** True once the chain was built, and Rust was told so. Building it can read any number of records too. */
     private boolean built;
-
-    // records read and not yet passed by the chain, oldest at `head`
-    private SAMRecord[] records = new SAMRecord[16];
-    private byte[] codes = new byte[16];
-    private Cell[] cells = new Cell[16];
-    private int[] raiseAt = new int[16];
-    /** What to raise there; null for the error of that filter's cell. */
-    private Stock.Raised[] raises = new Stock.Raised[16];
-    private int head;
-    private int count;
 
     @SuppressWarnings("unchecked")
     private Pull(final SamReader real, final Chain<?> chain, final int[] values, final Limits limits) {
@@ -241,7 +233,7 @@ public final class Pull {
         for (int j = 1; j <= values.length; j++) {
             filters.add(new VerdictFilter(j));
         }
-        final WindowReader reader = new WindowReader(real, limits.window, limits.windowBytes, this::read, this::due);
+        final WindowReader reader = new WindowReader(real, limits.window, limits.windowBytes, window, this::due);
         final List<SamRecordFilter> verdicts = Collections.unmodifiableList(filters);
         try {
             chain.open(reader, verdicts);
@@ -249,7 +241,7 @@ public final class Pull {
             raise(e);
             throw new ProtocolError("pull session: its chain was not built");
         }
-        // stock does other things between building the iterator and using it
+        // Rust's start() ends here: stock does other things between building the iterator and using it
         ship(Shipment.MORE);
         built = true;
         while (true) {
@@ -273,7 +265,8 @@ public final class Pull {
             }
             chain.write(element, shipment.item());
             shipment.mark();
-            if (shipment.items() >= limits.nextItems(shipped) || shipment.bytes() >= limits.itemBytes) {
+            if (shipment.items() >= limits.nextItems(shipped)
+                    || shipment.bytes() + shipment.marked() >= limits.itemBytes) {
                 ship(Shipment.MORE);
             }
         }
@@ -319,91 +312,128 @@ public final class Pull {
 
     /** The chain reads on, so it writes no item now: what it has rejected since the last one may have to go. */
     private void due() {
-        if (built && shipment.isDue()) {
-            ship(Shipment.MORE);
+        if (shipment.isDue()) {
+            ship(built ? Shipment.MORE : Shipment.OPENING);
         }
     }
 
     // --- records -----------------------------------------------------------------------------
 
-    private int at(final int row) {
-        return head + row & records.length - 1;
+    /** Kept on the record itself if it leaves the window. Must not point back to the session. */
+    private static final class Row {
+        final SAMRecord record;
+        final long number;
+        int code = UNKNOWN;
+        Cell cells;
+        int raiseAt;
+        /** Null for the error of that filter's cell. */
+        Stock.Raised raised;
+
+        Row(final SAMRecord record, final long number) {
+            this.record = record;
+            this.number = number;
+        }
     }
 
-    /** A record was read from the real reader. Uses effect-free accessors only. */
-    private long read(final SAMRecord r) {
-        if (r == null) {
-            throw new ProtocolError("pull session: the reader returned null");
-        }
-        if (count == records.length) {
-            grow();
-        }
-        final int i = at(count++);
-        records[i] = r;
-        codes[i] = (byte) UNKNOWN;
-        return Held.BESIDE + Held.read(r);
-    }
+    private final class Window implements WindowReader.Records {
+        // The interval iterator and FilteringSamIterator's peek can each look one record past a filter's row.
+        private static final int RECENT = 3;
+        /** Private to this session. HTSJDK omits transient attributes from SAM tags, equals and hashCode. */
+        private final Object key = new Object();
+        /** The last few deliveries, then what is still ahead. */
+        private final ArrayDeque<Row> rows = new ArrayDeque<>();
+        private int taken;
+        private long number;
+        /** The filters ask in turn about this record, then move on in reading order. */
+        private Row current;
 
-    private void grow() {
-        final int n = records.length;
-        final SAMRecord[] r = new SAMRecord[2 * n];
-        final byte[] c = new byte[2 * n];
-        final Cell[] x = new Cell[2 * n];
-        final int[] a = new int[2 * n];
-        final Stock.Raised[] t = new Stock.Raised[2 * n];
-        for (int k = 0; k < count; k++) {
-            final int i = at(k);
-            r[k] = records[i];
-            c[k] = codes[i];
-            x[k] = cells[i];
-            a[k] = raiseAt[i];
-            t[k] = raises[i];
+        @Override
+        public void opened() {
+            // A reader has one iterator at a time. The last one may have closed in the middle of a window.
+            while (rows.size() > taken) {
+                rows.removeLast();
+            }
         }
-        records = r;
-        codes = c;
-        cells = x;
-        raiseAt = a;
-        raises = t;
-        head = 0;
-    }
 
-    /**
-     * Finds the record the chain asks about, by reference. The chain asks in reading order, so those
-     * before it were dropped upstream of the filters and are forgotten.
-     */
-    private int locate(final SAMRecord r) {
-        while (count > 0 && records[head] != r) {
-            records[head] = null;
-            cells[head] = null;
-            raises[head] = null;
-            head = at(1);
-            count--;
+        @Override
+        public long read(final SAMRecord r) {
+            if (r == null) {
+                throw new ProtocolError("pull session: the reader returned null");
+            }
+            if (values.length == 0) {
+                return Held.BESIDE + Held.read(r);
+            }
+            rows.addLast(new Row(r, ++number));
+            return Held.BESIDE + Held.VERDICT + Held.read(r);
         }
-        if (count == 0) {
-            throw new ProtocolError("a filter was asked about a record that the session did not read, or asked again");
+
+        @Override
+        public void taken() {
+            if (values.length == 0) {
+                return;
+            }
+            if (++taken > RECENT) {
+                // Only the chain knows whether it dropped this record or still holds it. Leave the
+                // verdict, including any output and Throwable, with the record itself in case it asks.
+                final Row old = removeFirst();
+                old.record.setTransientAttribute(key, old);
+            }
         }
-        return head;
+
+        private Row removeFirst() {
+            taken--;
+            return rows.removeFirst();
+        }
+
+        /** Once a later delivery is asked about, the earlier ones were dropped. */
+        private Row recent(final SAMRecord r) {
+            while (taken > 0 && rows.getFirst().record != r) {
+                removeFirst();
+            }
+            return taken == 0 ? null : rows.getFirst();
+        }
+
+        Row locate(final SAMRecord r) {
+            if (current != null && current.record == r) {
+                return current;
+            }
+            final Row held = r == null ? null : (Row) r.removeTransientAttribute(key);
+            final Row row = held != null ? held : recent(r);
+            if (row == null || row.record != r || current != null && row.number <= current.number) {
+                throw new ProtocolError(
+                        "a filter was asked about a record that the session did not read, or asked again");
+            }
+            if (row.code == UNKNOWN) {
+                // In the deque, verdicts always form a prefix. A record held longer stands on its own.
+                demand(held != null || limits.window == 1 ? new Row[] {row} : rows.toArray(Row[]::new));
+            }
+            if (held == null) {
+                removeFirst();
+            }
+            current = row;
+            return row;
+        }
     }
 
     // --- verdicts ----------------------------------------------------------------------------
 
-    /** Suspends for the verdicts of the record at {@code head} and of those read after it. */
-    private void demand() {
-        final int n = limits.window == 1 ? 1 : count;
+    /** Suspends for the verdicts of these records, in reading order. */
+    private void demand(final Row[] rows) {
+        final int n = rows.length;
         Tally.batch("pull-window", n);
         final Out d = Out.onHeap();
         d.i8(NEED_VERDICTS);
         d.i32(n);
         for (int k = 0; k < n; k++) {
-            d.i16(records[at(k)].getFlags());
+            d.i16(rows[k].record.getFlags());
         }
         for (int k = 0; k < n; k++) {
-            d.i8(records[at(k)].getMappingQuality());
+            d.i8(rows[k].record.getMappingQuality());
         }
         In in = input(pump.need(d::copyTo));
         int kind = in.u8();
         while (kind == IN_WANT) {
-            in = input(pump.need(cells(in, n)::copyTo));
+            in = input(pump.need(cells(in, rows)::copyTo));
             kind = in.u8();
         }
         if (kind != IN_VERDICT) {
@@ -417,35 +447,33 @@ public final class Pull {
             if (code > values.length && code != RAISE) {
                 throw new ProtocolError("pull session: verdict " + code + " with " + values.length + " filters");
             }
-            codes[at(k)] = (byte) code;
-            raiseAt[at(k)] = 0;
-            raises[at(k)] = null;
+            rows[k].code = code;
         }
         final int m = in.count(13);
         for (int k = 0; k < m; k++) {
             final int row = in.i32();
             final int filter = in.u8();
             final long token = in.i64();
-            if (row < 0 || row >= n || (codes[at(row)] & 0xFF) != RAISE || raiseAt[at(row)] != 0 || filter < 1
+            if (row < 0 || row >= n || rows[row].code != RAISE || rows[row].raiseAt != 0 || filter < 1
                     || filter > values.length) {
                 throw new ProtocolError("pull session: raise of row " + row + " at filter " + filter);
             }
-            raiseAt[at(row)] = filter;
+            rows[row].raiseAt = filter;
             if (token != 0) {
                 // from here on the session owns it, whether the chain gets that far or not
-                raises[at(row)] = Stock.again(token);
+                rows[row].raised = Stock.again(token);
             }
         }
         in.end();
         for (int k = 0; k < n; k++) {
-            if ((codes[at(k)] & 0xFF) == RAISE && raiseAt[at(k)] == 0) {
+            if (rows[k].code == RAISE && rows[k].raiseAt == 0) {
                 throw new ProtocolError("pull session: row " + k + " raises nothing");
             }
         }
     }
 
     /** Evaluates a second-stage column for the rows asked for. */
-    private Out cells(final In in, final int n) {
+    private Out cells(final In in, final Row[] rows) {
         final int filter = in.u8();
         final int column = in.u8();
         if (filter < 1 || filter > values.length || column != COLUMN_BASES) {
@@ -458,16 +486,16 @@ public final class Pull {
         int last = -1;
         for (int k = 0; k < m; k++) {
             final int row = in.i32();
-            if (row <= last || row >= n) {
+            if (row <= last || row >= rows.length) {
                 throw new ProtocolError("pull session: cell of row " + row);
             }
             last = row;
-            final int i = at(row);
-            final Cell c = new Cell(filter, cells[i]);
-            cells[i] = c;
+            final Row x = rows[row];
+            final Cell c = new Cell(filter, x.cells);
+            x.cells = c;
             final Capture.Buffer mine = Capture.swap(c.printed);
             try {
-                c.value = Stock.call(records[i]::getReadBases);
+                c.value = Stock.call(x.record::getReadBases);
             } catch (final Stock.Raised e) {
                 c.error = e;
             } finally {
@@ -498,21 +526,18 @@ public final class Pull {
         }
 
         private boolean decide(final SAMRecord r) throws Stock.Raised {
-            final int i = locate(r);
-            if ((codes[i] & 0xFF) == UNKNOWN) {
-                demand();
-            }
+            final Row row = window.locate(r);
             // what reading this filter's column printed happens here
-            Cell c = cells[i];
+            Cell c = row.cells;
             while (c != null && c.filter != j) {
                 c = c.next;
             }
             if (c != null) {
                 shipment.printed().append(c.printed);
             }
-            final int code = codes[i] & 0xFF;
-            if (code == RAISE && raiseAt[i] == j) {
-                final Stock.Raised e = raises[i] != null ? raises[i] : c == null ? null : c.error;
+            final int code = row.code;
+            if (code == RAISE && row.raiseAt == j) {
+                final Stock.Raised e = row.raised != null ? row.raised : c == null ? null : c.error;
                 if (e == null) {
                     throw new ProtocolError("pull session: filter " + j + " raises nothing");
                 }

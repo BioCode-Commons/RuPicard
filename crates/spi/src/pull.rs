@@ -20,6 +20,8 @@ use std::cell::Cell;
 use std::marker::PhantomData;
 use std::ops::Range;
 
+pub use rupicard_boundary::effects::{Filled, Group, Made, Name};
+
 /// What follows the items of a shipment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tail {
@@ -29,6 +31,8 @@ enum Tail {
     End,
     /// The next request raises.
     Threw,
+    /// A session's chain is still being built.
+    Opening,
 }
 
 /// A call Java recorded instead of printing.
@@ -89,6 +93,11 @@ impl Shipment {
         }
     }
 
+    /// Done with it: whether the next request has to raise.
+    fn leave(&mut self) -> bool {
+        std::mem::replace(self, Shipment::empty()).tail == Tail::Threw
+    }
+
     /// Reads a shipment; `valued` says for each filter whether its
     /// rejections carry values.
     fn read(r: &mut Reader<'_>, valued: &[bool]) -> Result<Shipment, Fault> {
@@ -96,6 +105,7 @@ impl Shipment {
             0 => Tail::More,
             1 => Tail::End,
             2 => Tail::Threw,
+            3 => Tail::Opening,
             t => return Err(malformed(format!("tail {t}"))),
         };
         let n = r.count(2)?;
@@ -165,13 +175,18 @@ impl Shipment {
     }
 
     /// Refuses a shipment beyond the caps that were asked for: it ends with
-    /// the item that reaches one of them.
+    /// the item that reaches one of them. Java counts more than this: what was
+    /// printed and what the elements hold, whose sizes in its heap don't show
+    /// here. This finds a side that ignores the caps or counts items otherwise.
     fn within(self, items: u32, bytes: u32) -> Result<Shipment, Fault> {
         let n = self.items.len();
         if n > items as usize {
             return Err(malformed(format!("{n} items, the cap is {items}")));
         }
-        let before = self.items.last().map_or(0, |last| last.bytes.start);
+        let before = self
+            .items
+            .last()
+            .map_or(0, |last| last.bytes.start + POSITIONS * (n - 1));
         if n > 0 && before >= bytes as usize {
             return Err(malformed(format!(
                 "{before} bytes before the last item, the cap is {bytes}"
@@ -251,13 +266,36 @@ fn read_values(log: &mut Reader<'_>) -> Result<Option<Vec<i32>>, Fault> {
     Ok(Some(v))
 }
 
-/// The object of one element of a [`Rows`] batch, or a retained one, as an
-/// operation or effect names it (PLAN-v2 M11).
+/// The object of one element of a [`Rows`] batch, a retained one, or one that
+/// an effect makes, as an operation or effect names it (PLAN-v2 M11).
+///
+/// A name of a [`Made`] can't leave its group in here either:
+///
+/// ```compile_fail,E0521
+/// # use rupicard_boundary::channel::{Channel, Fault, Transport};
+/// # use rupicard_spi::pull::{Made, Ref};
+/// fn leaves<T: Transport>(made: &mut Made, ch: &mut Channel<T>) -> Result<(), Fault> {
+///     let mut last = None;
+///     made.group(ch, |ch, made| {
+///         last = Some(Ref::from(made.make(ch, 6, |_| Ok(()))?));
+///         Ok(())
+///     })
+/// }
+/// ```
+///
+/// and only a source names its slots:
+///
+/// ```compile_fail,E0639
+/// # use rupicard_spi::pull::Ref;
+/// let r = Ref::Slot { source: 1, generation: 1, index: 0 };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ref {
+pub enum Ref<'a> {
     /// A handle, valid until released.
     Handle(i64),
-    /// A window slot, valid until the next batch of its source.
+    /// A window slot, valid until the next batch of its source. Only the
+    /// source names it.
+    #[non_exhaustive]
     Slot {
         /// The source's handle.
         source: i64,
@@ -266,9 +304,17 @@ pub enum Ref {
         /// The position in the batch.
         index: i32,
     },
+    /// An object of a [`Made`], valid as long as its name.
+    Made(Name<'a>),
 }
 
-impl Ref {
+impl<'a> From<Name<'a>> for Ref<'a> {
+    fn from(n: Name<'a>) -> Ref<'a> {
+        Ref::Made(n)
+    }
+}
+
+impl Ref<'_> {
     /// Writes the reference (`Slots.read`).
     pub fn write(self, w: &mut Writer) {
         match self {
@@ -282,6 +328,7 @@ impl Ref {
             } => {
                 w.u8(1).i64(source).i64(generation).i32(index);
             }
+            Ref::Made(n) => n.write(w),
         }
     }
 }
@@ -369,7 +416,7 @@ impl Rows {
     pub fn next<T: Transport>(
         &mut self,
         ch: &mut Channel<T>,
-    ) -> Result<Option<(Ref, Reader<'_>)>, Fault> {
+    ) -> Result<Option<(Ref<'static>, Reader<'_>)>, Fault> {
         loop {
             if let Some(i) = self.shipment.advance(ch, &mut |_| {})? {
                 let slot = Ref::Slot {
@@ -384,12 +431,22 @@ impl Rows {
             // from here to the next element nothing is read that the loop has
             // not reached: at the end, and after an error
             self.last = None;
-            if self.shipment.tail == Tail::End {
-                return Ok(None);
+            match self.shipment.tail {
+                Tail::End => return Ok(None),
+                Tail::Opening => {
+                    return Err(malformed(
+                        "a source without a chain, still being built".into(),
+                    ));
+                }
+                Tail::More | Tail::Threw => {}
             }
+            let raises = self.shipment.leave();
             let bytes = Open::share(self.bytes, 0);
             ch.req().i32(self.records as i32).i32(bytes as i32);
             let mut r = ch.call_ok(self.service, self.op, self.source)?;
+            if raises {
+                return Err(malformed(NOTHING_RAISED.into()));
+            }
             self.generation = r.i64()?;
             self.shipment = Shipment::read(&mut r, &[])?.within(self.records, bytes)?;
             let n = self.shipment.items.len();
@@ -406,7 +463,7 @@ impl Rows {
     /// names this position too, whichever element it is about (L102). None
     /// when the reader stands where the loop does: before the first element,
     /// at the end and after an error.
-    pub fn position(&self) -> Option<Ref> {
+    pub fn position(&self) -> Option<Ref<'static>> {
         self.last.map(|index| Ref::Slot {
             source: self.source,
             generation: self.generation,
@@ -525,6 +582,11 @@ const WANT: u8 = 2;
 const COLUMN_BASES: u8 = 1;
 const RAISE: u8 = 255;
 
+const NOTHING_RAISED: &str = "tail 2, but the next request raised nothing";
+
+/// What an item's two positions and its length take on the wire and in the heap.
+const POSITIONS: usize = 12;
+
 /// A pull session.
 ///
 /// It stays on the thread that opened it:
@@ -583,11 +645,20 @@ impl Pull {
             return Err(Fault::Internal("pull session started twice".into()));
         }
         self.started = true;
-        self.load(ch, filters)?;
-        if !self.shipment.items.is_empty() {
-            return Err(malformed("items before the chain was used".into()));
+        loop {
+            self.load(ch, filters)?;
+            if !self.shipment.items.is_empty() {
+                return Err(malformed("items before the chain was used".into()));
+            }
+            self.shipment.commit_rest(ch, count)?;
+            match self.shipment.tail {
+                Tail::More => return Ok(()),
+                Tail::End => return Err(malformed("the end of a chain that was not used".into())),
+                // what building it raised comes with the next step, and from here: stock's
+                // loop has not begun
+                Tail::Opening | Tail::Threw => {}
+            }
         }
-        self.shipment.commit_rest(ch, count)
     }
 
     /// The chain's `hasNext()` and `next()`: commits what they printed and
@@ -608,10 +679,13 @@ impl Pull {
                 return Ok(Some(self.shipment.item(i)));
             }
             self.shipment.commit_rest(ch, count)?;
-            if self.shipment.tail == Tail::End {
-                return Ok(None);
+            match self.shipment.tail {
+                Tail::End => return Ok(None),
+                Tail::Opening => {
+                    return Err(malformed("a chain that is used, still being built".into()));
+                }
+                Tail::More | Tail::Threw => self.load(ch, filters)?,
             }
-            self.load(ch, filters)?;
         }
     }
 
@@ -626,6 +700,7 @@ impl Pull {
         ch: &mut Channel<T>,
         filters: &mut dyn Filters,
     ) -> Result<(), Fault> {
+        let raises = self.shipment.leave();
         let mut input = Writer::new();
         input.u8(GO);
         let mut rows: Vec<Row> = Vec::new();
@@ -634,6 +709,9 @@ impl Pull {
         let mut asked: (u8, Vec<i32>) = (0, Vec::new());
         loop {
             let came = self.step(ch, input.as_bytes())?;
+            if raises {
+                return Err(malformed(NOTHING_RAISED.into()));
+            }
             input = Writer::new();
             match came {
                 Came::Shipment(s) => {
@@ -802,6 +880,7 @@ pub fn open<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rupicard_boundary::status::Word;
 
     /// Two printed calls, three entries (one with values), two items.
     fn valid() -> Vec<u8> {
@@ -848,6 +927,209 @@ mod tests {
         assert_eq!((s.items[0].printed, s.items[0].consumed), (1, 2));
         assert_eq!(s.item(0).rest(), b"abc");
         assert_eq!(s.item(1).rest(), b"d");
+    }
+
+    #[test]
+    fn each_tail_is_read_and_no_other() {
+        for (b, tail) in [
+            (0, Tail::More),
+            (1, Tail::End),
+            (2, Tail::Threw),
+            (3, Tail::Opening),
+        ] {
+            let mut v = valid();
+            v[0] = b;
+            assert_eq!(read(&v).expect("a valid shipment").tail, tail);
+        }
+        for b in 4..=255 {
+            let mut v = valid();
+            v[0] = b;
+            assert!(read(&v).is_err(), "tail {b}");
+        }
+    }
+
+    /// A Java side that answers each call with the next of these: a status and a payload.
+    struct Script(std::vec::IntoIter<(Answered, Vec<u8>)>);
+
+    #[derive(Clone, Copy)]
+    enum Answered {
+        Ok,
+        Raised,
+        Need,
+    }
+
+    impl Transport for Script {
+        fn call(&mut self, _: u8, _: u8, _: i64, _: &[u8], resp: &mut [u8]) -> Result<i64, String> {
+            let (how, b) = self.0.next().ok_or("nothing more in the script")?;
+            resp[..b.len()].copy_from_slice(&b);
+            Ok(match how {
+                Answered::Ok => Word::Ok(b.len()),
+                Answered::Raised => Word::Exception(b.len()),
+                Answered::Need => Word::NeedInput(b.len()),
+            }
+            .encode())
+        }
+    }
+
+    struct NoFilters;
+
+    impl Filters for NoFilters {
+        fn judge(&mut self, _: Row) -> Stage {
+            Stage::Done(Verdict::Pass)
+        }
+
+        fn judge_bases(&mut self, _: Row, _: u8, _: Option<&[u8]>) -> Verdict {
+            Verdict::Pass
+        }
+    }
+
+    /// A shipment of this tail with `n` items of a byte.
+    fn shipment(tail: u8, n: i32) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.u8(tail).i32(0).i32(0).i32(0).i32(n);
+        for _ in 0..n {
+            w.i32(0).i32(0).i32(1);
+        }
+        w.bytes(&vec![7; n as usize]);
+        w.as_bytes().to_vec()
+    }
+
+    /// The payload of a Throwable.
+    fn thrown() -> Vec<u8> {
+        let mut w = Writer::new();
+        // complete, one level: its class, a message and toString() that raise
+        w.i32(-1).i64(9).u8(0).i32(1);
+        w.str("Stop").expect("a short text").bool(true).bool(true);
+        w.as_bytes().to_vec()
+    }
+
+    /// What a session says whose pump suspends with these: "built" when `start` ends well,
+    /// then each step of the loop until something other than an item comes.
+    fn session_says(demands: &[(u8, Vec<u8>)]) -> String {
+        let script = demands.iter().map(|(kind, b)| {
+            let mut w = Writer::new();
+            w.i64(1).u8(*kind).bytes(b);
+            (Answered::Need, w.as_bytes().to_vec())
+        });
+        let mut ch = Channel::new(Script(script.collect::<Vec<_>>().into_iter()));
+        let limits = Limits {
+            window: 7,
+            window_bytes: 1000,
+            items: 10,
+            item_bytes: 1000,
+            take: Take::ToTheEnd,
+        };
+        let mut p = Pull::opened(1, limits, &[]);
+        let end = |f: Fault| match f {
+            Fault::Thrown(_) => "thrown".to_string(),
+            Fault::Internal(m) => m,
+        };
+        if let Err(f) = p.start(&mut ch, &mut NoFilters, &mut |_| {}) {
+            return end(f);
+        }
+        let mut said = String::from("built");
+        loop {
+            match p.next(&mut ch, &mut NoFilters, &mut |_| {}) {
+                Ok(Some(_)) => said += " item",
+                Ok(None) => return said + " end",
+                Err(f) => return said + " " + &end(f),
+            }
+        }
+    }
+
+    #[test]
+    fn a_tail_out_of_its_place_is_refused_in_a_session() {
+        let items = |tail, n| (NEED_ITEMS, shipment(tail, n));
+        let threw = || (NEED_THREW, thrown());
+        let says = session_says;
+        // the order that Java keeps
+        assert_eq!(
+            says(&[items(0, 0), items(0, 2), items(1, 1)]),
+            "built item item item end"
+        );
+        assert_eq!(
+            says(&[items(3, 0), items(3, 0), items(0, 0), items(1, 0)]),
+            "built end"
+        );
+        assert_eq!(says(&[items(3, 0), items(2, 0), threw()]), "thrown");
+        assert_eq!(says(&[threw()]), "thrown");
+        assert_eq!(
+            says(&[items(0, 0), items(2, 1), threw()]),
+            "built item thrown"
+        );
+        // while the chain is being built
+        let refused = |demands: &[(u8, Vec<u8>)], why: &str| {
+            let said = says(demands);
+            assert!(said.ends_with(why), "{said}");
+        };
+        refused(&[items(3, 1)], "items before the chain was used");
+        refused(&[items(0, 1)], "items before the chain was used");
+        refused(&[items(1, 0)], "the end of a chain that was not used");
+        refused(
+            &[items(3, 0), items(1, 0)],
+            "the end of a chain that was not used",
+        );
+        refused(&[items(2, 0), items(0, 0)], NOTHING_RAISED);
+        refused(&[items(2, 0), items(2, 0)], NOTHING_RAISED);
+        refused(&[items(2, 0), items(3, 0)], NOTHING_RAISED);
+        // once it is built
+        refused(
+            &[items(0, 0), items(3, 0)],
+            "built malformed shipment: a chain that is used, still being built",
+        );
+        refused(
+            &[items(0, 0), items(3, 1)],
+            "built item malformed shipment: a chain that is used, still being built",
+        );
+        refused(&[items(0, 0), items(2, 1), items(1, 0)], NOTHING_RAISED);
+        refused(&[items(0, 0), items(2, 0), items(2, 0)], NOTHING_RAISED);
+        refused(&[items(0, 0), items(4, 0)], "tail 4");
+    }
+
+    #[test]
+    fn a_tail_out_of_its_place_is_refused_in_a_batch() {
+        let batch = |tail, n| {
+            let mut w = Writer::new();
+            w.i64(1).bytes(&shipment(tail, n));
+            (Answered::Ok, w.as_bytes().to_vec())
+        };
+        let says = |answers: Vec<(Answered, Vec<u8>)>| {
+            let mut ch = Channel::new(Script(answers.into_iter()));
+            let mut rows = Rows::new(1, 2, 3, 10, 1000, "reads");
+            let mut said = String::new();
+            loop {
+                match rows.next(&mut ch) {
+                    Ok(Some(_)) => said += "item ",
+                    Ok(None) => return said + "end",
+                    Err(Fault::Thrown(_)) if said.contains("thrown") => return said + "again",
+                    // a loop may go on after it
+                    Err(Fault::Thrown(_)) => said += "thrown ",
+                    Err(Fault::Internal(m)) => return said + &m,
+                }
+            }
+        };
+        let raised = || (Answered::Raised, thrown());
+        assert_eq!(says(vec![batch(0, 1), batch(1, 2)]), "item item item end");
+        assert_eq!(
+            says(vec![batch(2, 1), raised(), batch(1, 1)]),
+            "item thrown item end"
+        );
+        assert_eq!(says(vec![raised(), raised()]), "thrown again");
+        let refused = |answers, why: &str| {
+            let said = says(answers);
+            assert!(said.ends_with(why), "{said}");
+        };
+        refused(
+            vec![batch(3, 0)],
+            "a source without a chain, still being built",
+        );
+        refused(
+            vec![batch(0, 1), batch(3, 1)],
+            "a source without a chain, still being built",
+        );
+        refused(vec![batch(2, 1), batch(1, 0)], NOTHING_RAISED);
+        refused(vec![batch(2, 1), batch(2, 1)], NOTHING_RAISED);
+        refused(vec![batch(5, 1)], "tail 5");
     }
 
     #[test]
@@ -947,8 +1229,11 @@ mod tests {
             other => panic!("{other:?}"),
         };
         refused(within(1, 100), "2 items, the cap is 1");
-        refused(within(2, 3), "3 bytes before the last item, the cap is 3");
-        assert!(within(2, 4).is_ok(), "both caps reached by the last item");
+        refused(
+            within(2, 15),
+            "15 bytes before the last item, the cap is 15",
+        );
+        assert!(within(2, 16).is_ok(), "both caps reached by the last item");
         let one = |len: i32| {
             let mut w = Writer::new();
             w.u8(1).i32(0).i32(0).i32(0);

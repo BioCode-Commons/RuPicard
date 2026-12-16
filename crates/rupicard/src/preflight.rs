@@ -49,6 +49,18 @@
 //! - so does any invocation where a step fails for any reason (`/proc` is not
 //!   mounted, a directory cannot be searched).
 //!
+//! Files that nobody names (L301), looked at for every rule, whatever it asks for:
+//!
+//! - an entry [`HOTSPOT_FILES`] in the working directory: the JVM warns about it
+//!   on stderr;
+//! - one of the [`CLOUD_FILES`] below the home directory: stock's cloud library
+//!   reads them in every command. What they change depends on the content and on
+//!   the machine (a stored login adds a warning on a Google Cloud machine, deep
+//!   nesting ends stock), so that one exists is enough. The home directory is
+//!   the JVM's `user.home`, which is not HOME: that of the user's row in
+//!   `/etc/passwd` or, only if there is none, in the answer of `/usr/bin/getent`
+//!   (the one program the launcher starts; its time is limited).
+//!
 //! Nothing is created, written, locked or printed; the reason is only for
 //! `--explain-route`, and stock reports every error itself. No stream is
 //! touched: a path is first opened with `O_PATH`, which does not open the file
@@ -77,6 +89,9 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use crate::ioargs::{Form, IoUse, MadeIn, MadeOutput};
 use crate::routing::{self, Arg, Evaluation, Invocation, Rule, State, Table};
@@ -803,15 +818,205 @@ pub fn run(table: &Table, rule: &Rule, args: &[Arg], cwd: Option<&Path>) -> Resu
     Ok(())
 }
 
+/// Files in the working directory that make the JVM print a warning.
+pub const HOTSPOT_FILES: [&str; 2] = [".hotspotrc", ".hotspot_compiler"];
+
+/// The files stock's cloud library looks for, below the home directory. With an
+/// `active_config` it reads another configuration than `config_default`; that
+/// one exists then too, so these four are enough.
+pub const CLOUD_FILES: [&str; 4] = [
+    ".config/gcloud/active_config",
+    ".config/gcloud/application_default_credentials.json",
+    ".config/gcloud/configurations/config_default",
+    ".config/gcloud/properties",
+];
+
+/// Refuses an entry of any kind, a dangling link included, and one of which it
+/// cannot be told whether it exists.
+fn absent(p: &Path, reader: &str) -> Result<(), String> {
+    match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{p:?} {}", unknown(e))),
+        Ok(_) => Err(format!("{p:?} exists: {reader}")),
+    }
+}
+
+/// The real user id, from `/proc/self/status`: std has no getuid.
+fn user_id(status: &str) -> Option<&str> {
+    let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    line.split_ascii_whitespace().next()
+}
+
+/// Whether SIGCHLD is neither blocked nor ignored (L315). Blocked, the end of a
+/// child would leave a pending signal that java inherits; ignored, nobody can
+/// tell how the child ended. Without both masks the answer is no.
+fn children_can_be_awaited(status: &str) -> bool {
+    const SIGCHLD: u64 = 1 << 16; // signal 17 on x86_64 and aarch64
+    ["SigBlk:", "SigIgn:"].iter().all(|name| {
+        let mask = status.lines().find_map(|l| l.strip_prefix(name));
+        mask.and_then(|m| u64::from_str_radix(m.trim(), 16).ok())
+            .is_some_and(|m| m & SIGCHLD == 0)
+    })
+}
+
+/// Whether the C library takes a user from `/etc/passwd` before it asks anyone
+/// else.
+fn passwd_decides(nsswitch: &str) -> bool {
+    let mut rows = nsswitch.lines().filter_map(|l| {
+        let (name, sources) = l.split('#').next()?.split_once(':')?;
+        (name.trim() == "passwd").then_some(sources)
+    });
+    let (Some(sources), None) = (rows.next(), rows.next()) else {
+        return false;
+    };
+    let mut sources = sources.split_ascii_whitespace();
+    // an action in brackets after it can change what its answer means
+    sources.next() == Some("files") && !sources.next().is_some_and(|s| s.starts_with('['))
+}
+
+/// The user id and home directory of a row in the form of `/etc/passwd`, if it
+/// is plainly one: the C library accepts more than this does.
+fn passwd_row(row: &[u8]) -> Option<(&[u8], &[u8])> {
+    let f: Vec<&[u8]> = row.split(|b| *b == b':').collect();
+    let name = f[0].first()?;
+    let plain = f.len() == 7
+        && (name.is_ascii_alphanumeric() || *name == b'_')
+        && !f[2].is_empty()
+        && f[2].iter().all(u8::is_ascii_digit)
+        && (f[2] == b"0" || f[2][0] != b'0');
+    plain.then(|| (f[2], f[5]))
+}
+
+/// A home directory as the JVM takes it without decoding anything.
+fn plain_directory(d: &[u8]) -> Result<PathBuf, String> {
+    match std::str::from_utf8(d) {
+        Ok(d) if d.starts_with('/') && d.bytes().all(|b| (0x20..0x7F).contains(&b)) => {
+            Ok(PathBuf::from(d))
+        }
+        _ => Err("the home directory is not an absolute path in printable ASCII".to_string()),
+    }
+}
+
+/// The home directory in the first row of `/etc/passwd` with the user's id, if
+/// there is one. A row before it that is not understood refuses.
+fn home_of(uid: &str, passwd: &[u8]) -> Result<Option<PathBuf>, String> {
+    for row in passwd.split(|b| *b == b'\n') {
+        if row.is_empty() || row[0] == b'#' {
+            continue;
+        }
+        let (id, dir) = passwd_row(row).ok_or("/etc/passwd has a row that is not understood")?;
+        if id == uid.as_bytes() {
+            return plain_directory(dir).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// Asks the C library for a user who is not in `/etc/passwd` (LDAP, SSSD).
+const GETENT: &str = "/usr/bin/getent";
+/// How long it may take. A directory service that is slower costs stock the
+/// same again, so nothing is lost by leaving it the run.
+const GETENT_LIMIT: Duration = Duration::from_secs(2);
+/// More than any row: the rest is not read, and the answer is refused.
+const GETENT_MOST: u64 = 65_536;
+
+/// The home directory of a user from `getent passwd <uid>`, which asks the
+/// sources of `/etc/nsswitch.conf` as the JVM will. It gets no environment, no
+/// input, and nobody sees its messages.
+fn home_from_getent(uid: &str) -> Result<PathBuf, String> {
+    let asked = |e: io::Error| format!("{GETENT} cannot be asked: {e}");
+    let end = Instant::now() + GETENT_LIMIT;
+    let mut child = Command::new(GETENT)
+        .args(["passwd", uid])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(asked)?;
+    let out = child.stdout.take();
+    let (tx, rx) = mpsc::channel();
+    // std cannot wait for a pipe with a time limit, a channel can
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let read = out.map(|o| o.take(GETENT_MOST).read_to_end(&mut text));
+        let _ = tx.send(read.transpose().map(|_| text));
+    });
+    let text = rx.recv_timeout(GETENT_LIMIT);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if text.is_ok() && Instant::now() < end => {
+                std::thread::sleep(Duration::from_micros(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!("{GETENT} does not answer in time"));
+            }
+            Err(e) => break Err(asked(e)),
+        }
+    }?;
+    let text = text
+        .map_err(|_| format!("{GETENT} does not answer in time"))?
+        .map_err(asked)?;
+    if !status.success() {
+        return Err(format!("{GETENT} knows no user {uid} ({status})"));
+    }
+    let row = text.strip_suffix(b"\n").filter(|t| !t.contains(&b'\n'));
+    match row.and_then(passwd_row) {
+        Some((id, dir)) if id == uid.as_bytes() => plain_directory(dir),
+        _ => Err(format!("{GETENT} does not give one row for user {uid}")),
+    }
+}
+
+/// The JVM's `user.home`: that of the user's row, wherever the C library finds
+/// it. HOME has no part in it.
+fn home() -> Result<PathBuf, String> {
+    let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p} cannot be read: {e}"));
+    let text = |p: &str| read(p).map(|b| String::from_utf8_lossy(&b).into_owned());
+    let status = text("/proc/self/status")?;
+    let uid = user_id(&status).ok_or("/proc/self/status has no user id")?;
+    let Some(home) = home_of(uid, &read("/etc/passwd")?)? else {
+        if !children_can_be_awaited(&status) {
+            return Err(format!(
+                "{GETENT} is not asked, since SIGCHLD is blocked or ignored"
+            ));
+        }
+        return home_from_getent(uid);
+    };
+    if !passwd_decides(&text("/etc/nsswitch.conf")?) {
+        return Err("/etc/nsswitch.conf does not name /etc/passwd as the first source".to_string());
+    }
+    Ok(home)
+}
+
+/// The files that stock reads, or warns about, though no argument names them.
+fn surroundings(cwd: Option<&Path>) -> Result<(), String> {
+    let cwd = cwd.ok_or("the path of the working directory is not known")?;
+    for f in HOTSPOT_FILES {
+        absent(&cwd.join(f), "the JVM prints a warning")?;
+    }
+    let home = home().map_err(|e| format!("the JVM's home directory is not known: {e}"))?;
+    for f in CLOUD_FILES {
+        absent(&home.join(f), "stock's cloud library reads it")?;
+    }
+    Ok(())
+}
+
 /// The launcher's whole decision on one table: the token rules, then the
-/// preflight of the rule that admits the invocation. A rule whose preflight
-/// fails ends it: no later rule is tried.
+/// preflight of the rule that admits the invocation, then the files stock finds
+/// by itself. A rule whose preflight fails ends it: no later rule is tried.
 pub fn admit(table: &Table, inv: &Invocation<'_>, min_state: State) -> Evaluation {
     match routing::evaluate(table, inv, min_state) {
-        Evaluation::Matched(rule, args) => match run(table, &rule, &args, inv.cwd) {
-            Ok(()) => Evaluation::Matched(rule, args),
-            Err(e) => Evaluation::NoMatch(format!("preflight of rule {}: {e}", rule.id)),
-        },
+        Evaluation::Matched(rule, args) => {
+            let files = run(table, &rule, &args, inv.cwd)
+                .map_err(|e| format!("preflight of rule {}: {e}", rule.id));
+            match files.and_then(|()| surroundings(inv.cwd)) {
+                Ok(()) => Evaluation::Matched(rule, args),
+                Err(e) => Evaluation::NoMatch(e),
+            }
+        }
         no => no,
     }
 }

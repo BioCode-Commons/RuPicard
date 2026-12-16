@@ -83,13 +83,95 @@ pub const SCHEMA: &str = "rupicard-routing/1";
 /// Tag of the canonical envelope text that [`envelope_sha256`] hashes.
 pub const ENVELOPE: &str = "rupicard-envelope/3";
 
-/// Environment variables whose presence alone sends an invocation to stock.
-pub const STOCK_ENV: [&str; 4] = [
-    "JAVA_TOOL_OPTIONS",
-    "_JAVA_OPTIONS",
-    "JDK_JAVA_OPTIONS",
-    "IN_GATKLITE_DOCKER",
+/// How a row of [`STOCK_ENV`] names variables. Patterns ignore ASCII case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvName {
+    /// This name, in this case.
+    Exact,
+    /// Every name that starts like this (lower case here).
+    Prefix,
+    /// Every name with this anywhere in it (lower case here).
+    Part,
+}
+
+/// The environment variables whose presence alone, the empty value included,
+/// sends an invocation to stock, each with who reads it in stock (L284, L286).
+/// A row is all that a new name needs; `manifest-map` compares this table with
+/// the list of all variables that stock and the JVM read.
+///
+/// Log4j 2.20 compares the name of every variable with the pattern
+/// `(^log4j2?[-._/]?|^org\.apache\.logging\.log4j\.)|(?=AsyncLogger(Config)?\.)`
+/// and takes the rest of the name for a setting: LOG4J_LEVEL, log4jLevel and
+/// org.apache.logging.log4j.level are one. It looks some names up as they are.
+#[rustfmt::skip] // one row, one line: the table is read by a pattern
+pub const STOCK_ENV: &[(EnvName, &str, &str)] = &[
+    (EnvName::Exact, "JAVA_TOOL_OPTIONS", "the JVM"),
+    (EnvName::Exact, "_JAVA_OPTIONS", "the JVM"),
+    (EnvName::Exact, "JDK_JAVA_OPTIONS", "the JVM"),
+    (EnvName::Exact, "_JAVA_LAUNCHER_DEBUG", "the JVM"),
+    (EnvName::Exact, "JDK_ALTERNATE_VM", "the JVM"),
+    (EnvName::Exact, "_JAVA_SR_SIGNUM", "the JVM"),
+    (EnvName::Exact, "_JAVA_VERSION_SET", "the JVM"),
+    (EnvName::Exact, "_JAVA_SPLASH_FILE", "the JVM"),
+    (EnvName::Exact, "_JAVA_SPLASH_JAR", "the JVM"),
+    (EnvName::Exact, "IN_GATKLITE_DOCKER", "Picard"),
+    (EnvName::Exact, "GOOGLE_APPLICATION_CREDENTIALS", "the cloud library"),
+    (EnvName::Exact, "CLOUDSDK_CONFIG", "the cloud library"),
+    (EnvName::Exact, "USE_LIBRARY_PATH", "the loader of Intel's library"),
+    (EnvName::Prefix, "log4j", "Log4j"),
+    (EnvName::Prefix, "org.apache.logging.log4j.", "Log4j"),
+    (EnvName::Part, "asynclogger.", "Log4j"),
+    (EnvName::Part, "asyncloggerconfig.", "Log4j"),
+    (EnvName::Exact, "disableThreadContext", "Log4j"),
+    (EnvName::Exact, "disableThreadContextMap", "Log4j"),
+    (EnvName::Exact, "disableThreadContextStack", "Log4j"),
+    (EnvName::Exact, "isThreadContextMapInheritable", "Log4j"),
+    (EnvName::Exact, "logging.auth.username", "Log4j"),
+    (EnvName::Exact, "logging.auth.password", "Log4j"),
+    (EnvName::Exact, "logging.auth.passwordDecryptor", "Log4j"),
 ];
+
+/// Who reads a variable of this name in stock, if its presence alone goes to stock.
+fn stock_reader(name: &OsStr) -> Option<&'static str> {
+    let exact = name.as_encoded_bytes();
+    let lower = exact.to_ascii_lowercase();
+    STOCK_ENV
+        .iter()
+        .find(|(how, what, _)| {
+            let what = what.as_bytes();
+            match how {
+                EnvName::Exact => exact == what,
+                EnvName::Prefix => lower.starts_with(what),
+                EnvName::Part => lower.windows(what.len()).any(|w| w == what),
+            }
+        })
+        .map(|(_, _, reader)| *reader)
+}
+
+/// Why this working directory goes to stock, with every path absolute too
+/// (L284). The JVM does not start without one. Stock writes it into some
+/// command lines and fails on a line feed there. And the JVM decodes its path
+/// as it decodes arguments: a command that makes a file there, or reads a
+/// relative path, looks in another directory if that goes wrong.
+fn cwd_refusal(cwd: Option<&Path>, env: &[(OsString, OsString)]) -> Option<&'static str> {
+    let Some(d) = cwd else {
+        return Some("the path of the working directory is not known");
+    };
+    let bytes = d.as_os_str().as_encoded_bytes();
+    if bytes.iter().any(u8::is_ascii_control) {
+        return Some("the path of the working directory has a control character");
+    }
+    if d.to_str().is_none() {
+        return Some("the path of the working directory is not UTF-8");
+    }
+    if !bytes.is_ascii() && !jvm_charset_is_utf8(env) {
+        return Some(
+            "the path of the working directory is not ASCII and the JVM's charset cannot be \
+             established as UTF-8 before it starts (the effective LC_CTYPE is not C.UTF-8)",
+        );
+    }
+    None
+}
 
 /// Special paths a `special:` pattern may name.
 pub const SPECIAL_PATHS: [&str; 4] = ["/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/null"];
@@ -1326,8 +1408,17 @@ pub fn weak_grammar(
                 def.canonical
             ));
         }
+        // Before any check of one argument's own values, so that `null` is
+        // refused for the same reason whatever the argument (route NULL).
         if let Some(why) = expansion(def, v) {
             return Err(format!("{t}: {why}"));
+        }
+        // Every other level fails in stock, or is read by rules of its own
+        // (`05`, `+5`); a rule's `values` can narrow this, not widen it.
+        if def.canonical == "COMPRESSION_LEVEL" && !matches!(v.as_bytes(), [b'0'..=b'9']) {
+            return Err(format!(
+                "COMPRESSION_LEVEL={v}: only one digit, 0 to 9, is recognised"
+            ));
         }
         if !def.collection && out.iter().any(|a| a.name == def.canonical) {
             return Err(format!(
@@ -1505,12 +1596,15 @@ pub enum Evaluation {
 /// the argument occurrences.
 pub type Checked = (Vec<JvmOption>, Option<Syntax>, Vec<Arg>);
 
-/// Checks that come before any rule: environment injection, the JVM-option
-/// whitelist and conflicts, the argument charset and the weak grammar.
+/// Checks that come before any rule: environment injection, the working
+/// directory, the JVM-option whitelist and conflicts, the argument charset and
+/// the weak grammar.
 pub fn global_checks(inv: &Invocation<'_>, names: &[NameDef]) -> Result<Checked, String> {
-    for v in STOCK_ENV {
-        if inv.env.iter().any(|(n, _)| n == v) {
-            return Err(format!("environment variable {v} is set"));
+    for (n, _) in inv.env {
+        if let Some(reader) = stock_reader(n) {
+            return Err(format!(
+                "environment variable {n:?} is set: {reader} reads it"
+            ));
         }
     }
     // A variable set twice is read differently by C (the first) and by
@@ -1526,6 +1620,9 @@ pub fn global_checks(inv: &Invocation<'_>, names: &[NameDef]) -> Result<Checked,
                 n.to_string_lossy()
             ));
         }
+    }
+    if let Some(why) = cwd_refusal(inv.cwd, inv.env) {
+        return Err(why.to_string());
     }
     let jvm = classify_jvm_options(inv.jvm)?;
     let non_ascii = inv

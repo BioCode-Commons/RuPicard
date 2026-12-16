@@ -52,6 +52,8 @@ public final class Boot {
     private static boolean prepared;
     private static boolean selfTest;
     private static Thread mainThread;
+    /** The calls that Rust made, FETCH too; Rust counts them as well ({@link Slots#made}). */
+    private static long calls;
 
     /**
      * The native route's main method.
@@ -87,7 +89,7 @@ public final class Boot {
             throw new IllegalStateException("Boot.prepare called twice");
         }
         prepared = true;
-        appArgs = args.clone();
+        appArgs = args; // no copy: stock has one array besides this, the one for its parser
         mainThread = Thread.currentThread();
         Runtime.getRuntime().addShutdownHook(END_HOOK);
         rehearse();
@@ -301,6 +303,14 @@ public final class Boot {
         return appArgs.clone();
     }
 
+    /**
+     * The application argument at {@code place} if it has this text, else {@code text}. Stock's
+     * parser works on the JVM's own strings, and a copy of all of them takes heap that stock has.
+     */
+    public static String own(final int place, final String text) {
+        return place < appArgs.length && text.equals(appArgs[place]) ? appArgs[place] : text;
+    }
+
     /** True for the threads that make stock calls: the main thread and the pumps of sessions. */
     static boolean callsStock(final Thread t) {
         return t == mainThread || Sessions.isPump(t);
@@ -349,6 +359,11 @@ public final class Boot {
         return f;
     }
 
+    /** The number of the call that runs, from 1. */
+    public static long calls() {
+        return calls;
+    }
+
     /**
      * The one method Rust calls. Never throws: a malformed call is answered with PROTOCOL.
      *
@@ -361,6 +376,7 @@ public final class Boot {
      */
     public static long call(final int service, final int op, final long handle, final ByteBuffer req,
                             final ByteBuffer resp) {
+        calls++;
         Tally.call(service, op);
         if (req == null || resp == null || !req.isDirect() || !resp.isDirect()) {
             return Status.protocol(resp, "request and response must be direct buffers");
