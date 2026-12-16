@@ -43,9 +43,15 @@ public final class Capture extends PrintStream {
         private String[] texts = new String[0];
         private int n;
         private String fault;
+        private long bytes;
 
         public int size() {
             return n;
+        }
+
+        /** What the events hold, about: a lenient reader prints the whole line of a read with each error. */
+        public long bytes() {
+            return bytes;
         }
 
         private void add(final int stream, final int kind, final String text) {
@@ -55,6 +61,7 @@ public final class Capture extends PrintStream {
             }
             kinds[n] = (byte) (stream << 4 | kind);
             texts[n++] = text;
+            bytes += 8L + (text == null ? 0L : 48L + text.length());
         }
 
         private void fail(final String message) {
@@ -77,6 +84,7 @@ public final class Capture extends PrintStream {
         public void clear() {
             Arrays.fill(texts, 0, n, null);
             n = 0;
+            bytes = 0;
             fault = null;
         }
 

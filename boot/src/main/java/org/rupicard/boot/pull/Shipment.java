@@ -58,7 +58,8 @@ public final class Shipment {
      * nothing of them. Rust commits what follows the last item when the loop asks for the next one.
      */
     boolean isDue() {
-        return items.size() == start && (log.size() >= LOG_BYTES || printed.size() >= PRINTED_CALLS);
+        return items.size() == start && (log.size() >= LOG_BYTES || printed.size() >= PRINTED_CALLS
+                || printed.bytes() >= LOG_BYTES);
     }
 
     /** Completes the item: everything printed and logged so far belongs to it or to earlier ones. */
@@ -82,8 +83,9 @@ public final class Shipment {
         return n;
     }
 
-    int bytes() {
-        return items.size();
+    /** What it holds: the items, and what was printed. */
+    long bytes() {
+        return items.size() + printed.bytes();
     }
 
     /** True when there is nothing to deliver. */
