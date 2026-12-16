@@ -3,14 +3,17 @@ package org.rupicard.boot.svc;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import org.broadinstitute.barclay.argparser.Argument;
 import org.broadinstitute.barclay.argparser.ClassFinder;
 import org.broadinstitute.barclay.argparser.CommandLineArgumentParser;
 import org.broadinstitute.barclay.argparser.CommandLineParser;
 import org.broadinstitute.barclay.argparser.CommandLineParserOptions;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.barclay.argparser.LegacyCommandLineArgumentParser;
+import org.broadinstitute.barclay.argparser.NamedArgumentDefinition;
 import org.rupicard.boot.Effects;
 import org.rupicard.boot.Family;
 import org.rupicard.boot.Handles;
@@ -51,6 +54,7 @@ public final class Family1 implements Family {
     static final int FIELD_SET = 8;
     static final int CLASS_INFO = 9;
     static final int DISCOVER = 10;
+    static final int PARSED = 11;
 
     // DISCOVER: where the stock filter of PicardCommandLine.processAllCommandLinePrograms stopped
     static final int PASSED = 0;
@@ -59,6 +63,12 @@ public final class Family1 implements Family {
     static final int IS_PRIMITIVE = 3;
     static final int IS_LOCAL = 4;
     static final int IS_ABSTRACT = 5;
+
+    // PARSED: the shape of an argument's value
+    static final int SCALAR = 0;
+    static final int LIST = 1;
+    static final int COLLECTION = 2;
+    static final int OPAQUE = 3;
 
     static int dispatch(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
         switch (op) {
@@ -126,6 +136,9 @@ public final class Family1 implements Family {
             }
             case DISCOVER:
                 return discover(in, out);
+            case PARSED:
+                in.end();
+                return parsed(Handles.get(handle, CommandLineParser.class), out);
             default:
                 throw new ProtocolError("service 1 has no operation " + op);
         }
@@ -221,6 +234,96 @@ public final class Family1 implements Family {
             found.add(s);
         }
         return found;
+    }
+
+    /** One argument as a parser holds it. */
+    private static final class Held {
+        final String name;
+        final boolean set;
+        final Object value;
+
+        Held(final String name, final boolean set, final Object value) {
+            this.name = name;
+            this.set = set;
+            this.value = value;
+        }
+    }
+
+    /**
+     * PARSED: reads every named argument of the parser, in its order, and changes nothing. Answers
+     * i32 n, then per argument: str long name (the modern parser's, also for the legacy parser),
+     * bool set on the command line, u8 shape, and the value: {@link #SCALAR} one value,
+     * {@link #LIST} and {@link #COLLECTION} (no order promised) a list value, {@link #OPAQUE} the
+     * str class of an object that has no value form.
+     */
+    private static int parsed(final CommandLineParser p, final Out out) throws Stock.Raised {
+        final List<Held> all;
+        if (p instanceof CommandLineArgumentParser) {
+            all = Stock.call(() -> modern((CommandLineArgumentParser) p));
+        } else if (p instanceof LegacyCommandLineArgumentParser) {
+            all = legacy((LegacyCommandLineArgumentParser) p);
+        } else {
+            throw new ProtocolError("PARSED of a " + p.getClass().getName());
+        }
+        out.i32(all.size());
+        for (final Held h : all) {
+            out.str(h.name);
+            out.bool(h.set);
+            final Object opaque = opaque(h.value);
+            if (opaque != null) {
+                out.i8(OPAQUE);
+                out.str(opaque.getClass().getName());
+            } else {
+                out.i8(h.value instanceof List ? LIST : h.value instanceof Collection ? COLLECTION : SCALAR);
+                Values.write(out, h.value);
+            }
+        }
+        return Status.OK;
+    }
+
+    private static List<Held> modern(final CommandLineArgumentParser p) {
+        final List<Held> all = new ArrayList<>();
+        for (final NamedArgumentDefinition d : p.getNamedArgumentDefinitions()) {
+            all.add(new Held(d.getLongName(), d.getHasBeenSet(), d.getArgumentValue()));
+        }
+        return all;
+    }
+
+    /** The legacy parser shows its definitions to nobody: private fields, by reflection. */
+    private static List<Held> legacy(final LegacyCommandLineArgumentParser p) {
+        final List<Held> all = new ArrayList<>();
+        try {
+            for (final Object d : (List<?>) member(LegacyCommandLineArgumentParser.class, "optionDefinitions").get(p)) {
+                final Field f = (Field) member(d.getClass(), "field").get(d);
+                final Argument a = f.getAnnotation(Argument.class);
+                f.setAccessible(true);
+                all.add(new Held(a.fullName().isEmpty() ? f.getName() : a.fullName(),
+                        member(d.getClass(), "hasBeenSet").getBoolean(d),
+                        f.get(member(d.getClass(), "parent").get(d))));
+            }
+        } catch (final ReflectiveOperationException e) {
+            throw new ProtocolError("PARSED: the legacy parser cannot be read: " + e);
+        }
+        return all;
+    }
+
+    private static Field member(final Class<?> c, final String name) throws NoSuchFieldException {
+        final Field f = c.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+    }
+
+    /** The value itself or the first of its elements that has no value form, or null. */
+    private static Object opaque(final Object value) {
+        if (value instanceof Collection) {
+            for (final Object e : (Collection<?>) value) {
+                if (!Values.hasForm(e)) {
+                    return e;
+                }
+            }
+            return null;
+        }
+        return Values.hasForm(value) ? null : value;
     }
 
     /** Loads a class by binary name from the class path; initializes it only if asked. */

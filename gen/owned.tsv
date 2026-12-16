@@ -526,6 +526,7 @@ crates/rupicard/src/pins.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/platform.rs	module:cli	S0A
 crates/rupicard/src/preflight.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/provenance.rs	module:cli	S0A
+crates/rupicard/src/recheck.rs	module:cli	S0C
 crates/rupicard/src/routing.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/sha256.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/toml_subset.rs	module:cli	P0-LAUNCH

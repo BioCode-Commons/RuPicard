@@ -26,6 +26,8 @@ pub mod preflight;
 #[forbid(unsafe_code)]
 pub mod provenance;
 #[forbid(unsafe_code)]
+pub mod recheck;
+#[forbid(unsafe_code)]
 pub mod registry;
 #[forbid(unsafe_code)]
 pub mod routing;

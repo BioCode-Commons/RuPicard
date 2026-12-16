@@ -211,6 +211,7 @@ nested at most 32 deep.
 | 14 | object without a value form | i64 new handle, class (Java to Rust only) |
 | 15 | java.io.File | path |
 | 16 | htsjdk HtsPath | class, raw input string (Java to Rust only) |
+| 17 | date | u8 class (0 `java.util.Date`, 1 htsjdk `Iso8601Date`), i64 milliseconds. Exactly these classes: any other subclass of Date has tag 14 |
 
 In the tables below, `string?` is a string that may be null. If stock's code
 returns null where an answer is a plain string, Rust refuses it as an internal
@@ -731,7 +732,7 @@ The proofs are in the verify worktree, `rust-tests/s0p`.
 
 ## Handshake and platform checks
 
-HANDSHAKE (0.1) takes `i32 protocol` (1). It answers with:
+HANDSHAKE (0.1) takes `i32 protocol` (2). It answers with:
 
 - `i32 protocol`, `i64 pid`, `bool selftest`;
 - the strings `java.runtime.version`, `java.home`, `java.class.path`,
@@ -759,6 +760,36 @@ Any failure is an internal error (exit 70), and nothing of the tool runs. The
 JVM options for the record come from `/proc/<pid>/cmdline`: the words before
 the main class, without the class path option. The core does not use
 `RuntimeMXBean`, which would load `java.management`.
+
+## The second look at the routing rule
+
+The launcher admits a command by its tokens (PLAN-v2 2.4). The core asks the same
+rule again (`recheck`), because only the JVM knows what Barclay makes of the
+tokens. It applies to every native body: `native::template` can't be called
+without it. The template probe runs stock's own body, so it has no rule.
+
+1. Before the tool object is made: `rupicard.route` names a rule and the sha256 of
+   a routing table. The table must still have that hash, the rule must be in it,
+   and the launcher's own code (weak grammar, JVM options, `rule_mismatch`) must
+   admit the command again.
+2. PARSED (1.11) before and after PARSE (1.2), if Barclay accepts the command. An
+   argument that the command line gives must be set and hold the value of its
+   token; a collection its default values and then one value per token. Every
+   other argument must be unset and hold what it held. Numbers are converted by
+   the JDK (PARSE_NUMBER, 0.25), file names by `new File(text).getPath()`.
+
+Any difference is an internal error (exit 70). Nothing has been opened or made
+then: the check comes before the reference, TMP_DIR and the validation. The files
+are the preflight's part and aren't looked at again.
+
+A rule can't admit an argument of the type Date, Iso8601Date or ReadStructure; a
+table that tries is refused.
+
+A family that reads private fields by reflection names them in
+`Program::reflected_fields`. CHECK_FIELDS (0.24) compares them before the tool
+object is made. With the pinned jar they fit: the launcher verifies the jar's hash
+before it starts a JVM, and the handshake does it again, so a misfit is an
+internal error.
 
 ## Provenance (`rupicard-provenance/1`)
 
@@ -867,7 +898,7 @@ Operations:
 | 11 | NOW | none | i64 millis, `Date.toString()` |
 | 12 | DATE_STRING | i64 millis | `new Date(millis).toString()` |
 | 13 | HOSTNAME | none | `InetAddress.getLocalHost().getHostName()`, or EXCEPTION |
-| 14 | MEMORY | none | i64 total, free, max; i32 processors |
+| 14 | MEMORY | bool collect (`System.gc()` first) | i64 total, free, max; i32 processors |
 | 15 | FORMAT | format, values | `String.format`, or EXCEPTION |
 | 16 | DECIMAL_FORMAT | pattern, double bits | `new DecimalFormat(p).format(v)` |
 | 17 | GET_ENV | name | string? |
@@ -876,6 +907,9 @@ Operations:
 | 20 | FILE | u8 kind, path | on `new File(path)`: 0 `exists()`, 1 `mkdirs()`, 2 `setReadable(true, false)`, 3 `setWritable(true, false)` (bool); 4 `getAbsolutePath()`, 5 `getPath()`, 6 `toURI().toString()` (string); or EXCEPTION |
 | 21 | DEFAULT_TMP_DIR | none | `IOUtil.getDefaultTmpDir().getPath()`, or EXCEPTION |
 | 22 | HTS_PATH | u8 kind, string | 0 `new HtsPath(raw).getScheme()`, 1 `new HtsPath(raw).getURIString()` (string?), 2 `IOUtil.getPath(uri).toFile().getPath()`; or EXCEPTION (an IOException of `getPath` unwrapped: the wrapping of PicardHtsPath.toPath is Picard's, in Rust) |
+| 23 | TOKEN_SUPPRESS | i64 token of the second (handle = token of the first) | none: `first.addSuppressed(second)`; or EXCEPTION, if both are the same object. Both tokens stay valid |
+| 24 | CHECK_FIELDS | i32 n, n x (class, field, type) | none, if each class declares the field with this type; otherwise an internal error |
+| 25 | PARSE_NUMBER | u8 type (0 Integer, 1 Long, 2 Float, 3 Double), text | value: `<type>.valueOf(text)`, or EXCEPTION |
 
 Effects:
 
@@ -917,6 +951,7 @@ The settings, in the order CommandLineProgram.instanceMain makes them:
 | 8 | FIELD_SET | declaring class, field, value (object, or 0) | none |
 | 9 | CLASS_INFO | class | name, simple name, modifiers (loaded, not initialized) |
 | 10 | DISCOVER | main class?, n packages, base class | stock's start-up and class scan, JVM side (H-DISCOVER): initializes the main class as the JVM initializes stock's, then `new ClassFinder()`, `find(package, base)` per package, and per class of `getClasses()` in iteration order: name, simple name, u8 result of stock's filter chain (0 passed, 1 interface, 2 synthetic, 3 primitive, 4 local, 5 abstract), and for passed classes bool annotated (CommandLineProgramProperties), bool omitFromCommandLine; or EXCEPTION |
+| 11 | PARSED | none (parser) | i32 n, then for each named argument: long name (the modern one, also for the legacy parser), bool set on the command line, u8 shape, and 0: a value, 1: a List as a list value, 2: another collection as a list value whose order means nothing, 3: the class of an object that has no value form. Changes nothing |
 
 Family 1 has no effects.
 
@@ -938,7 +973,6 @@ call and effect of family 15 is PROTOCOL. Its operations:
 | 8 | APPLIED | ids recorded by RECORD effects |
 | 9 | CALL_VALIDATION | the S0C template probe: the carrier's (handle) own `customCommandLineValidation()`, most derived declaration, called reflectively; i32 -1 for null, else n nullable strings; or EXCEPTION |
 | 10 | CALL_DOWORK | the S0C template probe: the carrier's own `doWork()`; i32, or EXCEPTION |
-
 | 11 | CALLBACK | stock's code sorts with a comparator of ours that fails: u8 what stock's code does with it (0 lets it through, 1 wraps it, 2 swallows it, 3 `Arrays.parallelSort`, failing only on another thread), u8 how it fails (0 an error of ours, 1 stock's code called in it throws, 2 not at all); 3 x i32, or EXCEPTION |
 | 12 | KEEP | stock's code fails; bool announced, i32 step: keeps the exception as a `Pending` |
 | 13 | FETCH_KEPT | bool drop: raises the oldest exception kept, or only forgets it |

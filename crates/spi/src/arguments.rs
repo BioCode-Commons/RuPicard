@@ -33,6 +33,8 @@ pub const OP_FIELD_SET: u8 = 8;
 pub const OP_CLASS_INFO: u8 = 9;
 /// Stock's start-up and class scan (the JVM half of H-DISCOVER).
 pub const OP_DISCOVER: u8 = 10;
+/// What a parser holds, argument by argument.
+pub const OP_PARSED: u8 = 11;
 
 /// A Java object under a handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,6 +294,62 @@ pub fn discover<T: Transport>(
             simple_name,
             filter,
         });
+    }
+    r.end()?;
+    Ok(v)
+}
+
+/// The value of an argument, as PARSED reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Held {
+    /// One value (null included).
+    Scalar(Value),
+    /// A `java.util.List`.
+    List(Vec<Value>),
+    /// Another collection: its order means nothing.
+    Collection(Vec<Value>),
+    /// An object, or a collection with an object, that has no value form: its
+    /// class.
+    Opaque(JavaString),
+}
+
+/// One named argument of a parser.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parsed {
+    /// Barclay's long name, the same for both parsers.
+    pub name: JavaString,
+    /// The command line set it.
+    pub set: bool,
+    /// Its value now.
+    pub held: Held,
+}
+
+/// PARSED: every named argument of the parser, in the parser's order. It
+/// changes nothing in Java.
+pub fn parsed<T: Transport>(ch: &mut Channel<T>, parser: Handle) -> Result<Vec<Parsed>, Fault> {
+    ch.req();
+    let mut r = ch.call_ok(SERVICE, OP_PARSED, parser.0)?;
+    let n = r.count(7)?;
+    let mut v = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name = r.java()?;
+        let set = r.bool()?;
+        let shape = r.u8()?;
+        let held = match shape {
+            3 => Held::Opaque(r.java()?),
+            0..=2 => match (shape, Value::read(&mut r)?) {
+                (1, Value::List(l)) => Held::List(l),
+                (2, Value::List(l)) => Held::Collection(l),
+                (0, value) => Held::Scalar(value),
+                (_, value) => {
+                    return Err(Fault::Internal(format!(
+                        "PARSED: shape {shape} of {value:?}"
+                    )));
+                }
+            },
+            _ => return Err(Fault::Internal(format!("PARSED: shape {shape}"))),
+        };
+        v.push(Parsed { name, set, held });
     }
     r.end()?;
     Ok(v)

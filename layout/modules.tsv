@@ -34,3 +34,4 @@ module	cli	crates/rupicard/src/provenance.rs	S0A
 module	cli	crates/rupicard/src/platform.rs	S0A
 module	cli	crates/rupicard/src/jni.rs	S0A
 module	cli	crates/rupicard/src/native_exec.rs	S0A
+module	cli	crates/rupicard/src/recheck.rs	S0C
