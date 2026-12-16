@@ -3,5 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod arguments;
+pub mod bytes;
+pub mod reads;
 pub mod runtime;
 pub mod selftest;

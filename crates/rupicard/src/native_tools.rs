@@ -10,6 +10,9 @@ use rupicard_boundary::wire::JavaString;
 /// Runs `tool` natively, or answers None: it has no native implementation.
 #[allow(clippy::default_constructed_unit_structs)] // a body without fields
 #[rustfmt::skip]
-pub fn run<T: Transport>(_tool: &str, _ch: &mut Channel<T>, _args: &[JavaString], _trace: &mut Vec<Trace>) -> Option<Ran> {
-    None
+pub fn run<T: Transport>(tool: &str, ch: &mut Channel<T>, args: &[JavaString], trace: &mut Vec<Trace>) -> Option<Ran> {
+    match tool {
+        "CalculateReadGroupChecksum" => Some(crate::native::template(ch, args, &mut rupicard_core::picard::sam::calculate_read_group_checksum::CalculateReadGroupChecksum::default(), trace)),
+        _ => None,
+    }
 }

@@ -1,0 +1,84 @@
+//! Service family 5, Reference and bytes (PLAN-v1 3.4; docs/BOUNDARY.md).
+//! Until B5 takes it over it holds S0B's three operations. Java side:
+//! `org.rupicard.boot.svc.Family5`. A path is the `getPath()` of stock's File.
+
+use rupicard_boundary::channel::{Channel, Fault, Transport};
+use rupicard_boundary::wire::{JavaString, Reader};
+
+/// The family number.
+pub const SERVICE: u8 = 5;
+
+/// A file check of HTSJDK's `IOUtil`.
+pub const OP_CHECK: u8 = 0;
+/// A path operation of `java.io.File`.
+pub const OP_PATH: u8 = 1;
+/// Text written to a file through a `FileWriter`.
+pub const OP_WRITE_TEXT: u8 = 2;
+
+const CHECK_WRITABLE: u8 = 0;
+const PATH_NAME: u8 = 0;
+const PATH_PARENT: u8 = 1;
+const PATH_CHILD: u8 = 2;
+
+/// CHECK: `IOUtil.assertFileIsWritable(new File(path))`.
+pub fn assert_file_is_writable<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<(), Fault> {
+    ch.req().u8(CHECK_WRITABLE).java(path)?;
+    Ok(ch.call_ok(SERVICE, OP_CHECK, 0)?.end()?)
+}
+
+fn string(mut r: Reader<'_>) -> Result<JavaString, Fault> {
+    let s = r.java()?;
+    r.end()?;
+    Ok(s)
+}
+
+/// PATH: `new File(path).getName()`.
+pub fn file_name<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<JavaString, Fault> {
+    ch.req().u8(PATH_NAME).java(path)?;
+    string(ch.call_ok(SERVICE, OP_PATH, 0)?)
+}
+
+/// PATH: `new File(path).getParentFile()`.
+pub fn file_parent<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<Option<JavaString>, Fault> {
+    ch.req().u8(PATH_PARENT).java(path)?;
+    let mut r = ch.call_ok(SERVICE, OP_PATH, 0)?;
+    let s = r.java_opt()?;
+    r.end()?;
+    Ok(s)
+}
+
+/// PATH: `new File(parent, child)`, where the parent is a File or null.
+pub fn file_child<T: Transport>(
+    ch: &mut Channel<T>,
+    parent: Option<&JavaString>,
+    child: &JavaString,
+) -> Result<JavaString, Fault> {
+    let w = ch.req().u8(PATH_CHILD);
+    match parent {
+        Some(p) => w.java(p)?,
+        None => w.str_opt(None)?,
+    };
+    w.java(child)?;
+    string(ch.call_ok(SERVICE, OP_PATH, 0)?)
+}
+
+/// WRITE_TEXT: `new FileWriter(new File(path))`, `write(text)`, `close()`.
+/// What any of the three throws comes back as it is; after a failed write
+/// stock does not close, and neither does this.
+pub fn write_text<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+    text: &JavaString,
+) -> Result<(), Fault> {
+    ch.req().java(path)?.java(text)?;
+    Ok(ch.call_ok(SERVICE, OP_WRITE_TEXT, 0)?.end()?)
+}

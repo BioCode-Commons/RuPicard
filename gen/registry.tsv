@@ -10,7 +10,7 @@ BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06	stock
 BpmToNormalizationManifestCsv	arrays/illumina/BpmToNormalizationManifestCsv.java	Genotyping Arrays Manipulation	T32B	stock
 BuildBamIndex	sam/BuildBamIndex.java	Read Data Manipulation	T01	stock
 CalculateFingerprintMetrics	fingerprint/CalculateFingerprintMetrics.java	Diagnostics and Quality Control	T25	stock
-CalculateReadGroupChecksum	sam/CalculateReadGroupChecksum.java	Diagnostics and Quality Control	S0B	stock
+CalculateReadGroupChecksum	sam/CalculateReadGroupChecksum.java	Diagnostics and Quality Control	S0B	native
 CheckDuplicateMarking	sam/markduplicates/CheckDuplicateMarking.java	Diagnostics and Quality Control	T17	stock
 CheckFingerprint	fingerprint/CheckFingerprint.java	Diagnostics and Quality Control	T25	stock
 CheckIlluminaDirectory	illumina/CheckIlluminaDirectory.java	Base Calling	T33B	stock

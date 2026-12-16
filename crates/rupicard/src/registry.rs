@@ -19,7 +19,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "BpmToNormalizationManifestCsv", java_path: "arrays/illumina/BpmToNormalizationManifestCsv.java", group: "Genotyping Arrays Manipulation", package: "T32B", route: Route::Stock },
     Tool { name: "BuildBamIndex", java_path: "sam/BuildBamIndex.java", group: "Read Data Manipulation", package: "T01", route: Route::Stock },
     Tool { name: "CalculateFingerprintMetrics", java_path: "fingerprint/CalculateFingerprintMetrics.java", group: "Diagnostics and Quality Control", package: "T25", route: Route::Stock },
-    Tool { name: "CalculateReadGroupChecksum", java_path: "sam/CalculateReadGroupChecksum.java", group: "Diagnostics and Quality Control", package: "S0B", route: Route::Stock },
+    Tool { name: "CalculateReadGroupChecksum", java_path: "sam/CalculateReadGroupChecksum.java", group: "Diagnostics and Quality Control", package: "S0B", route: Route::Native },
     Tool { name: "CheckDuplicateMarking", java_path: "sam/markduplicates/CheckDuplicateMarking.java", group: "Diagnostics and Quality Control", package: "T17", route: Route::Stock },
     Tool { name: "CheckFingerprint", java_path: "fingerprint/CheckFingerprint.java", group: "Diagnostics and Quality Control", package: "T25", route: Route::Stock },
     Tool { name: "CheckIlluminaDirectory", java_path: "illumina/CheckIlluminaDirectory.java", group: "Base Calling", package: "T33B", route: Route::Stock },

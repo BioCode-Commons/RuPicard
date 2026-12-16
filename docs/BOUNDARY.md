@@ -491,6 +491,30 @@ The settings, in the order CommandLineProgram.instanceMain makes them:
 
 Family 1 has no effects.
 
+### Family 2, Reads (`svc/Family2`; `spi::reads`)
+
+| op | name | request | answer |
+|---|---|---|---|
+| 0 | READ_GROUP_CHECKSUM | input path, reference path? | `SAMUtils.calculateReadGroupRecordChecksum(new File(input), reference)`, the reference a File or null; or EXCEPTION |
+
+S0B's operation, until B2 takes the family over. Family 2 has no effects.
+
+### Family 5, Reference and bytes (`svc/Family5`; `spi::bytes`)
+
+A path is the `getPath()` of stock's File.
+
+| op | name | request | answer |
+|---|---|---|---|
+| 0 | CHECK | u8 kind, path | 0 `IOUtil.assertFileIsWritable(new File(path))`: none, or EXCEPTION |
+| 1 | PATH | u8 kind, then as the kind says | 0 (path) `new File(path).getName()`; 1 (path) `getParentFile()`, string?; 2 (parent?, child) `new File(parent, child)`, the parent a File or null |
+| 2 | WRITE_TEXT | path, text | `new FileWriter(new File(path))`, `write(text)`, `close()`, in the default charset: none, or EXCEPTION with what the first of them that fails throws; after a failed write there is no `close()` |
+
+S0B's operations, until B5 takes the family over. Family 5 has no effects.
+
+WRITE_TEXT is a call, not a queued effect: what stock does next depends on
+whether it threw. It is one call because stock does nothing between the three
+steps; a tool that does needs a writer handle (B5).
+
 ### Family 15, Tests (`svc/Family15`; `spi::selftest`)
 
 Family 15 is available only with `-Drupicard.selftest=true`; otherwise every
