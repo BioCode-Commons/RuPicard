@@ -171,6 +171,7 @@ taken from untrusted input before checking that the bytes exist.
   coder (0 Latin-1, 1 UTF-16LE), then the characters. Every Java string
   crosses unchanged, unpaired surrogates included. On the Rust side it is
   `wire::JavaString`.
+- A byte string is an `i32` length and the bytes.
 
 ### Values
 
@@ -556,6 +557,8 @@ Rules for the Rust side:
   holds one).
 - W = 1 with L = 1 reads nothing ahead. A source that isn't a regular file and
   may be left before its end runs with W = 1: what was read can't be put back.
+  Two sources that are read in turn run with a record cap of 1 unless both are
+  regular files.
 - Filtering by pair, and SamReader methods other than `iterator()`,
   `queryOverlapping(QueryInterval[])`, the header, the description and
   `hasIndex()`, are protocol errors until a family needs them.
