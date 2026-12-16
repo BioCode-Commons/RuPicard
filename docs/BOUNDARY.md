@@ -787,9 +787,10 @@ table that tries is refused.
 
 A family that reads private fields by reflection names them in
 `Program::reflected_fields`. CHECK_FIELDS (0.24) compares them before the tool
-object is made. With the pinned jar they fit: the launcher verifies the jar's hash
-before it starts a JVM, and the handshake does it again, so a misfit is an
-internal error.
+object is made. A misfit is an internal error (exit 70), not a change to stock
+(L186, in place of L102.2): stock's traces would show that our JVM ran it. With
+the pinned jar it can't happen. The launcher verifies the jar's hash before it
+starts a JVM, and the handshake does it again.
 
 ## Provenance (`rupicard-provenance/1`)
 
@@ -908,7 +909,7 @@ Operations:
 | 21 | DEFAULT_TMP_DIR | none | `IOUtil.getDefaultTmpDir().getPath()`, or EXCEPTION |
 | 22 | HTS_PATH | u8 kind, string | 0 `new HtsPath(raw).getScheme()`, 1 `new HtsPath(raw).getURIString()` (string?), 2 `IOUtil.getPath(uri).toFile().getPath()`; or EXCEPTION (an IOException of `getPath` unwrapped: the wrapping of PicardHtsPath.toPath is Picard's, in Rust) |
 | 23 | TOKEN_SUPPRESS | i64 token of the second (handle = token of the first) | none: `first.addSuppressed(second)`; or EXCEPTION, if both are the same object. Both tokens stay valid |
-| 24 | CHECK_FIELDS | i32 n, n x (class, field, type) | none, if each class declares the field with this type; otherwise an internal error |
+| 24 | CHECK_FIELDS | i32 n, n x (class, field, type) | none, if each class declares the field with this type; otherwise an internal error, exit 70 (L186: never a change to stock) |
 | 25 | PARSE_NUMBER | u8 type (0 Integer, 1 Long, 2 Float, 3 Double), text | value: `<type>.valueOf(text)`, or EXCEPTION |
 
 Effects:

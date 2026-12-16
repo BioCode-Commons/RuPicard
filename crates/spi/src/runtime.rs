@@ -240,8 +240,10 @@ pub struct Field {
     pub ty: &'static str,
 }
 
-/// The fields that a VCF reader needs for genotypes decoded later (L102).
-pub const VCF_CODEC_FIELDS: [Field; 4] = [
+/// The fields that lead to a VCF codec and to its place in the file: from a
+/// variant whose genotypes are still text, for decoding them later (L102), and
+/// from the reader itself, whose iterators share one codec (L177).
+pub const VCF_CODEC_FIELDS: [Field; 6] = [
     Field {
         class: "htsjdk.variant.variantcontext.LazyGenotypesContext",
         name: "parser",
@@ -261,6 +263,16 @@ pub const VCF_CODEC_FIELDS: [Field; 4] = [
         class: "htsjdk.variant.vcf.AbstractVCFCodec",
         name: "parts",
         ty: "[Ljava.lang.String;",
+    },
+    Field {
+        class: "htsjdk.variant.vcf.VCFFileReader",
+        name: "reader",
+        ty: "htsjdk.tribble.FeatureReader",
+    },
+    Field {
+        class: "htsjdk.tribble.AbstractFeatureReader",
+        name: "codec",
+        ty: "htsjdk.tribble.FeatureCodec",
     },
 ];
 
