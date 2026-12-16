@@ -8,6 +8,8 @@ pub mod approvals;
 pub mod argschema;
 #[forbid(unsafe_code)]
 pub mod cli;
+#[forbid(unsafe_code)]
+pub mod ioargs;
 pub mod jni;
 #[forbid(unsafe_code)]
 pub mod launch;
@@ -19,6 +21,8 @@ pub mod native_exec;
 pub mod pins;
 #[forbid(unsafe_code)]
 pub mod platform;
+#[forbid(unsafe_code)]
+pub mod preflight;
 #[forbid(unsafe_code)]
 pub mod provenance;
 #[forbid(unsafe_code)]
