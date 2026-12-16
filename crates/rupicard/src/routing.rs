@@ -82,13 +82,65 @@ pub const SCHEMA: &str = "rupicard-routing/1";
 /// Tag of the canonical envelope text that [`envelope_sha256`] hashes.
 pub const ENVELOPE: &str = "rupicard-envelope/3";
 
-/// Environment variables whose presence alone sends an invocation to stock.
-pub const STOCK_ENV: [&str; 4] = [
+/// Environment variables whose presence alone, the empty value included, sends
+/// an invocation to stock: what the JVM and Picard read themselves, the cloud
+/// library's credentials file (stock fails before `doWork` if a field in it is
+/// not a text), the switch that makes Intel's library loader look elsewhere
+/// (L284), and the names without a common prefix that Log4j looks up.
+pub const STOCK_ENV: [&str; 13] = [
     "JAVA_TOOL_OPTIONS",
     "_JAVA_OPTIONS",
     "JDK_JAVA_OPTIONS",
     "IN_GATKLITE_DOCKER",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "USE_LIBRARY_PATH",
+    "disableThreadContext",
+    "disableThreadContextMap",
+    "disableThreadContextStack",
+    "isThreadContextMapInheritable",
+    "logging.auth.username",
+    "logging.auth.password",
+    "logging.auth.passwordDecryptor",
 ];
+
+/// Log4j 2.20 compares the name of every variable with the pattern
+/// `(^log4j2?[-._/]?|^org\.apache\.logging\.log4j\.)|(?=AsyncLogger(Config)?\.)`,
+/// in any ASCII case, and takes the rest of the name for a setting: LOG4J_LEVEL,
+/// log4jLevel and org.apache.logging.log4j.level are one (L284). A variable
+/// whose name starts like this goes to stock, whatever its value.
+pub const STOCK_ENV_PREFIXES: [&str; 2] = ["log4j", "org.apache.logging.log4j."];
+
+/// The last part of that pattern, which Log4j finds anywhere in a name.
+pub const STOCK_ENV_PARTS: [&str; 2] = ["asynclogger.", "asyncloggerconfig."];
+
+/// Whether Log4j takes a variable of this name for one of its settings.
+fn is_log4j_name(name: &OsStr) -> bool {
+    let n = name.as_encoded_bytes().to_ascii_lowercase();
+    STOCK_ENV_PREFIXES
+        .iter()
+        .any(|p| n.starts_with(p.as_bytes()))
+        || STOCK_ENV_PARTS
+            .iter()
+            .any(|p| n.windows(p.len()).any(|w| w == p.as_bytes()))
+}
+
+/// Why this working directory goes to stock, with every path absolute too
+/// (L284): stock writes the directory into its command line and fails on a line
+/// feed there, and the JVM does not start without one.
+fn cwd_refusal(cwd: Option<&Path>) -> Option<&'static str> {
+    match cwd {
+        None => Some("the path of the working directory is not known"),
+        Some(d)
+            if d.as_os_str()
+                .as_encoded_bytes()
+                .iter()
+                .any(u8::is_ascii_control) =>
+        {
+            Some("the path of the working directory has a control character")
+        }
+        Some(_) => None,
+    }
+}
 
 /// Special paths a `special:` pattern may name.
 pub const SPECIAL_PATHS: [&str; 4] = ["/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/null"];
@@ -1497,13 +1549,19 @@ pub enum Evaluation {
 /// the argument occurrences.
 pub type Checked = (Vec<JvmOption>, Option<Syntax>, Vec<Arg>);
 
-/// Checks that come before any rule: environment injection, the JVM-option
-/// whitelist and conflicts, the argument charset and the weak grammar.
+/// Checks that come before any rule: environment injection, the working
+/// directory, the JVM-option whitelist and conflicts, the argument charset and
+/// the weak grammar.
 pub fn global_checks(inv: &Invocation<'_>, names: &[NameDef]) -> Result<Checked, String> {
     for v in STOCK_ENV {
         if inv.env.iter().any(|(n, _)| n == v) {
             return Err(format!("environment variable {v} is set"));
         }
+    }
+    if let Some((n, _)) = inv.env.iter().find(|(n, _)| is_log4j_name(n)) {
+        return Err(format!(
+            "environment variable {n:?} is set: stock's Log4j reads it"
+        ));
     }
     // A variable set twice is read differently by C (the first) and by
     // java.lang.System.getenv (the last); an empty name breaks stock Picard's
@@ -1518,6 +1576,9 @@ pub fn global_checks(inv: &Invocation<'_>, names: &[NameDef]) -> Result<Checked,
                 n.to_string_lossy()
             ));
         }
+    }
+    if let Some(why) = cwd_refusal(inv.cwd) {
+        return Err(why.to_string());
     }
     let jvm = classify_jvm_options(inv.jvm)?;
     let non_ascii = inv
