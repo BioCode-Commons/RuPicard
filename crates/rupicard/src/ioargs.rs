@@ -44,6 +44,7 @@
 //! tool an `io` row for every path-typed argument that is not one of Barclay's
 //! special ones.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::argschema::{self, ArgSchema};
@@ -244,6 +245,8 @@ impl IoArgs {
         let mut needs: Vec<Needs> = Vec::new();
         let mut rows: Vec<Row> = Vec::new();
         let mut made: Vec<MadeRow> = Vec::new();
+        // the rows so far: kind, tool, argument
+        let mut seen: HashSet<(&str, &str, &str)> = HashSet::new();
         for (n, line) in text.split_terminator('\n').enumerate() {
             let at = |e: String| format!("line {}: {e}", n + 1);
             if line.starts_with('#') {
@@ -269,7 +272,7 @@ impl IoArgs {
                 ["picard_jar_sha256", v] => once(2, v)?,
                 ["routes_sha256", v] => once(3, v)?,
                 ["needs", tool, checks] => {
-                    if needs.iter().any(|x| x.tool == *tool) {
+                    if !seen.insert(("needs", tool, "")) {
                         return Err(at(format!("{tool} has two needs rows")));
                     }
                     let checks = match *checks {
@@ -283,7 +286,7 @@ impl IoArgs {
                     });
                 }
                 ["io", tool, long, uses, form, endings] => {
-                    if rows.iter().any(|x| x.tool == *tool && x.long == *long) {
+                    if !seen.insert(("io", tool, long)) {
                         return Err(at(format!("{tool} {long} has two io rows")));
                     }
                     rows.push(Row {
@@ -294,10 +297,7 @@ impl IoArgs {
                     });
                 }
                 ["made", tool, output, input, directory, cut, add] => {
-                    if made
-                        .iter()
-                        .any(|x| x.tool == *tool && x.made.output == *output)
-                    {
+                    if !seen.insert(("made", tool, output)) {
                         return Err(at(format!("{tool} {output} has two made rows")));
                     }
                     made.push(MadeRow {

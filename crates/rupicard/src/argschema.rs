@@ -21,6 +21,7 @@
 //! path arguments from it. `default` is 1 if the argument has a value when it is
 //! not given.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::sha256;
@@ -114,6 +115,8 @@ impl ArgSchema {
         let mut jar = None;
         let mut args: Vec<ArgDef> = Vec::new();
         let mut lines = Vec::new();
+        // every name taken so far, with its tool
+        let mut taken: HashSet<(&str, &str)> = HashSet::new();
         for (n, line) in text.split_terminator('\n').enumerate() {
             let at = |e: String| format!("line {}: {e}", n + 1);
             if line.starts_with('#') {
@@ -150,10 +153,9 @@ impl ArgSchema {
                     if !ok_name(tool) || !ok_name(long) {
                         return Err(at(format!("bad tool or argument name {tool:?} {long:?}")));
                     }
-                    let aliases: Vec<String> = if *aliases == "-" {
-                        Vec::new()
-                    } else {
-                        aliases.split(',').map(str::to_string).collect()
+                    let aliases: Vec<&str> = match *aliases {
+                        "-" => Vec::new(),
+                        a => a.split(',').collect(),
                     };
                     if aliases.iter().any(|a| !ok_name(a) || a == long) {
                         return Err(at(format!("bad aliases of {tool} {long}")));
@@ -161,23 +163,21 @@ impl ArgSchema {
                     let def = ArgDef {
                         tool: tool.to_string(),
                         long: long.to_string(),
-                        aliases,
+                        aliases: aliases.iter().map(|a| a.to_string()).collect(),
                         collection: bit(coll, "collection").map_err(at)?,
                         flag: bit(flag, "flag").map_err(at)?,
                         special: bit(special, "special").map_err(at)?,
                         java_type: java_type.to_string(),
                         has_default: bit(default, "default").map_err(at)?,
                     };
-                    let clash = args.iter().filter(|a| a.tool == def.tool).any(|a| {
-                        std::iter::once(&a.long)
-                            .chain(&a.aliases)
-                            .any(|x| *x == def.long || def.aliases.contains(x))
-                    });
-                    if clash {
+                    // against earlier rows only: an alias repeated in one row is no clash
+                    let names = || std::iter::once(long).chain(&aliases).map(|n| (*tool, *n));
+                    if names().any(|n| taken.contains(&n)) {
                         return Err(at(format!(
                             "{tool} {long}: a name of this argument is already taken"
                         )));
                     }
+                    taken.extend(names());
                     lines.push((def.tool.clone(), line.to_string()));
                     args.push(def);
                 }
