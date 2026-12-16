@@ -1,0 +1,745 @@
+//! Reading ahead and pull sessions (PLAN-v2 2.2, M11, M12; docs/BOUNDARY.md,
+//! "Reading ahead" and "Pull sessions"): the Rust side of
+//! `org.rupicard.boot.pull`.
+//!
+//! A [`Shipment`] brings items with the positions up to which their side
+//! effects may be committed. [`Rows`] is a plain loop's source, [`Pull`] an
+//! HTSJDK chain whose Picard filters are decided here, by [`Filters`]. Both
+//! hand out one item at a time and first commit what belongs to it: output is
+//! queued as family 0 effects, before any effect of the caller for that item,
+//! and consumption entries go to the caller's counters. Whatever was read
+//! beyond the last item handed out is never committed.
+
+use crate::runtime::{self, Stream};
+use rupicard_boundary::channel::{Answer, Channel, Fault, Transport};
+use rupicard_boundary::session::{self, Step};
+use rupicard_boundary::token::Token;
+use rupicard_boundary::value::Value;
+use rupicard_boundary::wire::{JavaString, Reader, Writer};
+use std::ops::Range;
+
+/// What follows the items of a shipment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tail {
+    /// The next request continues.
+    More,
+    /// The source has ended.
+    End,
+    /// The next request raises.
+    Threw,
+}
+
+/// A call Java recorded instead of printing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Printed {
+    Print(Stream, JavaString),
+    Println(Stream, JavaString),
+    Newline(Stream),
+    Flush(Stream),
+}
+
+/// One entry of a consumption log: a record the filters were asked about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Consumed {
+    /// 0 for a record that passed, else the Picard filter that rejected it.
+    pub filter: u8,
+    /// The filter's values at the rejection. None when evaluating them threw
+    /// (the Throwable then follows) and for filters without values.
+    pub values: Option<Vec<i32>>,
+}
+
+#[derive(Clone, Debug)]
+struct Item {
+    printed: usize,
+    consumed: usize,
+    bytes: Range<usize>,
+}
+
+/// Items with their commit positions.
+#[derive(Clone, Debug)]
+struct Shipment {
+    tail: Tail,
+    printed: std::vec::IntoIter<Printed>,
+    consumed: std::vec::IntoIter<Consumed>,
+    /// Entries handed out so far.
+    printed_done: usize,
+    consumed_done: usize,
+    items: Vec<Item>,
+    next: usize,
+    bytes: Vec<u8>,
+}
+
+fn malformed(what: String) -> Fault {
+    Fault::Internal(format!("malformed shipment: {what}"))
+}
+
+impl Shipment {
+    fn empty() -> Shipment {
+        Shipment {
+            tail: Tail::More,
+            printed: Vec::new().into_iter(),
+            consumed: Vec::new().into_iter(),
+            printed_done: 0,
+            consumed_done: 0,
+            items: Vec::new(),
+            next: 0,
+            bytes: Vec::new(),
+        }
+    }
+
+    /// Reads a shipment; `valued` says for each filter whether its
+    /// rejections carry values.
+    fn read(r: &mut Reader<'_>, valued: &[bool]) -> Result<Shipment, Fault> {
+        let tail = match r.u8()? {
+            0 => Tail::More,
+            1 => Tail::End,
+            2 => Tail::Threw,
+            t => return Err(malformed(format!("tail {t}"))),
+        };
+        let n = r.count(2)?;
+        let mut printed = Vec::with_capacity(n);
+        for _ in 0..n {
+            let s = match r.u8()? {
+                1 => Stream::Out,
+                2 => Stream::Err,
+                s => return Err(malformed(format!("stream {s}"))),
+            };
+            printed.push(match r.u8()? {
+                0 => Printed::Print(s, r.java()?),
+                1 => Printed::Println(s, r.java()?),
+                2 => Printed::Newline(s),
+                3 => Printed::Flush(s),
+                k => return Err(malformed(format!("printed call {k}"))),
+            });
+        }
+        let entries = r.count(0)?;
+        let len = r.count(1)?;
+        let mut log = Reader::new(r.bytes(len)?);
+        let mut consumed = Vec::with_capacity(entries.min(len));
+        for _ in 0..entries {
+            let filter = log.u8()?;
+            let values = if filter > 0 {
+                match valued.get(usize::from(filter) - 1) {
+                    None => return Err(malformed(format!("consumption by filter {filter}"))),
+                    Some(false) => None,
+                    Some(true) => read_values(&mut log)?,
+                }
+            } else {
+                None
+            };
+            consumed.push(Consumed { filter, values });
+        }
+        log.end()?;
+        let n = r.count(12)?;
+        let mut items = Vec::with_capacity(n);
+        let (mut at, mut p, mut c) = (0usize, 0usize, 0usize);
+        for _ in 0..n {
+            let (ip, ic, len) = (r.count(0)?, r.count(0)?, r.count(0)?);
+            if ip < p || ip > printed.len() || ic < c || ic > consumed.len() {
+                return Err(malformed(format!("positions {ip}, {ic} after {p}, {c}")));
+            }
+            (p, c) = (ip, ic);
+            items.push(Item {
+                printed: ip,
+                consumed: ic,
+                bytes: at..at + len,
+            });
+            at += len;
+        }
+        let bytes = r.rest().to_vec();
+        if bytes.len() != at {
+            return Err(malformed(format!("{} item bytes, not {at}", bytes.len())));
+        }
+        Ok(Shipment {
+            tail,
+            printed: printed.into_iter(),
+            consumed: consumed.into_iter(),
+            printed_done: 0,
+            consumed_done: 0,
+            items,
+            next: 0,
+            bytes,
+        })
+    }
+
+    /// Commits up to these positions.
+    fn commit<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        printed: usize,
+        consumed: usize,
+        count: &mut dyn FnMut(Consumed),
+    ) -> Result<(), Fault> {
+        for p in self.printed.by_ref().take(printed - self.printed_done) {
+            match p {
+                Printed::Print(s, t) => runtime::print(ch, s, &Value::Str(t))?,
+                Printed::Println(s, t) => runtime::println(ch, s, &Value::Str(t))?,
+                Printed::Newline(s) => runtime::newline(ch, s)?,
+                Printed::Flush(s) => runtime::flush(ch, s)?,
+            }
+        }
+        self.printed_done = printed;
+        for c in self.consumed.by_ref().take(consumed - self.consumed_done) {
+            count(c);
+        }
+        self.consumed_done = consumed;
+        Ok(())
+    }
+
+    /// Commits what belongs to the next item and returns its index.
+    fn advance<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        count: &mut dyn FnMut(Consumed),
+    ) -> Result<Option<usize>, Fault> {
+        let Some(item) = self.items.get(self.next) else {
+            return Ok(None);
+        };
+        let (p, c) = (item.printed, item.consumed);
+        self.commit(ch, p, c, count)?;
+        self.next += 1;
+        Ok(Some(self.next - 1))
+    }
+
+    /// Commits everything: the consumer went past the last item.
+    fn commit_rest<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        count: &mut dyn FnMut(Consumed),
+    ) -> Result<(), Fault> {
+        let p = self.printed_done + self.printed.len();
+        let c = self.consumed_done + self.consumed.len();
+        self.commit(ch, p, c, count)
+    }
+
+    fn item(&self, i: usize) -> Reader<'_> {
+        Reader::new(&self.bytes[self.items[i].bytes.clone()])
+    }
+}
+
+fn read_values(log: &mut Reader<'_>) -> Result<Option<Vec<i32>>, Fault> {
+    let n = log.i32()?;
+    if n == -1 {
+        return Ok(None);
+    }
+    let n = usize::try_from(n).map_err(|_| malformed(format!("{n} values")))?;
+    if n > log.remaining() / 4 {
+        return Err(malformed(format!("{n} values")));
+    }
+    let mut v = Vec::with_capacity(n);
+    for _ in 0..n {
+        v.push(log.i32()?);
+    }
+    Ok(Some(v))
+}
+
+/// The object of one element of a [`Rows`] batch, or a retained one, as an
+/// operation or effect names it (PLAN-v2 M11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ref {
+    /// A handle, valid until released.
+    Handle(i64),
+    /// A window slot, valid until the next batch of its source.
+    Slot {
+        /// The source's handle.
+        source: i64,
+        /// The batch.
+        generation: i32,
+        /// The position in the batch.
+        index: i32,
+    },
+}
+
+impl Ref {
+    /// Writes the reference (`Slots.read`).
+    pub fn write(self, w: &mut Writer) {
+        match self {
+            Ref::Handle(h) => {
+                w.u8(0).i64(h);
+            }
+            Ref::Slot {
+                source,
+                generation,
+                index,
+            } => {
+                w.u8(1).i64(source).i32(generation).i32(index);
+            }
+        }
+    }
+}
+
+/// The elements of a loop `while (it.hasNext()) { x = it.next(); ... }`.
+pub struct Rows {
+    service: u8,
+    op: u8,
+    source: i64,
+    records: u32,
+    bytes: u32,
+    kind: &'static str,
+    generation: i32,
+    shipment: Shipment,
+}
+
+impl Rows {
+    /// The loop over `source`, whose next batch is the operation
+    /// `service.op`; `kind` is the source kind of the tally.
+    pub fn new(
+        service: u8,
+        op: u8,
+        source: i64,
+        records: u32,
+        bytes: u32,
+        kind: &'static str,
+    ) -> Rows {
+        Rows {
+            service,
+            op,
+            source,
+            records,
+            bytes,
+            kind,
+            generation: 0,
+            shipment: Shipment::empty(),
+        }
+    }
+
+    /// `hasNext()` and `next()`: the next element and its slot, after what
+    /// was printed while it was read is queued. None at the end. An error of
+    /// the source comes back here, when the loop reaches it.
+    pub fn next<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+    ) -> Result<Option<(Ref, Reader<'_>)>, Fault> {
+        loop {
+            if let Some(i) = self.shipment.advance(ch, &mut |_| {})? {
+                let slot = Ref::Slot {
+                    source: self.source,
+                    generation: self.generation,
+                    index: i as i32,
+                };
+                return Ok(Some((slot, self.shipment.item(i))));
+            }
+            self.shipment.commit_rest(ch, &mut |_| {})?;
+            if self.shipment.tail == Tail::End {
+                return Ok(None);
+            }
+            ch.req().i32(self.records as i32).i32(self.bytes as i32);
+            let mut r = ch.call_ok(self.service, self.op, self.source)?;
+            self.generation = r.i32()?;
+            self.shipment = Shipment::read(&mut r, &[])?;
+            let n = self.shipment.items.len();
+            if n > self.records as usize {
+                return Err(malformed(format!("{n} rows, the cap is {}", self.records)));
+            }
+            if n > 0 {
+                ch.tally_mut().batch(self.kind, n as u64);
+            }
+        }
+    }
+}
+
+/// The first-stage columns of a record: effect-free accessors only (M12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// `getFlags()`.
+    pub flags: u16,
+    /// `getMappingQuality()`.
+    pub mapping_quality: u8,
+}
+
+/// What Picard's filters, in list order, say about a record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// None of them rejects it.
+    Pass,
+    /// Filter j (from 1) is the first that rejects it.
+    Reject(u8),
+    /// Filter j raises `new <class>(message)`, if the chain gets there.
+    Raise(u8, &'static str, String),
+    /// Filter j raises what reading its column raised.
+    RaiseCell(u8),
+}
+
+/// The outcome of the first stage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Decided.
+    Done(Verdict),
+    /// Filter j reads the bases.
+    Bases(u8),
+}
+
+/// The Picard filters of a chain. They see every record of a window, also
+/// records the chain never asks about, so a verdict may depend on nothing but
+/// the record, and counting happens through [`Consumed`] only.
+pub trait Filters {
+    /// Judges a record by its first-stage columns.
+    fn judge(&mut self, row: Row) -> Stage;
+
+    /// Judges a record whose bases filter `filter` asked for. None: reading
+    /// them raised; the filter then raises the same ([`Verdict::RaiseCell`]),
+    /// unless it would catch it.
+    fn judge_bases(&mut self, row: Row, filter: u8, bases: Option<&[u8]>) -> Verdict;
+}
+
+/// The limits of a session: W records and L items, each with a byte cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Records read ahead.
+    pub window: u32,
+    /// Bytes of records read ahead.
+    pub window_bytes: u32,
+    /// Items per shipment.
+    pub items: u32,
+    /// Bytes per shipment.
+    pub item_bytes: u32,
+}
+
+impl Limits {
+    /// Writes the limits (`Pull.Limits`).
+    pub fn write(&self, w: &mut Writer) {
+        w.i32(self.window as i32)
+            .i32(self.window_bytes as i32)
+            .i32(self.items as i32)
+            .i32(self.item_bytes as i32);
+    }
+}
+
+const NEED_VERDICTS: u8 = 1;
+const NEED_CELLS: u8 = 2;
+const NEED_ITEMS: u8 = 3;
+const NEED_THREW: u8 = 4;
+const GO: u8 = 0;
+const VERDICT: u8 = 1;
+const WANT: u8 = 2;
+const COLUMN_BASES: u8 = 1;
+const RAISE: u8 = 255;
+
+/// A pull session.
+pub struct Pull {
+    session: i32,
+    valued: Vec<bool>,
+    shipment: Shipment,
+    started: bool,
+}
+
+/// What a step of the session brought, copied out of the response.
+enum Came {
+    Rows(Vec<Row>),
+    Cells(Vec<Option<Vec<u8>>>),
+    Shipment(Shipment),
+}
+
+impl Pull {
+    /// Takes the session a family's open operation answered. `valued` says
+    /// for each filter whether its rejections carry values.
+    pub fn opened(session: i32, valued: &[bool]) -> Pull {
+        Pull {
+            session,
+            valued: valued.to_vec(),
+            shipment: Shipment::empty(),
+            started: false,
+        }
+    }
+
+    /// The session id, for tasks on its pump.
+    pub fn session(&self) -> i32 {
+        self.session
+    }
+
+    /// Builds the chain, as stock's constructor call does, and commits what
+    /// that printed and consumed.
+    pub fn start<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        filters: &mut dyn Filters,
+        count: &mut dyn FnMut(Consumed),
+    ) -> Result<(), Fault> {
+        if self.started {
+            return Err(Fault::Internal("pull session started twice".into()));
+        }
+        self.started = true;
+        self.load(ch, filters)?;
+        if !self.shipment.items.is_empty() {
+            return Err(malformed("items before the chain was used".into()));
+        }
+        self.shipment.commit_rest(ch, count)
+    }
+
+    /// The chain's `hasNext()` and `next()`: commits what they printed and
+    /// consumed, then returns the item. None at the end. An error comes back
+    /// when the consumer reaches it, after what came before it is committed;
+    /// the session stays usable, as the iterator does in stock.
+    pub fn next<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        filters: &mut dyn Filters,
+        count: &mut dyn FnMut(Consumed),
+    ) -> Result<Option<Reader<'_>>, Fault> {
+        if !self.started {
+            return Err(Fault::Internal("pull session not started".into()));
+        }
+        loop {
+            if let Some(i) = self.shipment.advance(ch, count)? {
+                return Ok(Some(self.shipment.item(i)));
+            }
+            self.shipment.commit_rest(ch, count)?;
+            if self.shipment.tail == Tail::End {
+                return Ok(None);
+            }
+            self.load(ch, filters)?;
+        }
+    }
+
+    /// Ends the session. What was read beyond the last item is dropped.
+    pub fn close<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        session::close(ch, self.session)
+    }
+
+    /// Resumes the pump until it delivers a shipment, answering its demands.
+    fn load<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        filters: &mut dyn Filters,
+    ) -> Result<(), Fault> {
+        let mut input = Writer::new();
+        input.u8(GO);
+        let mut rows: Vec<Row> = Vec::new();
+        let mut stages: Vec<Stage> = Vec::new();
+        // the rows whose cells were asked for, and by which filter
+        let mut asked: (u8, Vec<i32>) = (0, Vec::new());
+        loop {
+            let came = self.step(ch, input.as_bytes())?;
+            input = Writer::new();
+            match came {
+                Came::Shipment(s) => {
+                    let n = s.items.len();
+                    if n > 0 {
+                        ch.tally_mut().batch("pull-items", n as u64);
+                    }
+                    self.shipment = s;
+                    return Ok(());
+                }
+                Came::Rows(r) => {
+                    ch.tally_mut().batch("pull-window", r.len() as u64);
+                    stages = r.iter().map(|x| filters.judge(*x)).collect();
+                    rows = r;
+                }
+                Came::Cells(cells) => {
+                    if cells.len() != asked.1.len() {
+                        return Err(malformed(format!("{} cells", cells.len())));
+                    }
+                    for (i, c) in asked.1.iter().zip(cells) {
+                        let i = *i as usize;
+                        stages[i] =
+                            Stage::Done(filters.judge_bases(rows[i], asked.0, c.as_deref()));
+                    }
+                }
+            }
+            // one request per filter that still reads bases, in list order
+            let wants = stages.iter().filter_map(|s| match s {
+                Stage::Bases(j) => Some(*j),
+                Stage::Done(_) => None,
+            });
+            match wants.min() {
+                Some(j) => {
+                    let which = |s: &Stage| matches!(s, Stage::Bases(k) if *k == j);
+                    asked.0 = j;
+                    asked.1 = (0..stages.len())
+                        .filter(|i| which(&stages[*i]))
+                        .map(|i| i as i32)
+                        .collect();
+                    input.u8(WANT).u8(j).u8(COLUMN_BASES);
+                    input.count(asked.1.len())?;
+                    for i in &asked.1 {
+                        input.i32(*i);
+                    }
+                }
+                None => verdicts(ch, &mut input, &stages)?,
+            }
+        }
+    }
+
+    fn step<T: Transport>(&self, ch: &mut Channel<T>, input: &[u8]) -> Result<Came, Fault> {
+        match session::resume(ch, self.session, input)? {
+            Step::Done(_) | Step::TaskDone(_) => {
+                Err(Fault::Internal("a pull session ended by itself".into()))
+            }
+            Step::Need(mut r) => match r.u8()? {
+                NEED_ITEMS => Ok(Came::Shipment(Shipment::read(&mut r, &self.valued)?)),
+                NEED_VERDICTS => {
+                    let n = r.count(3)?;
+                    let mut flags = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        flags.push(r.u16()?);
+                    }
+                    let q = r.bytes(n)?;
+                    r.end()?;
+                    let row = |(f, q): (u16, &u8)| Row {
+                        flags: f,
+                        mapping_quality: *q,
+                    };
+                    Ok(Came::Rows(flags.into_iter().zip(q).map(row).collect()))
+                }
+                NEED_CELLS => {
+                    let n = r.count(5)?;
+                    let mut cells = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let raised = r.bool()?;
+                        let len = r.count(1)?;
+                        let b = r.bytes(len)?;
+                        cells.push((!raised).then(|| b.to_vec()));
+                    }
+                    r.end()?;
+                    Ok(Came::Cells(cells))
+                }
+                NEED_THREW => {
+                    let t = Token::read(&mut r)?;
+                    r.end()?;
+                    Err(Fault::Thrown(t))
+                }
+                k => Err(Fault::Internal(format!("pull session: demand {k}"))),
+            },
+        }
+    }
+}
+
+fn verdicts<T: Transport>(
+    ch: &mut Channel<T>,
+    input: &mut Writer,
+    stages: &[Stage],
+) -> Result<(), Fault> {
+    input.u8(VERDICT);
+    input.count(stages.len())?;
+    let mut raises = Vec::new();
+    for (i, s) in stages.iter().enumerate() {
+        let Stage::Done(v) = s else {
+            return Err(Fault::Internal("a verdict is missing".into()));
+        };
+        input.u8(match v {
+            Verdict::Pass => 0,
+            Verdict::Reject(j) => *j,
+            Verdict::Raise(j, class, message) => {
+                // the session takes the token over
+                let token = runtime::new_throwable(ch, class, Some(message), None)?;
+                raises.push((i, *j, token));
+                RAISE
+            }
+            Verdict::RaiseCell(j) => {
+                raises.push((i, *j, 0));
+                RAISE
+            }
+        });
+    }
+    input.count(raises.len())?;
+    for (i, j, token) in raises {
+        input.i32(i as i32).u8(j).i32(token);
+    }
+    Ok(())
+}
+
+/// The session a family's open operation answered, counted in the tally.
+pub fn open<T: Transport>(
+    ch: &mut Channel<T>,
+    service: u8,
+    op: u8,
+    handle: i64,
+    valued: &[bool],
+) -> Result<Pull, Fault> {
+    let id = match ch.call(service, op, handle)? {
+        Answer::Ok(mut r) => {
+            let id = r.i32()?;
+            r.end()?;
+            id
+        }
+        Answer::Thrown(t) => return Err(Fault::Thrown(t)),
+        Answer::Need { .. } => {
+            return Err(Fault::Internal(
+                "an open operation answered NEED_INPUT".into(),
+            ));
+        }
+    };
+    let mut w = Writer::new();
+    w.i32(id);
+    let id = session::opened(ch, Reader::new(w.as_bytes()))?;
+    Ok(Pull::opened(id, valued))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two printed calls, three entries (one with values), two items.
+    fn valid() -> Vec<u8> {
+        let mut w = Writer::new();
+        w.u8(0);
+        w.i32(2).u8(2).u8(1);
+        w.str("warning").expect("a short text");
+        w.u8(1).u8(3);
+        let mut log = Writer::new();
+        log.u8(0).u8(1).i32(2).i32(40).i32(60).u8(2);
+        w.i32(3).i32(log.as_bytes().len() as i32);
+        w.bytes(log.as_bytes());
+        w.i32(2);
+        w.i32(1).i32(2).i32(3);
+        w.i32(2).i32(3).i32(1);
+        w.bytes(b"abcd");
+        w.as_bytes().to_vec()
+    }
+
+    fn read(b: &[u8]) -> Result<Shipment, Fault> {
+        Shipment::read(&mut Reader::new(b), &[true, false])
+    }
+
+    #[test]
+    fn a_shipment_is_read() {
+        let s = read(&valid()).expect("a valid shipment");
+        assert_eq!(s.tail, Tail::More);
+        assert_eq!(
+            s.printed.as_slice(),
+            [
+                Printed::Println(Stream::Err, JavaString::of("warning")),
+                Printed::Flush(Stream::Out)
+            ]
+        );
+        let values = |filter, values| Consumed { filter, values };
+        assert_eq!(
+            s.consumed.as_slice(),
+            [
+                values(0, None),
+                values(1, Some(vec![40, 60])),
+                values(2, None)
+            ]
+        );
+        assert_eq!((s.items[0].printed, s.items[0].consumed), (1, 2));
+        assert_eq!(s.item(0).rest(), b"abc");
+        assert_eq!(s.item(1).rest(), b"d");
+    }
+
+    #[test]
+    fn a_damaged_shipment_is_refused_or_read_but_never_a_panic() {
+        let v = valid();
+        for n in 0..v.len() {
+            assert!(read(&v[..n]).is_err(), "cut at {n}");
+        }
+        let mut longer = v.clone();
+        longer.push(0);
+        assert!(read(&longer).is_err(), "a byte more");
+        let mut refused = 0;
+        for i in 0..v.len() {
+            for b in 0..=255 {
+                let mut x = v.clone();
+                x[i] = b;
+                if let Ok(s) = read(&x) {
+                    // what was accepted is consistent
+                    (0..s.items.len()).for_each(|i| _ = s.item(i));
+                    let last = s.items.last().expect("two items");
+                    assert!(last.printed <= s.printed.len() && last.consumed <= s.consumed.len());
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+        assert!(refused > 256 * 30, "{refused} refused");
+    }
+}

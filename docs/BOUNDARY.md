@@ -297,6 +297,116 @@ The response is `i32 n`, then `u8 flags` (bit 0: the source is exhausted),
 then `n` times `(i32 length, bytes)`. Both sides count, per source kind, the
 batches, the records and the largest batch.
 
+A loop that does anything between two records uses the batches of "Reading
+ahead" instead: these carry no positions for what HTSJDK prints while a batch
+is read, so a warning about record k + 1 would come out before the caller's
+effects for record k.
+
+## Captured output (S0P)
+
+`Capture` stands in front of `System.out`, `System.err` and HTSJDK's log once
+a command reads ahead or opens a pull session. On a thread without a buffer it
+passes every call on, as the same call on the original stream. On a thread
+with a buffer it records the call: print, println, newline or flush, with its
+text. Rust releases recorded calls as family 0's PRINT and FLUSH effects, at
+the position where stock prints.
+
+What it doesn't cover:
+
+- Text is captured when it is produced. A line with a time stamp (HTSJDK's
+  `Log`) has the time of the read ahead, up to a window earlier than stock's.
+- A stream object taken before the installation (Log4j, GKL) and HTSJDK's
+  asynchronous I/O threads print directly.
+- On a thread with a buffer, raw bytes that aren't ASCII, and closing the
+  stream, are a protocol error. Raw ASCII bytes are recorded as text; if half a
+  surrogate pair was printed just before them, the order of the two changes.
+- `checkError()` on a thread with a buffer answers false.
+
+## Reading ahead (S0P; PLAN-v2 M11, M12)
+
+`pull.Ahead` performs an iterator's `hasNext()` and `next()` up to a window
+ahead and keeps the outcome of each: the element, the end or the Throwable,
+and what was printed. The consumer gets each outcome when it makes that call.
+An error of record k + 1 is therefore never seen by a consumer that stops at
+record k, and one that goes on after it finds the iterator as stock leaves it.
+
+A **shipment** carries items to Rust with their positions:
+
+| field | layout |
+|---|---|
+| tail | `u8`: 0 more, 1 the end, 2 the next request raises |
+| printed calls | `i32 n`, n x (`u8` stream 1 out, 2 err; `u8` kind 0 print, 1 println, 2 newline, 3 flush; `str` for kinds 0 and 1) |
+| consumption log | `i32` entries, `i32` bytes, then per entry `u8` filter (0: passed), and for a filter with values `i32 n` (-1: computing them threw), n x `i32` |
+| items | `i32 n`, n x (`i32` printed calls before it was complete, `i32` log entries before it, `i32` length), then their bytes |
+
+Rust commits printed calls and log entries only up to the item it hands out,
+and the rest when it goes past the last one. What lies beyond is dropped when
+it stops.
+
+**Rows** (`pull.Rows`, `spi::pull::Rows`) is the source of a plain loop. NEXT
+takes `i32 records, i32 bytes` and answers `i32 generation` and a shipment. A
+Throwable ends the shipment, and the next request raises it.
+
+The columns of a row may use only accessors without an effect. An accessor
+that decodes, caches or can raise (genotypes of a variant, bases of a record)
+is asked for the rows that stock asks, when stock asks.
+
+**References.** An operation or effect names a record by `u8 0, i64 handle`, or
+by its window slot: `u8 1, i64 source, i32 generation, i32 index`. A slot
+lives until the next batch of its source; after that the name is refused
+(protocol error, exit 70) and never means another record. A record that lives
+longer gets a handle from a family operation, and Rust releases it.
+
+**Read your writes.** A setter is an effect. If it is a plain assignment, Rust
+changes its own copy of the column too. Any other setter makes the columns
+that depend on it stale; reading one runs the queued effects and asks for the
+value again.
+
+## Pull sessions (S0P; PLAN-v2 2.2)
+
+`pull.Pull` runs a real HTSJDK iterator chain on a session's pump, with a
+reader that reads ahead and one verdict filter in the place of each Picard
+filter. `spi::pull::Pull` is the Rust side; `Filters` decides.
+
+An open operation of a family takes its own arguments, the values of each
+filter (`i32 n`, n x `u8`: 0 none, 1 the lengths of `getAlignmentBlocks()`) and
+the limits (`i32` records and bytes of the window W, `i32` items and bytes of a
+shipment L). It answers as any session. The body never returns: after the end
+and after a Throwable it stays suspended, so that stock's `close()` (a task),
+or another `hasNext()`, still runs on the pump. Rust closes the session.
+
+Demands, pump to Rust:
+
+| kind | then |
+|---|---|
+| 1 verdicts | `i32 n`, n x `i16` flags, n x `u8` mapping quality |
+| 2 cells | `i32 n`, n x (`u8` 1 if the accessor raised, `i32` length, bytes) |
+| 3 items | a shipment |
+| 4 Throwable | an exception payload |
+
+Input, Rust to pump:
+
+| kind | then |
+|---|---|
+| 0 go on | nothing (to start, after 3 and after 4) |
+| 1 verdicts | `i32 n`, n x `u8` (0 pass, j rejected by filter j, 255 raise), `i32 m`, m x (`i32` row, `u8` filter, `i32` token; 0: what the cell of that filter raised) |
+| 2 cells wanted | `u8` filter, `u8` column (1 bases), `i32 n`, n x `i32` row |
+
+Rules for the Rust side:
+
+- `Filters` sees records the chain never asks about. A verdict depends on
+  nothing but the record; counting goes through the consumption log. A filter
+  for which that isn't true runs with W = 1.
+- Where stock catches a Throwable, Rust flushes its effects at both edges of
+  the `try` block.
+- W = 1 with L = 1 reads nothing ahead. A source that isn't a regular file and
+  may be left before its end runs with W = 1: what was read can't be put back.
+- Filtering by pair, and SamReader methods other than `iterator()`,
+  `queryOverlapping(QueryInterval[])`, the header, the description and
+  `hasIndex()`, are protocol errors until a family needs them.
+
+The proofs are in the verify worktree, `rust-tests/s0p`.
+
 ## Handshake and platform checks
 
 HANDSHAKE (0.1) takes `i32 protocol` (1). It answers with:
