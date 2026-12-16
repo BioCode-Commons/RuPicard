@@ -1,6 +1,7 @@
 package org.rupicard.boot.pull;
 
 import java.util.function.Supplier;
+import org.rupicard.boot.Boot;
 import org.rupicard.boot.Handles;
 import org.rupicard.boot.In;
 import org.rupicard.boot.ProtocolError;
@@ -12,7 +13,9 @@ import org.rupicard.boot.ProtocolError;
  *
  * <p>A family may also keep slots for objects that its effects make ({@link #made}, L134). Rust counts
  * them, so it can name an object before it exists; an effect that uses one reads its reference with
- * {@link #readLater}.
+ * {@link #readLater}. No cap counts what these slots hold. So a generation is one call of Rust's, which for
+ * effects is one log: the first object of a later call drops those before it, and whoever needs one longer
+ * gives it a handle (L281, L283).
  */
 public final class Slots {
     private Object[] objects = new Object[16];
@@ -31,22 +34,25 @@ public final class Slots {
         this(false);
     }
 
-    /** Slots that a family fills, in its first generation, 1. */
+    /** Slots that a family fills. The generation is the number of the call that filled them ({@link Boot#calls}). */
     public static Slots made() {
-        final Slots s = new Slots(true);
-        s.advance();
-        return s;
+        return new Slots(true);
     }
 
-    /** Starts the next generation of a family's own slots. */
-    public void next() {
+    /** Drops the objects of a family's own slots. Their names are not given out again. */
+    public void clear() {
         own();
-        advance();
+        java.util.Arrays.fill(objects, 0, n, null);
     }
 
-    /** Gives the object the next index in a family's own slots. */
+    /** Gives the object the next index in a family's own slots, after those of the same call. */
     public void add(final Object o) {
         own();
+        final long call = Boot.calls();
+        if (generation != call) {
+            advance();
+            generation = call;
+        }
         put(o);
     }
 
@@ -81,6 +87,9 @@ public final class Slots {
         }
         if (index < 0 || index >= n) {
             throw new ProtocolError("slot " + index + " of " + n);
+        }
+        if (objects[index] == null) {
+            throw new ProtocolError("slot " + index + " was emptied");
         }
         return objects[index];
     }

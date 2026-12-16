@@ -744,7 +744,9 @@ decoding anything, and it asks for nothing that decodes or stores a value in the
 element: that can raise or print where stock never looks, and `equals()` sees some
 of it. What counts is the element after everything was asked of it: the columns and
 the loop's effects decode it while it is a slot. `Held` has the estimates for reads
-and variants; another kind of element gets its own, measured once against the heap.
+and variants; another kind of element gets its own, tested against the size of its
+objects. `Held.text` counts the letters of a text: one byte each, or two each when one
+of them is outside of Latin-1, which SAM and VCF text can have (L282).
 
 An estimate counts each part of an element by its own length (L268). No length
 follows from another one: a lenient reader accepts a read with one base and 100,000
@@ -757,17 +759,17 @@ proofs have an input for each part, in which only that part is large (`Parts`):
 | read from BAM | its bytes, and what is decoded from them |
 | variant | ID, bases of the alleles and their number, filters, INFO keys, texts, lists and entries, samples, numbers and other fields of the genotypes; the same in BCF, and in a file whose samples aren't in the order of their names, whose genotypes the codec decodes at once |
 
-Measured on these and on 20 usual kinds of reads and variants (`HeldSizes`), the
-estimate is 0.95 to 1.55 times what they hold. It is off by more where the length
-alone doesn't tell:
+The size is worked out from the objects that an element holds (`Size`), and what
+goes from the heap with 60 of them agrees with it. On these inputs the estimate is 1 to
+1.55 times that size, on 22 usual kinds of reads and variants 1 to 1.4 times. It is
+off by more where the length alone doesn't tell:
 
 - the tags of a BAM record: only their bytes are known, not their number. With 1,600
   tags of 5 bytes each the estimate is a third of what they hold once decoded, with
   tags of one byte at worst about a quarter;
 - the genotypes of a BCF file: neither the names nor the types of their fields are
   known. The estimate is up to 2.1 times what they hold, and for numbers of one byte
-  that become four it can be half;
-- text of a VCF file that isn't Latin-1 takes two bytes for a letter: half.
+  that become four it can be half.
 
 The cap is at most 1/128 of the heap, so a quarter means 1/32 of it. An estimate that
 is too high makes batches smaller. Neither can change a result, because no result
@@ -797,11 +799,42 @@ lives until the next batch of its source; after that the name is refused
 (protocol error, exit 70) and never means another record. A record that lives
 longer gets a handle from a family operation, and Rust releases it.
 
-An object that an effect makes goes into slots of the family's own
-(`Slots.made()`, L134), where Rust names it by counting. A reference to such an
-object is looked up when the effect that names it runs (`Slots.readLater`), so
-one log can make it and use it. A wrong one is then a protocol error during the
-replay, after the effects before it have taken place.
+**Objects that effects make** (L134, L281, L283) go into slots of the family's
+own (`Slots.made()`), where Rust names them by counting. A reference to one is
+looked up when the effect that names it runs (`Slots.readLater`), so one log can
+make it and use it. A wrong one is then a protocol error during the replay,
+after the effects before it have taken place.
+
+No cap counts what these slots hold. So they keep the objects of one call only,
+which for effects is one log: the first object that a later call makes drops all
+before it. Their generation is the number of that call; both sides count the
+calls (`Boot.calls`, `Channel::next_call`), so a replay that stops at an error
+leaves them in step. What the slots hold is then bounded by what one log carries
+and, for copies, by the window that they were copied from.
+
+A port uses them through `spi::pull::Made` and in no other way:
+
+```
+made.group(ch, |ch, made| {
+    let a = made.make(ch, MAKE, |w| ...)?;       // queues the effect, gives the name
+    ch.effect(service, ADD, |w| ...)             // names it: Ref::from(a)
+})?;
+```
+
+- What one element needs of such objects stands in one group. Its effects go into
+  one log, also beyond the cap of the log (`Channel::together`): so a name never
+  ends where the log happens to be full, and a group that runs on one input runs
+  on each. A name can't leave its group.
+- A call inside the group replays the log. The objects made before it are then
+  dropped by the next one that is made. One that is needed beyond that gets a
+  handle before, also one from which the next is made (LiftoverVcf). Without the
+  handle the run ends with exit 70, on any input.
+- An object that the loop keeps beyond its element gets a handle too.
+- `Made::clear` queues the family's effect that empties the slots. A loop that needs
+  none of them any more does it before it asks for the next batch, so that they
+  don't stay in the heap beside the new window.
+- An operation may fill such slots as well (`Made::by_call` names those). Two
+  objects that come from two calls and are needed together have slots of their own.
 
 **Read your writes.** A setter is an effect. If it is a plain assignment, Rust
 changes its own copy of the column too. Any other setter makes the columns
