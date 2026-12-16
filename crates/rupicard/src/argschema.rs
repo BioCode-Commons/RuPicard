@@ -9,21 +9,39 @@
 //! Format (tab separated; `#` starts a comment line; no empty cells):
 //!
 //! ```text
-//! schema             rupicard-args/1
+//! schema             rupicard-args/2
 //! source_sha256      <64 hex: sha256 of the dump-args file it was generated from>
 //! picard_jar_sha256  <64 hex: the jar the oracle ran; must equal the pins>
-//! arg  <Tool>  <long name>  <other aliases, comma separated, or ->  <collection 0|1>  <flag 0|1>  <special 0|1>
+//! arg  <Tool>  <long name>  <other aliases, comma separated, or ->  <collection 0|1>  <flag 0|1>  <special 0|1>  <Java type>
 //! ```
 //!
 //! `special` marks Barclay's own arguments (`arguments_file`, `help`, `version`,
-//! `showHidden`): no routing table may name them.
+//! `showHidden`): no routing table may name them. The type is the Java class
+//! Barclay parses each value into; [`is_path_type`] and [`may_hold_path`] read
+//! path arguments from it.
 
 use std::path::{Path, PathBuf};
 
 use crate::sha256;
 
 /// Schema tag of the file.
-pub const SCHEMA: &str = "rupicard-args/1";
+pub const SCHEMA: &str = "rupicard-args/2";
+
+/// True if an argument of this Java type is a path: the simple class name ends
+/// in `File` or `Path` (`java.io.File`, `htsjdk.io.HtsPath`,
+/// `picard.nio.PicardHtsPath`; a `GATKPath` too). Read from the type, never
+/// from the argument's name.
+pub fn is_path_type(java_type: &str) -> bool {
+    let simple = java_type.rsplit(['.', '$']).next().unwrap_or(java_type);
+    simple.ends_with("File") || simple.ends_with("Path")
+}
+
+/// True if a value of this Java type may name a file: a path type, or a
+/// `String`. Picard opens some String arguments as paths (`INPUT` of
+/// MarkDuplicates), and the schema cannot tell those from free text.
+pub fn may_hold_path(java_type: &str) -> bool {
+    is_path_type(java_type) || java_type == "java.lang.String"
+}
 
 /// One argument of one tool.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +58,8 @@ pub struct ArgDef {
     pub flag: bool,
     /// One of Barclay's special arguments.
     pub special: bool,
+    /// The Java type of a value.
+    pub java_type: String,
 }
 
 /// The parsed schema.
@@ -108,7 +128,7 @@ impl ArgSchema {
                 ["picard_jar_sha256", v] if jar.is_none() && is_hex64(v) => {
                     jar = Some(v.to_string())
                 }
-                ["arg", tool, long, aliases, coll, flag, special] => {
+                ["arg", tool, long, aliases, coll, flag, special, java_type] => {
                     let ok_name = |s: &str| {
                         !s.is_empty()
                             && s.bytes()
@@ -132,6 +152,7 @@ impl ArgSchema {
                         collection: bit(coll, "collection").map_err(at)?,
                         flag: bit(flag, "flag").map_err(at)?,
                         special: bit(special, "special").map_err(at)?,
+                        java_type: java_type.to_string(),
                     };
                     let clash = args.iter().filter(|a| a.tool == def.tool).any(|a| {
                         std::iter::once(&a.long)
