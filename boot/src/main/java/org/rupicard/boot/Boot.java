@@ -39,6 +39,8 @@ public final class Boot {
     /** Outcome kinds returned by the core: (kind &lt;&lt; 32) | value. */
     static final int OUTCOME_EXIT = 0;
     static final int OUTCOME_RETHROW = 1;
+    /** The bits of an outcome below its kind: an exit code or a token. */
+    static final long OUTCOME_VALUE = (1L << 56) - 1;
 
     /** Highest family number. */
     static final int MAX_FAMILY = 15;
@@ -97,13 +99,14 @@ public final class Boot {
      * stock call and nothing has reported it yet, or if the command ends with an exit code and an
      * announced exception was never fetched ({@link Pending}).
      *
-     * @param outcome (kind &lt;&lt; 32) | value: exit with the value, or rethrow the token's Throwable
+     * @param outcome (kind &lt;&lt; 56) | value: exit with the value (its low 32 bits), or rethrow the
+     *     token's Throwable
      * @throws Throwable the original Throwable, for a rethrow
      */
     public static void finish(final long outcome) throws Throwable {
         Throwable rethrown = null;
         try {
-            rethrown = decide((int) (outcome >>> 32), (int) outcome);
+            rethrown = decide((int) (outcome >>> 56), outcome & OUTCOME_VALUE);
         } catch (final Throwable t) {
             // no memory, also for System.exit itself
             internalError(NO_END);
@@ -112,7 +115,7 @@ public final class Boot {
     }
 
     /** Exits, or returns what to rethrow. */
-    private static Throwable decide(final int kind, final int value) {
+    private static Throwable decide(final int kind, final long value) {
         if (kind == OUTCOME_EXIT && value == EXIT_INTERNAL) {
             internalError(null); // the core has said why
         }
@@ -122,7 +125,7 @@ public final class Boot {
             if (rethrown == null) {
                 internalError("the core asked to rethrow token " + value + ", which does not exist");
             }
-        } else if (kind != OUTCOME_EXIT) {
+        } else if (kind != OUTCOME_EXIT || value >>> 32 != 0) {
             internalError("the core returned the unknown outcome " + kind + ", " + value);
         }
         try {
@@ -138,7 +141,7 @@ public final class Boot {
         }
         stopIfFailed();
         if (rethrown == null) {
-            System.exit(value);
+            System.exit((int) value);
         }
         return rethrown;
     }

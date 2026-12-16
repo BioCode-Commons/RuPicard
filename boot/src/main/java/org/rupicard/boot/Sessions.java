@@ -12,8 +12,8 @@ import java.util.Arrays;
  * operation on a session's objects runs on its pump: the body, the tasks Rust sends while it is
  * suspended, and the unwinding on CLOSE.
  *
- * <p>Payloads: a step that leaves the session suspended answers NEED_INPUT with i32 session, then
- * the demand; a body that returns answers OK with i32 session, then its result; a body whose stock
+ * <p>Payloads: a step that leaves the session suspended answers NEED_INPUT with i64 session, then
+ * the demand; a body that returns answers OK with i64 session, then its result; a body whose stock
  * code throws ({@link Stock.Raised}) answers EXCEPTION (a token) and the session is finished; any
  * other Throwable of a body or a task is a PROTOCOL error. A finished or suspended session must
  * still be closed.
@@ -81,7 +81,7 @@ public final class Sessions {
         }
 
         /** The session id. */
-        public int id() {
+        public long id() {
             return s.id;
         }
 
@@ -92,7 +92,7 @@ public final class Sessions {
     }
 
     private static final class PumpThread extends Thread {
-        PumpThread(final Runnable body, final int id) {
+        PumpThread(final Runnable body, final long id) {
             // stack size 0: the JVM's thread stack size, the one -Xss sets for main as well
             super(null, body, "rupicard-pump-" + id, 0);
             setDaemon(true);
@@ -105,7 +105,7 @@ public final class Sessions {
     }
 
     private static final class Session {
-        final int id;
+        final long id;
         final Thread thread;
         final Object lock = new Object();
         int state = CREATED;
@@ -118,7 +118,7 @@ public final class Sessions {
         Throwable postError;
         boolean closing;
 
-        Session(final int id, final Body body) {
+        Session(final long id, final Body body) {
             this.id = id;
             final Pump pump = new Pump(this);
             this.thread = new PumpThread(() -> pumpMain(body, pump), id);
@@ -235,12 +235,9 @@ public final class Sessions {
 
     /** The open sessions. They are numbered 1, 2, ... and no number is given out twice (L171). */
     private static Session[] table = new Session[8];
-    private static int next = 1;
+    private static long next = 1;
 
-    private static synchronized int register(final Body body) {
-        if (next == Integer.MAX_VALUE) {
-            throw new ProtocolError("no session numbers are left");
-        }
+    private static synchronized long register(final Body body) {
         int i = 0;
         while (i < table.length && table[i] != null) {
             i++;
@@ -272,10 +269,10 @@ public final class Sessions {
         }
     }
 
-    /** OPEN (called by a family's open operation): answers OK with i32 session. */
+    /** OPEN (called by a family's open operation): answers OK with i64 session. */
     public static int open(final Body body, final Out out) {
-        final int id = register(body);
-        out.i32(id);
+        final long id = register(body);
+        out.i64(id);
         return Status.OK;
     }
 
@@ -308,7 +305,7 @@ public final class Sessions {
         switch (s.post) {
             case P_NEED:
                 s.state = WAITING;
-                out.i32(s.id);
+                out.i64(s.id);
                 out.bytes(s.postBytes == null ? new byte[0] : s.postBytes);
                 return Status.NEED_INPUT;
             case P_TASK_DONE:
@@ -321,7 +318,7 @@ public final class Sessions {
             case P_DONE:
                 s.state = FINISHED;
                 join(s);
-                out.i32(s.id);
+                out.i64(s.id);
                 out.bytes(s.postBytes == null ? new byte[0] : s.postBytes);
                 return Status.OK;
             case P_FAILED:

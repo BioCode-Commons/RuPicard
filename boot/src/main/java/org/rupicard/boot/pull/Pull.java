@@ -49,7 +49,7 @@ import org.rupicard.boot.Tokens;
  *   <li>GO (start, or after ITEMS and THREW): nothing;
  *   <li>WANT: u8 filter, u8 column (1: bases), i32 n, n x i32 row, ascending;
  *   <li>VERDICT: i32 n, n x u8 code (0 pass, j rejected by filter j, 255 raise), then i32 m and m x
- *       (i32 row, u8 filter, i32 token; token 0 raises the cell of that filter).
+ *       (i32 row, u8 filter, i64 token; token 0 raises the cell of that filter).
  * </ul>
  */
 public final class Pull {
@@ -175,7 +175,7 @@ public final class Pull {
     }
 
     /**
-     * Opens a session (a family's open operation): answers OK with i32 session. Installs the
+     * Opens a session (a family's open operation): answers OK with i64 session. Installs the
      * thread-aware streams.
      *
      * @param values per Picard filter, what it evaluates when it rejects a record
@@ -405,11 +405,11 @@ public final class Pull {
             raiseAt[at(k)] = 0;
             raises[at(k)] = null;
         }
-        final int m = in.count(9);
+        final int m = in.count(13);
         for (int k = 0; k < m; k++) {
             final int row = in.i32();
             final int filter = in.u8();
-            final int token = in.i32();
+            final long token = in.i64();
             if (row < 0 || row >= n || (codes[at(row)] & 0xFF) != RAISE || raiseAt[at(row)] != 0 || filter < 1
                     || filter > values.length) {
                 throw new ProtocolError("pull session: raise of row " + row + " at filter " + filter);

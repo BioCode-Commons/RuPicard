@@ -44,16 +44,16 @@ pub enum Outcome {
     /// `System.exit(code)`.
     Exit(i32),
     /// Rethrow the token's Throwable from `Boot.main`.
-    Rethrow(i32),
+    Rethrow(i64),
 }
 
 impl Outcome {
-    /// The long `Boot.finish` takes: `(kind << 32) | value`, kind 0 exit, 1
-    /// rethrow.
+    /// The long `Boot.finish` takes: `(kind << 56) | value`, kind 0 exit (the
+    /// code in 32 bits), 1 rethrow (the token).
     pub fn encode(self) -> i64 {
         match self {
             Outcome::Exit(c) => i64::from(c as u32),
-            Outcome::Rethrow(t) => (1i64 << 32) | i64::from(t as u32),
+            Outcome::Rethrow(t) => (1i64 << 56) | t,
         }
     }
 }
@@ -422,6 +422,7 @@ mod tests {
         assert_eq!(Outcome::Exit(0).encode(), 0);
         assert_eq!(Outcome::Exit(3).encode(), 3);
         assert_eq!(Outcome::Exit(-1).encode(), 0xFFFF_FFFF);
-        assert_eq!(Outcome::Rethrow(5).encode(), (1 << 32) | 5);
+        assert_eq!(Outcome::Rethrow(5).encode(), (1 << 56) | 5);
+        assert_eq!(Outcome::Rethrow(1 << 40).encode(), (1 << 56) | (1 << 40));
     }
 }

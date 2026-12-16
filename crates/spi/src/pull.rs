@@ -485,7 +485,7 @@ const RAISE: u8 = 255;
 
 /// A pull session.
 pub struct Pull {
-    session: i32,
+    session: i64,
     limits: Limits,
     /// Items of all shipments so far.
     shipped: u64,
@@ -504,7 +504,7 @@ enum Came {
 impl Pull {
     /// Takes the session a family's open operation answered for these limits.
     /// `valued` says for each filter whether its rejections carry values.
-    pub fn opened(session: i32, limits: Limits, valued: &[bool]) -> Pull {
+    pub fn opened(session: i64, limits: Limits, valued: &[bool]) -> Pull {
         Pull {
             session,
             limits,
@@ -516,7 +516,7 @@ impl Pull {
     }
 
     /// The session id, for tasks on its pump.
-    pub fn session(&self) -> i32 {
+    pub fn session(&self) -> i64 {
         self.session
     }
 
@@ -712,7 +712,7 @@ fn verdicts<T: Transport>(
     }
     input.count(raises.len())?;
     for (i, j, token) in raises {
-        input.i32(i as i32).u8(j).i32(token);
+        input.i32(i as i32).u8(j).i64(token);
     }
     Ok(())
 }
@@ -729,7 +729,7 @@ pub fn open<T: Transport>(
 ) -> Result<Pull, Fault> {
     let id = match ch.call(service, op, handle)? {
         Answer::Ok(mut r) => {
-            let id = r.i32()?;
+            let id = r.i64()?;
             r.end()?;
             id
         }
@@ -741,7 +741,7 @@ pub fn open<T: Transport>(
         }
     };
     let mut w = Writer::new();
-    w.i32(id);
+    w.i64(id);
     let id = session::opened(ch, Reader::new(w.as_bytes()))?;
     Ok(Pull::opened(id, limits, valued))
 }

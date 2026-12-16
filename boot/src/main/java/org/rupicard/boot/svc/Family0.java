@@ -291,13 +291,13 @@ public final class Family0 implements Family {
     }
 
     /**
-     * NEW_THROWABLE: str class, str message (nullable), i32 cause token (0 for none). Answers OK
-     * with i32 token, or EXCEPTION when the constructor itself throws.
+     * NEW_THROWABLE: str class, str message (nullable), i64 cause token (0 for none). Answers OK
+     * with i64 token, or EXCEPTION when the constructor itself throws.
      */
     private static int newThrowable(final In in, final Out out) throws Stock.Raised {
         final String cls = in.strNonNull();
         final String message = in.str();
-        final int cause = in.i32();
+        final long cause = in.i64();
         in.end();
         final Throwable causeT = cause == 0 ? null : Tokens.get(cause);
         final ClassLoader loader = Boot.class.getClassLoader();
@@ -325,7 +325,7 @@ public final class Family0 implements Family {
                 throw new ProtocolError("cannot construct " + cls + ": " + e);
             }
         });
-        out.i32(Tokens.put(t));
+        out.i64(Tokens.put(t));
         return Status.OK;
     }
 

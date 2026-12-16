@@ -144,7 +144,7 @@ The status word is laid out as follows:
 | 0 | OK | the operation's result |
 | 1 | EXCEPTION | a token (below) |
 | 2 | RESPONSE_TOO_SMALL | none: the operation ran and its whole response waits under the ticket |
-| 3 | NEED_INPUT | `i32 session`, then the session's demand |
+| 3 | NEED_INPUT | `i64 session`, then the session's demand |
 | 0x7F | PROTOCOL | UTF-8 message; the call was malformed, or the boot jar's own code failed (a boundary bug, never stock behaviour) |
 
 RESPONSE_TOO_SMALL never runs anything twice. Rust grows its buffer to at
@@ -205,7 +205,7 @@ nested at most 32 deep.
 | 8 | Double | raw bits, i64 |
 | 9 | String | string |
 | 10 | object under a handle | i64 (Rust to Java only) |
-| 11 | Throwable of a token | i32 (Rust to Java only) |
+| 11 | Throwable of a token | i64 (Rust to Java only) |
 | 12 | enum | class, constant name |
 | 13 | list | i32 n, then n values (Java iteration order) |
 | 14 | object without a value form | i64 new handle, class (Java to Rust only) |
@@ -239,9 +239,22 @@ behind that place would end the command with exit 70.
 
 Java keeps its objects in arrays, never hash maps, so it takes no identity
 hash. A handle is a positive `i64`, and 0 is never one. RELEASE (0.6) frees a
-handle. The number of a handle, a token, a session or a generation of slots is
-never used again in a JVM, and an old one is refused as an internal error (L171).
-Rust treats them as opaque.
+handle.
+
+The number of a handle, a token, a session or a generation of slots is never used
+again in a JVM, and an old one is refused as an internal error (L171). Rust treats
+each as an opaque `i64`. No command can run out of them (L174):
+
+- **Handle**: one for each object that a family puts under one, so there can be
+  several per record. Its place in the table is retired after 2^31 - 1 releases,
+  and a new place takes over. Only the objects alive at one time are limited, by
+  the length of a Java array.
+- **Token**: one for each Throwable that reaches Rust or that Rust makes, so one
+  per record in a loop that catches one per record. 56 bits, because the outcome
+  of a command has to carry one.
+- **Session**: one for each open, so one per iterator chain. 64 bits.
+- **Generation**: one for each NEXT of a source and for each step of a family's
+  own slots, so one per record at batch size 1. 64 bits.
 
 A handle that another family may take holds stock's object itself, never a
 wrapper. What a family wants to know besides is kept beside it. Two handles may
@@ -276,7 +289,7 @@ A token is a Throwable that stays in Java. The EXCEPTION payload is:
 - `i32 context`: the index of the failing effect in a replay, the index of the
   failing step or item in the request of an operation on a list, and -1
   otherwise;
-- `i32 token`;
+- `i64 token`;
 - `i32 n`;
 - `n` times: class, message (nullable), `toString()`, outermost first. The
   chain is cut at 64 levels or at a cycle.
@@ -438,11 +451,11 @@ gives it the JVM's thread stack size, the same as main.
 Main and pump hand control to each other through a rendezvous, so they are
 never runnable at the same time. Sessions use these operations:
 
-- **Open**: a family's open operation answers OK with `i32 session`.
+- **Open**: a family's open operation answers OK with `i64 session`.
 - **RESUME (0.4)**: starts or continues the body with its input. It answers
   one of three ways:
   - NEED_INPUT(session, demand) when the body suspends;
-  - OK(`i32 session`, result) when the body returns;
+  - OK(`i64 session`, result) when the body returns;
   - EXCEPTION when the body throws.
 - **Task**: a family operation runs on the pump of a suspended session, for
   example an operation on an object the session's thread owns.
@@ -694,7 +707,7 @@ Input, Rust to pump:
 | kind | then |
 |---|---|
 | 0 go on | nothing (to start, after 3 and after 4) |
-| 1 verdicts | `i32 n`, n x `u8` (0 pass, j rejected by filter j, 255 raise), `i32 m`, m x (`i32` row, `u8` filter, `i32` token; 0: what the cell of that filter raised) |
+| 1 verdicts | `i32 n`, n x `u8` (0 pass, j rejected by filter j, 255 raise), `i32 m`, m x (`i32` row, `u8` filter, `i64` token; 0: what the cell of that filter raised) |
 | 2 cells wanted | `u8` filter, `u8` column (1 bases), `i32 n`, n x `i32` row |
 
 Rules for the Rust side:
@@ -849,7 +862,7 @@ Operations:
 | 6 | RELEASE | none (handle) | none |
 | 7 | TOKEN_RELEASE | none (handle = token) | none |
 | 8 | TOKEN_INSTANCEOF | class name | bool |
-| 9 | NEW_THROWABLE | class, message?, i32 cause token or 0 | i32 token |
+| 9 | NEW_THROWABLE | class, message?, i64 cause token or 0 | i64 token |
 | 10 | GET_PROPERTY | key | string? |
 | 11 | NOW | none | i64 millis, `Date.toString()` |
 | 12 | DATE_STRING | i64 millis | `new Date(millis).toString()` |
@@ -870,7 +883,7 @@ Effects:
 |---|---|---|
 | 0 | PRINT | u8 stream (1 out, 2 err), u8 mode (0 `print`, 1 `println`, 2 `println()`), value (modes 0 and 1) |
 | 1 | FLUSH | u8 stream |
-| 2 | LOG | class, u8 level (0 error, 1 warn, 2 info, 3 debug), i32 token or 0, values: `Log.getInstance(class).<level>([t,] parts)` |
+| 2 | LOG | class, u8 level (0 error, 1 warn, 2 info, 3 debug), i64 token or 0, values: `Log.getInstance(class).<level>([t,] parts)` |
 | 3 | SET_PROPERTY | key, value? (null clears) |
 | 4 | HTS_GLOBAL | u8 setting, then its argument (below) |
 

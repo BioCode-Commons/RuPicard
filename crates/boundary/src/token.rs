@@ -23,8 +23,8 @@ pub struct Level {
 /// A Java Throwable held in Java.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
-    /// The token id (Java's token table index; never 0).
-    pub id: i32,
+    /// The token (never 0, and never used again in a JVM).
+    pub id: i64,
     /// The failing effect's index, when the Throwable came from a replay.
     pub context: Option<u32>,
     /// The cause chain, outermost first (cut at 64 levels or a cycle).
@@ -35,7 +35,7 @@ pub struct Token {
 pub const MAX_CHAIN: usize = 64;
 
 impl Token {
-    /// Decodes an EXCEPTION payload: i32 context (-1 none), i32 token, i32
+    /// Decodes an EXCEPTION payload: i32 context (-1 none), i64 token, i32
     /// chain length, then per level class, message, toString.
     pub fn read(r: &mut Reader<'_>) -> Result<Token, WireError> {
         let context = r.i32()?;
@@ -47,7 +47,7 @@ impl Token {
                     .map_err(|_| WireError(format!("token context {context}")))?,
             )
         };
-        let id = r.i32()?;
+        let id = r.i64()?;
         if id < 1 {
             return Err(WireError(format!("token id {id}")));
         }
@@ -84,9 +84,9 @@ mod tests {
     use super::*;
     use crate::wire::Writer;
 
-    fn payload(ctx: i32, id: i32, levels: &[(&str, Option<&str>, &str)]) -> Vec<u8> {
+    fn payload(ctx: i32, id: i64, levels: &[(&str, Option<&str>, &str)]) -> Vec<u8> {
         let mut w = Writer::new();
-        w.i32(ctx).i32(id).i32(levels.len() as i32);
+        w.i32(ctx).i64(id).i32(levels.len() as i32);
         for (c, m, t) in levels {
             w.str(c).unwrap().str_opt(*m).unwrap().str(t).unwrap();
         }

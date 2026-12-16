@@ -87,7 +87,7 @@ pub enum Answer<'a> {
     /// NEED_INPUT: a suspended session and its demand.
     Need {
         /// The session.
-        session: i32,
+        session: i64,
         /// What it needs.
         demand: Reader<'a>,
     },
@@ -353,7 +353,7 @@ fn answer(w: Word, resp: &[u8]) -> Result<Answer<'_>, Fault> {
         Word::Exception(n) => Ok(Answer::Thrown(Token::read(&mut Reader::new(&resp[..n]))?)),
         Word::NeedInput(n) => {
             let mut r = Reader::new(&resp[..n]);
-            let session = r.i32()?;
+            let session = r.i64()?;
             if session < 1 {
                 return Err(Fault::Internal(format!("NEED_INPUT for session {session}")));
             }

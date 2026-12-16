@@ -105,13 +105,13 @@ final class Family0Hts {
     }
 
     /**
-     * E_LOG: str class (binary name), u8 level, i32 token of a Throwable (0 for none), then the
+     * E_LOG: str class (binary name), u8 level, i64 token of a Throwable (0 for none), then the
      * message parts as values. Calls {@code Log.getInstance(class).<level>([throwable,] parts)}.
      */
     static Effects.Effect logEffect(final In p) {
         final String cls = p.strNonNull();
         final int level = p.u8();
-        final int token = p.i32();
+        final long token = p.i64();
         final Object[] parts = Values.readArray(p);
         if (level > DEBUG) {
             throw new ProtocolError("log level " + level);

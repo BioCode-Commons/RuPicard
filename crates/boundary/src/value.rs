@@ -34,7 +34,7 @@ pub enum Value {
     /// An object under a handle (Rust to Java).
     Handle(i64),
     /// The Throwable of a token (Rust to Java).
-    Token(i32),
+    Token(i64),
     /// An enum constant: class binary name and constant name.
     Enum {
         /// Declaring class.
@@ -143,7 +143,7 @@ impl Value {
                 w.u8(HANDLE).i64(*h);
             }
             Value::Token(t) => {
-                w.u8(TOKEN).i32(*t);
+                w.u8(TOKEN).i64(*t);
             }
             Value::Enum { class, name } => {
                 w.u8(ENUM).java(class)?.java(name)?;

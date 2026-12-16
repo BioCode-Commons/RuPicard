@@ -17,8 +17,8 @@ public final class Tally {
     private static final List<String> sourceKinds = new ArrayList<>();
     /** Per source kind: batches, records, largest batch. */
     private static final List<long[]> sourceCounts = new ArrayList<>();
-    private static int sessionsOpened;
-    private static int sessionsClosed;
+    private static long sessionsOpened;
+    private static long sessionsClosed;
 
     public static synchronized void call(final int service, final int op) {
         if (service < 0 || service > 255 || op < 0 || op > 255) {
@@ -56,7 +56,7 @@ public final class Tally {
     /**
      * TALLY response: i64 invalid calls; i32 n, then n x (u8 service, u8 op, i64 count) in
      * service, op order (nonzero only); i32 m, then m x (str kind, i64 batches, i64 records, i64
-     * largest) in first-seen order; i32 sessions opened, i32 closed; i32 peak handles, i32 live
+     * largest) in first-seen order; i64 sessions opened, i64 closed; i32 peak handles, i32 live
      * handles, i32 peak tokens, i32 live tokens, i32 undelivered tickets.
      */
     public static synchronized void write(final Out out) {
@@ -92,8 +92,8 @@ public final class Tally {
             out.i64(c[1]);
             out.i64(c[2]);
         }
-        out.i32(sessionsOpened);
-        out.i32(sessionsClosed);
+        out.i64(sessionsOpened);
+        out.i64(sessionsClosed);
         out.i32(Handles.peak());
         out.i32(Handles.live());
         out.i32(Tokens.peak());

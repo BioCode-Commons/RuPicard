@@ -69,7 +69,7 @@ public final class Values {
             case HANDLE:
                 return Handles.get(in.i64());
             case TOKEN:
-                return Tokens.get(in.i32());
+                return Tokens.get(in.i64());
             case ENUM:
                 return enumConstant(in.strNonNull(), in.strNonNull());
             case LIST: {

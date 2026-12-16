@@ -168,8 +168,8 @@ pub fn java_tally<T: Transport>(ch: &mut Channel<T>) -> Result<JavaTally, Fault>
             largest: r.i64()? as u64,
         });
     }
-    t.sessions_opened = r.i32()? as u64;
-    t.sessions_closed = r.i32()? as u64;
+    t.sessions_opened = r.i64()? as u64;
+    t.sessions_closed = r.i64()? as u64;
     t.peak_handles = r.i32()? as u64;
     t.live_handles = r.i32()? as u64;
     t.peak_tokens = r.i32()? as u64;
@@ -190,20 +190,20 @@ pub fn release<T: Transport>(ch: &mut Channel<T>, handle: i64) -> Result<(), Fau
 }
 
 /// TOKEN_RELEASE: the Throwable was handled; Java forgets it.
-pub fn token_release<T: Transport>(ch: &mut Channel<T>, token: i32) -> Result<(), Fault> {
+pub fn token_release<T: Transport>(ch: &mut Channel<T>, token: i64) -> Result<(), Fault> {
     ch.req();
-    unit(ch, OP_TOKEN_RELEASE, i64::from(token))
+    unit(ch, OP_TOKEN_RELEASE, token)
 }
 
 /// TOKEN_INSTANCEOF: is the token's Throwable an instance of the class (or
 /// interface) with this binary name? No class is loaded to answer.
 pub fn token_instanceof<T: Transport>(
     ch: &mut Channel<T>,
-    token: i32,
+    token: i64,
     class: &str,
 ) -> Result<bool, Fault> {
     ch.req().str(class)?;
-    let mut r = ch.call_ok(SERVICE, OP_TOKEN_INSTANCEOF, i64::from(token))?;
+    let mut r = ch.call_ok(SERVICE, OP_TOKEN_INSTANCEOF, token)?;
     let b = r.bool()?;
     r.end()?;
     Ok(b)
@@ -215,14 +215,14 @@ pub fn new_throwable<T: Transport>(
     ch: &mut Channel<T>,
     class: &str,
     message: Option<&str>,
-    cause: Option<i32>,
-) -> Result<i32, Fault> {
+    cause: Option<i64>,
+) -> Result<i64, Fault> {
     ch.req()
         .str(class)?
         .str_opt(message)?
-        .i32(cause.unwrap_or(0));
+        .i64(cause.unwrap_or(0));
     let mut r = ch.call_ok(SERVICE, OP_NEW_THROWABLE, 0)?;
-    let t = r.i32()?;
+    let t = r.i64()?;
     r.end()?;
     Ok(t)
 }
@@ -434,11 +434,11 @@ pub fn log<T: Transport>(
     ch: &mut Channel<T>,
     class: &str,
     level: Level,
-    throwable: Option<i32>,
+    throwable: Option<i64>,
     parts: &[Value],
 ) -> Result<(), Fault> {
     ch.effect(SERVICE, EFFECT_LOG, |w| {
-        w.str(class)?.u8(level as u8).i32(throwable.unwrap_or(0));
+        w.str(class)?.u8(level as u8).i64(throwable.unwrap_or(0));
         Value::write_all(parts, w)
     })
 }

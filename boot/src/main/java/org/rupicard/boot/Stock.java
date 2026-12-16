@@ -153,7 +153,7 @@ public final class Stock {
     }
 
     /** The Throwable of a token Rust sends back to be raised in stock's code; the token is gone. */
-    public static Raised again(final int token) {
+    public static Raised again(final long token) {
         final Throwable t = Tokens.take(token);
         if (t == null) {
             throw new ProtocolError("unknown token " + token);

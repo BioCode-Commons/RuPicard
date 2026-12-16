@@ -88,7 +88,7 @@ pub fn throw<T: Transport>(ch: &mut Channel<T>, chain: &[(&str, Option<&str>)]) 
 }
 
 /// SESSION_OPEN: the test session (it sums the values it is fed).
-pub fn session_open<T: Transport>(ch: &mut Channel<T>) -> Result<i32, Fault> {
+pub fn session_open<T: Transport>(ch: &mut Channel<T>) -> Result<i64, Fault> {
     ch.req();
     let bytes = ch.call_ok(SERVICE, OP_SESSION_OPEN, 0)?.rest().to_vec();
     session::opened(ch, Reader::new(&bytes))
@@ -122,7 +122,7 @@ pub enum Fed {
 }
 
 /// Feeds the test session.
-pub fn feed<T: Transport>(ch: &mut Channel<T>, session: i32, input: &[u8]) -> Result<Fed, Fault> {
+pub fn feed<T: Transport>(ch: &mut Channel<T>, session: i64, input: &[u8]) -> Result<Fed, Fault> {
     match session::resume(ch, session, input)? {
         Step::Need(mut d) => {
             let s = d.i32()?;
@@ -150,9 +150,9 @@ pub struct TaskReport {
 }
 
 /// SESSION_TASK: runs a task on the suspended pump (x < 0 throws).
-pub fn task<T: Transport>(ch: &mut Channel<T>, session: i32, x: i64) -> Result<TaskReport, Fault> {
+pub fn task<T: Transport>(ch: &mut Channel<T>, session: i64, x: i64) -> Result<TaskReport, Fault> {
     ch.req().i64(x);
-    let a = ch.call(SERVICE, OP_SESSION_TASK, i64::from(session))?;
+    let a = ch.call(SERVICE, OP_SESSION_TASK, session)?;
     match session::task(session, a)? {
         Step::TaskDone(mut r) => {
             let t = TaskReport {

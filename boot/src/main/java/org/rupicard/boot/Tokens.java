@@ -7,7 +7,8 @@ import java.util.Arrays;
  * Rust gets a token: its id, the context (the failing effect's index in a replay), and the cause
  * chain as class, message and toString() per level. Rust raises it where stock would throw: it
  * may catch it (and release it) or end the command by rethrowing the very same object from
- * {@code Boot.main}. Tokens are numbered 1, 2, ... and no number is given out twice (L171).
+ * {@code Boot.main}. Tokens are numbered 1, 2, ... and no number is given out twice (L171). The
+ * outcome of a command has 56 bits for one ({@link Boot#finish}).
  */
 public final class Tokens {
     private Tokens() {}
@@ -19,16 +20,16 @@ public final class Tokens {
 
     private static Throwable[] table = new Throwable[16];
     /** The token of each place in {@code table}; 0 where it is free. */
-    private static int[] ids = new int[16];
-    private static int next = 1;
+    private static long[] ids = new long[16];
+    private static long next = 1;
     private static int live;
     private static int peak;
 
-    public static synchronized int put(final Throwable t) {
+    public static synchronized long put(final Throwable t) {
         if (t == null) {
             throw new ProtocolError("a null Throwable cannot be a token");
         }
-        if (next == Integer.MAX_VALUE) {
+        if (next > Boot.OUTCOME_VALUE) {
             throw new ProtocolError("no token numbers are left");
         }
         int i = place(0);
@@ -44,7 +45,7 @@ public final class Tokens {
         return ids[i];
     }
 
-    private static int place(final int id) {
+    private static int place(final long id) {
         for (int i = 0; i < ids.length; i++) {
             if (ids[i] == id) {
                 return i;
@@ -54,7 +55,7 @@ public final class Tokens {
     }
 
     public static synchronized Throwable get(final long id) {
-        final int i = id < 1 || id >= next ? -1 : place((int) id);
+        final int i = id < 1 ? -1 : place(id);
         if (i < 0) {
             throw new ProtocolError("unknown token " + id);
         }
@@ -63,11 +64,11 @@ public final class Tokens {
 
     public static synchronized void release(final long id) {
         get(id);
-        take((int) id);
+        take(id);
     }
 
     /** The Throwable of a token, removed from the table; null if there is none. */
-    public static synchronized Throwable take(final int id) {
+    public static synchronized Throwable take(final long id) {
         final int i = id < 1 ? -1 : place(id);
         if (i < 0) {
             return null;
@@ -88,7 +89,7 @@ public final class Tokens {
     }
 
     /**
-     * Writes an EXCEPTION payload for what stock's code raised: i32 context, i32 token, i32 chain
+     * Writes an EXCEPTION payload for what stock's code raised: i32 context, i64 token, i32 chain
      * length, then per level str class, str message (nullable), str toString. Anything written
      * before is dropped. There is no such method for a plain Throwable: only {@link Stock} can say
      * that it came from stock's code.
@@ -96,9 +97,9 @@ public final class Tokens {
     public static void write(final Out out, final Stock.Raised raised, final int context) {
         out.reset();
         final Throwable t = raised.thrown();
-        final int id = put(t);
+        final long id = put(t);
         out.i32(context);
-        out.i32(id);
+        out.i64(id);
         final Throwable[] chain = new Throwable[MAX_CHAIN];
         int n = 0;
         for (Throwable c = t; c != null && n < MAX_CHAIN; c = c.getCause()) {
