@@ -847,6 +847,18 @@ fn user_id(status: &str) -> Option<&str> {
     line.split_ascii_whitespace().next()
 }
 
+/// Whether SIGCHLD is neither blocked nor ignored (L315). Blocked, the end of a
+/// child would leave a pending signal that java inherits; ignored, nobody can
+/// tell how the child ended. Without both masks the answer is no.
+fn children_can_be_awaited(status: &str) -> bool {
+    const SIGCHLD: u64 = 1 << 16; // signal 17 on x86_64 and aarch64
+    ["SigBlk:", "SigIgn:"].iter().all(|name| {
+        let mask = status.lines().find_map(|l| l.strip_prefix(name));
+        mask.and_then(|m| u64::from_str_radix(m.trim(), 16).ok())
+            .is_some_and(|m| m & SIGCHLD == 0)
+    })
+}
+
 /// Whether the C library takes a user from `/etc/passwd` before it asks anyone
 /// else.
 fn passwd_decides(nsswitch: &str) -> bool {
@@ -966,6 +978,11 @@ fn home() -> Result<PathBuf, String> {
     let status = text("/proc/self/status")?;
     let uid = user_id(&status).ok_or("/proc/self/status has no user id")?;
     let Some(home) = home_of(uid, &read("/etc/passwd")?)? else {
+        if !children_can_be_awaited(&status) {
+            return Err(format!(
+                "{GETENT} is not asked, since SIGCHLD is blocked or ignored"
+            ));
+        }
         return home_from_getent(uid);
     };
     if !passwd_decides(&text("/etc/nsswitch.conf")?) {
