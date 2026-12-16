@@ -16,6 +16,7 @@ module	jdk	crates/jdk/src/java/lang/long.rs	B4J
 module	jdk	crates/jdk/src/java/lang/math.rs	B4J
 module	jdk	crates/jdk/src/java/lang/object.rs	B4J
 module	jdk	crates/jdk/src/java/lang/throwable.rs	B4J
+module	jdk	crates/jdk/src/java/util/arrays.rs	B4J
 module	jdk	crates/jdk/src/java/util/hash_map.rs	B4J
 module	jdk	crates/jdk/src/java/util/hash_set.rs	B4J
 module	jdk	crates/jdk/src/java/util/linked_hash_map.rs	B4J
