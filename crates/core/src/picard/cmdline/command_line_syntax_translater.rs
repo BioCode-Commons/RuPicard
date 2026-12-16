@@ -20,6 +20,15 @@ const BARCLAY_SHORT_OPTION_PREFIX: &str = "-";
 const BARCLAY_LONG_OPTION_PREFIX: &str = "--";
 const LEGACY_VALUE_SEPARATOR: &str = "=";
 
+// What one call of SPLIT gets. Stock splits one argument at a time; here the texts of a call, their
+// parts and the answer are in the JVM's heap together (L339, L360). Besides its letters an argument
+// takes about 160 bytes there, three Strings and an array, so this many of them 160 KiB.
+const SPLIT_COUNT: usize = 1024;
+// The letters are there three times, at most two bytes each: 192 KiB for this many bytes, which is what
+// the response buffer has at the start. Both together are less than 512 KiB. A longer argument goes
+// alone, as in stock. Linux takes none of more than 128 KiB.
+const SPLIT_BYTES: usize = 64 << 10;
+
 fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
@@ -97,7 +106,18 @@ pub fn convert_picard_style_to_posix_style<T: Transport>(
         return Ok(converted);
     }
     // stock splits them one by one, and nothing happens in between
-    let pairs = runtime::split(ch, LEGACY_VALUE_SEPARATOR, 2, argv)?;
+    let mut split = |some| runtime::split(ch, LEGACY_VALUE_SEPARATOR, 2, some);
+    let mut pairs = Vec::with_capacity(argv.len());
+    let (mut first, mut bytes) = (0, 0);
+    for (i, arg) in argv.iter().enumerate() {
+        let more = 2 * arg.units().len();
+        if i > first && (i - first == SPLIT_COUNT || bytes + more > SPLIT_BYTES) {
+            pairs.extend(split(&argv[first..i])?);
+            (first, bytes) = (i, 0);
+        }
+        bytes += more;
+    }
+    pairs.extend(split(&argv[first..])?);
     for (original, mut pair) in argv.iter().zip(pairs) {
         match pair.len() {
             1 => converted.push(original.clone()), // assume positional arg
