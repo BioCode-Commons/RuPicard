@@ -14,6 +14,7 @@ import org.broadinstitute.barclay.argparser.CommandLineParserOptions;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.barclay.argparser.LegacyCommandLineArgumentParser;
 import org.broadinstitute.barclay.argparser.NamedArgumentDefinition;
+import org.rupicard.boot.Boot;
 import org.rupicard.boot.Effects;
 import org.rupicard.boot.Family;
 import org.rupicard.boot.Handles;
@@ -89,7 +90,11 @@ public final class Family1 implements Family {
                 return Status.OK;
             }
             case PARSE: {
-                final String[] argv = in.strings(false);
+                // one at a time, so that there is never a second set of the command's strings
+                final String[] argv = new String[in.count(4)];
+                for (int i = 0; i < argv.length; i++) {
+                    argv[i] = Boot.own(i + 1, in.strNonNull()); // the tool's name is the first
+                }
                 in.end();
                 final CommandLineParser p = Handles.get(handle, CommandLineParser.class);
                 final boolean go = Stock.call(() -> p.parseArguments(System.err, argv));

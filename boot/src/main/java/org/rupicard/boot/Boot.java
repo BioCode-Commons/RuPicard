@@ -303,6 +303,14 @@ public final class Boot {
         return appArgs.clone();
     }
 
+    /**
+     * The application argument at {@code place} if it has this text, else {@code text}. Stock's
+     * parser works on the JVM's own strings, and a copy of all of them takes heap that stock has.
+     */
+    public static String own(final int place, final String text) {
+        return place < appArgs.length && text.equals(appArgs[place]) ? appArgs[place] : text;
+    }
+
     /** True for the threads that make stock calls: the main thread and the pumps of sessions. */
     static boolean callsStock(final Thread t) {
         return t == mainThread || Sessions.isPump(t);
