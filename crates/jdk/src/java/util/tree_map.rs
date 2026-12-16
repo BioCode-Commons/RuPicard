@@ -4,14 +4,14 @@
 //!
 //! The comparator is a type implementing [`Comparator`] (Java comparators are almost always
 //! stateless): `TreeMap(Comparator)` is `TreeMap::<K, V, C>::new()` with the port's comparator type
-//! `C`, and `TreeMap()` over `String` keys is `C = NaturalString`. Backed by
+//! `C`, and `TreeMap()` over `String` or `Double` keys is `C = NaturalString` or `NaturalDouble`. Backed by
 //! `std::collections::BTreeMap`, O(log n); `BTreeMap::insert` keeps the stored key on a tie, as
 //! `TreeMap.put` does.
 //!
 //! Surface (B4J fix round, M3/M4): `TreeMap()`, `TreeMap(Comparator)`, `put`, `entrySet`, and the
 //! `Map` operations `get`, `containsKey`, `computeIfAbsent`, `remove`, `clear`, `size`, `isEmpty`,
-//! `keySet`, `values`. Navigation (`firstKey`, `floorKey`, `pollFirstEntry`, ...), `merge` and
-//! `removeIf` are not offered (no mapping row).
+//! `keySet`, `values`, and `lastKey` of `SortedMap` (L113). Other navigation (`firstKey`, `floorKey`,
+//! `pollFirstEntry`, ...), `merge` and `removeIf` are not offered (no mapping row).
 
 #![allow(non_snake_case)]
 
@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use crate::java::lang::j_str::JStr;
+use crate::java::lang::throwable::{JResult, JavaException, NO_SUCH_ELEMENT_EXCEPTION};
 
 /// `java.util.Comparator<K>.compare`.
 pub trait Comparator<K: ?Sized> {
@@ -157,6 +158,16 @@ impl<K, V, C: Comparator<K>> TreeMap<K, V, C> {
     pub fn size(&self) -> usize {
         self.map.len()
     }
+    /// `lastKey()`; an empty map throws `NoSuchElementException` without a message.
+    pub fn lastKey(&self) -> JResult<&K> {
+        match self.map.last_key_value() {
+            Some((k, _)) => Ok(&k.key),
+            None => Err(JavaException {
+                class: NO_SUCH_ELEMENT_EXCEPTION,
+                message: None,
+            }),
+        }
+    }
     /// `isEmpty()`.
     pub fn isEmpty(&self) -> bool {
         self.map.is_empty()
@@ -189,6 +200,15 @@ impl Comparator<String> for NaturalString {
 impl Comparator<JStr> for NaturalString {
     fn compare(a: &JStr, b: &JStr) -> Ordering {
         a.as_units().cmp(b.as_units())
+    }
+}
+
+/// `Double.compareTo`: `-0.0 < 0.0`, and every NaN is the same, above everything else.
+pub struct NaturalDouble;
+impl Comparator<f64> for NaturalDouble {
+    fn compare(a: &f64, b: &f64) -> Ordering {
+        let canonical = |d: f64| if d.is_nan() { f64::NAN } else { d };
+        canonical(*a).total_cmp(&canonical(*b))
     }
 }
 

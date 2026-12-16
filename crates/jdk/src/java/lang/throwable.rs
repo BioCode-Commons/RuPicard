@@ -28,6 +28,7 @@ pub(crate) const ARITHMETIC_EXCEPTION: &str = "java.lang.ArithmeticException";
 pub(crate) const STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION: &str =
     "java.lang.StringIndexOutOfBoundsException";
 pub(crate) const NULL_POINTER_EXCEPTION: &str = "java.lang.NullPointerException";
+pub(crate) const NO_SUCH_ELEMENT_EXCEPTION: &str = "java.util.NoSuchElementException";
 
 impl JavaException {
     pub(crate) fn new(class: &'static str, message: impl Into<JStr>) -> Self {
