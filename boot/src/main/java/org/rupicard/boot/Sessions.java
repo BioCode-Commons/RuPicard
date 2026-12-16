@@ -21,6 +21,11 @@ import java.util.Arrays;
 public final class Sessions {
     private Sessions() {}
 
+    /** Writes an answer into the response, so that it needs no array of its own. */
+    public interface Answer {
+        void write(Out out);
+    }
+
     /** What runs on the pump. */
     public interface Body {
         /**
@@ -77,6 +82,14 @@ public final class Sessions {
          * meanwhile. Returns the next RESUME's input, or throws {@link Closed}.
          */
         public byte[] need(final byte[] demand) {
+            return need(out -> out.bytes(demand));
+        }
+
+        /**
+         * Suspends the body as {@link #need(byte[])} does. Main writes the demand, once, while the
+         * pump waits: it may use only what the pump has finished, and no stock object.
+         */
+        public byte[] need(final Answer demand) {
             return s.needFromPump(demand);
         }
 
@@ -114,7 +127,8 @@ public final class Sessions {
         byte[] msgInput;
         Task msgTask;
         int post;
-        byte[] postBytes;
+        /** What main writes; null once it has. */
+        Answer postAnswer;
         Throwable postError;
         boolean closing;
 
@@ -131,10 +145,10 @@ public final class Sessions {
                 msgInput = null;
             }
             int kind;
-            byte[] bytes = null;
+            Answer answer = null;
             Throwable err = null;
             try {
-                bytes = body.run(pump, input);
+                answer = holding(body.run(pump, input));
                 kind = P_DONE;
             } catch (final Closed c) {
                 kind = P_CLOSED;
@@ -146,15 +160,19 @@ public final class Sessions {
             }
             synchronized (lock) {
                 post = kind;
-                postBytes = bytes;
+                postAnswer = answer;
                 postError = err;
                 pumpTurn = false;
                 lock.notifyAll();
             }
         }
 
+        private static Answer holding(final byte[] result) {
+            return out -> out.bytes(result == null ? new byte[0] : result);
+        }
+
         /** Pump: post to main and wait for the next message; tasks run here. */
-        byte[] needFromPump(final byte[] demand) {
+        byte[] needFromPump(final Answer demand) {
             if (Thread.currentThread() != thread) {
                 throw new IllegalStateException("Pump.need called off the pump thread");
             }
@@ -162,13 +180,13 @@ public final class Sessions {
                 throw new Closed();
             }
             int kind = P_NEED;
-            byte[] bytes = demand;
+            Answer answer = demand;
             Throwable err = null;
             while (true) {
                 final Task task;
                 synchronized (lock) {
                     post = kind;
-                    postBytes = bytes;
+                    postAnswer = answer;
                     postError = err;
                     pumpTurn = false;
                     lock.notifyAll();
@@ -186,13 +204,13 @@ public final class Sessions {
                     msgTask = null;
                 }
                 try {
-                    bytes = task.run();
+                    answer = holding(task.run());
                     kind = P_TASK_DONE;
                     err = null;
                 } catch (final Closed c) {
                     throw c;
                 } catch (final Throwable t) {
-                    bytes = null;
+                    answer = null;
                     kind = P_TASK_FAILED;
                     err = t;
                 }
@@ -303,15 +321,17 @@ public final class Sessions {
     }
 
     private static int answer(final Session s, final Out out) throws Stock.Raised {
+        final Answer answer = s.postAnswer;
+        s.postAnswer = null;
         switch (s.post) {
             case P_NEED:
                 s.state = WAITING;
                 out.i64(s.id);
-                out.bytes(s.postBytes == null ? new byte[0] : s.postBytes);
+                answer.write(out);
                 return Status.NEED_INPUT;
             case P_TASK_DONE:
                 s.state = WAITING;
-                out.bytes(s.postBytes == null ? new byte[0] : s.postBytes);
+                answer.write(out);
                 return Status.OK;
             case P_TASK_FAILED:
                 s.state = WAITING;
@@ -320,7 +340,7 @@ public final class Sessions {
                 s.state = FINISHED;
                 join(s);
                 out.i64(s.id);
-                out.bytes(s.postBytes == null ? new byte[0] : s.postBytes);
+                answer.write(out);
                 return Status.OK;
             case P_FAILED:
                 s.state = FINISHED;

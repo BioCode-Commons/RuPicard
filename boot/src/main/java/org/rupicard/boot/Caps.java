@@ -6,7 +6,7 @@ public final class Caps {
 
     /** Largest number of elements per answer or window. */
     public static final int MAX_RECORDS = 65_536;
-    /** Largest byte cap. */
+    /** Largest byte cap that a request may carry; the core's own are far smaller (batch.rs, L214). */
     public static final int MAX_BYTES = 32 << 20;
 
     /** Refuses caps the core never sends. */

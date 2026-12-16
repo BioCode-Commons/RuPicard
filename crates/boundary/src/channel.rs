@@ -211,6 +211,11 @@ impl<T: Transport> Channel<T> {
         &mut self.req
     }
 
+    /// Bounds the effect log by the byte cap of this run.
+    pub fn limit_effects(&mut self, bytes: u32) {
+        self.effects.set_limit(bytes);
+    }
+
     /// Queues an effect, flushing first if the log is full.
     pub fn effect(
         &mut self,
