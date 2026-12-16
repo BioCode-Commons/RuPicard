@@ -19,6 +19,10 @@
 //!   the value points and, as `SamFiles.findIndex` does, where links end;
 //! - an output goes to stock if it exists and is not a regular file, if it is a
 //!   dangling link, or on any error but "does not exist";
+//! - a file that stock may write beside an output under a name the launcher
+//!   knows (L170: an index, a `.md5`; see [`written_beside`]) is an output too,
+//!   whether or not the arguments ask for it: if it exists it must be a regular
+//!   file, not a link to one, and it may not be the same file as any other;
 //! - where the tool makes files whose names the launcher cannot know, it looks at
 //!   their directory: it must exist and hold nothing but regular files and
 //!   directories (no link, not even to a regular file), and at most
@@ -34,7 +38,9 @@
 //!   other spellings, links and hard links count; two outputs that do not exist
 //!   yet are compared by their directory and name. Where the tool makes files in
 //!   a directory, no input and no other output may lie there under a name that a
-//!   made file could have, and no two `name` values may look alike. Two inputs
+//!   made file could have, and no two `name` values may look alike. Only one
+//!   argument may give a place for such files, or one directory and one output
+//!   that files are made beside. Two inputs
 //!   may be one file. This needs no entry in
 //!   the rule or the table: it holds for every rule that asks for any check;
 //! - both go to stock if any step of the path, links included, is `/dev`,
@@ -268,6 +274,15 @@ pub fn check_output(p: &Path, cwd: Option<&Path>) -> Result<(), String> {
     }
 }
 
+/// The same for a file that stock may write beside an output: no link either.
+fn check_written(p: &Path, cwd: Option<&Path>) -> Result<(), String> {
+    check_output(p, cwd)?;
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_symlink() => Err("is a link".to_string()),
+        _ => Ok(()),
+    }
+}
+
 /// Splits a path into its directory and its last component, as `java.io.File`
 /// does for a value that ends in a plain name; None for one that does not.
 fn split_name(v: &str) -> Option<(&Path, &str)> {
@@ -352,6 +367,32 @@ fn found_beside(v: &str, cwd: Option<&Path>) -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
+}
+
+/// The names under which stock may write a file beside an output of this name,
+/// as stock runs show (`MadeBeside` in `test_preflight.py`):
+///
+/// - `<name>.md5`: `SAMFileWriterFactory`, `BamFileIoUtils`, `IOUtil`;
+/// - `x.bai` for `x.bam` and `<name>.bai` for any other name
+///   (`BAMFileWriter.createBamIndex`), CRAM included (`SAMFileWriterFactory`);
+/// - `<name>.idx` and `<name>.tbi`: the VCF writers; which of the two can depend
+///   on where a link leads, so both count;
+/// - `<name>.incomplete`: VcfToIntervalList, after a write error;
+/// - GatherBamFiles cuts any ending off (`IOUtil.basename`): `x.bai` for `x.txt`.
+///
+/// They are beside the value as it is spelled, not where its links end.
+fn written_beside(tool: &str, name: &str) -> Vec<String> {
+    let mut out: Vec<String> = [".md5", ".bai", ".idx", ".tbi", ".incomplete"]
+        .iter()
+        .map(|e| format!("{name}{e}"))
+        .collect();
+    let stem = match name.rfind('.') {
+        Some(0) if tool == "GatherBamFiles" => None,
+        Some(i) if tool == "GatherBamFiles" => Some(&name[..i]),
+        _ => name.strip_suffix(".bam"),
+    };
+    out.extend(stem.map(|stem| format!("{stem}.bai")));
+    out
 }
 
 /// Which file a path leads to, whatever its spelling.
@@ -520,6 +561,35 @@ fn check_dir(p: &Path, cwd: Option<&Path>, made: &Made, files: &[Named<'_>]) -> 
     Ok(())
 }
 
+/// Why two arguments that say where the tool makes files go to stock, if they
+/// do: such files are not compared with each other, as their names are not
+/// known. One `dir` and one `beside` are fine: the output beside which files
+/// are made is compared with what the directory can get.
+fn check_places(given: &[(&Arg, &IoUse)]) -> Result<(), String> {
+    let of = |beside: bool| {
+        given.iter().filter(move |(_, io)| match io.form {
+            Form::Beside => beside,
+            Form::Dir | Form::Prefix => !beside,
+            _ => false,
+        })
+    };
+    let prefix = given.iter().any(|(_, io)| io.form == Form::Prefix);
+    let clash = of(false).nth(1).is_some()
+        || of(true).nth(1).is_some()
+        || (prefix && of(true).next().is_some());
+    if clash {
+        let names: Vec<&str> = of(false)
+            .chain(of(true))
+            .map(|(a, _)| a.name.as_str())
+            .collect();
+        return Err(format!(
+            "more than one argument says where files are made ({})",
+            names.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 /// The path of an output that is not given, and its directory; None if the
 /// launcher cannot work it out.
 fn made_path(m: &MadeOutput, input: &str) -> Option<(String, String)> {
@@ -673,10 +743,35 @@ pub fn run(table: &Table, rule: &Rule, args: &[Arg], cwd: Option<&Path>) -> Resu
             });
         }
     }
-    for a in &beside {
+    let inputs_beside = beside.len();
+    // files that stock may write beside the outputs are outputs
+    let outputs = given
+        .iter()
+        .filter(|(_, io)| io.output && matches!(io.form, Form::Path | Form::Beside));
+    for &(a, _) in outputs {
+        let (_, name) = split_name(&a.value)
+            .ok_or_else(|| why(a, "does not end in a file name".to_string()))?;
+        let dir = &a.value[..a.value.len() - name.len()];
+        for n in written_beside(&table.tool, name) {
+            let path = format!("{dir}{n}");
+            if asked(Check::OutputRegular) {
+                check_written(Path::new(&path), cwd)
+                    .map_err(|e| why(a, format!("has {path} beside it, which {e}")))?;
+            }
+            beside.push(Arg {
+                name: format!("a file beside {}", a.name),
+                value: path,
+            });
+        }
+    }
+    for (i, a) in beside.iter().enumerate() {
         files.push(Named {
             arg: a,
-            io: &path_in,
+            io: if i < inputs_beside {
+                &path_in
+            } else {
+                &path_out
+            },
             ident: identify(&a.value).map_err(|e| why(a, e))?,
         });
     }
@@ -685,6 +780,7 @@ pub fn run(table: &Table, rule: &Rule, args: &[Arg], cwd: Option<&Path>) -> Resu
         check_dir(Path::new(dir), cwd, &Made::Known, &files)
             .map_err(|e| why(a, format!("is made in a directory: {e}")))?;
     }
+    check_places(&given)?;
     let parts: Vec<String> = given
         .iter()
         .filter(|(_, io)| io.form == Form::Name)
