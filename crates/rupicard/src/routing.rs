@@ -141,21 +141,28 @@ fn stock_reader(name: &OsStr) -> Option<&'static str> {
 }
 
 /// Why this working directory goes to stock, with every path absolute too
-/// (L284): stock writes the directory into its command line and fails on a line
-/// feed there, and the JVM does not start without one.
-fn cwd_refusal(cwd: Option<&Path>) -> Option<&'static str> {
-    match cwd {
-        None => Some("the path of the working directory is not known"),
-        Some(d)
-            if d.as_os_str()
-                .as_encoded_bytes()
-                .iter()
-                .any(u8::is_ascii_control) =>
-        {
-            Some("the path of the working directory has a control character")
-        }
-        Some(_) => None,
+/// (L284). The JVM does not start without one. Stock writes it into some
+/// command lines and fails on a line feed there. And the JVM decodes its path
+/// as it decodes arguments: a command that makes a file there, or reads a
+/// relative path, looks in another directory if that goes wrong.
+fn cwd_refusal(cwd: Option<&Path>, env: &[(OsString, OsString)]) -> Option<&'static str> {
+    let Some(d) = cwd else {
+        return Some("the path of the working directory is not known");
+    };
+    let bytes = d.as_os_str().as_encoded_bytes();
+    if bytes.iter().any(u8::is_ascii_control) {
+        return Some("the path of the working directory has a control character");
     }
+    if d.to_str().is_none() {
+        return Some("the path of the working directory is not UTF-8");
+    }
+    if !bytes.is_ascii() && !jvm_charset_is_utf8(env) {
+        return Some(
+            "the path of the working directory is not ASCII and the JVM's charset cannot be \
+             established as UTF-8 before it starts (the effective LC_CTYPE is not C.UTF-8)",
+        );
+    }
+    None
 }
 
 /// Special paths a `special:` pattern may name.
@@ -1597,7 +1604,7 @@ pub fn global_checks(inv: &Invocation<'_>, names: &[NameDef]) -> Result<Checked,
             ));
         }
     }
-    if let Some(why) = cwd_refusal(inv.cwd) {
+    if let Some(why) = cwd_refusal(inv.cwd, inv.env) {
         return Err(why.to_string());
     }
     let jvm = classify_jvm_options(inv.jvm)?;
