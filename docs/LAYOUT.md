@@ -49,6 +49,7 @@ in its area's directory:
 | boundary | `crates/boundary/` |
 | spi | `crates/spi/` |
 | jdk | `crates/jdk/` |
+| jdk-private | `crates/jdk/`, for a module that its parent declares as private (`mod x;`, L25.1) |
 | model | `crates/model/` |
 | cli, registry | `crates/rupicard/` |
 | helpers | `crates/core/src/helpers/` |

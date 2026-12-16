@@ -86,6 +86,8 @@ AREAS = {
     "boundary": "crates/boundary/",
     "spi": "crates/spi/",
     "jdk": "crates/jdk/",
+    # L25.1: a jdk module that its parent declares as private (`mod x;`, not `pub mod x;`)
+    "jdk-private": "crates/jdk/",
     "model": "crates/model/",
     "cli": "crates/rupicard/",
     "registry": "crates/rupicard/",
@@ -427,7 +429,7 @@ def plan(model):
             if crate == "core" and mparts[0] == "picard":
                 errs.append("%s: core/src/picard/ is mirrored from file rows only" % m["where"])
                 continue
-            add_child(crate, mparts[:-1], mparts[-1], "file", src)
+            add_child(crate, mparts[:-1], mparts[-1], "private-file" if m["area"] == "jdk-private" else "file", src)
         else:
             roots[crate].append(m["path"])
 
@@ -476,7 +478,7 @@ def plan(model):
                         out.append("#[allow(clippy::module_inception)] // mirrors the Java path\n")
                     if crate == JNI_CRATE and d == "" and name != JNI_MODULE:
                         out.append(FORBID_MODULE)
-                    out.append("pub mod %s;\n" % ident(name))
+                    out.append("%smod %s;\n" % ("" if kind == "private-file" else "pub ", ident(name)))
             body = "".join(out)
             if d == "":
                 doc = "//! RuPicard crate `%s`.\n" % ("rupicard" if crate == "rupicard" else "rupicard-" + crate)
