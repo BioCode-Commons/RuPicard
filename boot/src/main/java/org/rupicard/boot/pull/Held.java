@@ -2,10 +2,15 @@ package org.rupicard.boot.pull;
 
 import htsjdk.samtools.BAMRecord;
 import htsjdk.samtools.SAMRecord;
+import htsjdk.variant.bcf2.BCF2Codec;
+import htsjdk.variant.variantcontext.Allele;
+import htsjdk.variant.variantcontext.Genotype;
 import htsjdk.variant.variantcontext.GenotypesContext;
 import htsjdk.variant.variantcontext.LazyGenotypesContext;
 import htsjdk.variant.variantcontext.VariantContext;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.rupicard.boot.ProtocolError;
 
 /**
@@ -27,27 +32,42 @@ public interface Held<T> {
     int OPERATOR = 48;
     /** A CIGAR of more operators than BAM has room for stands in a tag, with two operators in its place. */
     int MOST_OPERATORS = 65_535;
+    /** A tag of a decoded record beside its value. */
+    int TAG = 24;
+    /** An entry of a list, which has grown by halves and may have that much room left. */
+    int LIST_ENTRY = 6;
+    /** A decoded genotype with the fields that have a place of their own in it, beside their arrays. */
+    int GENOTYPE = 80;
+    /** Any other field of a decoded genotype: an entry in its map, with a short text. */
+    int FIELD = 90;
+    /** The fields that have a place of their own in a genotype, as a number or a text that others share. */
+    Set<String> NUMBERS = Set.of("GT", "DP", "GQ", "FT");
+    /** Those that have one as an array of numbers. */
+    Set<String> ARRAYS = Set.of("AD", "PL", "GL");
+    int[] NO_NUMBERS = {};
 
     /**
      * A read. A BAM record keeps its bytes beside what was decoded from them. Its CIGAR and tags are not
-     * decoded here: that can raise, and print.
+     * decoded here: that can raise, and print. In any other record each part has a length of its own: a
+     * lenient reader accepts more or fewer qualities than bases.
      */
     static long read(final SAMRecord r) {
-        final long n = r.getReadLength();
-        final long fixed = 480L + 2L * r.getReadNameLength();
         if (r instanceof BAMRecord) {
+            final long n = r.getReadLength();
             // -1 once something was set in it; only its other sizes are known then
             final long tags = r.getAttributesBinarySize();
             final long hidden = r.getCigarLength() == 2 && tags > 4L * MOST_OPERATORS ? OPERATOR / 4 * tags : 0L;
-            return fixed + 7L * n / 2 + (long) OPERATOR * r.getCigarLength() + hidden
+            return 480L + 2L * r.getReadNameLength() + 7L * n / 2 + (long) OPERATOR * r.getCigarLength() + hidden
                     + (tags < 0 ? 1_000L + n : tags + Math.min(10L * tags, 1_000L + 2L * tags));
         }
-        long tags = 0L;
+        final String cigar = cigar(r);
+        long n = 480L + text(r.getReadName()) + text(r.getReferenceName()) + text(r.getMateReferenceName())
+                + length(r.getReadBases()) + length(r.getBaseQualities())
+                + text(cigar) + (long) OPERATOR * operators(cigar);
         for (final SAMRecord.SAMTagAndValue t : r.getAttributes()) {
-            tags += 64L + (t.value instanceof String ? ((String) t.value).length()
-                    : t.value.getClass().isArray() ? 4L * java.lang.reflect.Array.getLength(t.value) : 0L);
+            n += TAG + value(t.value);
         }
-        return fixed + 2L * n + (long) OPERATOR * operators(cigar(r)) + tags;
+        return n;
     }
 
     /**
@@ -71,19 +91,104 @@ public interface Held<T> {
         return n;
     }
 
-    /** A variant; genotypes that nobody has asked for are still one text. */
+    /** A variant. Genotypes that nobody has asked for are still one text, or the bytes of a BCF file. */
     static long variant(final VariantContext v) {
-        long n = 800L + 160L * v.getNSamples();
+        long n = 700L + text(v.getID());
+        for (final Allele a : v.getAlleles()) {
+            n += 56L + length(a.getDisplayBases());
+        }
+        // the codec keeps the names
+        n += 52L * v.getFilters().size();
         for (final Map.Entry<String, Object> a : v.getAttributes().entrySet()) {
-            final Object x = a.getValue();
-            n += 88L + (x instanceof String ? ((String) x).length() : 64L);
+            n += 88L + text(a.getKey()) + value(a.getValue());
         }
         final GenotypesContext g = v.getGenotypes();
         final Object text = g instanceof LazyGenotypesContext
                 ? ((LazyGenotypesContext) g).getUnparsedGenotypeData() : null;
         if (text instanceof String) {
-            return n + ((String) text).length();
+            return n + genotypes((String) text, g.size());
         }
-        return n + (text instanceof byte[] ? ((byte[]) text).length : 0L);
+        if (text instanceof BCF2Codec.LazyData) {
+            final BCF2Codec.LazyData d = (BCF2Codec.LazyData) text;
+            // its fields aren't named before it is decoded; a byte is a letter of a text or up to 4 of a number
+            final int others = Math.max(0, d.nGenotypeFields - NUMBERS.size() - ARRAYS.size());
+            return n + (GENOTYPE + (long) FIELD * others) * g.size() + 2L * length(d.bytes);
+        }
+        if (text != null) {
+            throw new ProtocolError("genotypes of " + text.getClass());
+        }
+        // a file whose samples aren't in the order of their names: the codec has decoded them
+        for (final Genotype x : g) {
+            n += GENOTYPE + value(x.getAD()) + value(x.getPL());
+            for (final Map.Entry<String, Object> a : x.getExtendedAttributes().entrySet()) {
+                n += FIELD - value("") + value(a.getValue());
+            }
+        }
+        return n;
+    }
+
+    /** The genotypes of one line once they are decoded: its first column names their fields. */
+    private static long genotypes(final String text, final int samples) {
+        final int end = text.indexOf('\t');
+        long each = GENOTYPE;
+        // two letters or more make a number of 4 bytes in an array
+        int letters = 1;
+        for (int i = 0, next; i <= end; i = next + 1) {
+            final int colon = text.indexOf(':', i);
+            next = colon < 0 || colon > end ? end : colon;
+            final String field = text.substring(i, next);
+            if (ARRAYS.contains(field)) {
+                each += value(NO_NUMBERS);
+                letters = 2;
+            } else if (!NUMBERS.contains(field)) {
+                each += FIELD;
+            }
+        }
+        return each * samples + (letters == 1 ? text(text) : 2L * text.length());
+    }
+
+    /**
+     * What the letters of a text hold, beside its 48 bytes: one each, or two each as soon as one of them is
+     * outside of Latin-1 (L282). HotSpot finds the loop empty for the texts that have none.
+     */
+    static long text(final String s) {
+        final int n = s == null ? 0 : s.length();
+        for (int i = 0; i < n; i++) {
+            if (s.charAt(i) > 0xFF) {
+                return 2L * n;
+            }
+        }
+        return n;
+    }
+
+    private static long length(final byte[] a) {
+        return a == null ? 0L : a.length;
+    }
+
+    /** A value of a tag or an INFO field beside its entry: a text, an array, a list of values or a number. */
+    private static long value(final Object x) {
+        if (x instanceof String) {
+            return 48L + text((String) x);
+        }
+        if (x instanceof List) {
+            long n = 48L;
+            for (final Object o : (List<?>) x) {
+                n += LIST_ENTRY + value(o);
+            }
+            return n;
+        }
+        if (x instanceof byte[]) {
+            return 24L + ((byte[]) x).length;
+        }
+        if (x instanceof short[]) {
+            return 24L + 2L * ((short[]) x).length;
+        }
+        if (x instanceof int[]) {
+            return 24L + 4L * ((int[]) x).length;
+        }
+        if (x instanceof float[]) {
+            return 24L + 4L * ((float[]) x).length;
+        }
+        return 16L;
     }
 }

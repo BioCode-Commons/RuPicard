@@ -99,6 +99,10 @@ pub struct Channel<T: Transport> {
     req: Writer,
     resp: Vec<u8>,
     effects: EffectLog,
+    /// Whether the effects of [`Channel::together`] are being queued.
+    together: bool,
+    /// The calls made so far, FETCH too, as Java counts them (`Boot.calls`).
+    calls: u64,
     tally: Tally,
 }
 
@@ -106,7 +110,7 @@ pub struct Channel<T: Transport> {
 /// response does not fit. Returns the final status word.
 fn exchange<T: Transport>(
     t: &mut T,
-    tally: &mut Tally,
+    (tally, calls): (&mut Tally, &mut u64),
     resp: &mut Vec<u8>,
     service: u8,
     op: u8,
@@ -114,6 +118,7 @@ fn exchange<T: Transport>(
     req: &[u8],
 ) -> Result<Word, Fault> {
     tally.call(service, op);
+    *calls += 1;
     let mut word = decode(t.call(service, op, handle, req, resp), service, op)?;
     let mut fetches = 0;
     while let Word::TooSmall { ticket, needed } = word {
@@ -131,6 +136,7 @@ fn exchange<T: Transport>(
         }
         resp.resize(needed, 0);
         tally.call(RUNTIME, FETCH);
+        *calls += 1;
         word = decode(
             t.call(RUNTIME, FETCH, i64::from(ticket), &[0, 0, 0, 0], resp),
             service,
@@ -181,6 +187,8 @@ impl<T: Transport> Channel<T> {
             req: Writer::request(),
             resp: vec![0; n],
             effects: EffectLog::new(),
+            together: false,
+            calls: 0,
             tally: Tally::default(),
         }
     }
@@ -216,6 +224,32 @@ impl<T: Transport> Channel<T> {
         self.effects.set_limit(bytes);
     }
 
+    /// Runs `f`, whose effects go into one log, also beyond its byte cap: only
+    /// a call that `f` makes divides them. What one element needs of objects
+    /// that effects make belongs in here (`effects::Made`): else the names of
+    /// one log would end wherever it happens to be full.
+    pub(crate) fn together<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<R, Fault>,
+    ) -> Result<R, Fault> {
+        if self.together {
+            return f(self);
+        }
+        if self.effects.full() {
+            self.flush()?;
+        }
+        self.together = true;
+        let r = f(self);
+        self.together = false;
+        r
+    }
+
+    /// The number of the call that will replay the effects queued now, as
+    /// `Boot.calls` gives it there: every other call replays them first.
+    pub(crate) fn next_call(&self) -> u64 {
+        self.calls + 1
+    }
+
     /// Queues an effect, flushing first if the log is full.
     pub fn effect(
         &mut self,
@@ -223,7 +257,7 @@ impl<T: Transport> Channel<T> {
         opcode: u8,
         payload: impl FnOnce(&mut Writer) -> Result<(), WireError>,
     ) -> Result<(), Fault> {
-        if self.effects.full() {
+        if !self.together && self.effects.full() {
             self.flush()?;
         }
         self.effects.push(service, opcode, payload)?;
@@ -245,7 +279,7 @@ impl<T: Transport> Channel<T> {
         let req = self.effects.request()?;
         let r = exchange(
             &mut self.t,
-            &mut self.tally,
+            (&mut self.tally, &mut self.calls),
             &mut self.resp,
             RUNTIME,
             REPLAY,
@@ -286,7 +320,7 @@ impl<T: Transport> Channel<T> {
         let req = self.req.finish_request()?;
         let w = exchange(
             &mut self.t,
-            &mut self.tally,
+            (&mut self.tally, &mut self.calls),
             &mut self.resp,
             service,
             op,
@@ -308,7 +342,7 @@ impl<T: Transport> Channel<T> {
         let req = self.req.finish_request()?;
         let w = exchange(
             &mut self.t,
-            &mut self.tally,
+            (&mut self.tally, &mut self.calls),
             &mut self.resp,
             service,
             op,
@@ -330,7 +364,7 @@ impl<T: Transport> Channel<T> {
         self.flush()?;
         let w = exchange(
             &mut self.t,
-            &mut self.tally,
+            (&mut self.tally, &mut self.calls),
             &mut self.resp,
             service,
             op,
@@ -450,6 +484,63 @@ mod tests {
         ch.call_ok(15, 2, 0).unwrap();
         assert_eq!(ch.transport().log, vec![(0, 3, 0), (15, 2, 0)]);
         assert_eq!(ch.pending_effects(), 0);
+    }
+
+    #[test]
+    fn the_calls_are_numbered_also_with_a_fetch() {
+        let mut ch = Channel::with_response_capacity(fake(vec![7; 100]), 16);
+        assert_eq!(ch.next_call(), 1);
+        ch.flush().unwrap(); // nothing to replay, no call
+        assert_eq!(ch.next_call(), 1);
+        ch.req();
+        ch.call_ok(15, 2, 0).unwrap();
+        assert_eq!(ch.tally().calls.get(&(0, 0)), Some(&1));
+        assert_eq!(ch.next_call(), 3);
+    }
+
+    #[test]
+    fn effects_that_belong_together_go_into_one_log() {
+        let mut ch = Channel::new(Counts(Vec::new()));
+        ch.limit_effects(1);
+        let one = |ch: &mut Channel<Counts>| ch.effect(0, 1, |_| Ok(()));
+        one(&mut ch).unwrap();
+        one(&mut ch).unwrap();
+        assert_eq!(ch.transport().0, [1]);
+        ch.together(|ch| {
+            assert_eq!((ch.pending_effects(), ch.next_call()), (0, 3));
+            (0..3).try_for_each(|_| ch.together(one))?;
+            assert_eq!((ch.pending_effects(), ch.next_call()), (3, 3));
+            ch.flush()?; // as a call in between does
+            one(ch)?;
+            one(ch)
+        })
+        .unwrap();
+        assert_eq!(ch.transport().0, [1, 1, 3]);
+        // the end of it, also after an error
+        ch.together(|_| Err::<(), _>(Fault::Internal(String::new())))
+            .unwrap_err();
+        one(&mut ch).unwrap();
+        one(&mut ch).unwrap();
+        assert_eq!(ch.transport().0, [1, 1, 3, 2, 1]);
+    }
+
+    /// Answers each replay with the number of its effects, and keeps that.
+    struct Counts(Vec<i32>);
+    impl Transport for Counts {
+        fn call(
+            &mut self,
+            _: u8,
+            _: u8,
+            _: i64,
+            req: &[u8],
+            resp: &mut [u8],
+        ) -> Result<i64, String> {
+            // u32 length, i32 count
+            let n: [u8; 4] = req[4..8].try_into().expect("four bytes");
+            resp[..4].copy_from_slice(&n);
+            self.0.push(i32::from_le_bytes(n));
+            Ok(Word::Ok(4).encode())
+        }
     }
 
     struct Bad(i64);

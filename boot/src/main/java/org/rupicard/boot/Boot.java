@@ -52,6 +52,8 @@ public final class Boot {
     private static boolean prepared;
     private static boolean selfTest;
     private static Thread mainThread;
+    /** The calls that Rust made, FETCH too; Rust counts them as well ({@link Slots#made}). */
+    private static long calls;
 
     /**
      * The native route's main method.
@@ -349,6 +351,11 @@ public final class Boot {
         return f;
     }
 
+    /** The number of the call that runs, from 1. */
+    public static long calls() {
+        return calls;
+    }
+
     /**
      * The one method Rust calls. Never throws: a malformed call is answered with PROTOCOL.
      *
@@ -361,6 +368,7 @@ public final class Boot {
      */
     public static long call(final int service, final int op, final long handle, final ByteBuffer req,
                             final ByteBuffer resp) {
+        calls++;
         Tally.call(service, op);
         if (req == null || resp == null || !req.isDirect() || !resp.isDirect()) {
             return Status.protocol(resp, "request and response must be direct buffers");
