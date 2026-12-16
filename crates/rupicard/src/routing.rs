@@ -82,46 +82,62 @@ pub const SCHEMA: &str = "rupicard-routing/1";
 /// Tag of the canonical envelope text that [`envelope_sha256`] hashes.
 pub const ENVELOPE: &str = "rupicard-envelope/3";
 
-/// Environment variables whose presence alone, the empty value included, sends
-/// an invocation to stock: what the JVM and Picard read themselves, the cloud
-/// library's credentials file (stock fails before `doWork` if a field in it is
-/// not a text), the switch that makes Intel's library loader look elsewhere
-/// (L284), and the names without a common prefix that Log4j looks up.
-pub const STOCK_ENV: [&str; 13] = [
-    "JAVA_TOOL_OPTIONS",
-    "_JAVA_OPTIONS",
-    "JDK_JAVA_OPTIONS",
-    "IN_GATKLITE_DOCKER",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "USE_LIBRARY_PATH",
-    "disableThreadContext",
-    "disableThreadContextMap",
-    "disableThreadContextStack",
-    "isThreadContextMapInheritable",
-    "logging.auth.username",
-    "logging.auth.password",
-    "logging.auth.passwordDecryptor",
+/// How a row of [`STOCK_ENV`] names variables. Patterns ignore ASCII case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnvName {
+    /// This name, in this case.
+    Exact,
+    /// Every name that starts like this (lower case here).
+    Prefix,
+    /// Every name with this anywhere in it (lower case here).
+    Part,
+}
+
+/// The environment variables whose presence alone, the empty value included,
+/// sends an invocation to stock, each with who reads it in stock (L284, L286).
+/// A row is all that a new name needs; `manifest-map` compares this table with
+/// the list of all variables that stock and the JVM read.
+///
+/// Log4j 2.20 compares the name of every variable with the pattern
+/// `(^log4j2?[-._/]?|^org\.apache\.logging\.log4j\.)|(?=AsyncLogger(Config)?\.)`
+/// and takes the rest of the name for a setting: LOG4J_LEVEL, log4jLevel and
+/// org.apache.logging.log4j.level are one. It looks some names up as they are.
+#[rustfmt::skip] // one row, one line: the table is read by a pattern
+pub const STOCK_ENV: &[(EnvName, &str, &str)] = &[
+    (EnvName::Exact, "JAVA_TOOL_OPTIONS", "the JVM"),
+    (EnvName::Exact, "_JAVA_OPTIONS", "the JVM"),
+    (EnvName::Exact, "JDK_JAVA_OPTIONS", "the JVM"),
+    (EnvName::Exact, "IN_GATKLITE_DOCKER", "Picard"),
+    (EnvName::Exact, "GOOGLE_APPLICATION_CREDENTIALS", "the cloud library"),
+    (EnvName::Exact, "USE_LIBRARY_PATH", "the loader of Intel's library"),
+    (EnvName::Prefix, "log4j", "Log4j"),
+    (EnvName::Prefix, "org.apache.logging.log4j.", "Log4j"),
+    (EnvName::Part, "asynclogger.", "Log4j"),
+    (EnvName::Part, "asyncloggerconfig.", "Log4j"),
+    (EnvName::Exact, "disableThreadContext", "Log4j"),
+    (EnvName::Exact, "disableThreadContextMap", "Log4j"),
+    (EnvName::Exact, "disableThreadContextStack", "Log4j"),
+    (EnvName::Exact, "isThreadContextMapInheritable", "Log4j"),
+    (EnvName::Exact, "logging.auth.username", "Log4j"),
+    (EnvName::Exact, "logging.auth.password", "Log4j"),
+    (EnvName::Exact, "logging.auth.passwordDecryptor", "Log4j"),
 ];
 
-/// Log4j 2.20 compares the name of every variable with the pattern
-/// `(^log4j2?[-._/]?|^org\.apache\.logging\.log4j\.)|(?=AsyncLogger(Config)?\.)`,
-/// in any ASCII case, and takes the rest of the name for a setting: LOG4J_LEVEL,
-/// log4jLevel and org.apache.logging.log4j.level are one (L284). A variable
-/// whose name starts like this goes to stock, whatever its value.
-pub const STOCK_ENV_PREFIXES: [&str; 2] = ["log4j", "org.apache.logging.log4j."];
-
-/// The last part of that pattern, which Log4j finds anywhere in a name.
-pub const STOCK_ENV_PARTS: [&str; 2] = ["asynclogger.", "asyncloggerconfig."];
-
-/// Whether Log4j takes a variable of this name for one of its settings.
-fn is_log4j_name(name: &OsStr) -> bool {
-    let n = name.as_encoded_bytes().to_ascii_lowercase();
-    STOCK_ENV_PREFIXES
+/// Who reads a variable of this name in stock, if its presence alone goes to stock.
+fn stock_reader(name: &OsStr) -> Option<&'static str> {
+    let exact = name.as_encoded_bytes();
+    let lower = exact.to_ascii_lowercase();
+    STOCK_ENV
         .iter()
-        .any(|p| n.starts_with(p.as_bytes()))
-        || STOCK_ENV_PARTS
-            .iter()
-            .any(|p| n.windows(p.len()).any(|w| w == p.as_bytes()))
+        .find(|(how, what, _)| {
+            let what = what.as_bytes();
+            match how {
+                EnvName::Exact => exact == what,
+                EnvName::Prefix => lower.starts_with(what),
+                EnvName::Part => lower.windows(what.len()).any(|w| w == what),
+            }
+        })
+        .map(|(_, _, reader)| *reader)
 }
 
 /// Why this working directory goes to stock, with every path absolute too
@@ -1560,15 +1576,12 @@ pub type Checked = (Vec<JvmOption>, Option<Syntax>, Vec<Arg>);
 /// directory, the JVM-option whitelist and conflicts, the argument charset and
 /// the weak grammar.
 pub fn global_checks(inv: &Invocation<'_>, names: &[NameDef]) -> Result<Checked, String> {
-    for v in STOCK_ENV {
-        if inv.env.iter().any(|(n, _)| n == v) {
-            return Err(format!("environment variable {v} is set"));
+    for (n, _) in inv.env {
+        if let Some(reader) = stock_reader(n) {
+            return Err(format!(
+                "environment variable {n:?} is set: {reader} reads it"
+            ));
         }
-    }
-    if let Some((n, _)) = inv.env.iter().find(|(n, _)| is_log4j_name(n)) {
-        return Err(format!(
-            "environment variable {n:?} is set: stock's Log4j reads it"
-        ));
     }
     // A variable set twice is read differently by C (the first) and by
     // java.lang.System.getenv (the last); an empty name breaks stock Picard's
