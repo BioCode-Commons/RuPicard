@@ -18,6 +18,10 @@ public final class Shipment {
     public static final int END = 1;
     public static final int THREW = 2;
 
+    /** Delivered without an item from here on: a round trip costs little against this many records. */
+    private static final int LOG_BYTES = 1 << 16;
+    private static final int PRINTED_CALLS = 1 << 10;
+
     /** Where the calls printed for this consumer are recorded. */
     private final Capture.Buffer printed = new Capture.Buffer();
 
@@ -44,6 +48,15 @@ public final class Shipment {
     /** The item being written. */
     Out item() {
         return items;
+    }
+
+    /**
+     * True when so much was consumed or printed since the last delivery that it has to go, although
+     * no item is complete: a source that rejects every record would fill the heap, where stock keeps
+     * nothing of them. Rust commits what follows the last item when the loop asks for the next one.
+     */
+    boolean isDue() {
+        return items.size() == start && (log.size() >= LOG_BYTES || printed.size() >= PRINTED_CALLS);
     }
 
     /** Completes the item: everything printed and logged so far belongs to it or to earlier ones. */

@@ -19,12 +19,16 @@ final class WindowReader implements SamReader {
     private final int window;
     private final long windowBytes;
     private final Ahead.Reader<SAMRecord> reader;
+    /** Runs before each record is handed to the chain. */
+    private final Runnable before;
 
-    WindowReader(final SamReader real, final int window, final long windowBytes, final Ahead.Reader<SAMRecord> reader) {
+    WindowReader(final SamReader real, final int window, final long windowBytes, final Ahead.Reader<SAMRecord> reader,
+                 final Runnable before) {
         this.real = real;
         this.window = window;
         this.windowBytes = windowBytes;
         this.reader = reader;
+        this.before = before;
     }
 
     private static <T> T refused(final String method) {
@@ -74,7 +78,10 @@ final class WindowReader implements SamReader {
 
         @Override
         public SAMRecord next() {
-            return Stock.callback(ahead::next);
+            return Stock.callback(() -> {
+                before.run();
+                return ahead.next();
+            });
         }
 
         @Override
