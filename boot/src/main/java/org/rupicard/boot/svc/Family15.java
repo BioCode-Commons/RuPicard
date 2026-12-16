@@ -312,7 +312,8 @@ public final class Family15 implements Family {
     /**
      * The test session. Input: u8 command (0 add, 1 finish, 2 stock's code throws, 3 an error of
      * ours, 4 suspend, with the demand i32 -1, inside a comparator that stock's code calls, 5 an
-     * error of ours in such a comparator), then for "add" an i64.
+     * error of ours in such a comparator, 6 take memory on the pump), then for "add" an i64 and for
+     * "take memory" an i32 number of bytes; it adds that number.
      * Each "add" suspends with the demand i32 step. "finish" returns the i64 sum. The finally
      * block counts in {@link #finallyRuns}, on close as well.
      */
@@ -353,6 +354,11 @@ public final class Family15 implements Family {
                     Stock.run(() -> Arrays.sort(new Integer[] {2, 1}, (x, y) -> Stock.callback(() -> {
                         throw new IllegalStateException("the session's comparator fails");
                     })));
+                }
+                if (cmd == 6 && b.remaining() == 4) {
+                    sum += new byte[b.getInt()].length;
+                    input = pump.need(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(++step).array());
+                    continue;
                 }
                 if (cmd != 0 || b.remaining() != 8) {
                     throw new ProtocolError("bad session input");

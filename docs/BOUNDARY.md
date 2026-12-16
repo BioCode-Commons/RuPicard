@@ -292,7 +292,7 @@ the exception for a later request, and there are two kinds:
 ### How the command ends with exit 70
 
 Every internal error ends through `System.exit(70)`, as the other exit codes
-do, so shutdown hooks run and delete stock's temporary files. Three rules hold on
+do, so shutdown hooks run and delete stock's temporary files. Four rules hold on
 top:
 
 - **It cannot hang.** A hook may wait for a lock that a thread of the command
@@ -301,6 +301,12 @@ top:
   another exit code, the JVM is halted with 70. The command is over only when the
   shutdown hook `rupicard-end` has run; a failure after that counts only if the
   JVM is still there 5 seconds later.
+- **It needs no memory.** If the heap is full, the JVM is halted with 70, at
+  worst without the message. An OutOfMemoryError thrown on from here would end
+  the command with exit 1 and look like one of stock's. The objects for the way
+  out are made at the start. The JVM also takes memory when a method first uses
+  a class, so `Boot.prepare` goes the way out once as a rehearsal, without
+  output. The same holds if `System.exit` itself fails for another exit code.
 - **Nothing is cleaned up by us.** After a halt, the files that stock would
   delete at exit may stay behind. That is accepted for an internal error.
 

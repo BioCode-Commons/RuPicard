@@ -170,6 +170,27 @@ public final class Stock {
         }
     }
 
+    /** For {@link Boot}: fails once in a callback, so that every class it takes is there. */
+    static void rehearse() {
+        try {
+            callback(new Call<Object>() {
+                @Override
+                public Object run() throws Throwable {
+                    throw new Throwable(null, null, false, false) {
+                        private static final long serialVersionUID = 1L;
+
+                        @Override
+                        public String toString() {
+                            throw Boot.REHEARSAL;
+                        }
+                    };
+                }
+            });
+        } catch (final ProtocolError e) {
+            fault = null;
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static <E extends Throwable> E sneak(final Throwable t) throws E {
         throw (E) t;

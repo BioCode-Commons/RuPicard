@@ -22,7 +22,8 @@ public final class ProtocolError extends RuntimeException {
             return (ProtocolError) t;
         }
         try {
-            return new ProtocolError(what + ": " + t);
+            final String text = t.toString();
+            return new ProtocolError(what + ": " + text);
         } catch (final Throwable again) {
             // no memory for a message either: still never an error of HTSJDK
             return WITHOUT_MESSAGE;

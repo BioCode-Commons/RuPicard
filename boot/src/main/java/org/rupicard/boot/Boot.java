@@ -1,7 +1,10 @@
 package org.rupicard.boot;
 
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.locks.LockSupport;
 
 /**
@@ -85,6 +88,7 @@ public final class Boot {
         appArgs = args.clone();
         mainThread = Thread.currentThread();
         Runtime.getRuntime().addShutdownHook(END_HOOK);
+        rehearse();
         selfTest = "true".equals(System.getProperty("rupicard.selftest"));
     }
 
@@ -97,8 +101,18 @@ public final class Boot {
      * @throws Throwable the original Throwable, for a rethrow
      */
     public static void finish(final long outcome) throws Throwable {
-        final int kind = (int) (outcome >>> 32);
-        final int value = (int) outcome;
+        Throwable rethrown = null;
+        try {
+            rethrown = decide((int) (outcome >>> 32), (int) outcome);
+        } catch (final Throwable t) {
+            // no memory, also for System.exit itself
+            internalError(NO_END);
+        }
+        throw rethrown;
+    }
+
+    /** Exits, or returns what to rethrow. */
+    private static Throwable decide(final int kind, final int value) {
         if (kind == OUTCOME_EXIT && value == EXIT_INTERNAL) {
             internalError(null); // the core has said why
         }
@@ -109,7 +123,7 @@ public final class Boot {
                 internalError("the core asked to rethrow token " + value + ", which does not exist");
             }
         } else if (kind != OUTCOME_EXIT) {
-            internalError("the core returned the unknown outcome 0x" + Long.toHexString(outcome));
+            internalError("the core returned the unknown outcome " + kind + ", " + value);
         }
         try {
             Stock.check();
@@ -123,10 +137,10 @@ public final class Boot {
             exiting = !failed;
         }
         stopIfFailed();
-        if (rethrown != null) {
-            throw rethrown;
+        if (rethrown == null) {
+            System.exit(value);
         }
-        System.exit(value);
+        return rethrown;
     }
 
     // How the command ends is decided once, under END. A failure counts until END_HOOK has run: up
@@ -134,21 +148,46 @@ public final class Boot {
     private static final Object END = new Object();
     /** Seconds that the shutdown hooks get when the command ends with exit 70. */
     private static final int EXIT_LIMIT = 5;
+    // What the way out needs is made at the start, because there may be no memory left then.
+    private static final Runtime RUNTIME = Runtime.getRuntime();
+    private static final Thread LIMIT = new Thread("rupicard-exit-limit") {
+        @Override
+        public void run() {
+            Boot.sleep(EXIT_LIMIT);
+            RUNTIME.halt(EXIT_INTERNAL);
+        }
+    };
+    private static final FileOutputStream STDERR = new FileOutputStream(FileDescriptor.err);
+    private static final byte[] WITHOUT_MESSAGE =
+            "rupicard: internal error: no memory is left to say which\n".getBytes(StandardCharsets.UTF_8);
+
+    private static final byte[] NOTHING = new byte[0];
+    // not a constant: the JVM would make its String at the first use
+    private static final String NO_END = String.valueOf("the command could not be ended");
+    static final ProtocolError REHEARSAL = new ProtocolError("rehearsal");
+
+    static {
+        LIMIT.setDaemon(true);
+    }
+
     /** The JVM is ending with exit 70. */
     private static volatile boolean failed;
     /** The JVM is ending with the core's outcome. */
     private static boolean exiting;
     private static boolean over;
-    private static final Thread END_HOOK = new Thread(() -> {
-        final boolean halts;
-        synchronized (END) {
-            over = !failed;
-            halts = failed && exiting;
+    private static final Thread END_HOOK = new Thread("rupicard-end") {
+        @Override
+        public void run() {
+            final boolean halts;
+            synchronized (END) {
+                over = !failed;
+                halts = failed && exiting;
+            }
+            if (halts) {
+                Boot.sleep(2 * EXIT_LIMIT); // the thread that failed halts the JVM
+            }
         }
-        if (halts) {
-            sleep(2 * EXIT_LIMIT); // the thread that failed halts the JVM
-        }
-    }, "rupicard-end");
+    };
 
     /**
      * Ends the command with exit 70, on any thread; never returns. The way out is System.exit, as
@@ -177,21 +216,57 @@ public final class Boot {
             // for this very thread (a shutdown hook), and then the failure is reported after all.
             sleep(EXIT_LIMIT);
         }
-        // before the message: another thread may hold the lock of System.err for ever
-        final Thread limit = new Thread(() -> {
-            sleep(EXIT_LIMIT);
-            Runtime.getRuntime().halt(EXIT_INTERNAL);
-        }, "rupicard-exit-limit");
-        limit.setDaemon(true);
-        limit.start();
-        if (message != null) {
-            System.err.println("rupicard: internal error: " + message);
-            System.err.flush();
+        leave(message, halt, false);
+    }
+
+    /**
+     * The way out with exit 70. It works without free memory and without a new thread, at worst
+     * without hooks and message: an error thrown here would end the command with exit 1, as an
+     * OutOfMemoryError of stock's.
+     */
+    private static void leave(final String message, final boolean halt, final boolean rehearsal) {
+        boolean said = message == null;
+        try {
+            if (rehearsal) {
+                throw REHEARSAL;
+            }
+            // before the message: another thread may hold the lock of System.err for ever
+            LIMIT.start();
+            if (!said) {
+                System.err.println("rupicard: internal error: " + message);
+                System.err.flush();
+                said = true;
+            }
+            if (!halt) {
+                System.exit(EXIT_INTERNAL);
+            }
+        } catch (final Throwable t) {
+            // no memory or no thread; from here on nothing is allocated and no lock is taken
+            if (!said) {
+                try {
+                    STDERR.write(rehearsal ? NOTHING : WITHOUT_MESSAGE);
+                } catch (final Throwable e) {
+                    // nowhere to say it; the exit code does
+                }
+            }
         }
-        if (halt) {
-            Runtime.getRuntime().halt(EXIT_INTERNAL);
+        if (rehearsal) {
+            RUNTIME.availableProcessors();
+        } else {
+            RUNTIME.halt(EXIT_INTERNAL);
         }
-        System.exit(EXIT_INTERNAL);
+    }
+
+    /**
+     * Goes the way out once without leaving. The JVM looks up a class that a method names when the
+     * method first uses it, and that takes memory; so each class is used here, from the same code.
+     */
+    private static void rehearse() {
+        leave("", false, true);
+        sleep(0);
+        LockSupport.unpark(null);
+        Sessions.isPump(Thread.currentThread());
+        Stock.rehearse();
     }
 
     /** Keeps a thread of a command that another thread is ending with exit 70 from going on. */
