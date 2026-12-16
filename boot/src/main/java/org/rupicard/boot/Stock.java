@@ -23,9 +23,15 @@ public final class Stock {
         T run() throws Throwable;
     }
 
-    /** Calls into stock's code without a result. */
-    public interface Action {
-        void run() throws Throwable;
+    /** Calls into stock's code without a result. A Call itself: wrapping it would cost a start 1 ms. */
+    public interface Action extends Call<Void> {
+        void act() throws Throwable;
+
+        @Override
+        default Void run() throws Throwable {
+            act();
+            return null;
+        }
     }
 
     /**
@@ -88,10 +94,7 @@ public final class Stock {
 
     /** As {@link #call}, without a result. */
     public static void run(final Action a) throws Raised {
-        call(() -> {
-            a.run();
-            return null;
-        });
+        call(a);
     }
 
     /**

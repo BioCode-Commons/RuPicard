@@ -66,6 +66,8 @@ pub const OP_TOKEN_SUPPRESS: u8 = 23;
 pub const OP_CHECK_FIELDS: u8 = 24;
 /// A number from a text, as the JDK reads it.
 pub const OP_PARSE_NUMBER: u8 = 25;
+/// `String.split(separator, limit)` of each text.
+pub const OP_SPLIT: u8 = 26;
 
 /// Print to System.out or System.err.
 pub const EFFECT_PRINT: u8 = 0;
@@ -301,6 +303,36 @@ pub fn parse_number<T: Transport>(
     let v = Value::read(&mut r)?;
     r.end()?;
     Ok(v)
+}
+
+/// SPLIT: `text.split(separator, limit)` for each text, in this order.
+/// `String.split` stays the JDK's (L1, L191), also where the separator is plain.
+pub fn split<T: Transport>(
+    ch: &mut Channel<T>,
+    separator: &str,
+    limit: i32,
+    texts: &[JavaString],
+) -> Result<Vec<Vec<JavaString>>, Fault> {
+    let w = ch.req();
+    w.str(separator)?.i32(limit).count(texts.len())?;
+    for t in texts {
+        w.java(t)?;
+    }
+    let mut r = ch.call_ok(SERVICE, OP_SPLIT, 0)?;
+    let n = r.count(4)?;
+    if n != texts.len() {
+        return Err(Fault::Internal(format!(
+            "SPLIT: {n} answers for {} texts",
+            texts.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let parts = r.count(5)?;
+        out.push((0..parts).map(|_| r.java()).collect::<Result<_, _>>()?);
+    }
+    r.end()?;
+    Ok(out)
 }
 
 /// CHECK_FIELDS: an internal error unless every class declares its field with

@@ -69,6 +69,7 @@ public final class Family0 implements Family {
     static final int TOKEN_SUPPRESS = 23;
     static final int CHECK_FIELDS = 24;
     static final int PARSE_NUMBER = 25;
+    static final int SPLIT = 26;
 
     // FILE kinds: u8 kind, str path; each on new File(path)
     static final int F_EXISTS = 0;
@@ -214,6 +215,31 @@ public final class Family0 implements Family {
             }
             case CHECK_FIELDS:
                 return checkFields(in);
+            case SPLIT: {
+                final String separator = in.strNonNull();
+                final int limit = in.i32();
+                final String[] texts = in.strings(false);
+                in.end();
+                // every command in the legacy syntax comes here once: a lambda takes 1 ms more to start
+                final String[][] parts = Stock.call(new Stock.Call<String[][]>() {
+                    @Override
+                    public String[][] run() {
+                        final String[][] p = new String[texts.length][];
+                        for (int i = 0; i < p.length; i++) {
+                            p[i] = texts[i].split(separator, limit);
+                        }
+                        return p;
+                    }
+                });
+                out.i32(parts.length);
+                for (final String[] p : parts) {
+                    out.i32(p.length);
+                    for (final String s : p) {
+                        out.str(s);
+                    }
+                }
+                return Status.OK;
+            }
             case PARSE_NUMBER: {
                 final int kind = in.u8();
                 final String text = in.strNonNull();

@@ -911,6 +911,7 @@ Operations:
 | 23 | TOKEN_SUPPRESS | i64 token of the second (handle = token of the first) | none: `first.addSuppressed(second)`; or EXCEPTION, if both are the same object. Both tokens stay valid |
 | 24 | CHECK_FIELDS | i32 n, n x (class, field, type) | none, if each class declares the field with this type; otherwise an internal error, exit 70 (L186: never a change to stock) |
 | 25 | PARSE_NUMBER | u8 type (0 Integer, 1 Long, 2 Float, 3 Double), text | value: `<type>.valueOf(text)`, or EXCEPTION |
+| 26 | SPLIT | separator, i32 limit, texts: string[n] | i32 n, n x string[m]: `text.split(separator, limit)` for each text, in this order; or EXCEPTION. All that stock splits at one place go in one call (L191) |
 
 Effects:
 
