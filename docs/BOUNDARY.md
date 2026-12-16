@@ -387,6 +387,7 @@ The weak grammar and the global checks already keep these out of every rule:
 
 | Input | Refused by |
 |---|---|
+| a control character in an argument value (HTSJDK's `StringHeader` throws on a command line with a line feed) | no value with one is recognised, whatever the rule admits |
 | a null value in either syntax (`QUIET=null`, `--VERBOSITY null`) | the value `null`, in any case |
 | values from a file (`--arguments_file`, `OPTIONS_FILE=`, a `.list` or `.args` value of a collection argument) | names no table may declare; the expansion suffixes |
 | `picard.convertCommandLine`, `picard.useLegacyParser` | `-D` properties no table may admit |
@@ -395,9 +396,9 @@ The weak grammar and the global checks already keep these out of every rule:
 The rest depends on how a table is written, so every rule of every
 `routing/<Tool>.toml` must meet these requirements:
 
-1. Line feed: HTSJDK refuses a command line with one (`StringHeader`). An
-   argument that a rule admits has `values` or `paths`; no literal in the rule
-   contains a line feed; no `scheme:` path pattern (its tail is free text).
+1. Properties: no literal in `[rule.properties]` contains a line feed. The
+   grammar reads only the arguments, and a property can set a default that is
+   part of the command line (`samjdk.reference_fasta`).
 2. Compression level: only 0 to 9 are valid. `COMPRESSION_LEVEL` and
    `samjdk.compression_level` list values from `0` to `9` only.
 3. Reference: a `file:` URI that names a host, has a query or a fragment, or
