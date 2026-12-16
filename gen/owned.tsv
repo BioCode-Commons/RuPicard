@@ -516,6 +516,7 @@ crates/rupicard/src/argschema.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard_route.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/cli.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/ioargs.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/jni.rs	module:cli	S0A
 crates/rupicard/src/launch.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/main.rs	module:cli	P0-LAYOUT
@@ -523,13 +524,16 @@ crates/rupicard/src/native.rs	module:cli	S0A
 crates/rupicard/src/native_exec.rs	module:cli	S0A
 crates/rupicard/src/pins.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/platform.rs	module:cli	S0A
+crates/rupicard/src/preflight.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/provenance.rs	module:cli	S0A
+crates/rupicard/src/recheck.rs	module:cli	S0C
 crates/rupicard/src/routing.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/sha256.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/toml_subset.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/tool.rs	module:registry	P0-LAYOUT
 crates/spi/src/arguments.rs	module:spi	S0A
 crates/spi/src/bytes.rs	module:spi	S0B
+crates/spi/src/pull.rs	module:spi	S0P
 crates/spi/src/reads.rs	module:spi	S0B
 crates/spi/src/runtime.rs	module:spi	S0A
 crates/spi/src/selftest.rs	module:spi	S0A

@@ -9,23 +9,25 @@
 //! Format (tab separated; `#` starts a comment line; no empty cells):
 //!
 //! ```text
-//! schema             rupicard-args/2
+//! schema             rupicard-args/3
 //! source_sha256      <64 hex: sha256 of the dump-args file it was generated from>
 //! picard_jar_sha256  <64 hex: the jar the oracle ran; must equal the pins>
-//! arg  <Tool>  <long name>  <other aliases, comma separated, or ->  <collection 0|1>  <flag 0|1>  <special 0|1>  <Java type>
+//! arg  <Tool>  <long name>  <other aliases, comma separated, or ->  <collection 0|1>  <flag 0|1>  <special 0|1>  <Java type>  <default 0|1>
 //! ```
 //!
 //! `special` marks Barclay's own arguments (`arguments_file`, `help`, `version`,
 //! `showHidden`): no routing table may name them. The type is the Java class
 //! Barclay parses each value into; [`is_path_type`] and [`may_hold_path`] read
-//! path arguments from it.
+//! path arguments from it. `default` is 1 if the argument has a value when it is
+//! not given.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::sha256;
 
 /// Schema tag of the file.
-pub const SCHEMA: &str = "rupicard-args/2";
+pub const SCHEMA: &str = "rupicard-args/3";
 
 /// True if an argument of this Java type is a path: the simple class name ends
 /// in `File` or `Path` (`java.io.File`, `htsjdk.io.HtsPath`,
@@ -41,6 +43,17 @@ pub fn is_path_type(java_type: &str) -> bool {
 /// MarkDuplicates), and the schema cannot tell those from free text.
 pub fn may_hold_path(java_type: &str) -> bool {
     is_path_type(java_type) || java_type == "java.lang.String"
+}
+
+/// True if no routing rule may admit an argument of this Java type: its
+/// values, once parsed, can't be compared with their tokens (L78, L95).
+pub fn is_opaque_type(java_type: &str) -> bool {
+    matches!(
+        java_type,
+        "java.util.Date"
+            | "htsjdk.samtools.util.Iso8601Date"
+            | "picard.illumina.parser.ReadStructure"
+    )
 }
 
 /// One argument of one tool.
@@ -60,6 +73,8 @@ pub struct ArgDef {
     pub special: bool,
     /// The Java type of a value.
     pub java_type: String,
+    /// It has a value when it is not given.
+    pub has_default: bool,
 }
 
 /// The parsed schema.
@@ -81,7 +96,7 @@ pub fn schema_path() -> PathBuf {
         .join("args-schema.tsv")
 }
 
-fn is_hex64(s: &str) -> bool {
+pub(crate) fn is_hex64(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -111,6 +126,8 @@ impl ArgSchema {
         let mut jar = None;
         let mut args: Vec<ArgDef> = Vec::new();
         let mut lines = Vec::new();
+        // every name taken so far, with its tool
+        let mut taken: HashSet<(&str, &str)> = HashSet::new();
         for (n, line) in text.split_terminator('\n').enumerate() {
             let at = |e: String| format!("line {}: {e}", n + 1);
             if line.starts_with('#') {
@@ -128,7 +145,17 @@ impl ArgSchema {
                 ["picard_jar_sha256", v] if jar.is_none() && is_hex64(v) => {
                     jar = Some(v.to_string())
                 }
-                ["arg", tool, long, aliases, coll, flag, special, java_type] => {
+                [
+                    "arg",
+                    tool,
+                    long,
+                    aliases,
+                    coll,
+                    flag,
+                    special,
+                    java_type,
+                    default,
+                ] => {
                     let ok_name = |s: &str| {
                         !s.is_empty()
                             && s.bytes()
@@ -137,10 +164,9 @@ impl ArgSchema {
                     if !ok_name(tool) || !ok_name(long) {
                         return Err(at(format!("bad tool or argument name {tool:?} {long:?}")));
                     }
-                    let aliases: Vec<String> = if *aliases == "-" {
-                        Vec::new()
-                    } else {
-                        aliases.split(',').map(str::to_string).collect()
+                    let aliases: Vec<&str> = match *aliases {
+                        "-" => Vec::new(),
+                        a => a.split(',').collect(),
                     };
                     if aliases.iter().any(|a| !ok_name(a) || a == long) {
                         return Err(at(format!("bad aliases of {tool} {long}")));
@@ -148,22 +174,21 @@ impl ArgSchema {
                     let def = ArgDef {
                         tool: tool.to_string(),
                         long: long.to_string(),
-                        aliases,
+                        aliases: aliases.iter().map(|a| a.to_string()).collect(),
                         collection: bit(coll, "collection").map_err(at)?,
                         flag: bit(flag, "flag").map_err(at)?,
                         special: bit(special, "special").map_err(at)?,
                         java_type: java_type.to_string(),
+                        has_default: bit(default, "default").map_err(at)?,
                     };
-                    let clash = args.iter().filter(|a| a.tool == def.tool).any(|a| {
-                        std::iter::once(&a.long)
-                            .chain(&a.aliases)
-                            .any(|x| *x == def.long || def.aliases.contains(x))
-                    });
-                    if clash {
+                    // against earlier rows only: an alias repeated in one row is no clash
+                    let names = || std::iter::once(long).chain(&aliases).map(|n| (*tool, *n));
+                    if names().any(|n| taken.contains(&n)) {
                         return Err(at(format!(
                             "{tool} {long}: a name of this argument is already taken"
                         )));
                     }
+                    taken.extend(names());
                     lines.push((def.tool.clone(), line.to_string()));
                     args.push(def);
                 }

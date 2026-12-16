@@ -370,7 +370,6 @@ def parse_native(root, tools, errs):
 
 def native_tools_rs(native):
     """The dispatcher from a tool name to its body."""
-    used = "" if native else "_"
     if not native:
         arms = "    None\n}\n"
     else:
@@ -378,18 +377,16 @@ def native_tools_rs(native):
         for name in sorted(native):
             java = native[name][1]["java"]
             mods = [ident(x) for x in java_to_rs(java)[:-3].split("/")]
-            arms += "        %s => Some(crate::native::template(ch, args, " \
-                    "&mut rupicard_core::picard::%s::%s::default(), trace)),\n" % (
-                        rust_str(name), "::".join(mods), java_class(java))
+            arms += "        %s => Some(Box::new(rupicard_core::picard::%s::%s::default())),\n" % (
+                rust_str(name), "::".join(mods), java_class(java))
         arms += "        _ => None,\n    }\n}\n"
-    return (NATIVE_HEADER + "//! The tools with a native implementation, and how each one runs: the template\n"
-            "//! ([`crate::native::template`]) around the tool's own body.\n\n"
-            "use crate::native::Ran;\nuse crate::provenance::Trace;\n"
-            "use rupicard_boundary::channel::{Channel, Transport};\nuse rupicard_boundary::wire::JavaString;\n\n"
-            "/// Runs `tool` natively, or answers None: it has no native implementation.\n"
+    return (NATIVE_HEADER + "//! The native body of each tool that has one; [`crate::native`] puts the template and the\n"
+            "//! second look at the routing rule around it.\n\n"
+            "use rupicard_boundary::channel::Transport;\n"
+            "use rupicard_core::picard::cmdline::command_line_program::Program;\n\n"
+            "/// The body of `tool`, or None: it has no native implementation.\n"
             "#[allow(clippy::default_constructed_unit_structs)] // a body without fields\n#[rustfmt::skip]\n"
-            "pub fn run<T: Transport>(%stool: &str, %sch: &mut Channel<T>, %sargs: &[JavaString], "
-            "%strace: &mut Vec<Trace>) -> Option<Ran> {\n" % (used, used, used, used) + arms)
+            "pub fn port<T: Transport>(%stool: &str) -> Option<Box<dyn Program<T>>> {\n" % ("" if native else "_") + arms)
 
 
 # ----------------------------------------------------------------------------- plan

@@ -549,9 +549,8 @@ mod tests {
     fn each_failure_at_the_handshake_leaves_no_file() {
         // the run is asked for a record in an empty directory, which must
         // still be empty afterwards
-        let dir = std::env::temp_dir().join(format!("rupicard-jni-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = crate::native_exec::Scratch::new("jni");
+        let dir = &scratch.0;
         let mut setup = native::Setup::in_process().unwrap();
         setup.env = vec![
             (
@@ -569,12 +568,11 @@ mod tests {
             let log = with(|f| std::mem::take(&mut f.log));
             assert_eq!(o.encode(), Outcome::Exit(EXIT_INTERNAL).encode(), "{name}");
             closed_cleanly(name, &log);
-            let left: Vec<_> = std::fs::read_dir(&dir)
+            let left: Vec<_> = std::fs::read_dir(dir)
                 .unwrap()
                 .map(|e| e.unwrap().file_name())
                 .collect();
             assert!(left.is_empty(), "{name}: files left behind: {left:?}");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

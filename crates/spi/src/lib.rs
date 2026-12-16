@@ -4,6 +4,7 @@
 
 pub mod arguments;
 pub mod bytes;
+pub mod pull;
 pub mod reads;
 pub mod runtime;
 pub mod selftest;

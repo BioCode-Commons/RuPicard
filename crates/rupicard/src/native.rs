@@ -13,11 +13,13 @@
 //! 4. The effect log flushed, the Java tally read and compared with the
 //!    core's, the "end" record, and the outcome for `Boot.finish`.
 
-use crate::launch::{EXIT_INTERNAL, argv_sha256};
+use crate::launch::{EXIT_INTERNAL, TableDir, argv_sha256, load_context};
 use crate::native_tools;
 use crate::pins::{self, Pins};
 use crate::platform::{self, Expected, Verified};
 use crate::provenance::{self, Ending, Phase, Record, Route, ToolId, Trace};
+use crate::recheck::Recheck;
+use crate::routing::Invocation;
 use crate::sha256;
 use rupicard_boundary::batch::{self, Caps, Requested};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
@@ -25,7 +27,7 @@ use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_core::helpers::h_discover::extract_command_line_program;
 use rupicard_core::picard::cmdline::command_line_program::{
-    self, Clp, Phase as TemplatePhase, Program, instance_main,
+    self, Clp, ParseCheck, Phase as TemplatePhase, Program, instance_main,
 };
 use rupicard_spi::{runtime, selftest};
 use std::ffi::OsString;
@@ -46,16 +48,16 @@ pub enum Outcome {
     /// `System.exit(code)`.
     Exit(i32),
     /// Rethrow the token's Throwable from `Boot.main`.
-    Rethrow(i32),
+    Rethrow(i64),
 }
 
 impl Outcome {
-    /// The long `Boot.finish` takes: `(kind << 32) | value`, kind 0 exit, 1
-    /// rethrow.
+    /// The long `Boot.finish` takes: `(kind << 56) | value`, kind 0 exit (the
+    /// code in 32 bits), 1 rethrow (the token).
     pub fn encode(self) -> i64 {
         match self {
             Outcome::Exit(c) => i64::from(c as u32),
-            Outcome::Rethrow(t) => (1i64 << 32) | i64::from(t as u32),
+            Outcome::Rethrow(t) => (1i64 << 56) | t,
         }
     }
 }
@@ -213,7 +215,7 @@ fn fault(f: Fault) -> String {
         Fault::Internal(m) => m,
         Fault::Thrown(t) => format!(
             "unexpected Java exception at the boundary: {}",
-            t.chain[0].to_string
+            t.describe()
         ),
     }
 }
@@ -249,21 +251,42 @@ impl<T: Transport> Program<T> for StockBody {
     }
 }
 
-/// What a command that ran its course leaves: the outcome, and what the record
-/// says of it. Err is an internal error.
-pub type Ran = Result<(Outcome, Ending), String>;
-
 /// Runs `new PicardCommandLine().instanceMain(args)` for a known tool around
-/// `body`: the class scan, the tool object, then the template. Each phase is
-/// added to `trace` when it is reached. The second value is what the record
-/// says of the outcome.
-pub fn template<T: Transport, P: Program<T>>(
+/// its native `body`: the class scan, the tool object, then the template, with
+/// the routing rule's second look at the parsed arguments. Each phase is added
+/// to `trace` when it is reached. The second value is what the record says of
+/// the outcome.
+pub fn template<T: Transport>(
     ch: &mut Channel<T>,
     args: &[JavaString],
-    body: &mut P,
+    body: &mut dyn Program<T>,
+    recheck: &mut Recheck,
     trace: &mut Vec<Trace>,
-) -> Ran {
+) -> Result<(Outcome, Ending), String> {
+    run_template(ch, args, body, Some(recheck), trace)
+}
+
+/// The template around the stock tool's own body: the template probe. No
+/// routing rule admits it, so there is nothing to look at twice.
+pub fn template_probe<T: Transport>(
+    ch: &mut Channel<T>,
+    args: &[JavaString],
+    trace: &mut Vec<Trace>,
+) -> Result<(Outcome, Ending), String> {
+    run_template(ch, args, &mut StockBody, None, trace)
+}
+
+fn run_template<T: Transport>(
+    ch: &mut Channel<T>,
+    args: &[JavaString],
+    body: &mut dyn Program<T>,
+    check: Option<&mut dyn ParseCheck<T>>,
+    trace: &mut Vec<Trace>,
+) -> Result<(Outcome, Ending), String> {
     let (tool, argv) = args.split_first().ok_or("no tool name")?;
+    if !body.reflected_fields().is_empty() {
+        runtime::check_fields(ch, body.reflected_fields()).map_err(fault)?;
+    }
     trace.push(Trace::Phase("discovery"));
     let mut phase = |p: &TemplatePhase| {
         trace.push(match p {
@@ -278,7 +301,9 @@ pub fn template<T: Transport, P: Program<T>>(
         });
     };
     let r = match extract_command_line_program(ch, tool) {
-        Ok(Some((class, carrier))) => instance_main(ch, class, carrier, body, argv, &mut phase),
+        Ok(Some((class, carrier))) => {
+            instance_main(ch, class, carrier, body, check, argv, &mut phase)
+        }
         Ok(None) => {
             return Err(format!(
                 "{tool} is not a command of the pinned jar (class scan of {})",
@@ -338,6 +363,7 @@ fn drive<T: Transport>(
     }
     let memory = runtime::memory(ch).map_err(fault)?;
     let caps: Caps = batch::caps(requested, memory.max.max(0) as u64);
+    ch.limit_effects(caps.bytes);
     let probe = tool == PROBE;
     let (class, entry) = if probe {
         (
@@ -352,6 +378,42 @@ fn drive<T: Transport>(
             ),
             None => (String::new(), String::new()),
         }
+    };
+    // The self-test property never takes a native body past its rule: with it,
+    // these tools run stock's own body.
+    let probe_template = h.self_test && TEMPLATE_PROBE_TOOLS.contains(&tool.as_str());
+    let mut native = match native_tools::port::<T>(&tool) {
+        Some(body) if !probe_template => {
+            let registry: Vec<&str> = crate::registry::TOOLS.iter().map(|t| t.name).collect();
+            let options: Vec<OsString> = verified
+                .input_arguments
+                .iter()
+                .map(OsString::from)
+                .collect();
+            let cwd = std::env::current_dir().ok();
+            let recheck = Recheck::load(
+                h.route.as_deref(),
+                &tool,
+                &registry,
+                &TableDir(pins::routing_dir()),
+                &|| {
+                    load_context(
+                        &crate::argschema::schema_path(),
+                        &crate::ioargs::io_args_path(),
+                        &crate::approvals::approvals_dir(),
+                        &setup.pins.picard_jar_sha256,
+                    )
+                },
+                &Invocation {
+                    jvm: &options,
+                    args: &args,
+                    env: &setup.env,
+                    cwd: cwd.as_deref(),
+                },
+            )?;
+            Some((body, recheck))
+        }
+        _ => None,
     };
     let mut rec = Record {
         nonce,
@@ -392,15 +454,16 @@ fn drive<T: Transport>(
                 .ok_or_else(|| format!("{PROBE}: exit code {a:?} is not an int"))?,
         };
         (Outcome::Exit(code), Ending::Exit(code))
-    } else {
-        let ran = if h.self_test && TEMPLATE_PROBE_TOOLS.contains(&tool.as_str()) {
-            Some(template(ch, &h.args, &mut StockBody, &mut trace))
-        } else {
-            native_tools::run(&tool, ch, &h.args, &mut trace)
+    } else if probe_template || native.is_some() {
+        let r = match &mut native {
+            Some((body, recheck)) => template(ch, &h.args, &mut **body, recheck, &mut trace),
+            None => template_probe(ch, &h.args, &mut trace),
         };
         rec.trace.clone_from(&trace);
         run.record = Some(rec.clone());
-        ran.ok_or_else(|| format!("{tool} has no native implementation in this build"))??
+        r?
+    } else {
+        return Err(format!("{tool} has no native implementation in this build"));
     };
 
     ch.flush().map_err(fault)?;
@@ -430,6 +493,7 @@ mod tests {
         assert_eq!(Outcome::Exit(0).encode(), 0);
         assert_eq!(Outcome::Exit(3).encode(), 3);
         assert_eq!(Outcome::Exit(-1).encode(), 0xFFFF_FFFF);
-        assert_eq!(Outcome::Rethrow(5).encode(), (1 << 32) | 5);
+        assert_eq!(Outcome::Rethrow(5).encode(), (1 << 56) | 5);
+        assert_eq!(Outcome::Rethrow(1 << 40).encode(), (1 << 56) | (1 << 40));
     }
 }

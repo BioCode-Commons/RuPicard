@@ -3,7 +3,8 @@
 //! otherwise every call and effect of this family is a PROTOCOL error. Java
 //! side: `org.rupicard.boot.svc.Family15`.
 
-use rupicard_boundary::batch::{self, Batch, Caps};
+use crate::pull::Rows;
+use rupicard_boundary::batch::Caps;
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::session::{self, Step};
 use rupicard_boundary::wire::{JavaString, Reader};
@@ -33,11 +34,19 @@ pub const OP_APPLIED: u8 = 8;
 pub const OP_CALL_VALIDATION: u8 = 9;
 /// The S0C template probe: the carrier's own `doWork()`.
 pub const OP_CALL_DOWORK: u8 = 10;
+/// A comparator of ours in stock's code.
+pub const OP_CALLBACK: u8 = 11;
+/// Keeps an exception for a later request.
+pub const OP_KEEP: u8 = 12;
+/// Fetches or drops the oldest exception kept.
+pub const OP_FETCH_KEPT: u8 = 13;
 
 /// Records its id.
 pub const EFFECT_RECORD: u8 = 0;
 /// Throws `IllegalStateException(message)`.
 pub const EFFECT_FAIL: u8 = 1;
+/// An effect whose own code fails.
+pub const EFFECT_OWN_FAILURE: u8 = 2;
 
 /// ECHO.
 pub fn echo<T: Transport>(ch: &mut Channel<T>, payload: &[u8]) -> Result<Vec<u8>, Fault> {
@@ -79,7 +88,7 @@ pub fn throw<T: Transport>(ch: &mut Channel<T>, chain: &[(&str, Option<&str>)]) 
 }
 
 /// SESSION_OPEN: the test session (it sums the values it is fed).
-pub fn session_open<T: Transport>(ch: &mut Channel<T>) -> Result<i32, Fault> {
+pub fn session_open<T: Transport>(ch: &mut Channel<T>) -> Result<i64, Fault> {
     ch.req();
     let bytes = ch.call_ok(SERVICE, OP_SESSION_OPEN, 0)?.rest().to_vec();
     session::opened(ch, Reader::new(&bytes))
@@ -94,8 +103,14 @@ pub fn add(v: i64) -> Vec<u8> {
 
 /// Session input: finish (the body returns its sum).
 pub const FINISH: [u8; 1] = [1];
-/// Session input: the body throws.
+/// Session input: stock's code throws in the body.
 pub const THROW_INPUT: [u8; 1] = [2];
+/// Session input: the body's own code fails.
+pub const OWN_FAILURE_INPUT: [u8; 1] = [3];
+/// Session input: suspend (step -1) in a comparator that stock's code calls.
+pub const NEED_IN_CALLBACK_INPUT: [u8; 1] = [4];
+/// Session input: an error of ours in such a comparator.
+pub const FAIL_IN_CALLBACK_INPUT: [u8; 1] = [5];
 
 /// What a session step answered, owned.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +122,7 @@ pub enum Fed {
 }
 
 /// Feeds the test session.
-pub fn feed<T: Transport>(ch: &mut Channel<T>, session: i32, input: &[u8]) -> Result<Fed, Fault> {
+pub fn feed<T: Transport>(ch: &mut Channel<T>, session: i64, input: &[u8]) -> Result<Fed, Fault> {
     match session::resume(ch, session, input)? {
         Step::Need(mut d) => {
             let s = d.i32()?;
@@ -135,9 +150,9 @@ pub struct TaskReport {
 }
 
 /// SESSION_TASK: runs a task on the suspended pump (x < 0 throws).
-pub fn task<T: Transport>(ch: &mut Channel<T>, session: i32, x: i64) -> Result<TaskReport, Fault> {
+pub fn task<T: Transport>(ch: &mut Channel<T>, session: i64, x: i64) -> Result<TaskReport, Fault> {
     ch.req().i64(x);
-    let a = ch.call(SERVICE, OP_SESSION_TASK, i64::from(session))?;
+    let a = ch.call(SERVICE, OP_SESSION_TASK, session)?;
     match session::task(session, a)? {
         Step::TaskDone(mut r) => {
             let t = TaskReport {
@@ -175,14 +190,16 @@ pub fn source_open<T: Transport>(
     Ok(h)
 }
 
-/// SOURCE_NEXT under the run's caps.
-pub fn source_next<'c, T: Transport>(
-    ch: &'c mut Channel<T>,
-    source: i64,
-    caps: &Caps,
-    kind: &str,
-) -> Result<Batch<'c>, Fault> {
-    batch::next(ch, SERVICE, OP_SOURCE_NEXT, source, caps, kind)
+/// The loop over a test source, by SOURCE_NEXT under the run's caps.
+pub fn source_rows(source: i64, caps: &Caps, kind: &'static str) -> Rows {
+    Rows::new(
+        SERVICE,
+        OP_SOURCE_NEXT,
+        source,
+        caps.records,
+        caps.bytes,
+        kind,
+    )
 }
 
 /// APPLIED: ids recorded by RECORD effects so far.
@@ -209,6 +226,63 @@ pub fn record<T: Transport>(ch: &mut Channel<T>, id: i32) -> Result<(), Fault> {
 /// Queues FAIL(message).
 pub fn fail<T: Transport>(ch: &mut Channel<T>, message: &str) -> Result<(), Fault> {
     ch.effect(SERVICE, EFFECT_FAIL, |w| w.str(message).map(|_| ()))
+}
+
+/// Queues OWN_FAILURE(message): an effect whose own code fails.
+pub fn own_failure<T: Transport>(ch: &mut Channel<T>, message: &str) -> Result<(), Fault> {
+    ch.effect(SERVICE, EFFECT_OWN_FAILURE, |w| w.str(message).map(|_| ()))
+}
+
+/// What stock's code does with what our comparator throws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StockCode {
+    /// Lets it through.
+    Passes = 0,
+    /// Wraps it.
+    Wraps = 1,
+    /// Drops it.
+    Swallows = 2,
+    /// Sorts 20000 elements on several threads; the comparator fails only on
+    /// another thread than the caller's.
+    Parallel = 3,
+}
+
+/// How our comparator fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Comparator {
+    /// An error of ours.
+    OwnFailure = 0,
+    /// Stock's code, called in it, throws.
+    StockThrows = 1,
+    /// Not at all.
+    Works = 2,
+}
+
+/// CALLBACK: stock's code sorts 3, 2, 1 (or 20000 elements) with a comparator
+/// of ours; answers the first three.
+pub fn callback<T: Transport>(
+    ch: &mut Channel<T>,
+    stock: StockCode,
+    ours: Comparator,
+) -> Result<[i32; 3], Fault> {
+    ch.req().u8(stock as u8).u8(ours as u8);
+    let mut r = ch.call_ok(SERVICE, OP_CALLBACK, 0)?;
+    let v = [r.i32()?, r.i32()?, r.i32()?];
+    r.end()?;
+    Ok(v)
+}
+
+/// KEEP: stock's code fails at `step`, and the exception waits for a later
+/// request: announced to Rust, or of an element read ahead.
+pub fn keep<T: Transport>(ch: &mut Channel<T>, announced: bool, step: i32) -> Result<(), Fault> {
+    ch.req().bool(announced).i32(step);
+    Ok(ch.call_ok(SERVICE, OP_KEEP, 0)?.end()?)
+}
+
+/// FETCH_KEPT: raises the oldest exception kept; with `drop`, only forgets it.
+pub fn fetch_kept<T: Transport>(ch: &mut Channel<T>, drop: bool) -> Result<(), Fault> {
+    ch.req().bool(drop);
+    Ok(ch.call_ok(SERVICE, OP_FETCH_KEPT, 0)?.end()?)
 }
 
 /// CALL_VALIDATION (template probe, self-test only): the stock tool's own

@@ -21,7 +21,7 @@ use rupicard_boundary::token::Token;
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::arguments::{self, Handle, Parser, Target};
-use rupicard_spi::runtime::{self, FileOp, Global, Stream};
+use rupicard_spi::runtime::{self, FileOp, Global, Join, Stream};
 
 use super::argumentcollections::reference_argument_collection;
 use super::command_line_syntax_translater::{
@@ -29,7 +29,6 @@ use super::command_line_syntax_translater::{
 };
 use crate::picard::nio::path_provider;
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
-use crate::picard::picard_exception::throwable;
 use crate::picard::util::r_executor::{self, RService};
 
 /// The class.
@@ -81,6 +80,13 @@ pub enum Phase {
 
 /// A tool's body: what a concrete `CommandLineProgram` adds to the template.
 pub trait Program<T: Transport> {
+    /// The private fields that this tool's families read in Java, such as
+    /// [`runtime::VCF_CODEC_FIELDS`]. They are checked before the tool object
+    /// is made, so nothing is open yet.
+    fn reflected_fields(&self) -> &'static [runtime::Field] {
+        &[]
+    }
+
     /// `referenceSequence.getHtsPath()`. The default covers the two stock
     /// collections (Optional and Required); a tool whose
     /// `makeReferenceArgumentCollection` returns its own class overrides it.
@@ -99,6 +105,16 @@ pub trait Program<T: Transport> {
 
     /// `doWork()`.
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault>;
+}
+
+/// Looks at the parser around `parseArguments`, before anything uses the
+/// arguments: the routing rule's second look on the native route. A failure
+/// ends the command as an internal error.
+pub trait ParseCheck<T: Transport> {
+    /// Just before `parseArguments`.
+    fn before(&mut self, ch: &mut Channel<T>, parser: Handle) -> Result<(), Fault>;
+    /// Just after `parseArguments` returned true.
+    fn after(&mut self, ch: &mut Channel<T>, parser: Handle) -> Result<(), Fault>;
 }
 
 /// The template's own arguments, as stock reads them after validation.
@@ -142,18 +158,21 @@ pub struct Clp<'a, T: Transport> {
     /// The template's arguments, from the globals on.
     pub common: Option<CommonArguments>,
     default_headers: Vec<JavaString>,
+    check: Option<&'a mut dyn ParseCheck<T>>,
     phase: &'a mut dyn FnMut(&Phase),
 }
 
 /// `new PicardCommandLine().instanceMain(args)` from `program.instanceMain`
 /// on: runs the template around `program` and returns the exit status. A
 /// Throwable that stock leaves uncaught comes back as `Fault::Thrown`, after
-/// the effects stock ran before it.
-pub fn instance_main<T: Transport, P: Program<T>>(
+/// the effects stock ran before it. `check` looks at the parsed arguments;
+/// only a run that no routing rule admitted has none.
+pub fn instance_main<T: Transport, P: Program<T> + ?Sized>(
     ch: &mut Channel<T>,
     class: ToolClass,
     carrier: Handle,
     program: &mut P,
+    check: Option<&mut dyn ParseCheck<T>>,
     argv: &[JavaString],
     phase: &mut dyn FnMut(&Phase),
 ) -> Result<i32, Fault> {
@@ -167,6 +186,7 @@ pub fn instance_main<T: Transport, P: Program<T>>(
         tmp_dir: Vec::new(),
         common: None,
         default_headers: Vec::new(),
+        check: check.map(|c| c as &mut dyn ParseCheck<T>),
         phase,
     };
     let r = clp.run(program, argv);
@@ -242,7 +262,11 @@ impl<T: Transport> Clp<'_, T> {
         arguments::field_set(self.ch, Target::Object(self.carrier), CLASS, name, value)
     }
 
-    fn run<P: Program<T>>(&mut self, program: &mut P, argv: &[JavaString]) -> Result<i32, Fault> {
+    fn run<P: Program<T> + ?Sized>(
+        &mut self,
+        program: &mut P,
+        argv: &[JavaString],
+    ) -> Result<i32, Fault> {
         (self.phase)(&Phase::Parse);
         // instanceMain: the legacy conversion, or the note about it
         let convert = runtime::property(self.ch, PROPERTY_CONVERT_LEGACY_COMMAND_LINE)?;
@@ -263,11 +287,13 @@ impl<T: Transport> Clp<'_, T> {
 
         // the default headers
         let (start_millis, start_date) = runtime::now(self.ch)?;
-        let command_line = self.command_line.clone().unwrap_or_default();
-        self.string_header(&command_line)?;
-        self.default_headers.push(command_line);
-        self.default_headers
-            .push(concat(&[&u("Started on: "), start_date.units()]));
+        // a line feed in the command line raises here: such a command never
+        // reaches doWork
+        let started = concat(&[&u("Started on: "), start_date.units()]);
+        let command_line = self.command_line.clone();
+        runtime::string_headers(self.ch, &[command_line.as_ref(), Some(&started)])?;
+        self.default_headers.extend(command_line);
+        self.default_headers.push(started);
 
         (self.phase)(&Phase::Globals);
         let common = self.load_common()?;
@@ -325,21 +351,6 @@ impl<T: Transport> Clp<'_, T> {
             }
         }
         result
-    }
-
-    /// The check in HTSJDK's `new StringHeader(text)`: a line feed in the
-    /// text throws, so a command line with one never reaches `doWork`.
-    fn string_header(&mut self, text: &JavaString) -> Result<(), Fault> {
-        if !text.units().contains(&u16::from(b'\n')) {
-            return Ok(());
-        }
-        let m = JavaString::of("Supplied String contains illegal character '\n'.");
-        Err(throwable(
-            self.ch,
-            "java.lang.IllegalArgumentException",
-            Some(&m),
-            None,
-        ))
     }
 
     /// `Log.getInstance(getClass()).info(...)` of the syntax note.
@@ -437,12 +448,15 @@ impl<T: Transport> Clp<'_, T> {
 
     /// `parseArgs(argv)`: false when stock returns false (help, version, a
     /// parse error, failed validation).
-    fn parse_args<P: Program<T>>(
+    fn parse_args<P: Program<T> + ?Sized>(
         &mut self,
         program: &mut P,
         argv: &[JavaString],
     ) -> Result<bool, Fault> {
         let parser = self.parser_for_args(argv)?;
+        if let Some(c) = self.check.as_deref_mut() {
+            c.before(self.ch, parser)?;
+        }
         let ok = match arguments::parse(self.ch, parser, argv) {
             Ok(b) => b,
             Err(Fault::Thrown(t)) => {
@@ -457,6 +471,9 @@ impl<T: Transport> Clp<'_, T> {
             }
             Err(f) => return Err(f),
         };
+        if ok && let Some(c) = self.check.as_deref_mut() {
+            c.after(self.ch, parser)?;
+        }
         self.command_line = arguments::command_line(self.ch, parser)?;
         if !ok {
             return Ok(false);
@@ -671,20 +688,17 @@ impl<T: Transport> Clp<'_, T> {
 
     fn banner_environment(&mut self) -> Result<(), Fault> {
         let mut providers = Vec::new();
-        for (i, p) in path_provider::values(self.ch)?.into_iter().enumerate() {
-            if i > 0 {
-                providers.push(u16::from(b' '));
-            }
-            let s = runtime::format(
+        for p in path_provider::values(self.ch)? {
+            providers.push(runtime::format(
                 self.ch,
                 "Provider %s is%s available;",
                 &[
                     Value::Str(p.name),
                     Value::str(if p.is_available { "" } else { " not" }),
                 ],
-            )?;
-            providers.extend_from_slice(s.units());
+            )?);
         }
+        let providers = runtime::join(self.ch, Join::Collectors, &providers, " ")?;
         let (deflater, inflater) = runtime::using_intel(self.ch)?;
         let intel = |b: bool| Value::str(if b { "Intel" } else { "Jdk" });
         let (_, date) = runtime::now(self.ch)?;
@@ -702,7 +716,7 @@ impl<T: Transport> Clp<'_, T> {
         }
         args.push(intel(deflater));
         args.push(intel(inflater));
-        args.push(Value::Str(JavaString(providers)));
+        args.push(Value::Str(providers));
         args.push(opt_value(self.version()?));
         let msg = runtime::format(
             self.ch,
@@ -736,7 +750,7 @@ impl<T: Transport> Clp<'_, T> {
             Stream::Err,
             &Value::str(&format!("Runtime.totalMemory()={total}")),
         )?;
-        if ret != 0 && has_web_documentation(&self.class.name) {
+        if ret != 0 && has_web_documentation(self.ch, &self.class.name)? {
             runtime::println(self.ch, Stream::Err, &Value::str(&faq_link()))?;
         }
         self.ch.flush()
@@ -745,7 +759,7 @@ impl<T: Transport> Clp<'_, T> {
 
 /// `e.getMessage()` of a token's Throwable.
 fn message(t: &Token) -> Option<JavaString> {
-    t.chain[0].message.clone()
+    t.message().cloned()
 }
 
 /// `useLegacyParser()`: the static flag, read from the property once.
@@ -773,22 +787,15 @@ pub fn use_legacy_parser<T: Transport>(ch: &mut Channel<T>) -> Result<bool, Faul
     }
 }
 
-/// `clazz.getPackage().getName()` for a class in a named package.
-fn package_name(class: &JavaString) -> JavaString {
-    let units = class.units();
-    let end = units
+/// `hasWebDocumentation(clazz)`, for a class that is loaded.
+pub fn has_web_documentation<T: Transport>(
+    ch: &mut Channel<T>,
+    class: &JavaString,
+) -> Result<bool, Fault> {
+    let package = runtime::package_name(ch, class)?;
+    Ok(PACKAGES_WITH_WEB_DOCUMENTATION
         .iter()
-        .rposition(|&c| c == u16::from(b'.'))
-        .unwrap_or(0);
-    JavaString(units[..end].to_vec())
-}
-
-/// `hasWebDocumentation(clazz)`.
-pub fn has_web_documentation(class: &JavaString) -> bool {
-    let package = package_name(class);
-    PACKAGES_WITH_WEB_DOCUMENTATION
-        .iter()
-        .any(|p| package.units().starts_with(&u(p)))
+        .any(|p| package.units().starts_with(&u(p))))
 }
 
 /// `getFaqLink()`.
@@ -797,19 +804,22 @@ pub fn faq_link() -> String {
 }
 
 /// The static `getStandardUsagePreamble(mainClass)`.
-pub fn standard_usage_preamble(class: &ToolClass) -> JavaString {
+pub fn standard_usage_preamble<T: Transport>(
+    ch: &mut Channel<T>,
+    class: &ToolClass,
+) -> Result<JavaString, Fault> {
     let simple = class.simple_name.units();
     let mut v = u("USAGE: ");
     v.extend_from_slice(simple);
     v.extend(u(" [options]\n\n"));
-    if has_web_documentation(&class.name) {
+    if has_web_documentation(ch, &class.name)? {
         v.extend(u(
             "Documentation: http://broadinstitute.github.io/picard/command-line-overview.html",
         ));
         v.extend_from_slice(simple);
         v.extend(u("\n\n"));
     }
-    JavaString(v)
+    Ok(JavaString(v))
 }
 
 /// `checkRInstallation(has_chart_output)`: false when R cannot run (an
@@ -834,33 +844,4 @@ pub fn check_r_installation<T: Transport, S: RService<T>>(
         }
     }
     Ok(true)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn j(s: &str) -> JavaString {
-        JavaString::of(s)
-    }
-
-    #[test]
-    fn web_documentation_follows_the_package() {
-        assert!(has_web_documentation(&j("picard.sam.ViewSam")));
-        assert!(has_web_documentation(&j("picardx.Tool")));
-        assert!(!has_web_documentation(&j("org.other.Tool")));
-        assert!(!has_web_documentation(&j("NoPackage")));
-    }
-
-    #[test]
-    fn usage_preamble_text() {
-        let t = ToolClass {
-            name: j("picard.sam.ViewSam"),
-            simple_name: j("ViewSam"),
-        };
-        assert_eq!(
-            standard_usage_preamble(&t).to_string_lossy(),
-            "USAGE: ViewSam [options]\n\nDocumentation: http://broadinstitute.github.io/picard/command-line-overview.htmlViewSam\n\n"
-        );
-    }
 }

@@ -1,10 +1,9 @@
 //! Port of `picard/cmdline/CommandLineSyntaxTranslater.java` (owner: S0C):
 //! Picard's legacy `KEY=VALUE` syntax, its detection and its conversion.
 //!
-//! String handling works on UTF-16 units, as Java's does. `split("=", 2)`
-//! is the Javadoc's definition for a one-character literal delimiter and a
-//! positive limit: no match gives the string itself, else the parts before
-//! and after the first match (oracle: rust-tests/s0c `translater.rs`).
+//! String handling works on UTF-16 units, as Java's does. `split` is the JDK's
+//! (L1, L191). `startsWith`, `contains` and `replace` with fixed text are plain
+//! steps in Rust (oracle: rust-tests/s0c `oracle.rs`).
 
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -57,15 +56,6 @@ fn replace(s: &[u16], target: &str, replacement: &str) -> Vec<u16> {
     out
 }
 
-/// `s.split(LEGACY_VALUE_SEPARATOR, 2)`.
-fn split_pair(s: &JavaString) -> Vec<Vec<u16>> {
-    let sep = units(LEGACY_VALUE_SEPARATOR);
-    match index_of(s.units(), &sep, 0) {
-        None => vec![s.units().to_vec()],
-        Some(i) => vec![s.units()[..i].to_vec(), s.units()[i + sep.len()..].to_vec()],
-    }
-}
-
 /// `isLegacyPicardStyle(argv)`: true when some argument is `KEY=VALUE`
 /// without a leading dash and none starts with a dash. With both, stock
 /// warns through `Log` and answers false.
@@ -103,20 +93,24 @@ pub fn convert_picard_style_to_posix_style<T: Transport>(
     argv: &[JavaString],
 ) -> Result<Vec<JavaString>, Fault> {
     let mut converted = Vec::with_capacity(2 * argv.len());
-    for original in argv {
-        let mut pair = split_pair(original);
+    if argv.is_empty() {
+        return Ok(converted);
+    }
+    // stock splits them one by one, and nothing happens in between
+    let pairs = runtime::split(ch, LEGACY_VALUE_SEPARATOR, 2, argv)?;
+    for (original, mut pair) in argv.iter().zip(pairs) {
         match pair.len() {
             1 => converted.push(original.clone()), // assume positional arg
             2 => {
-                let mut value = pair.pop().unwrap_or_default();
+                let mut value = pair.pop().unwrap_or_default().0;
                 let key = pair.pop().unwrap_or_default();
-                if key == units("EXTRA_ARGUMENT") {
+                if key.eq_str("EXTRA_ARGUMENT") {
                     value = replace(&value, "::", &format!("::{BARCLAY_LONG_OPTION_PREFIX}"));
                     value = replace(&value, LEGACY_VALUE_SEPARATOR, " ");
                 }
                 // "-" for every name: the CLP accepts a long name after it too
                 let mut name = units(BARCLAY_SHORT_OPTION_PREFIX);
-                name.extend_from_slice(&key);
+                name.extend_from_slice(key.units());
                 converted.push(JavaString(name));
                 converted.push(JavaString(value));
             }
@@ -138,27 +132,6 @@ pub fn convert_picard_style_to_posix_style<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn j(s: &str) -> JavaString {
-        JavaString::of(s)
-    }
-
-    #[test]
-    fn split_pair_follows_java_split_with_limit_two() {
-        let p = |s: &str| {
-            split_pair(&j(s))
-                .iter()
-                .map(|u| String::from_utf16(u).unwrap())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(p("I=a.bam"), ["I", "a.bam"]);
-        assert_eq!(p("I="), ["I", ""]);
-        assert_eq!(p("=x"), ["", "x"]);
-        assert_eq!(p("="), ["", ""]);
-        assert_eq!(p("a=b=c"), ["a", "b=c"]);
-        assert_eq!(p("plain"), ["plain"]);
-        assert_eq!(p(""), [""]);
-    }
 
     #[test]
     fn replace_is_non_overlapping_left_to_right() {

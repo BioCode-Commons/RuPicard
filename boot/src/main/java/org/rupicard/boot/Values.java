@@ -3,6 +3,7 @@ package org.rupicard.boot;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Date;
 import java.util.List;
 
 /**
@@ -32,6 +33,14 @@ public final class Values {
     public static final int FILE = 15;
     /** Java to Rust only: an htsjdk HtsPath (or subclass): class and raw input string. */
     public static final int HTSPATH = 16;
+    /** A date of exactly one of two classes: u8 class, i64 milliseconds. */
+    public static final int DATE = 17;
+
+    /** The class of a {@link #DATE}: {@code java.util.Date}. */
+    public static final int JDK_DATE = 0;
+    /** The class of a {@link #DATE}: HTSJDK's {@code Iso8601Date}. */
+    public static final int ISO8601_DATE = 1;
+    private static final String ISO8601_CLASS = "htsjdk.samtools.util.Iso8601Date";
 
     /** Deepest list nesting accepted or produced. */
     public static final int MAX_DEPTH = 32;
@@ -69,7 +78,7 @@ public final class Values {
             case HANDLE:
                 return Handles.get(in.i64());
             case TOKEN:
-                return Tokens.get(in.i32());
+                return Tokens.get(in.i64());
             case ENUM:
                 return enumConstant(in.strNonNull(), in.strNonNull());
             case LIST: {
@@ -82,6 +91,8 @@ public final class Values {
             }
             case FILE:
                 return new File(in.strNonNull());
+            case DATE:
+                return date(in.u8(), in.i64());
             default:
                 throw new ProtocolError("value tag " + tag + " cannot be sent to Java");
         }
@@ -95,6 +106,25 @@ public final class Values {
             a[i] = read(in);
         }
         return a;
+    }
+
+    private static Date date(final int kind, final long millis) {
+        if (kind == JDK_DATE) {
+            return new Date(millis);
+        }
+        if (kind != ISO8601_DATE) {
+            throw new ProtocolError("date class " + kind);
+        }
+        final Date d;
+        try {
+            d = (Date) Class.forName(ISO8601_CLASS, true, Values.class.getClassLoader()).getConstructor(Date.class)
+                    .newInstance(new Date(millis));
+        } catch (final ReflectiveOperationException e) {
+            throw new ProtocolError("cannot make an " + ISO8601_CLASS + ": " + e);
+        }
+        // the constructor drops the milliseconds below a second; stock's object may have them
+        d.setTime(millis);
+        return d;
     }
 
     private static Object enumConstant(final String className, final String name) {
@@ -119,10 +149,22 @@ public final class Values {
         write(out, o, 0);
     }
 
-    private static void write(final Out out, final Object o, final int depth) {
+    /**
+     * As {@link #write}, for null, a boxed primitive, a String or an enum constant; anything else is
+     * refused. Runs no code of the value, so the columns of a batch may use it for an element that
+     * stock hasn't come to yet (M12, L243).
+     */
+    public static void writePlain(final Out out, final Object o) {
         if (o == null) {
             out.i8(NULL);
-        } else if (o instanceof Boolean) {
+        } else if (!plain(out, o)) {
+            throw new ProtocolError("a " + o.getClass().getName() + " is not a plain value");
+        }
+    }
+
+    /** Writes {@code o} if it is a boxed primitive, a String or an enum constant; otherwise nothing, and false. */
+    private static boolean plain(final Out out, final Object o) {
+        if (o instanceof Boolean) {
             out.i8(BOOLEAN);
             out.bool((Boolean) o);
         } else if (o instanceof Byte) {
@@ -153,6 +195,17 @@ public final class Values {
             out.i8(ENUM);
             out.str(((Enum<?>) o).getDeclaringClass().getName());
             out.str(((Enum<?>) o).name());
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    private static void write(final Out out, final Object o, final int depth) {
+        if (o == null) {
+            out.i8(NULL);
+        } else if (plain(out, o)) {
+            return;
         } else if (o instanceof Collection && depth < MAX_DEPTH) {
             final Collection<?> c = (Collection<?>) o;
             out.i8(LIST);
@@ -172,11 +225,36 @@ public final class Values {
             out.i8(HTSPATH);
             out.str(o.getClass().getName());
             out.str(rawInputString(o));
+        } else if (isDate(o)) {
+            // no other subclass: its text or its fields may say more than the milliseconds
+            out.i8(DATE);
+            out.i8(o.getClass() == Date.class ? JDK_DATE : ISO8601_DATE);
+            out.i64(((Date) o).getTime());
         } else {
             out.i8(OBJECT);
             out.i64(Handles.put(o));
             out.str(o.getClass().getName());
         }
+    }
+
+    /** False for what {@link #write} would put under a handle, and for a list that holds such an object. */
+    public static boolean hasForm(final Object o) {
+        if (o instanceof Collection) {
+            for (final Object e : (Collection<?>) o) {
+                if (!hasForm(e)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return o == null || o instanceof Boolean || o instanceof Byte || o instanceof Character || o instanceof Short
+                || o instanceof Integer || o instanceof Long || o instanceof Float || o instanceof Double
+                || o instanceof String || o instanceof Enum || o instanceof File || isHtsPath(o.getClass())
+                || isDate(o);
+    }
+
+    private static boolean isDate(final Object o) {
+        return o.getClass() == Date.class || o.getClass().getName().equals(ISO8601_CLASS);
     }
 
     /** {@code HtsPath.getRawInputString()}, called reflectively (Values links no HTSJDK class). */

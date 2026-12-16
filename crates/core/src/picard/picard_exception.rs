@@ -4,57 +4,42 @@
 //! prints and rethrows a real object.
 
 use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::token::{Level, Token};
+use rupicard_boundary::token::Token;
 use rupicard_boundary::wire::JavaString;
-use rupicard_spi::runtime;
+use rupicard_spi::runtime::{self, Arguments};
 
 /// The class.
 pub const CLASS: &str = "picard.PicardException";
 
 /// `new <class>(message[, cause])` in Java, as a fault to return where stock
-/// throws. `cause` is a live token; its chain is appended to the new token's.
-/// A message that has no Rust form (a lone surrogate) is an internal error.
+/// throws. `cause` is a live token. The texts of the new token are the object's
+/// own.
 pub fn throwable<T: Transport>(
     ch: &mut Channel<T>,
     class: &str,
     message: Option<&JavaString>,
     cause: Option<&Token>,
 ) -> Fault {
-    let text = match message.map(JavaString::to_string_exact) {
-        None => None,
-        Some(Some(s)) => Some(s),
-        Some(None) => {
-            return Fault::Internal(format!(
-                "cannot construct {class}: its message has a lone surrogate"
-            ));
-        }
-    };
-    let id = match runtime::new_throwable(ch, class, text.as_deref(), cause.map(|c| c.id)) {
-        Ok(id) => id,
-        Err(f) => return f,
-    };
-    let to_string = match message {
-        None => JavaString::of(class),
-        Some(m) => {
-            let mut u = JavaString::of(class).0;
-            u.extend(": ".encode_utf16());
-            u.extend_from_slice(m.units());
-            JavaString(u)
-        }
-    };
-    let mut chain = vec![Level {
-        class: JavaString::of(class),
-        message: message.cloned(),
-        to_string,
-    }];
-    if let Some(c) = cause {
-        chain.extend(c.chain.iter().cloned());
+    raised(
+        ch,
+        class,
+        match cause {
+            None => Arguments::Message(message),
+            Some(c) => Arguments::MessageAndCause(message, c.id),
+        },
+    )
+}
+
+/// `new <class>(cause)`: the constructor asks the cause for its `toString()`.
+pub fn throwable_from<T: Transport>(ch: &mut Channel<T>, class: &str, cause: &Token) -> Fault {
+    raised(ch, class, Arguments::Cause(cause.id))
+}
+
+fn raised<T: Transport>(ch: &mut Channel<T>, class: &str, arguments: Arguments<'_>) -> Fault {
+    match runtime::new_throwable(ch, class, arguments) {
+        Ok(t) => Fault::Thrown(t),
+        Err(f) => f,
     }
-    Fault::Thrown(Token {
-        id,
-        context: None,
-        chain,
-    })
 }
 
 /// `new PicardException(message)`.

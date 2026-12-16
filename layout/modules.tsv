@@ -9,6 +9,8 @@ module	cli	crates/rupicard/src/bin/rupicard.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/bin/rupicard_route.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/launch.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/routing.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/ioargs.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/preflight.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/pins.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/sha256.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/toml_subset.rs	P0-LAUNCH
@@ -28,8 +30,10 @@ module	spi	crates/spi/src/arguments.rs	S0A
 module	spi	crates/spi/src/selftest.rs	S0A
 module	spi	crates/spi/src/reads.rs	S0B
 module	spi	crates/spi/src/bytes.rs	S0B
+module	spi	crates/spi/src/pull.rs	S0P
 module	cli	crates/rupicard/src/native.rs	S0A
 module	cli	crates/rupicard/src/provenance.rs	S0A
 module	cli	crates/rupicard/src/platform.rs	S0A
 module	cli	crates/rupicard/src/jni.rs	S0A
 module	cli	crates/rupicard/src/native_exec.rs	S0A
+module	cli	crates/rupicard/src/recheck.rs	S0C

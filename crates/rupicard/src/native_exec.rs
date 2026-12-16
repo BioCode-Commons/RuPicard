@@ -94,6 +94,28 @@ pub fn command_with(
     Ok(v)
 }
 
+/// A directory of one unit test, under TMPDIR. It goes when the test ends,
+/// also when the test fails.
+#[cfg(test)]
+pub(crate) struct Scratch(pub(crate) PathBuf);
+
+#[cfg(test)]
+impl Scratch {
+    pub(crate) fn new(name: &str) -> Scratch {
+        let d = std::env::temp_dir().join(format!("rupicard-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Scratch(std::fs::canonicalize(&d).unwrap())
+    }
+}
+
+#[cfg(test)]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,12 +134,11 @@ mod tests {
 
     #[test]
     fn command_shape() {
-        let d = std::env::temp_dir().join(format!("rupicard-native-exec-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let scratch = Scratch::new("native-exec");
+        let d = &scratch.0;
         for f in ["core.so", "boot.jar", "picard.jar", "launcher"] {
             std::fs::write(d.join(f), b"x").unwrap();
         }
-        let d = std::fs::canonicalize(&d).unwrap();
         let cl = CommandLine {
             jvm: vec!["-Xmx1g".into()],
             picard: vec!["SortSam".into(), "I=a.bam".into()],
@@ -181,6 +202,20 @@ mod tests {
             &d.join("boot.jar"),
         );
         assert!(e.unwrap_err().contains("malformed route"));
-        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_failing_test_leaves_no_directory() {
+        let mut seen = PathBuf::new();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let scratch = Scratch::new("scratch");
+            std::fs::write(scratch.0.join("x"), b"x").unwrap();
+            seen = scratch.0.clone();
+            panic!("a failing test");
+        }));
+        assert!(r.is_err());
+        let top = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        assert_eq!(seen.parent(), Some(top.as_path()));
+        assert!(!seen.exists(), "left behind: {}", seen.display());
     }
 }

@@ -8,7 +8,8 @@ use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::arguments::{self, Target};
-use rupicard_spi::{bytes, reads, runtime};
+use rupicard_spi::bytes::{self, Write};
+use rupicard_spi::{reads, runtime};
 
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception_from;
@@ -52,12 +53,12 @@ pub fn do_work<T: Transport>(
     bytes::assert_file_is_writable(ch, &output)?;
     let hash_text = reads::read_group_checksum(ch, input, reference_sequence)?;
 
-    match bytes::write_text(ch, &output, &hash_text) {
+    match bytes::write_text(ch, Write::FileWriter, &output, &[&hash_text]) {
         Err(Fault::Thrown(ioe))
             if runtime::token_instanceof(ch, ioe.id, "java.io.IOException")? =>
         {
             // a null getMessage() is concatenated as "null"
-            let cause = ioe.chain[0].message.clone();
+            let cause = ioe.message().cloned();
             let message = [
                 JavaString::of("Could not write the computed hash ("),
                 hash_text,

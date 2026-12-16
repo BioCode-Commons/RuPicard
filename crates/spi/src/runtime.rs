@@ -6,13 +6,14 @@
 
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::tally::{JavaTally, SourceCount};
+use rupicard_boundary::token::Token;
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::{JavaString, Reader, WireError, Writer};
 
 /// The family number.
 pub const SERVICE: u8 = 0;
 /// The protocol version both sides speak.
-pub const PROTOCOL: i32 = 1;
+pub const PROTOCOL: i32 = 2;
 
 /// Delivers a parked response (answered by `Boot.call` itself).
 pub const OP_FETCH: u8 = 0;
@@ -60,6 +61,22 @@ pub const OP_FILE: u8 = 20;
 pub const OP_DEFAULT_TMP_DIR: u8 = 21;
 /// An operation on `new HtsPath(raw)` or `IOUtil.getPath(uri)`.
 pub const OP_HTS_PATH: u8 = 22;
+/// `first.addSuppressed(second)`.
+pub const OP_TOKEN_SUPPRESS: u8 = 23;
+/// Checks fields that a family reads by reflection.
+pub const OP_CHECK_FIELDS: u8 = 24;
+/// A number from a text, as the JDK reads it.
+pub const OP_PARSE_NUMBER: u8 = 25;
+/// `String.split(separator, limit)` of each text.
+pub const OP_SPLIT: u8 = 26;
+/// `new StringHeader(text)` of each text.
+pub const OP_STRING_HEADER: u8 = 27;
+/// `StringUtils.isNotBlank`.
+pub const OP_NOT_BLANK: u8 = 28;
+/// Texts joined by a library method.
+pub const OP_JOIN: u8 = 29;
+/// `getPackage().getName()` of a class.
+pub const OP_PACKAGE_NAME: u8 = 30;
 
 /// Print to System.out or System.err.
 pub const EFFECT_PRINT: u8 = 0;
@@ -168,8 +185,8 @@ pub fn java_tally<T: Transport>(ch: &mut Channel<T>) -> Result<JavaTally, Fault>
             largest: r.i64()? as u64,
         });
     }
-    t.sessions_opened = r.i32()? as u64;
-    t.sessions_closed = r.i32()? as u64;
+    t.sessions_opened = r.i64()? as u64;
+    t.sessions_closed = r.i64()? as u64;
     t.peak_handles = r.i32()? as u64;
     t.live_handles = r.i32()? as u64;
     t.peak_tokens = r.i32()? as u64;
@@ -190,41 +207,243 @@ pub fn release<T: Transport>(ch: &mut Channel<T>, handle: i64) -> Result<(), Fau
 }
 
 /// TOKEN_RELEASE: the Throwable was handled; Java forgets it.
-pub fn token_release<T: Transport>(ch: &mut Channel<T>, token: i32) -> Result<(), Fault> {
+pub fn token_release<T: Transport>(ch: &mut Channel<T>, token: i64) -> Result<(), Fault> {
     ch.req();
-    unit(ch, OP_TOKEN_RELEASE, i64::from(token))
+    unit(ch, OP_TOKEN_RELEASE, token)
 }
 
 /// TOKEN_INSTANCEOF: is the token's Throwable an instance of the class (or
 /// interface) with this binary name? No class is loaded to answer.
 pub fn token_instanceof<T: Transport>(
     ch: &mut Channel<T>,
-    token: i32,
+    token: i64,
     class: &str,
 ) -> Result<bool, Fault> {
     ch.req().str(class)?;
-    let mut r = ch.call_ok(SERVICE, OP_TOKEN_INSTANCEOF, i64::from(token))?;
+    let mut r = ch.call_ok(SERVICE, OP_TOKEN_INSTANCEOF, token)?;
     let b = r.bool()?;
     r.end()?;
     Ok(b)
 }
 
-/// NEW_THROWABLE: `new <class>(message[, cause])`; answers the new token. A
-/// constructor that throws answers that Throwable as `Fault::Thrown`.
+/// TOKEN_SUPPRESS: `first.addSuppressed(second)`, for a port of a
+/// try-with-resources block: the body or an earlier close raised `first`, and
+/// this close raised `second`. Both tokens stay valid. What the call itself
+/// raises (both are the same object) is `Fault::Thrown`.
+pub fn token_suppress<T: Transport>(
+    ch: &mut Channel<T>,
+    first: i64,
+    second: i64,
+) -> Result<(), Fault> {
+    ch.req().i64(second);
+    unit(ch, OP_TOKEN_SUPPRESS, first)
+}
+
+/// A field that a family reads or writes by reflection, because no public
+/// method gives it: class, name and type, by their binary names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Field {
+    /// The declaring class.
+    pub class: &'static str,
+    /// The field.
+    pub name: &'static str,
+    /// Its type, as `Class.getName` gives it.
+    pub ty: &'static str,
+}
+
+/// The fields that lead to a VCF codec and to its place in the file: from a
+/// variant whose genotypes are still text, for decoding them later (L102), and
+/// from the reader itself, whose iterators share one codec (L177).
+pub const VCF_CODEC_FIELDS: [Field; 6] = [
+    Field {
+        class: "htsjdk.variant.variantcontext.LazyGenotypesContext",
+        name: "parser",
+        ty: "htsjdk.variant.variantcontext.LazyGenotypesContext$LazyParser",
+    },
+    Field {
+        class: "htsjdk.variant.vcf.AbstractVCFCodec$LazyVCFGenotypesParser",
+        name: "this$0",
+        ty: "htsjdk.variant.vcf.AbstractVCFCodec",
+    },
+    Field {
+        class: "htsjdk.variant.vcf.AbstractVCFCodec",
+        name: "lineNo",
+        ty: "int",
+    },
+    Field {
+        class: "htsjdk.variant.vcf.AbstractVCFCodec",
+        name: "parts",
+        ty: "[Ljava.lang.String;",
+    },
+    Field {
+        class: "htsjdk.variant.vcf.VCFFileReader",
+        name: "reader",
+        ty: "htsjdk.tribble.FeatureReader",
+    },
+    Field {
+        class: "htsjdk.tribble.AbstractFeatureReader",
+        name: "codec",
+        ty: "htsjdk.tribble.FeatureCodec",
+    },
+];
+
+/// The number types of PARSE_NUMBER.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Number {
+    /// `Integer.valueOf(text)`.
+    Integer = 0,
+    /// `Long.valueOf(text)`.
+    Long = 1,
+    /// `Float.valueOf(text)`.
+    Float = 2,
+    /// `Double.valueOf(text)`.
+    Double = 3,
+}
+
+/// PARSE_NUMBER: the number that the JDK reads in `text`, which is also what
+/// `new Integer(text)` and the like make of it; or its NumberFormatException.
+pub fn parse_number<T: Transport>(
+    ch: &mut Channel<T>,
+    number: Number,
+    text: &JavaString,
+) -> Result<Value, Fault> {
+    ch.req().u8(number as u8).java(text)?;
+    let mut r = ch.call_ok(SERVICE, OP_PARSE_NUMBER, 0)?;
+    let v = Value::read(&mut r)?;
+    r.end()?;
+    Ok(v)
+}
+
+/// SPLIT: `text.split(separator, limit)` for each text, in this order.
+/// `String.split` stays the JDK's (L1, L191), also where the separator is plain.
+pub fn split<T: Transport>(
+    ch: &mut Channel<T>,
+    separator: &str,
+    limit: i32,
+    texts: &[JavaString],
+) -> Result<Vec<Vec<JavaString>>, Fault> {
+    let w = ch.req();
+    w.str(separator)?.i32(limit).count(texts.len())?;
+    for t in texts {
+        w.java(t)?;
+    }
+    let mut r = ch.call_ok(SERVICE, OP_SPLIT, 0)?;
+    let n = r.count(4)?;
+    if n != texts.len() {
+        return Err(Fault::Internal(format!(
+            "SPLIT: {n} answers for {} texts",
+            texts.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let parts = r.count(5)?;
+        out.push((0..parts).map(|_| r.java()).collect::<Result<_, _>>()?);
+    }
+    r.end()?;
+    Ok(out)
+}
+
+/// CHECK_FIELDS: an internal error unless every class declares its field with
+/// this type.
+pub fn check_fields<T: Transport>(ch: &mut Channel<T>, fields: &[Field]) -> Result<(), Fault> {
+    let w = ch.req();
+    w.count(fields.len())?;
+    for f in fields {
+        w.str(f.class)?.str(f.name)?.str(f.ty)?;
+    }
+    unit(ch, OP_CHECK_FIELDS, 0)
+}
+
+/// The arguments of a Throwable's constructor. A cause is a live token.
+#[derive(Clone, Copy, Debug)]
+pub enum Arguments<'a> {
+    /// `(String)`.
+    Message(Option<&'a JavaString>),
+    /// `(String, Throwable)`.
+    MessageAndCause(Option<&'a JavaString>, i64),
+    /// `(Throwable)`.
+    Cause(i64),
+}
+
+/// NEW_THROWABLE: `new <class>(arguments)`; answers the new token. A constructor
+/// that throws answers that Throwable as `Fault::Thrown`.
 pub fn new_throwable<T: Transport>(
     ch: &mut Channel<T>,
     class: &str,
-    message: Option<&str>,
-    cause: Option<i32>,
-) -> Result<i32, Fault> {
-    ch.req()
-        .str(class)?
-        .str_opt(message)?
-        .i32(cause.unwrap_or(0));
+    arguments: Arguments<'_>,
+) -> Result<Token, Fault> {
+    let w = ch.req();
+    w.str(class)?;
+    match arguments {
+        Arguments::Message(m) => w.u8(0).java_opt(m)?,
+        Arguments::MessageAndCause(m, cause) => w.u8(1).java_opt(m)?.i64(cause),
+        Arguments::Cause(cause) => w.u8(2).i64(cause),
+    };
     let mut r = ch.call_ok(SERVICE, OP_NEW_THROWABLE, 0)?;
-    let t = r.i32()?;
+    Ok(Token::read(&mut r)?)
+}
+
+/// STRING_HEADER: `new StringHeader(text)` for each text, in this order.
+pub fn string_headers<T: Transport>(
+    ch: &mut Channel<T>,
+    texts: &[Option<&JavaString>],
+) -> Result<(), Fault> {
+    let w = ch.req();
+    w.count(texts.len())?;
+    for t in texts {
+        w.java_opt(*t)?;
+    }
+    unit(ch, OP_STRING_HEADER, 0)
+}
+
+/// NOT_BLANK: `StringUtils.isNotBlank(text)` of Commons Lang.
+pub fn is_not_blank<T: Transport>(
+    ch: &mut Channel<T>,
+    text: Option<&JavaString>,
+) -> Result<bool, Fault> {
+    ch.req().java_opt(text)?;
+    let mut r = ch.call_ok(SERVICE, OP_NOT_BLANK, 0)?;
+    let b = r.bool()?;
     r.end()?;
-    Ok(t)
+    Ok(b)
+}
+
+/// The library method that joins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    /// `CollectionUtil.join(texts, separator)` of HTSJDK. It leaves the
+    /// separator out as long as the result is empty.
+    CollectionUtil = 0,
+    /// `Collectors.joining(separator)`.
+    Collectors = 1,
+}
+
+/// JOIN: the texts, joined.
+pub fn join<T: Transport>(
+    ch: &mut Channel<T>,
+    method: Join,
+    texts: &[JavaString],
+    separator: &str,
+) -> Result<JavaString, Fault> {
+    let w = ch.req();
+    w.u8(method as u8).str(separator)?.count(texts.len())?;
+    for t in texts {
+        w.java(t)?;
+    }
+    non_null(one_string(ch.call_ok(SERVICE, OP_JOIN, 0)?)?, "JOIN")
+}
+
+/// PACKAGE_NAME: `clazz.getPackage().getName()` of a class that is loaded.
+pub fn package_name<T: Transport>(
+    ch: &mut Channel<T>,
+    class: &JavaString,
+) -> Result<JavaString, Fault> {
+    ch.req().java(class)?;
+    non_null(
+        one_string(ch.call_ok(SERVICE, OP_PACKAGE_NAME, 0)?)?,
+        "PACKAGE_NAME",
+    )
 }
 
 fn one_string(mut r: Reader<'_>) -> Result<Option<JavaString>, Fault> {
@@ -290,9 +509,18 @@ pub struct Memory {
     pub processors: i32,
 }
 
-/// MEMORY.
+/// MEMORY: the figures now.
 pub fn memory<T: Transport>(ch: &mut Channel<T>) -> Result<Memory, Fault> {
-    ch.req();
+    read_memory(ch, false)
+}
+
+/// MEMORY with `collect`: `System.gc()`, then the figures.
+pub fn memory_after_gc<T: Transport>(ch: &mut Channel<T>) -> Result<Memory, Fault> {
+    read_memory(ch, true)
+}
+
+fn read_memory<T: Transport>(ch: &mut Channel<T>, collect: bool) -> Result<Memory, Fault> {
+    ch.req().bool(collect);
     let mut r = ch.call_ok(SERVICE, OP_MEMORY, 0)?;
     let m = Memory {
         total: r.i64()?,
@@ -434,11 +662,11 @@ pub fn log<T: Transport>(
     ch: &mut Channel<T>,
     class: &str,
     level: Level,
-    throwable: Option<i32>,
+    throwable: Option<i64>,
     parts: &[Value],
 ) -> Result<(), Fault> {
     ch.effect(SERVICE, EFFECT_LOG, |w| {
-        w.str(class)?.u8(level as u8).i32(throwable.unwrap_or(0));
+        w.str(class)?.u8(level as u8).i64(throwable.unwrap_or(0));
         Value::write_all(parts, w)
     })
 }

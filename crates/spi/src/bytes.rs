@@ -12,7 +12,7 @@ pub const SERVICE: u8 = 5;
 pub const OP_CHECK: u8 = 0;
 /// A path operation of `java.io.File`.
 pub const OP_PATH: u8 = 1;
-/// Text written to a file through a `FileWriter`.
+/// A few texts written to a file.
 pub const OP_WRITE_TEXT: u8 = 2;
 
 const CHECK_WRITABLE: u8 = 0;
@@ -62,23 +62,37 @@ pub fn file_child<T: Transport>(
     parent: Option<&JavaString>,
     child: &JavaString,
 ) -> Result<JavaString, Fault> {
-    let w = ch.req().u8(PATH_CHILD);
-    match parent {
-        Some(p) => w.java(p)?,
-        None => w.str_opt(None)?,
-    };
-    w.java(child)?;
+    ch.req().u8(PATH_CHILD).java_opt(parent)?.java(child)?;
     string(ch.call_ok(SERVICE, OP_PATH, 0)?)
 }
 
-/// WRITE_TEXT: `new FileWriter(new File(path))`, `write(text)`, `close()`.
-/// What any of the three throws comes back as it is; after a failed write
-/// stock does not close, and neither does this.
+/// How stock writes a few texts to a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Write {
+    /// `new FileWriter(file)`, `write(text)` for each, `close()`. A character
+    /// that the charset lacks is replaced. After a failed write stock does not
+    /// close, so what the writer still holds is never written.
+    FileWriter = 0,
+    /// `Files.newBufferedWriter(path)` in a try-with-resources, `write(text)`
+    /// for each. Strict UTF-8.
+    BufferedWriter = 1,
+    /// `Files.write(path, texts)`: each text is a line without its end. Strict
+    /// UTF-8.
+    Lines = 2,
+}
+
+/// WRITE_TEXT: the texts, written to `path` as `how` says. What any step throws
+/// comes back as it is.
 pub fn write_text<T: Transport>(
     ch: &mut Channel<T>,
+    how: Write,
     path: &JavaString,
-    text: &JavaString,
+    texts: &[&JavaString],
 ) -> Result<(), Fault> {
-    ch.req().java(path)?.java(text)?;
+    let w = ch.req();
+    w.u8(how as u8).java(path)?.count(texts.len())?;
+    for t in texts {
+        w.java(t)?;
+    }
     Ok(ch.call_ok(SERVICE, OP_WRITE_TEXT, 0)?.end()?)
 }

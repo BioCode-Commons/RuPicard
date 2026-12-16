@@ -34,7 +34,7 @@ pub enum Value {
     /// An object under a handle (Rust to Java).
     Handle(i64),
     /// The Throwable of a token (Rust to Java).
-    Token(i32),
+    Token(i64),
     /// An enum constant: class binary name and constant name.
     Enum {
         /// Declaring class.
@@ -62,6 +62,14 @@ pub enum Value {
         /// `getRawInputString()`.
         raw: JavaString,
     },
+    /// A date of exactly one of two classes. Any other subclass of
+    /// `java.util.Date` is an `Object`.
+    Date {
+        /// `htsjdk.samtools.util.Iso8601Date`; otherwise `java.util.Date`.
+        iso8601: bool,
+        /// `getTime()`.
+        millis: i64,
+    },
 }
 
 const NULL: u8 = 0;
@@ -81,6 +89,7 @@ const LIST: u8 = 13;
 const OBJECT: u8 = 14;
 const FILE: u8 = 15;
 const HTSPATH: u8 = 16;
+const DATE: u8 = 17;
 
 impl Value {
     /// A string value.
@@ -143,7 +152,7 @@ impl Value {
                 w.u8(HANDLE).i64(*h);
             }
             Value::Token(t) => {
-                w.u8(TOKEN).i32(*t);
+                w.u8(TOKEN).i64(*t);
             }
             Value::Enum { class, name } => {
                 w.u8(ENUM).java(class)?.java(name)?;
@@ -156,6 +165,9 @@ impl Value {
             }
             Value::File(p) => {
                 w.u8(FILE).java(p)?;
+            }
+            Value::Date { iso8601, millis } => {
+                w.u8(DATE).bool(*iso8601).i64(*millis);
             }
             Value::Object { .. } | Value::HtsPath { .. } => {
                 return Err(WireError(
@@ -208,6 +220,10 @@ impl Value {
                 class: r.java()?,
                 raw: r.java()?,
             },
+            DATE => Value::Date {
+                iso8601: r.bool()?,
+                millis: r.i64()?,
+            },
             HANDLE | TOKEN => {
                 return Err(WireError(format!("value tag {tag} is never sent by Java")));
             }
@@ -248,6 +264,14 @@ mod tests {
             },
             Value::List(vec![Value::Int(1), Value::List(vec![])]),
             Value::File(JavaString::of("/tmp/x")),
+            Value::Date {
+                iso8601: false,
+                millis: -1,
+            },
+            Value::Date {
+                iso8601: true,
+                millis: 1 << 40,
+            },
         ];
         let mut w = Writer::new();
         for v in &vs {
@@ -275,5 +299,6 @@ mod tests {
         assert!(o.write(&mut Writer::new()).is_err());
         assert!(Value::read(&mut Reader::new(&[HANDLE, 0, 0, 0, 0, 0, 0, 0, 0])).is_err());
         assert!(Value::read(&mut Reader::new(&[99])).is_err());
+        assert!(Value::read(&mut Reader::new(&[DATE, 2, 0, 0, 0, 0, 0, 0, 0, 0])).is_err());
     }
 }

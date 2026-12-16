@@ -9,7 +9,7 @@ use rupicard_boundary::wire::JavaString;
 pub const SERVICE: u8 = 2;
 
 /// `SAMUtils.calculateReadGroupRecordChecksum`.
-pub const OP_READ_GROUP_CHECKSUM: u8 = 0;
+pub const OP_READ_GROUP_CHECKSUM: u8 = 19;
 
 /// READ_GROUP_CHECKSUM: `SAMUtils.calculateReadGroupRecordChecksum(new
 /// File(input), reference == null ? null : new File(reference))`.
@@ -18,12 +18,7 @@ pub fn read_group_checksum<T: Transport>(
     input: &JavaString,
     reference: Option<&JavaString>,
 ) -> Result<JavaString, Fault> {
-    let w = ch.req();
-    w.java(input)?;
-    match reference {
-        Some(r) => w.java(r)?,
-        None => w.str_opt(None)?,
-    };
+    ch.req().java(input)?.java_opt(reference)?;
     let mut r = ch.call_ok(SERVICE, OP_READ_GROUP_CHECKSUM, 0)?;
     let s = r.java()?;
     r.end()?;

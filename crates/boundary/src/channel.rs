@@ -65,7 +65,7 @@ pub enum Fault {
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Fault::Thrown(t) => write!(f, "Java exception {}", t.chain[0].to_string),
+            Fault::Thrown(t) => write!(f, "Java exception {}", t.describe()),
             Fault::Internal(m) => f.write_str(m),
         }
     }
@@ -87,7 +87,7 @@ pub enum Answer<'a> {
     /// NEED_INPUT: a suspended session and its demand.
     Need {
         /// The session.
-        session: i32,
+        session: i64,
         /// What it needs.
         demand: Reader<'a>,
     },
@@ -209,6 +209,11 @@ impl<T: Transport> Channel<T> {
     pub fn req(&mut self) -> &mut Writer {
         self.req.reset_request();
         &mut self.req
+    }
+
+    /// Bounds the effect log by the byte cap of this run.
+    pub fn limit_effects(&mut self, bytes: u32) {
+        self.effects.set_limit(bytes);
     }
 
     /// Queues an effect, flushing first if the log is full.
@@ -353,7 +358,7 @@ fn answer(w: Word, resp: &[u8]) -> Result<Answer<'_>, Fault> {
         Word::Exception(n) => Ok(Answer::Thrown(Token::read(&mut Reader::new(&resp[..n]))?)),
         Word::NeedInput(n) => {
             let mut r = Reader::new(&resp[..n]);
-            let session = r.i32()?;
+            let session = r.i64()?;
             if session < 1 {
                 return Err(Fault::Internal(format!("NEED_INPUT for session {session}")));
             }

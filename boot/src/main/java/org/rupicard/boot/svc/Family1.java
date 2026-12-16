@@ -1,16 +1,19 @@
 package org.rupicard.boot.svc;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
-import java.util.Set;
+import java.util.List;
+import org.broadinstitute.barclay.argparser.Argument;
 import org.broadinstitute.barclay.argparser.ClassFinder;
 import org.broadinstitute.barclay.argparser.CommandLineArgumentParser;
 import org.broadinstitute.barclay.argparser.CommandLineParser;
 import org.broadinstitute.barclay.argparser.CommandLineParserOptions;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.barclay.argparser.LegacyCommandLineArgumentParser;
+import org.broadinstitute.barclay.argparser.NamedArgumentDefinition;
 import org.rupicard.boot.Effects;
 import org.rupicard.boot.Family;
 import org.rupicard.boot.Handles;
@@ -18,7 +21,7 @@ import org.rupicard.boot.In;
 import org.rupicard.boot.Out;
 import org.rupicard.boot.ProtocolError;
 import org.rupicard.boot.Status;
-import org.rupicard.boot.Tokens;
+import org.rupicard.boot.Stock;
 import org.rupicard.boot.Values;
 
 /**
@@ -31,7 +34,7 @@ public final class Family1 implements Family {
     public Family1() {}
 
     @Override
-    public int call(final int op, final long handle, final In in, final Out out) {
+    public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
         return dispatch(op, handle, in, out);
     }
 
@@ -51,6 +54,7 @@ public final class Family1 implements Family {
     static final int FIELD_SET = 8;
     static final int CLASS_INFO = 9;
     static final int DISCOVER = 10;
+    static final int PARSED = 11;
 
     // DISCOVER: where the stock filter of PicardCommandLine.processAllCommandLinePrograms stopped
     static final int PASSED = 0;
@@ -60,7 +64,13 @@ public final class Family1 implements Family {
     static final int IS_LOCAL = 4;
     static final int IS_ABSTRACT = 5;
 
-    static int dispatch(final int op, final long handle, final In in, final Out out) {
+    // PARSED: the shape of an argument's value
+    static final int SCALAR = 0;
+    static final int LIST = 1;
+    static final int COLLECTION = 2;
+    static final int OPAQUE = 3;
+
+    static int dispatch(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
         switch (op) {
             case NEW_OBJECT: {
                 final String cls = in.strNonNull();
@@ -71,63 +81,46 @@ public final class Family1 implements Family {
                 final boolean legacy = in.bool();
                 in.end();
                 final Object carrier = Handles.get(handle);
-                try {
-                    final CommandLineParser p = legacy
-                            ? new LegacyCommandLineArgumentParser(carrier)
-                            : new CommandLineArgumentParser(carrier, Collections.emptyList(),
-                                    Collections.singleton(CommandLineParserOptions.APPEND_TO_COLLECTIONS));
-                    out.i64(Handles.put(p));
-                    return Status.OK;
-                } catch (final Throwable t) {
-                    return Tokens.raise(out, t);
-                }
+                final CommandLineParser p = Stock.call(() -> legacy
+                        ? new LegacyCommandLineArgumentParser(carrier)
+                        : new CommandLineArgumentParser(carrier, Collections.emptyList(),
+                                Collections.singleton(CommandLineParserOptions.APPEND_TO_COLLECTIONS)));
+                out.i64(Handles.put(p));
+                return Status.OK;
             }
             case PARSE: {
                 final String[] argv = in.strings(false);
                 in.end();
                 final CommandLineParser p = Handles.get(handle, CommandLineParser.class);
-                try {
-                    out.bool(p.parseArguments(System.err, argv));
-                    return Status.OK;
-                } catch (final Throwable t) {
-                    return Tokens.raise(out, t);
-                }
+                final boolean go = Stock.call(() -> p.parseArguments(System.err, argv));
+                out.bool(go);
+                return Status.OK;
             }
             case COMMAND_LINE:
             case VERSION: {
                 in.end();
                 final CommandLineParser p = Handles.get(handle, CommandLineParser.class);
-                try {
-                    out.str(op == COMMAND_LINE ? p.getCommandLine() : p.getVersion());
-                    return Status.OK;
-                } catch (final Throwable t) {
-                    return Tokens.raise(out, t);
-                }
+                final String s = Stock.call(() -> op == COMMAND_LINE ? p.getCommandLine() : p.getVersion());
+                out.str(s);
+                return Status.OK;
             }
             case USAGE: {
                 final boolean common = in.bool();
                 final boolean hidden = in.bool();
                 in.end();
                 final CommandLineParser p = Handles.get(handle, CommandLineParser.class);
-                try {
-                    out.str(p.usage(common, hidden));
-                    return Status.OK;
-                } catch (final Throwable t) {
-                    return Tokens.raise(out, t);
-                }
+                final String s = Stock.call(() -> p.usage(common, hidden));
+                out.str(s);
+                return Status.OK;
             }
             case USAGE_PREAMBLE: {
                 final String cls = in.strNonNull();
                 in.end();
                 final CommandLineParser p = Handles.get(handle, CommandLineParser.class);
-                try {
-                    out.str(p.getStandardUsagePreamble(loadClass(cls, false)));
-                    return Status.OK;
-                } catch (final ProtocolError e) {
-                    throw e;
-                } catch (final Throwable t) {
-                    return Tokens.raise(out, t);
-                }
+                final Class<?> c = loadClass(cls, false);
+                final String s = Stock.call(() -> p.getStandardUsagePreamble(c));
+                out.str(s);
+                return Status.OK;
             }
             case FIELD_GET:
             case FIELD_SET:
@@ -143,6 +136,9 @@ public final class Family1 implements Family {
             }
             case DISCOVER:
                 return discover(in, out);
+            case PARSED:
+                in.end();
+                return parsed(Handles.get(handle, CommandLineParser.class), out);
             default:
                 throw new ProtocolError("service 1 has no operation " + op);
         }
@@ -167,62 +163,167 @@ public final class Family1 implements Family {
      * ({@link #PASSED} or the predicate that rejected the class); for PASSED: bool annotated,
      * and if annotated, bool omitFromCommandLine. A Throwable of the scan answers EXCEPTION.
      */
-    private static int discover(final In in, final Out out) {
+    private static int discover(final In in, final Out out) throws Stock.Raised {
         final String mainClass = in.str();
         final String[] packages = in.strings(false);
         final String base = in.strNonNull();
         in.end();
+        final List<Scanned> found = Stock.call(() -> scan(mainClass, packages, base));
+        out.i32(found.size());
+        for (final Scanned c : found) {
+            out.str(c.name);
+            out.str(c.simpleName);
+            out.i8(c.stage);
+            if (c.stage == PASSED) {
+                out.bool(c.annotated);
+                if (c.annotated) {
+                    out.bool(c.omitted);
+                }
+            }
+        }
+        return Status.OK;
+    }
+
+    /** What the scan found out about one class. */
+    private static final class Scanned {
+        String name;
+        String simpleName;
+        int stage;
+        boolean annotated;
+        boolean omitted;
+    }
+
+    /** The scan of DISCOVER: stock's calls, in stock's order, and the list of their results. */
+    private static List<Scanned> scan(final String mainClass, final String[] packages, final String base) {
         final ClassLoader loader = Family1.class.getClassLoader();
+        final ClassFinder finder;
+        final Class<?> baseClass;
         try {
             if (mainClass != null) {
                 Class.forName(mainClass, true, loader);
             }
-            final ClassFinder finder = new ClassFinder();
-            final Class<?> baseClass = Class.forName(base, false, loader);
-            for (final String pkg : packages) {
-                finder.find(pkg, baseClass);
-            }
-            final Set<Class<?>> classes = finder.getClasses();
-            out.i32(classes.size());
-            int n = 0;
-            for (final Class<?> c : classes) {
-                n++;
-                out.str(c.getName());
-                out.str(c.getSimpleName());
-                final int stage;
-                if (c.isInterface()) {
-                    stage = IS_INTERFACE;
-                } else if (c.isSynthetic()) {
-                    stage = IS_SYNTHETIC;
-                } else if (c.isPrimitive()) {
-                    stage = IS_PRIMITIVE;
-                } else if (c.isLocalClass()) {
-                    stage = IS_LOCAL;
-                } else if (Modifier.isAbstract(c.getModifiers())) {
-                    stage = IS_ABSTRACT;
-                } else {
-                    stage = PASSED;
-                }
-                out.i8(stage);
-                if (stage == PASSED) {
-                    final CommandLineProgramProperties p = c.getAnnotation(CommandLineProgramProperties.class);
-                    out.bool(p != null);
-                    if (p != null) {
-                        out.bool(p.omitFromCommandLine());
-                    }
-                }
-            }
-            if (n != classes.size()) {
-                throw new ProtocolError("the class set changed while it was written");
-            }
-            return Status.OK;
+            finder = new ClassFinder();
+            baseClass = Class.forName(base, false, loader);
         } catch (final ClassNotFoundException e) {
             throw new ProtocolError("DISCOVER: no class " + e.getMessage());
-        } catch (final ProtocolError e) {
-            throw e;
-        } catch (final Throwable t) {
-            return Tokens.raise(out, t);
         }
+        for (final String pkg : packages) {
+            finder.find(pkg, baseClass);
+        }
+        final List<Scanned> found = new ArrayList<>();
+        for (final Class<?> c : finder.getClasses()) {
+            final Scanned s = new Scanned();
+            s.name = c.getName();
+            s.simpleName = c.getSimpleName();
+            if (c.isInterface()) {
+                s.stage = IS_INTERFACE;
+            } else if (c.isSynthetic()) {
+                s.stage = IS_SYNTHETIC;
+            } else if (c.isPrimitive()) {
+                s.stage = IS_PRIMITIVE;
+            } else if (c.isLocalClass()) {
+                s.stage = IS_LOCAL;
+            } else if (Modifier.isAbstract(c.getModifiers())) {
+                s.stage = IS_ABSTRACT;
+            } else {
+                s.stage = PASSED;
+                final CommandLineProgramProperties p = c.getAnnotation(CommandLineProgramProperties.class);
+                s.annotated = p != null;
+                s.omitted = p != null && p.omitFromCommandLine();
+            }
+            found.add(s);
+        }
+        return found;
+    }
+
+    /** One argument as a parser holds it. */
+    private static final class Held {
+        final String name;
+        final boolean set;
+        final Object value;
+
+        Held(final String name, final boolean set, final Object value) {
+            this.name = name;
+            this.set = set;
+            this.value = value;
+        }
+    }
+
+    /**
+     * PARSED: reads every named argument of the parser, in its order, and changes nothing. Answers
+     * i32 n, then per argument: str long name (the modern parser's, also for the legacy parser),
+     * bool set on the command line, u8 shape, and the value: {@link #SCALAR} one value,
+     * {@link #LIST} and {@link #COLLECTION} (no order promised) a list value, {@link #OPAQUE} the
+     * str class of an object that has no value form.
+     */
+    private static int parsed(final CommandLineParser p, final Out out) throws Stock.Raised {
+        final List<Held> all;
+        if (p instanceof CommandLineArgumentParser) {
+            all = Stock.call(() -> modern((CommandLineArgumentParser) p));
+        } else if (p instanceof LegacyCommandLineArgumentParser) {
+            all = legacy((LegacyCommandLineArgumentParser) p);
+        } else {
+            throw new ProtocolError("PARSED of a " + p.getClass().getName());
+        }
+        out.i32(all.size());
+        for (final Held h : all) {
+            out.str(h.name);
+            out.bool(h.set);
+            final Object opaque = opaque(h.value);
+            if (opaque != null) {
+                out.i8(OPAQUE);
+                out.str(opaque.getClass().getName());
+            } else {
+                out.i8(h.value instanceof List ? LIST : h.value instanceof Collection ? COLLECTION : SCALAR);
+                Values.write(out, h.value);
+            }
+        }
+        return Status.OK;
+    }
+
+    private static List<Held> modern(final CommandLineArgumentParser p) {
+        final List<Held> all = new ArrayList<>();
+        for (final NamedArgumentDefinition d : p.getNamedArgumentDefinitions()) {
+            all.add(new Held(d.getLongName(), d.getHasBeenSet(), d.getArgumentValue()));
+        }
+        return all;
+    }
+
+    /** The legacy parser shows its definitions to nobody: private fields, by reflection. */
+    private static List<Held> legacy(final LegacyCommandLineArgumentParser p) {
+        final List<Held> all = new ArrayList<>();
+        try {
+            for (final Object d : (List<?>) member(LegacyCommandLineArgumentParser.class, "optionDefinitions").get(p)) {
+                final Field f = (Field) member(d.getClass(), "field").get(d);
+                final Argument a = f.getAnnotation(Argument.class);
+                f.setAccessible(true);
+                all.add(new Held(a.fullName().isEmpty() ? f.getName() : a.fullName(),
+                        member(d.getClass(), "hasBeenSet").getBoolean(d),
+                        f.get(member(d.getClass(), "parent").get(d))));
+            }
+        } catch (final ReflectiveOperationException e) {
+            throw new ProtocolError("PARSED: the legacy parser cannot be read: " + e);
+        }
+        return all;
+    }
+
+    private static Field member(final Class<?> c, final String name) throws NoSuchFieldException {
+        final Field f = c.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+    }
+
+    /** The value itself or the first of its elements that has no value form, or null. */
+    private static Object opaque(final Object value) {
+        if (value instanceof Collection) {
+            for (final Object e : (Collection<?>) value) {
+                if (!Values.hasForm(e)) {
+                    return e;
+                }
+            }
+            return null;
+        }
+        return Values.hasForm(value) ? null : value;
     }
 
     /** Loads a class by binary name from the class path; initializes it only if asked. */
@@ -240,20 +341,17 @@ public final class Family1 implements Family {
      * for the tool class). Answers i64 handle, or EXCEPTION with the reflective exception stock
      * would see.
      */
-    private static int newObject(final String cls, final Out out) {
+    private static int newObject(final String cls, final Out out) throws Stock.Raised {
         final Class<?> c;
         try {
             c = Class.forName(cls, false, Family1.class.getClassLoader());
         } catch (final ClassNotFoundException e) {
             throw new ProtocolError("no class " + cls);
         }
-        try {
-            final Constructor<?> k = c.getDeclaredConstructor();
-            out.i64(Handles.put(k.newInstance()));
-            return Status.OK;
-        } catch (final Throwable t) {
-            return Tokens.raise(out, t);
-        }
+        // the reflection is stock's own call here, so its exceptions are stock's as well
+        final Object o = Stock.call(() -> c.getDeclaredConstructor().newInstance());
+        out.i64(Handles.put(o));
+        return Status.OK;
     }
 
     /**
@@ -262,7 +360,7 @@ public final class Family1 implements Family {
      * setAccessible (class-path code, unnamed module). A get answers the value; an exception while
      * converting or assigning answers EXCEPTION.
      */
-    private static int field(final boolean set, final long handle, final In in, final Out out) {
+    private static int field(final boolean set, final long handle, final In in, final Out out) throws Stock.Raised {
         final String cls = in.strNonNull();
         final String name = in.strNonNull();
         final Object value = set ? Values.read(in) : null;
@@ -282,20 +380,24 @@ public final class Family1 implements Family {
         if (target != null && !c.isInstance(target)) {
             throw new ProtocolError("handle " + handle + " is not a " + cls);
         }
-        try {
-            f.setAccessible(true);
-            if (set) {
-                f.set(target, value);
-            } else {
-                Values.write(out, f.get(target));
+        f.setAccessible(true);
+        // a static field may initialize its class, which is stock's code; the rest is ours
+        final Object got = Stock.call(() -> {
+            try {
+                if (set) {
+                    f.set(target, value);
+                    return null;
+                }
+                return f.get(target);
+            } catch (final IllegalArgumentException e) {
+                throw new ProtocolError("field " + cls + "." + name + ": " + e.getMessage());
+            } catch (final IllegalAccessException e) {
+                throw new ProtocolError("field " + cls + "." + name + ": " + e);
             }
-            return Status.OK;
-        } catch (final IllegalArgumentException e) {
-            throw new ProtocolError("field " + cls + "." + name + ": " + e.getMessage());
-        } catch (final ExceptionInInitializerError e) {
-            return Tokens.raise(out, e);
-        } catch (final IllegalAccessException | RuntimeException e) {
-            throw new ProtocolError("field " + cls + "." + name + ": " + e);
+        });
+        if (!set) {
+            Values.write(out, got);
         }
+        return Status.OK;
     }
 }

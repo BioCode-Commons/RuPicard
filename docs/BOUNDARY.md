@@ -144,13 +144,15 @@ The status word is laid out as follows:
 | 0 | OK | the operation's result |
 | 1 | EXCEPTION | a token (below) |
 | 2 | RESPONSE_TOO_SMALL | none: the operation ran and its whole response waits under the ticket |
-| 3 | NEED_INPUT | `i32 session`, then the session's demand |
-| 0x7F | PROTOCOL | UTF-8 message; the call was malformed (a boundary bug, never stock behaviour) |
+| 3 | NEED_INPUT | `i64 session`, then the session's demand |
+| 0x7F | PROTOCOL | UTF-8 message; the call was malformed, or the boot jar's own code failed (a boundary bug, never stock behaviour) |
 
 RESPONSE_TOO_SMALL never runs anything twice. Rust grows its buffer to at
 least `needed` and calls family 0 FETCH (op 0, handle = ticket, empty
 request). FETCH delivers the parked response once, with its original status.
-Tickets run from 1 to 2^24-1, and a ticket is reused after delivery.
+Tickets run from 1 to 2^24-1, and a ticket is reused after delivery. No old one
+is ever used: the channel fetches the response in the same call and shows the
+ticket to nobody.
 
 PROTOCOL becomes `Fault::Internal`. So does a malformed word or payload, or a
 transport error. The command then ends with `rupicard: internal error: ...`
@@ -171,6 +173,19 @@ taken from untrusted input before checking that the bytes exist.
   coder (0 Latin-1, 1 UTF-16LE), then the characters. Every Java string
   crosses unchanged, unpaired surrogates included. On the Rust side it is
   `wire::JavaString`.
+- A byte string is an `i32` length and the bytes.
+
+### Notation
+
+The tables and the texts of the families use these forms:
+
+- `f64`: the raw bits as an `i64`.
+- `T[n]`: an `i32` count and that many items.
+- `T?`: a T that may be null. A string and a byte string then have the length
+  -1, a handle is 0, and any other value has a bool in front.
+- `bytes`: an `i32` length and the bytes.
+- A path is the text of stock's File (`getPath()`), and Java makes the File or
+  the Path from it. A missing dictionary is the handle 0.
 
 ### Values
 
@@ -190,26 +205,125 @@ nested at most 32 deep.
 | 8 | Double | raw bits, i64 |
 | 9 | String | string |
 | 10 | object under a handle | i64 (Rust to Java only) |
-| 11 | Throwable of a token | i32 (Rust to Java only) |
+| 11 | Throwable of a token | i64 (Rust to Java only) |
 | 12 | enum | class, constant name |
 | 13 | list | i32 n, then n values (Java iteration order) |
 | 14 | object without a value form | i64 new handle, class (Java to Rust only) |
 | 15 | java.io.File | path |
 | 16 | htsjdk HtsPath | class, raw input string (Java to Rust only) |
+| 17 | date | u8 class (0 `java.util.Date`, 1 htsjdk `Iso8601Date`), i64 milliseconds. Exactly these classes: any other subclass of Date has tag 14 |
+
+The columns of a batch are written before stock would look at the element, so
+they use `Values.writePlain`: tags 0 to 9 and 12 only, with the same bytes. It
+runs no code of the value and refuses every other type with exit 70 (M12, L243).
+
+In the tables below, `string?` is a string that may be null. If stock's code
+returns null where an answer is a plain string, Rust refuses it as an internal
+error; the null is never turned into a text.
+
+### Lists
+
+An operation may take a list of steps or items, so that a loop costs one call.
+Rust cuts every list that it sends at the caps of NEXT ("Batches"). What comes
+back when step k fails depends on the steps:
+
+- **They change nothing in Java.** EXCEPTION with context k. Rust asks again for 0
+  to k-1 and raises the token where stock would reach k.
+- **They change state and have no answers.** EXCEPTION with context k. The steps
+  before k took place.
+- **They change state, and at least one has an answer.** The operation is
+  stepwise, because Rust can't ask again for what has happened. It answers OK with
+  `i32 done`, the answers of the done steps, and `u8 1` if a Throwable ended the
+  list, else `u8 0`. The same operation with an empty list fetches the Throwable
+  ("Exceptions that come later").
+
+A list that can announce an error ends where stock's loop can end. An error from
+behind that place would end the command with exit 70.
 
 ## Handles, tokens
 
 Java keeps its objects in arrays, never hash maps, so it takes no identity
-hash. Handles start at 1, and 0 is never a handle. RELEASE (0.6) frees a
+hash. A handle is a positive `i64`, and 0 is never one. RELEASE (0.6) frees a
 handle.
+
+The number of a handle, a token, a session or a generation of slots is never used
+again in a JVM, and an old one is refused as an internal error (L171). Rust treats
+each as an opaque `i64`.
+
+Bits 52 to 55 of a number say whether it is a handle (1), a session (2) or a
+token (3), and every reader in Java refuses another kind, and a number without
+one, with exit 70 before it looks anything up (L199). Tickets have no kind, but
+only 24 bits, so nobody takes one for the other. The generation and the index of
+a slot always stand behind the handle of their source. A family reads numbers
+with `Handles`, `Sessions`, `Tokens`, `Stock.again`, `Values` or `Slots` only, so
+it needs no check of its own.
+
+No command can run out of numbers (L174):
+
+- **Handle**: one for each object that a family puts under one, so there can be
+  several per record. 32 bits name the place in the table and 20 count its
+  releases. A place is given out 2^20 times; then a new one takes over, and the
+  table is one entry longer, which is all that it costs: 8 bytes per million
+  handles. Only the objects alive at one time are limited, by the length of a
+  Java array.
+- **Token**: one for each Throwable that reaches Rust or that Rust makes, so one
+  per record in a loop that catches one per record. 52 bits; with the kind they
+  fit into the 56 that the outcome of a command has for one.
+- **Session**: one for each open, so one per iterator chain. 52 bits.
+- **Generation**: one for each NEXT of a source and for each step of a family's
+  own slots, so one per record at batch size 1. 64 bits.
+
+A handle that another family may take holds stock's object itself, never a
+wrapper. What a family wants to know besides is kept beside it. Two handles may
+name the same object; each is released for itself, and the other stays valid. A
+source of records is the exception: it holds `Slots.Holder`, and only
+`Slots.read` looks into it.
+
+These handles cross families, so a change to one concerns the others too:
+
+| object | made by | taken by |
+|---|---|---|
+| SAMFileHeader | 2; 6.3; 6.5 | 2; 5.7; 5.13; 6.0; 6.8; 6.18; 8.0 |
+| SAMSequenceDictionary | 2; 3.2; 3.10; 5.14; 5.15 | 2; 3.1; 3.2; 3.7; 5.15; 6.0; 6.15; 8.0 |
+| SamReader | 2 | 5.7 |
+| VCFFileReader | 3.0 | 6.5 |
+| VCFHeader | 3.0; 3.1 | 8.0 |
+| SortingCollection | 8.0 | 2; 3.3 |
+| IntervalList | 6.0; 6.1; 6.3 | 2 |
+| reference and its current sequence | 5.14 | 2 |
+| record (reference) | 2 | 5.13; effects of 8 |
+| variant (reference) | 3 | effects of 8 |
+| any object without a value form (tag 14) | 1.7 | 1.8 |
+
+The family that opened an object also closes it. Closing or cleaning up never
+frees a handle, and RELEASE never closes. Rust releases a handle where stock's
+object becomes unreachable, so that a command needs no more heap than stock: what
+runs in stock at some `-Xmx` must run in native. Native may succeed where stock's
+heap is exhausted.
 
 A token is a Throwable that stays in Java. The EXCEPTION payload is:
 
-- `i32 context`: the index of the failing effect in a replay, or -1;
-- `i32 token`;
-- `i32 n`;
-- `n` times: class, message (nullable), `toString()`, outermost first. The
-  chain is cut at 64 levels or at a cycle.
+- `i32 context`: the index of the failing effect in a replay, the index of the
+  failing step or item in the request of an operation on a list, and -1
+  otherwise;
+- `i64 token`;
+- `u8`: how the chain ends. 0: the last level has no cause; 1: there are more
+  than 64 levels; 2: the cause of the last level is one of the levels; 3:
+  `getCause()` of the last level raises;
+- `i32 n`, at least 1;
+- `n` times, outermost first: class, message, `toString()`. The message and the
+  `toString()` are each a `u8`: 1 if the Throwable raises when it is asked for
+  it, or 0 and the string (the message is nullable).
+
+Only a chain that ends with 0 says that there is no further cause. So Rust gets
+the causes and the end together (`Token::causes`), and nobody can take a chain
+that was cut for a whole one (L193).
+
+A Throwable that raises when it is asked for its text exists: Picard's
+MultiException does for a child without a message. Its token is good. Rust can
+raise it, test its type or release it, and at the end the JVM prints what it
+prints in stock. Asking the token for such a text ends the command with exit 70,
+because stock's code would raise there.
 
 Rust raises the token where stock would throw (`Fault::Thrown`). Rust can then
 handle it three ways:
@@ -220,8 +334,121 @@ handle it three ways:
 - end the command with `Outcome::Rethrow(token)`, so that `Boot.main` throws
   the very same object.
 
-NEW_THROWABLE (0.9) builds a Throwable with its `(String[, Throwable])`
-constructor.
+NEW_THROWABLE (0.9) builds a Throwable with its `(String)`,
+`(String, Throwable)` or `(Throwable)` constructor and answers with the token as
+above. So the texts that Rust knows are the object's own: Rust never puts a
+`toString()` together, nor the message that `new RuntimeIOException(e)` takes
+from its cause. Use the constructor that stock uses.
+
+### What may become a token
+
+Only what stock's code threw. An error of the boot jar's own code (an answer
+that does not fit, a full table, a bug) is PROTOCOL: stock would not have thrown
+it, and a caller that catches exceptions as stock does would hide it.
+`org.rupicard.boot.Stock` is the one way from a Throwable to a token, and the
+compiler keeps it so: `Tokens.write` takes only a `Stock.Raised`, and only
+`Stock` makes one.
+
+- `Stock.call(() -> ...)` and `Stock.run(() -> ...)` hold the calls into
+  stock's code (Picard, HTSJDK, Barclay, GKL, or the JDK called in their place)
+  **and nothing else**. Read the request and look up handles before, write the
+  answer after:
+
+      final CommandLineParser p = Handles.get(handle, CommandLineParser.class);
+      final String s = Stock.call(() -> p.usage(common, hidden));
+      out.str(s);
+
+- `Stock.invoke(method, target, args...)` does the same by reflection. What the
+  method throws is raised as it is; a failure of the reflection itself is ours.
+- What stock's code throws leaves as the checked `Stock.Raised`. An operation
+  declares it and lets it go; `Boot.call` writes the token. `raised.at(step)`
+  sets the token's context. A family may keep a Raised and throw it later.
+- `Stock.again(token)` takes a token back, to raise it in stock's code.
+- An operation checks the request itself, an index for example, before it calls
+  stock's code with it.
+
+### Code of ours that stock's code calls
+
+The first is the capturing stream behind `System.out` and `System.err`
+("Captured output"): stock's code writes to it in most families, in 9.1 also
+from other threads. One `Stock.callback` in the stream covers them all. Others
+are the filters and readers of a pull session, and comparators, codecs or streams
+of a family.
+
+Each puts its body into `Stock.callback(() -> ...)` and lets every error be
+thrown. Two kinds of Throwable can leave it:
+
+- **Stock's**: what a `Stock.call` inside the callback raised. It goes back to
+  stock's code as the original Throwable and does there what it does in stock.
+- **Ours**: everything else. The command ends with exit 70.
+  - On the thread that made the stock call (main, or a session's pump) the error
+    is recorded and thrown. The surrounding `Stock.call` finds the record whether
+    stock's code let the error through, wrapped it or swallowed it. Until then no
+    callback runs its body again; each throws the recorded error.
+  - On any other thread the command ends there and then, with the message and
+    exit 70. The error is not thrown, because stock's code may then wait for ever:
+    `Arrays.parallelSort`, which SortingCollection uses, hangs when a comparator
+    throws on a thread of the pool. Returning a harmless value is no way out
+    either: from there on the comparator contradicts itself, and the sort throws
+    on such a thread by itself. The measurements and their program are in
+    `rust-tests/s0c/evidence/parallel-sort` in the verify worktree. Stock itself
+    hangs like this if Picard's own comparator contradicts itself.
+
+### Exceptions that come later
+
+Two kinds of answer can hold fewer results than were asked for because a
+Throwable came: a shipment of records ("Reading ahead") and the answer of a
+stepwise operation ("Lists"). Both follow one rule (L114):
+
+1. The answer is OK. It holds the results before the Throwable and says that one
+   follows: tail 2 in a shipment, `u8 1` at the end of a stepwise answer.
+2. Rust handles these results first, effects included, as stock's loop did before
+   it met the Throwable.
+3. The next request to that object (for a stepwise operation: the same operation
+   with an empty list) raises it, once, and does nothing else. The context is the
+   step's index, or -1 for a shipment, where the next element is the place.
+
+In between, Java keeps the Throwable in a `Pending`. The two kinds differ in what
+it means when nobody fetches it:
+
+- `Pending.readAhead(raised)`, a shipment: it was read ahead of the loop. A loop
+  that stops before the Throwable never meets it in stock either, so it is
+  dropped without a word. A loop that goes on can't miss it: `spi::pull` makes the
+  request when the loop goes past the last item.
+- `Pending.announced(raised)`, a stepwise operation: it did only what stock's loop
+  does, so stock met the Throwable. If one is left when the command ends with an
+  exit code, the command ends with exit 70 instead, whatever the code and whether
+  or not its object was released. If the command ends by rethrowing another
+  Throwable, which came from an earlier element than step k, the announced one is
+  dropped: stock never met it (L125). Until it is fetched, the object refuses
+  every other operation; if the operation has no object, its family does. That
+  is the family's work, not the core's. Effects still pass: by rule 2 the
+  results before the Throwable come first, and their effects run before the
+  request that fetches it.
+
+A stepwise operation does the same at step 0: `done` 0 and `u8 1`. A shipment with
+nothing before the Throwable is EXCEPTION at once.
+
+### How the command ends with exit 70
+
+Every internal error ends through `System.exit(70)`, as the other exit codes
+do, so shutdown hooks run and delete stock's temporary files. Four rules hold on
+top:
+
+- **It cannot hang.** A hook may wait for a lock that a thread of the command
+  holds for ever. If the JVM is still there after 5 seconds, it is halted.
+- **It wins.** If the main thread is ending the command at the same moment with
+  another exit code, the JVM is halted with 70. The command is over only when the
+  shutdown hook `rupicard-end` has run; a failure after that counts only if the
+  JVM is still there 5 seconds later.
+- **It needs no memory.** If the heap is full, the JVM is halted with 70, at
+  worst without the message. An OutOfMemoryError thrown on from here would end
+  the command with exit 1 and look like one of stock's. The objects for the way
+  out are made at the start. The JVM also takes memory when a method first uses
+  a class, so `Boot.prepare` goes the way out once as a rehearsal, without
+  output. The same holds if `System.exit` itself fails for another exit code.
+- **Nothing is cleaned up by us.** After a halt, the files that stock would
+  delete at exit may stay behind. That is accepted for an internal error.
 
 ## Effects and replay
 
@@ -238,10 +465,17 @@ Effects are side effects with no result. Rust queues them in stock order with
 The channel flushes the log at these points:
 
 - before every other call, so the log never reorders against calls;
-- when it reaches 4 MiB or 65,536 effects;
+- when it reaches the byte cap ("Batches"), each effect counted as its bytes and
+  64 more, because Java holds all of a log's effects before it runs the first;
 - at the end of the run.
 
 Flushing early is unobservable, because effects only ever run in order.
+
+A port also flushes at both edges of every `try`, `finally` and
+try-with-resources, and after each close in one. A replay stops at the first
+failing effect, so a step that stock still does after an error must not stand in
+the same log. Each such place in a port has a case, or a reason why it needs
+none.
 
 ## Sessions
 
@@ -252,11 +486,11 @@ gives it the JVM's thread stack size, the same as main.
 Main and pump hand control to each other through a rendezvous, so they are
 never runnable at the same time. Sessions use these operations:
 
-- **Open**: a family's open operation answers OK with `i32 session`.
+- **Open**: a family's open operation answers OK with `i64 session`.
 - **RESUME (0.4)**: starts or continues the body with its input. It answers
   one of three ways:
   - NEED_INPUT(session, demand) when the body suspends;
-  - OK(`i32 session`, result) when the body returns;
+  - OK(`i64 session`, result) when the body returns;
   - EXCEPTION when the body throws.
 - **Task**: a family operation runs on the pump of a suspended session, for
   example an operation on an object the session's thread owns.
@@ -268,8 +502,19 @@ record requires the two counts to be equal.
 
 ## Batches
 
-Each batch holds at most 65,536 records and at most 32 MiB. The byte cap is
-also bounded by the window, `min(64 MiB, maxMemory / 16)`.
+Each batch holds at most 65,536 records. The byte cap is
+`min(4 MiB, maxMemory / 128)`. What stock can do in a heap, native must do in it
+too, and a batch is in the heap beside all that stock has there; "Memory" below
+says what counts. The same number bounds a window, a shipment and the effect
+log. The sources open at once share it: each request asks for the cap divided
+by their number (`spi::pull` counts them). A pull session keeps the share that
+it was opened with, so n sessions opened one after the other may hold
+1 + 1/2 + ... + 1/n times the cap: 3.6 times for 20.
+
+Small caps cost time in a session, whose two threads often run on different
+cores: a loop over loci took a third longer with 1 MiB than with 2 to 32 MiB.
+So a heap below about 256 MiB costs time, and so do shared caps with several
+sessions. That is known and accepted: at small heaps correct running comes first.
 
 `RUPICARD_BATCH_SIZE` sets the record cap. It must be a whole number from 1
 to 65,536 in plain decimal: no sign, no leading zero, no spaces. Larger values
@@ -287,19 +532,289 @@ The lines are:
 The harness's matrix cells are 1, 7, 4096 and the default.
 
 The core sends the caps with every request: `i32 records, i32 bytes`. Java
-fills the batch greedily and contiguously, and every batch holds at least one
-record. A record that would overflow a non-empty batch waits for the next one.
+(`Caps`) refuses others than these.
 
-If producing a record throws, the batch ends at the last good record, and the
-next request raises the exception.
+Records travel only as `Rows` ("Reading ahead" below), which says for each
+record what was printed before it. A batch without these positions may not be
+used for any source: a warning about record k + 1 would come out before the
+caller's effects for record k at every batch size above 1 (L94).
 
-The response is `i32 n`, then `u8 flags` (bit 0: the source is exhausted),
-then `n` times `(i32 length, bytes)`. Both sides count, per source kind, the
-batches, the records and the largest batch.
+## Captured output (S0P)
+
+`Capture` stands in front of `System.out`, `System.err` and HTSJDK's log once
+a command reads ahead or opens a pull session. On a thread without a buffer it
+passes every call on, as the same call on the original stream. On a thread
+with a buffer it records the call: print, println, newline or flush, with its
+text. Rust releases recorded calls as family 0's PRINT and FLUSH effects, at
+the position where stock prints.
+
+What it doesn't cover:
+
+- Text is captured when it is produced. A line with a time stamp (HTSJDK's
+  `Log`) has the time of the read ahead, up to a window earlier than stock's.
+- A stream object taken before the installation (Log4j, GKL) and HTSJDK's
+  asynchronous I/O threads print directly.
+- On a thread with a buffer, raw bytes that aren't ASCII, and closing the
+  stream, are a protocol error. Raw ASCII bytes are recorded as text; if half a
+  surrogate pair was printed just before them, the order of the two changes.
+- `checkError()` on a thread with a buffer answers false.
+
+## Reading ahead (S0P; PLAN-v2 M11, M12)
+
+`pull.Ahead` performs an iterator's `hasNext()` and `next()` up to a window
+ahead and keeps the outcome of each: the element, the end or the Throwable,
+and what was printed. The consumer gets each outcome when it makes that call.
+An error of record k + 1 is therefore never seen by a consumer that stops at
+record k, and one that goes on after it finds the iterator as stock leaves it.
+
+A **shipment** carries items to Rust with their positions:
+
+| field | layout |
+|---|---|
+| tail | `u8`: 0 more, 1 the end, 2 the next request raises |
+| printed calls | `i32 n`, n x (`u8` stream 1 out, 2 err; `u8` kind 0 print, 1 println, 2 newline, 3 flush; `str` for kinds 0 and 1) |
+| consumption log | `i32` entries, `i32` bytes, then per entry `u8` filter (0: passed), and for a filter with values `i32 n` (-1: computing them threw), n x `i32` |
+| items | `i32 n`, n x (`i32` printed calls before it was complete, `i32` log entries before it, `i32` length), then their bytes |
+
+Rust commits printed calls and log entries only up to the item it hands out,
+and the rest when it goes past the last one. What lies beyond is dropped when
+it stops.
+
+A Throwable ends a shipment, and tail 2 says so. What follows is in "Exceptions
+that come later".
+
+**Rows** (`pull.Rows`, `spi::pull::Rows`) is the source of a plain loop. NEXT
+takes `i32 records, i32 bytes` and answers `i64 generation` and a shipment. A
+Throwable ends the shipment, and the next request raises it. Caps are those of
+"Batches". Java fills a shipment greedily and contiguously until an item
+reaches one of the caps, so a shipment can exceed the byte cap by part of its
+last item. The byte cap holds for the sum of the items' bytes, what the elements
+hold in the heap while they are slots (`Held`, an argument of every `Rows`), and
+64 bytes for each element (its slot and positions). So an element larger than the
+cap is the last of its batch, and two of them never share one. Rust refuses a
+shipment with more items, or with a full cap before its last item. Both sides count, per source kind, the shipments, the items and
+the largest shipment.
+
+What a family may rely on (L102):
+
+1. Its column writer runs directly after the `next()` that returned the
+   element, before any other call on the source. `Ahead.Reader.read` does too.
+2. Every NEXT starts the next generation, also one that raises.
+3. `Slots.get` and `Slots.generation()` are public; `get` refuses a name of
+   another generation.
+
+**Where reading runs.** `Rows` reads on the thread that makes the call, main,
+and only inside a NEXT. A pull session reads on its pump, and only while main
+waits in the call that resumed it. So nothing is read while a family handles
+another request or an effect. HTSJDK's own threads are the exception, and
+native routes don't turn them on: the properties
+`samjdk.use_async_io_read_samtools`, `samjdk.use_async_io_write_samtools` and
+`samjdk.use_async_io_write_tribble`, MergeSamFiles USE_THREADING, `htsget://`
+inputs, and what Picard's Illumina commands build themselves.
+
+**The reader's state.** Between two calls the reader can stand further on than
+the loop. A record of a SAM, BAM or CRAM file answers every accessor from
+itself and its header, so that doesn't show. The exception is a reader with
+INCLUDE_SOURCE_IN_RECORDS (only BuildBamIndex, L107): ask for the source at
+batch size 1, or while the record is the reader's current one. A text VCF
+record decodes its
+genotypes through its reader's codec, and the error text names the codec's
+current line. Such an operation also names where the loop stands
+(`spi::pull::Rows::position()`: the element handed out last, or none when the
+reader stands where the loop does), and the family restores the state it noted
+in its column writer for that element, not for the record asked about.
+
+**Columns** use only accessors without an effect. An accessor that decodes,
+caches, prints or can raise (genotypes of a variant, CIGAR and bases of a
+record) is asked for the rows that stock asks, when stock asks. A column that
+reads the header sees it as it was when the record was read, before any change
+the loop makes to it. Which accessors are free of effects is the oracle's table
+(`oracle/schemas/effects-*.jsonl`, class `pure`). The rule is checked on the
+compiled classes: from everything that implements `Rows.Columns`, `Held` or
+`Pull.Chain` (its `write`), lambdas included, each call that leaves RuPicard must be in that table or in a
+reviewed list with a reason (`rust-tests/s0p/bytecode.py`).
+
+**Values that stock asks for only sometimes** (L133). Such a value must not
+raise earlier than in stock, nor print, count or change anything earlier, and
+for an element where stock doesn't ask it must not do so at all. If it isn't
+needed for most elements, it is an operation, called where stock asks. If it is,
+the column writer may compute it ahead, provided that nothing but a Throwable or
+a printed line can show:
+
+- It calls the accessor in a `Stock.call` of its own. If that raises, the item
+  gets a mark instead of the value, and the family keeps the `Raised`. The loop asks
+  for it when it gets to the value (a task of the session), and never
+  otherwise.
+- What the accessor prints is captured apart and released with the value, as
+  the cells of `Pull` do.
+- An accessor that counts or changes something stock can see is always an
+  operation.
+
+Example: the base and the quality of a record at a locus. A record can have
+fewer qualities than bases, stock's loop asks after other work, and
+CollectWgsMetrics doesn't ask at all where the reference has N. The pattern is
+`LocusChain` in `rust-tests/s0p`.
+
+**Errors.** Every Throwable of HTSJDK's own calls comes where the loop gets to
+that call, OutOfMemoryError and StackOverflowError included. A Throwable of
+the boundary's own work on an element (its columns, the window, a shipment) is
+a protocol error, exit 70: a tool could otherwise catch it and go on without
+the element.
+
+So `Rows` and `Pull` make stock's calls through `Stock.call`, one at a time, and
+do their own work outside ("What may become a token"). `Rows.next` with its
+`keep` is the example. Our code that HTSJDK calls in a session (the verdict
+filters, the reader) runs in `Stock.callback`.
+
+**Memory.** The loops of the proofs run in the heap in which stock's loop runs,
+with at most 1 MiB more. That is not so for every command (below). Near the limit
+a run ends well or not by chance, in stock too, so a smallest heap is the one
+from which on five of five runs end well.
+
+Elements larger than a source's share of the cap need more, because a batch holds
+at least one: each open source holds its element, also where a Java loop would
+hold only the current one, and the source that delivers needs three copies of that
+element's columns (two, and what the heap can't use between them). Measured: 20
+sources of reads of 100,000 bases ran in 13 MiB in stock and in 21 here; reads of
+up to 3 million bases, with their bases as columns, in 21 and 37. A package that
+reads several sources in turn itself measures its own smallest heap against
+stock's.
+
+What reading ahead holds beside that is bounded by a few times the cap:
+
+- the elements and their columns, by the estimate of `Held`;
+- the array that the columns grow in: at most a quarter larger than they are,
+  from 1 MiB on, and the old one beside it while it grows;
+- the answer, only while Rust's response buffer is still too small for it. It
+  is written once, into an array of its exact size, which waits for FETCH. A
+  session's answer has no array of its own: main writes it into the response
+  while the pump waits (`Pump.need(Answer)`);
+- the effects of one log.
+
+*Not reached yet: commands with spill structures at very small heaps.*
+MarkDuplicates' loops over family 8, without the reads (1,000,000 elements with
+duplicate-set tags, record cap 65,536), runs that end well out of 5:
+
+| `-Xmx`, MiB | 44 | 46 | 48 | 50 | 52 | 56 | 60 |
+|---|---|---|---|---|---|---|---|
+| stock | 3 | 4 | 2 | 5 | 5 | 5 | 5 |
+| the services, Java in Rust's place | 0 | 4 | 0 | 1 | 4 | 5 | 5 |
+
+Stock is safe from 50 MiB on, these services from 56. The cap isn't the cause: at
+50 MiB, 1/128, 1/512 and 1/4096 of the heap each ended well in 2 of 6 runs. Both
+fail in stock's own sort, when stock's data fill 83% of the heap, and here about
+0.4 MB stands beside them. SortingCollection's limits grow with the heap, so 1 MB
+more of `-Xmx` frees only about 0.2 MB. This is an open point of family 8 (L237):
+the first native run of MarkDuplicates measures it again, five runs at each heap.
+
+A family makes its estimate from lengths that the element knows without
+decoding anything, and it asks for nothing that decodes or stores a value in the
+element: that can raise or print where stock never looks, and `equals()` sees some of it. What counts is the element after everything was
+asked of it: the columns and the loop's effects decode it while it is a slot.
+`Held` has the estimates for reads and variants; another kind of element gets
+its own, measured once against the heap. Measured on 20 kinds of reads and
+variants (`HeldSizes`), the estimate is 1.0 to 1.4 times what they hold. An
+estimate that is too low costs memory, one that is too high makes batches
+smaller. Neither can change a result, because no result depends on where a batch
+or a window ends: that is what the proofs compare over all W and L.
+
+The byte cap doesn't bound what the chain builds up on the way to a locus: a
+pump that works through 65,536 loci ahead fills HTSJDK's accumulator with
+every read up to there. So whoever opens a pull session says how many items
+the loop takes (`pull::Take`): at most n (STOP_AFTER), or to the end, which is
+also the answer when only the data decide where it stops. There is no default.
+Both sides derive the size of each shipment from it: no shipment goes past the
+n-th item, and a loop that goes on gets one at a time. A wrong n costs time or
+memory, never a result. With the right one, 400 reads of 100,000 bases and a
+stop after 50 loci run in stock's heap of 96m; to the end they run out of
+memory even in 512m.
+
+**What the command writes** must not reach what it still reads: reading ahead
+doesn't see it, stock does. An output opened on the input empties it before
+the loop starts, the same for both. Anything appended to an input while it is
+read differs, also stdout or stderr redirected to it. So a file that is both,
+by device and inode, belongs to stock.
+
+**References.** An operation or effect names a record by `u8 0, i64 handle`, or
+by its window slot: `u8 1, i64 source, i64 generation, i32 index`. A slot
+lives until the next batch of its source; after that the name is refused
+(protocol error, exit 70) and never means another record. A record that lives
+longer gets a handle from a family operation, and Rust releases it.
+
+An object that an effect makes goes into slots of the family's own
+(`Slots.made()`, L134), where Rust names it by counting. A reference to such an
+object is looked up when the effect that names it runs (`Slots.readLater`), so
+one log can make it and use it. A wrong one is then a protocol error during the
+replay, after the effects before it have taken place.
+
+**Read your writes.** A setter is an effect. If it is a plain assignment, Rust
+changes its own copy of the column too. Any other setter makes the columns
+that depend on it stale; reading one runs the queued effects and asks for the
+value again.
+
+## Pull sessions (S0P; PLAN-v2 2.2)
+
+`pull.Pull` runs a real HTSJDK iterator chain on a session's pump, with a
+reader that reads ahead and one verdict filter in the place of each Picard
+filter. `spi::pull::Pull` is the Rust side; `Filters` decides.
+
+A family implements `Pull.Chain`. Its `open`, `hasNext` and `next` make
+stock's calls through `Stock.call` and declare `Stock.Raised`; any other error
+that leaves them is ours and ends the command. Its `write` writes the columns of the element that `next`
+returned, by the same rule as `Rows.Columns`. `write(x)` runs before the next
+call of `next()`, because some iterators of stock return the same object again.
+For the same reason nothing from x is kept beyond `write`, unless it has a
+handle. References to the records of a SAM, BAM or CRAM reader may be kept to
+recognise a record: those readers make a new object for each. So do the sources
+that are read ahead or kept in slots, and any new kind of source must.
+
+An open operation of a family takes its own arguments, the values of each
+filter (`i32 n`, n x `u8`: 0 none, 1 the lengths of `getAlignmentBlocks()`) and
+the limits (`i32` records and bytes of the window W, `i32` items and bytes of a
+shipment L, `i64` items the loop takes at most, -1: to the end). It answers as
+any session. The body never returns: after the end and after a Throwable it
+stays suspended, so that stock's `close()` (a task), or another `hasNext()`,
+still runs on the pump. Rust closes the session.
+
+Demands, pump to Rust:
+
+| kind | then |
+|---|---|
+| 1 verdicts | `i32 n`, n x `i16` flags, n x `u8` mapping quality |
+| 2 cells | `i32 n`, n x (`u8` 1 if the accessor raised, `i32` length, bytes) |
+| 3 items | a shipment |
+| 4 Throwable | an exception payload |
+
+Input, Rust to pump:
+
+| kind | then |
+|---|---|
+| 0 go on | nothing (to start, after 3 and after 4) |
+| 1 verdicts | `i32 n`, n x `u8` (0 pass, j rejected by filter j, 255 raise), `i32 m`, m x (`i32` row, `u8` filter, `i64` token; 0: what the cell of that filter raised) |
+| 2 cells wanted | `u8` filter, `u8` column (1 bases), `i32 n`, n x `i32` row |
+
+Rules for the Rust side:
+
+- `Filters` sees records the chain never asks about. A verdict depends on
+  nothing but the record; counting goes through the consumption log. A filter
+  for which that isn't true runs with W = 1.
+- `pull::open` and `Limits` hold the caps. Rust refuses a shipment beyond them.
+  A demand can hold more than W records: those of the window, and what the
+  chain took before it and has not asked about (HTSJDK's interval iterator
+  holds one).
+- W = 1 with L = 1 reads nothing ahead. A source that isn't a regular file and
+  may be left before its end runs with W = 1: what was read can't be put back.
+  Two sources that are read in turn run with a record cap of 1 unless both are
+  regular files.
+- Filtering by pair, and SamReader methods other than `iterator()`,
+  `queryOverlapping(QueryInterval[])`, the header, the description and
+  `hasIndex()`, are protocol errors until a family needs them.
+
+The proofs are in the verify worktree, `rust-tests/s0p`.
 
 ## Handshake and platform checks
 
-HANDSHAKE (0.1) takes `i32 protocol` (1). It answers with:
+HANDSHAKE (0.1) takes `i32 protocol` (2). It answers with:
 
 - `i32 protocol`, `i64 pid`, `bool selftest`;
 - the strings `java.runtime.version`, `java.home`, `java.class.path`,
@@ -327,6 +842,37 @@ Any failure is an internal error (exit 70), and nothing of the tool runs. The
 JVM options for the record come from `/proc/<pid>/cmdline`: the words before
 the main class, without the class path option. The core does not use
 `RuntimeMXBean`, which would load `java.management`.
+
+## The second look at the routing rule
+
+The launcher admits a command by its tokens (PLAN-v2 2.4). The core asks the same
+rule again (`recheck`), because only the JVM knows what Barclay makes of the
+tokens. It applies to every native body: `native::template` can't be called
+without it. The template probe runs stock's own body, so it has no rule.
+
+1. Before the tool object is made: `rupicard.route` names a rule and the sha256 of
+   a routing table. The table must still have that hash, the rule must be in it,
+   and the launcher's own code (weak grammar, JVM options, `rule_mismatch`) must
+   admit the command again.
+2. PARSED (1.11) before and after PARSE (1.2), if Barclay accepts the command. An
+   argument that the command line gives must be set and hold the value of its
+   token; a collection its default values and then one value per token. Every
+   other argument must be unset and hold what it held. Numbers are converted by
+   the JDK (PARSE_NUMBER, 0.25), file names by `new File(text).getPath()`.
+
+Any difference is an internal error (exit 70). Nothing has been opened or made
+then: the check comes before the reference, TMP_DIR and the validation. The files
+are the preflight's part and aren't looked at again.
+
+A rule can't admit an argument of the type Date, Iso8601Date or ReadStructure; a
+table that tries is refused.
+
+A family that reads private fields by reflection names them in
+`Program::reflected_fields`. CHECK_FIELDS (0.24) compares them before the tool
+object is made. A misfit is an internal error (exit 70), not a change to stock
+(L186, in place of L102.2): stock's traces would show that our JVM ran it. With
+the pinned jar it can't happen. The launcher verifies the jar's hash before it
+starts a JVM, and the handshake does it again.
 
 ## Provenance (`rupicard-provenance/1`)
 
@@ -394,22 +940,19 @@ The weak grammar and the global checks already keep these out of every rule:
 | a URI as the reference: a `file:` URI that names a host, has a query or a fragment, or is not hierarchical throws | no path or String argument with a URI is recognised; the reference argument of every tool has a path type |
 | a null value in either syntax (`QUIET=null`, `--VERBOSITY null`) | the value `null`, in any case |
 | values from a file (`--arguments_file`, `OPTIONS_FILE=`, a `.list` or `.args` value of a collection argument) | names no table may declare; the expansion suffixes |
-| `picard.convertCommandLine`, `picard.useLegacyParser` | `-D` properties no table may admit |
+| `-D` properties that set a default or choose the parser: `samjdk.compression_level`, `samjdk.create_index`, `samjdk.create_md5`, `samjdk.reference_fasta` (a line feed in it throws), `picard.convertCommandLine`, `picard.useLegacyParser` | not on the list of properties that a table may admit |
 | options from the environment (`JAVA_TOOL_OPTIONS` and the like) | `STOCK_ENV` |
 
 The rest depends on how a table is written, so every rule of every
 `routing/<Tool>.toml` must meet these requirements:
 
-1. Properties: no literal in `[rule.properties]` contains a line feed. The
-   grammar reads only the arguments, and a property can set a default that is
-   part of the command line (`samjdk.reference_fasta`).
-2. Compression level: only 0 to 9 are valid. `COMPRESSION_LEVEL` and
-   `samjdk.compression_level` list values from `0` to `9` only.
-3. A tool whose `customCommandLineValidation` can throw needs a requirement of
+1. Compression level: only 0 to 9 are valid. `COMPRESSION_LEVEL` lists values
+   from `0` to `9` only.
+2. A tool whose `customCommandLineValidation` can throw needs a requirement of
    its own, from its package.
 
-`rust-tests/s0c/tests/routing.rs` in the verify repository checks 1 and 2 for
-every table, and that the launcher covers the rows above.
+`rust-tests/s0c/tests/routing.rs` in the verify repository checks 1 for every
+table, and that the launcher covers the rows above.
 
 ## Families
 
@@ -433,12 +976,12 @@ Operations:
 | 6 | RELEASE | none (handle) | none |
 | 7 | TOKEN_RELEASE | none (handle = token) | none |
 | 8 | TOKEN_INSTANCEOF | class name | bool |
-| 9 | NEW_THROWABLE | class, message?, i32 cause token or 0 | i32 token |
+| 9 | NEW_THROWABLE | class, u8 the constructor's arguments, then them: 0 message?; 1 message?, i64 token of the cause; 2 i64 token of the cause | the new token as in an EXCEPTION payload, context -1; or EXCEPTION, if the constructor raises |
 | 10 | GET_PROPERTY | key | string? |
 | 11 | NOW | none | i64 millis, `Date.toString()` |
 | 12 | DATE_STRING | i64 millis | `new Date(millis).toString()` |
 | 13 | HOSTNAME | none | `InetAddress.getLocalHost().getHostName()`, or EXCEPTION |
-| 14 | MEMORY | none | i64 total, free, max; i32 processors |
+| 14 | MEMORY | bool collect (`System.gc()` first) | i64 total, free, max; i32 processors |
 | 15 | FORMAT | format, values | `String.format`, or EXCEPTION |
 | 16 | DECIMAL_FORMAT | pattern, double bits | `new DecimalFormat(p).format(v)` |
 | 17 | GET_ENV | name | string? |
@@ -447,6 +990,14 @@ Operations:
 | 20 | FILE | u8 kind, path | on `new File(path)`: 0 `exists()`, 1 `mkdirs()`, 2 `setReadable(true, false)`, 3 `setWritable(true, false)` (bool); 4 `getAbsolutePath()`, 5 `getPath()`, 6 `toURI().toString()` (string); or EXCEPTION |
 | 21 | DEFAULT_TMP_DIR | none | `IOUtil.getDefaultTmpDir().getPath()`, or EXCEPTION |
 | 22 | HTS_PATH | u8 kind, string | 0 `new HtsPath(raw).getScheme()`, 1 `new HtsPath(raw).getURIString()` (string?), 2 `IOUtil.getPath(uri).toFile().getPath()`; or EXCEPTION (an IOException of `getPath` unwrapped: the wrapping of PicardHtsPath.toPath is Picard's, in Rust) |
+| 23 | TOKEN_SUPPRESS | i64 token of the second (handle = token of the first) | none: `first.addSuppressed(second)`; or EXCEPTION, if both are the same object. Both tokens stay valid |
+| 24 | CHECK_FIELDS | i32 n, n x (class, field, type) | none, if each class declares the field with this type; otherwise an internal error, exit 70 (L186: never a change to stock) |
+| 25 | PARSE_NUMBER | u8 type (0 Integer, 1 Long, 2 Float, 3 Double), text | value: `<type>.valueOf(text)`, or EXCEPTION |
+| 26 | SPLIT | separator, i32 limit, texts: string[n] | i32 n, n x string[m]: `text.split(separator, limit)` for each text, in this order; or EXCEPTION. All that stock splits at one place go in one call (L191) |
+| 27 | STRING_HEADER | texts: string?[n] | none: `new StringHeader(text)` of HTSJDK for each text, in this order; or EXCEPTION, context = the text's index (a line feed) |
+| 28 | NOT_BLANK | string? | bool: `StringUtils.isNotBlank(text)` of Commons Lang 3 |
+| 29 | JOIN | u8 method, separator, texts: string[n] | string: 0 `CollectionUtil.join(texts, separator)` of HTSJDK, 1 `Collectors.joining(separator)`. They differ: the first leaves the separator out while the result is empty |
+| 30 | PACKAGE_NAME | class name | string: `getPackage().getName()` of the class, which is loaded at this point in stock |
 
 Effects:
 
@@ -454,7 +1005,7 @@ Effects:
 |---|---|---|
 | 0 | PRINT | u8 stream (1 out, 2 err), u8 mode (0 `print`, 1 `println`, 2 `println()`), value (modes 0 and 1) |
 | 1 | FLUSH | u8 stream |
-| 2 | LOG | class, u8 level (0 error, 1 warn, 2 info, 3 debug), i32 token or 0, values: `Log.getInstance(class).<level>([t,] parts)` |
+| 2 | LOG | class, u8 level (0 error, 1 warn, 2 info, 3 debug), i64 token or 0, values: `Log.getInstance(class).<level>([t,] parts)` |
 | 3 | SET_PROPERTY | key, value? (null clears) |
 | 4 | HTS_GLOBAL | u8 setting, then its argument (below) |
 
@@ -480,14 +1031,15 @@ The settings, in the order CommandLineProgram.instanceMain makes them:
 | 0 | NEW_OBJECT | class | i64 handle; `Class.forName(name, false, ...)`, then `getDeclaredConstructor().newInstance()` as stock's PicardCommandLine does; reflective exceptions as tokens |
 | 1 | NEW_PARSER | bool legacy (carrier) | i64 handle: `CommandLineArgumentParser(carrier, emptyList, {APPEND_TO_COLLECTIONS})` or `LegacyCommandLineArgumentParser(carrier)` |
 | 2 | PARSE | strings (parser) | bool `parseArguments(System.err, argv)`, or EXCEPTION |
-| 3 | COMMAND_LINE | none (parser) | `getCommandLine()` |
-| 4 | VERSION | none (parser) | `getVersion()` |
-| 5 | USAGE | bool common, bool hidden (parser) | `usage(common, hidden)` |
-| 6 | USAGE_PREAMBLE | class (parser) | `getStandardUsagePreamble(class)` |
+| 3 | COMMAND_LINE | none (parser) | `getCommandLine()` (string?) |
+| 4 | VERSION | none (parser) | `getVersion()` (string?) |
+| 5 | USAGE | bool common, bool hidden (parser) | `usage(common, hidden)` (string?) |
+| 6 | USAGE_PREAMBLE | class (parser) | `getStandardUsagePreamble(class)` (string?) |
 | 7 | FIELD_GET | declaring class, field (object, or 0 for static) | value |
 | 8 | FIELD_SET | declaring class, field, value (object, or 0) | none |
 | 9 | CLASS_INFO | class | name, simple name, modifiers (loaded, not initialized) |
 | 10 | DISCOVER | main class?, n packages, base class | stock's start-up and class scan, JVM side (H-DISCOVER): initializes the main class as the JVM initializes stock's, then `new ClassFinder()`, `find(package, base)` per package, and per class of `getClasses()` in iteration order: name, simple name, u8 result of stock's filter chain (0 passed, 1 interface, 2 synthetic, 3 primitive, 4 local, 5 abstract), and for passed classes bool annotated (CommandLineProgramProperties), bool omitFromCommandLine; or EXCEPTION |
+| 11 | PARSED | none (parser) | i32 n, then for each named argument: long name (the modern one, also for the legacy parser), bool set on the command line, u8 shape, and 0: a value, 1: a List as a list value, 2: another collection as a list value whose order means nothing, 3: the class of an object that has no value form. Changes nothing |
 
 Family 1 has no effects.
 
@@ -495,25 +1047,34 @@ Family 1 has no effects.
 
 | op | name | request | answer |
 |---|---|---|---|
-| 0 | READ_GROUP_CHECKSUM | input path, reference path? | `SAMUtils.calculateReadGroupRecordChecksum(new File(input), reference)`, the reference a File or null; or EXCEPTION |
+| 19 | READ_GROUP_CHECKSUM | string input, string? reference | string: `SAMUtils.calculateReadGroupRecordChecksum(new File(input), reference)`, the reference a File or null; or EXCEPTION |
 
-S0B's operation, until B2 takes the family over. Family 2 has no effects.
+S0B's operation, until B2 takes the family over; the number is the one of family
+2's draft (L272). It takes no handle. Family 2 has no effects.
 
 ### Family 5, Reference and bytes (`svc/Family5`; `spi::bytes`)
-
-A path is the `getPath()` of stock's File.
 
 | op | name | request | answer |
 |---|---|---|---|
 | 0 | CHECK | u8 kind, path | 0 `IOUtil.assertFileIsWritable(new File(path))`: none, or EXCEPTION |
-| 1 | PATH | u8 kind, then as the kind says | 0 (path) `new File(path).getName()`; 1 (path) `getParentFile()`, string?; 2 (parent?, child) `new File(parent, child)`, the parent a File or null |
-| 2 | WRITE_TEXT | path, text | `new FileWriter(new File(path))`, `write(text)`, `close()`, in the default charset: none, or EXCEPTION with what the first of them that fails throws; after a failed write there is no `close()` |
+| 1 | PATH | u8 kind, then as the kind says | 0 (path) `new File(path).getName()`; 1 (path) `getParentFile()`, string?; 2 (string? parent, string child) `new File(parent, child)`, the parent a File or null |
+| 2 | WRITE_TEXT | u8 how, path, string[n] texts | none, or EXCEPTION with what the first failing step throws |
 
-S0B's operations, until B5 takes the family over. Family 5 has no effects.
+S0B's operations, until B5 takes the family over. None takes a handle. Family 5
+has no effects.
 
-WRITE_TEXT is a call, not a queued effect: what stock does next depends on
-whether it threw. It is one call because stock does nothing between the three
-steps; a tool that does needs a writer handle (B5).
+WRITE_TEXT has three forms, because stock's three ways differ in what a
+character does that can't be written, and in what is left after an error:
+
+| how | stock calls |
+|---|---|
+| 0 | `new FileWriter(file)`, `write(text)` for each, `close()`: the default charset, replacing what it lacks. After a failed write there is no `close()`, so what the writer still holds is never written |
+| 1 | `Files.newBufferedWriter(path)` in a try-with-resources, `write(text)` for each: UTF-8, and a lone surrogate throws |
+| 2 | `Files.write(path, texts)`: UTF-8 in the same way; each text is a line without its end |
+
+It is a call, not a queued effect: what stock does next depends on whether it
+threw. It is one call because stock does nothing between the steps; a tool that
+does needs a writer handle (B5).
 
 ### Family 15, Tests (`svc/Family15`; `spi::selftest`)
 
@@ -533,8 +1094,12 @@ call and effect of family 15 is PROTOCOL. Its operations:
 | 8 | APPLIED | ids recorded by RECORD effects |
 | 9 | CALL_VALIDATION | the S0C template probe: the carrier's (handle) own `customCommandLineValidation()`, most derived declaration, called reflectively; i32 -1 for null, else n nullable strings; or EXCEPTION |
 | 10 | CALL_DOWORK | the S0C template probe: the carrier's own `doWork()`; i32, or EXCEPTION |
+| 11 | CALLBACK | stock's code sorts with a comparator of ours that fails: u8 what stock's code does with it (0 lets it through, 1 wraps it, 2 swallows it, 3 `Arrays.parallelSort`, failing only on another thread), u8 how it fails (0 an error of ours, 1 stock's code called in it throws, 2 not at all); 3 x i32, or EXCEPTION |
+| 12 | KEEP | stock's code fails; bool announced, i32 step: keeps the exception as a `Pending` |
+| 13 | FETCH_KEPT | bool drop: raises the oldest exception kept, or only forgets it |
 
-Its effects are RECORD (0) and FAIL (1).
+Its effects are RECORD (0), FAIL (1, stock's code throws) and OWN_FAILURE (2, an
+error of ours).
 
 ## Threat model notes (L24)
 

@@ -8,7 +8,7 @@
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
-use rupicard_spi::runtime::{self, Level};
+use rupicard_spi::runtime::{self, Join, Level};
 
 use crate::picard::picard_exception::{picard_exception_from, throwable};
 
@@ -64,17 +64,11 @@ pub fn execute_from_file<T: Transport, S: RService<T>>(
         runtime::file_absolute_path(ch, script)?,
     ];
     command.extend_from_slice(arguments);
-    let mut joined = Vec::new();
-    for (i, c) in command.iter().enumerate() {
-        if i > 0 {
-            joined.push(u16::from(b' '));
-        }
-        joined.extend_from_slice(c.units());
-    }
+    let joined = runtime::join(ch, Join::CollectionUtil, &command, " ")?;
     let message = runtime::format(
         ch,
         "Executing R script via command: %s",
-        &[Value::Str(JavaString(joined))],
+        &[Value::Str(joined)],
     )?;
     runtime::log(ch, CLASS, Level::Info, None, &[Value::Str(message)])?;
     service.execute(ch, &command)
@@ -109,24 +103,12 @@ fn parse_boolean(s: &JavaString) -> bool {
     s.to_string_lossy().eq_ignore_ascii_case("true")
 }
 
-/// `Character.isWhitespace(char)`, as its Javadoc defines it: the space,
-/// line and paragraph separators except the non-breaking ones, and the
-/// control characters U+0009 to U+000D and U+001C to U+001F.
-pub fn is_whitespace(c: u16) -> bool {
-    matches!(
-        c,
-        0x09..=0x0D | 0x1C..=0x20 | 0x1680 | 0x2000..=0x2006 | 0x2008..=0x200A | 0x2028 | 0x2029
-            | 0x205F | 0x3000
-    )
-}
-
 /// `runningInGatkLiteDocker()`: the environment variable when it is not
 /// blank, else the system property of the same name.
 pub fn running_in_gatk_lite_docker<T: Transport>(ch: &mut Channel<T>) -> Result<bool, Fault> {
-    if let Some(v) = runtime::env(ch, GATK_LITE_DOCKER_ENV_VAR)?
-        && !v.units().iter().all(|&c| is_whitespace(c))
-    {
-        return Ok(parse_boolean(&v));
+    let variable = runtime::env(ch, GATK_LITE_DOCKER_ENV_VAR)?;
+    if runtime::is_not_blank(ch, variable.as_ref())? {
+        return Ok(variable.is_some_and(|v| parse_boolean(&v)));
     }
     Ok(runtime::property(ch, GATK_LITE_DOCKER_ENV_VAR)?.is_some_and(|v| parse_boolean(&v)))
 }

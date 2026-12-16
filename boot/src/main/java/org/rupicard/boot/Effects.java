@@ -6,15 +6,16 @@ package org.rupicard.boot;
  *
  * <p>Two phases. First every effect is decoded and every handle it names is resolved; a malformed
  * log is a PROTOCOL error and nothing is applied. Then the effects run in order. Replay stops at
- * the first effect that throws: the effects before it have taken place, it and those after it have
- * not, and the answer is an EXCEPTION token whose context is the failing effect's index.
+ * the first effect whose stock code throws: the effects before it have taken place, it and those
+ * after it have not, and the answer is an EXCEPTION token whose context is the failing effect's
+ * index. An error of our own in an effect is a PROTOCOL error.
  */
 public final class Effects {
     private Effects() {}
 
-    /** One decoded effect, ready to run. */
+    /** One decoded effect, ready to run. Its calls into stock's code go through {@link Stock}. */
     public interface Effect {
-        void apply() throws Throwable;
+        void apply() throws Stock.Raised;
     }
 
     /** REPLAY: i32 count, then count x (u8 service, u8 opcode, i32 length, payload). */
@@ -40,11 +41,12 @@ public final class Effects {
         for (int i = 0; i < n; i++) {
             try {
                 effects[i].apply();
-            } catch (final ProtocolError e) {
-                throw new ProtocolError("effect " + i + " misused the boundary while applied: " + e.getMessage());
-            } catch (final Throwable t) {
-                Tokens.write(out, t, i);
+            } catch (final Stock.Raised e) {
+                Tokens.write(out, e, i);
                 return Status.EXCEPTION;
+            } catch (final Throwable t) {
+                final String m = t instanceof ProtocolError ? t.getMessage() : t.toString();
+                throw new ProtocolError("effect " + i + " misused the boundary while applied: " + m);
             }
         }
         out.i32(n);
