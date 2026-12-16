@@ -1,14 +1,12 @@
-//! Record batches (PLAN-v2 2.1; docs/BOUNDARY.md, "Batches").
+//! The caps of record batches (PLAN-v2 2.1; docs/BOUNDARY.md, "Batches").
+//! Batches themselves are `rupicard_spi::pull::Rows`.
 //!
 //! At most 65,536 records and at most 32 MiB per batch; the byte cap is also
 //! bounded by the window, min(64 MiB, max heap / 16). `RUPICARD_BATCH_SIZE`
 //! selects the record cap of the batch matrix (the harness runs 1, 7, 4096 and
 //! the default); a value that is not a whole number from 1 to 65,536 is a
-//! usage error (exit 2, before any side effect). Java fills each batch greedily and contiguously; a batch
-//! holds at least one record.
+//! usage error (exit 2, before any side effect).
 
-use crate::channel::{Answer, Channel, Fault, Transport};
-use crate::wire::Reader;
 use std::ffi::OsStr;
 
 /// Record cap.
@@ -81,74 +79,6 @@ pub fn caps(requested: Requested, max_heap: u64) -> Caps {
         records,
         bytes,
     }
-}
-
-/// One batch.
-#[derive(Debug)]
-pub struct Batch<'a> {
-    /// The encoded records.
-    pub records: Vec<&'a [u8]>,
-    /// True when the source has no more records.
-    pub exhausted: bool,
-}
-
-/// Asks a source for its next batch: the family's NEXT operation with the
-/// caps as `i32 records, i32 bytes`. Counts a batch that carries records under
-/// `kind`.
-pub fn next<'c, T: Transport>(
-    ch: &'c mut Channel<T>,
-    service: u8,
-    op: u8,
-    handle: i64,
-    caps: &Caps,
-    kind: &str,
-) -> Result<Batch<'c>, Fault> {
-    ch.req().i32(caps.records as i32).i32(caps.bytes as i32);
-    let (a, tally) = ch.call_split(service, op, handle)?;
-    let batch = match a {
-        Answer::Ok(r) => parse(r, caps)?,
-        Answer::Thrown(t) => return Err(Fault::Thrown(t)),
-        Answer::Need { .. } => {
-            return Err(Fault::Internal("batch source answered NEED_INPUT".into()));
-        }
-    };
-    if !batch.records.is_empty() {
-        tally.batch(kind, batch.records.len() as u64);
-    }
-    Ok(batch)
-}
-
-/// Reads a batch payload (`i32 count, u8 flags, count x (i32 length, bytes)`).
-pub fn parse<'a>(mut r: Reader<'a>, caps: &Caps) -> Result<Batch<'a>, Fault> {
-    let n = r.count(4)?;
-    let flags = r.u8()?;
-    if flags > 1 {
-        return Err(Fault::Internal(format!("batch flags {flags}")));
-    }
-    if n > caps.records as usize {
-        return Err(Fault::Internal(format!(
-            "batch of {n} records exceeds the cap {}",
-            caps.records
-        )));
-    }
-    let mut records = Vec::with_capacity(n);
-    let mut bytes = 0usize;
-    for _ in 0..n {
-        let len = r.count(1)?;
-        bytes += len;
-        records.push(r.bytes(len)?);
-    }
-    r.end()?;
-    if n > 1 && bytes > caps.bytes as usize {
-        return Err(Fault::Internal(format!(
-            "batch of {n} records and {bytes} bytes exceeds the byte cap {}",
-            caps.bytes
-        )));
-    }
-    Ok(Batch {
-        records,
-        exhausted: flags == 1,
-    })
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@ module	boundary	crates/boundary/src/batch.rs	S0A
 module	spi	crates/spi/src/runtime.rs	S0A
 module	spi	crates/spi/src/arguments.rs	S0A
 module	spi	crates/spi/src/selftest.rs	S0A
+module	spi	crates/spi/src/pull.rs	S0P
 module	cli	crates/rupicard/src/native.rs	S0A
 module	cli	crates/rupicard/src/provenance.rs	S0A
 module	cli	crates/rupicard/src/platform.rs	S0A

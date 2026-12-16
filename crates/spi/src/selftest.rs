@@ -3,7 +3,8 @@
 //! otherwise every call and effect of this family is a PROTOCOL error. Java
 //! side: `org.rupicard.boot.svc.Family15`.
 
-use rupicard_boundary::batch::{self, Batch, Caps};
+use crate::pull::Rows;
+use rupicard_boundary::batch::Caps;
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::session::{self, Step};
 use rupicard_boundary::wire::{JavaString, Reader};
@@ -189,14 +190,16 @@ pub fn source_open<T: Transport>(
     Ok(h)
 }
 
-/// SOURCE_NEXT under the run's caps.
-pub fn source_next<'c, T: Transport>(
-    ch: &'c mut Channel<T>,
-    source: i64,
-    caps: &Caps,
-    kind: &str,
-) -> Result<Batch<'c>, Fault> {
-    batch::next(ch, SERVICE, OP_SOURCE_NEXT, source, caps, kind)
+/// The loop over a test source, by SOURCE_NEXT under the run's caps.
+pub fn source_rows(source: i64, caps: &Caps, kind: &'static str) -> Rows {
+    Rows::new(
+        SERVICE,
+        OP_SOURCE_NEXT,
+        source,
+        caps.records,
+        caps.bytes,
+        kind,
+    )
 }
 
 /// APPLIED: ids recorded by RECORD effects so far.

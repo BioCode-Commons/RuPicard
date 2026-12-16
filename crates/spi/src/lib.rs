@@ -3,5 +3,6 @@
 #![forbid(unsafe_code)]
 
 pub mod arguments;
+pub mod pull;
 pub mod runtime;
 pub mod selftest;

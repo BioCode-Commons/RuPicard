@@ -123,8 +123,15 @@ public final class Stock {
      *       stock's code may wait for ever for a thread that threw (the JDK's parallel sort does),
      *       and nothing that it makes from here on is good.
      * </ul>
+     *
+     * Once a failure is remembered, our code is not run again before it is reported: every further
+     * callback throws the same.
      */
     public static <T> T callback(final Call<T> ours) {
+        final ProtocolError before = fault;
+        if (before != null) {
+            throw before;
+        }
         try {
             return ours.run();
         } catch (final Sessions.Closed e) {

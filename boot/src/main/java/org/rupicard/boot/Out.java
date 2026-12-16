@@ -96,9 +96,25 @@ public final class Out {
 
     public void bytes(final byte[] a, final int off, final int len) {
         ensure(len);
-        for (int i = 0; i < len; i++) {
-            put(pos++, a[off + i]);
+        if (heap == null) {
+            direct.put(pos, a, off, len);
+        } else {
+            System.arraycopy(a, off, heap, pos, len);
         }
+        pos += len;
+    }
+
+    /** Appends what this heap writer holds to {@code out}. */
+    public void copyTo(final Out out) {
+        out.bytes(heap, 0, pos);
+    }
+
+    /** Drops what was written after the first {@code size} bytes. */
+    public void truncate(final int size) {
+        if (size < 0 || size > pos) {
+            throw new ProtocolError("cannot truncate " + pos + " bytes to " + size);
+        }
+        pos = size;
     }
 
     public void bytes(final byte[] a) {

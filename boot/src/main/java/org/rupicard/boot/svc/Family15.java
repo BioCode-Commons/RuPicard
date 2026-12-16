@@ -6,9 +6,9 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import org.rupicard.boot.Batches;
 import org.rupicard.boot.Boot;
 import org.rupicard.boot.Effects;
 import org.rupicard.boot.Family;
@@ -20,6 +20,7 @@ import org.rupicard.boot.ProtocolError;
 import org.rupicard.boot.Sessions;
 import org.rupicard.boot.Status;
 import org.rupicard.boot.Stock;
+import org.rupicard.boot.pull.Rows;
 
 /**
  * Service family 15, Tests: hooks for the boundary self-tests. Enabled only when the JVM starts
@@ -136,7 +137,7 @@ public final class Family15 implements Family {
             case SOURCE_OPEN:
                 return sourceOpen(in, out);
             case SOURCE_NEXT:
-                return Batches.next(Handles.get(handle, Batches.Cursor.class), in, out);
+                return Handles.get(handle, Rows.class).next(in, out);
             case APPLIED:
                 in.end();
                 out.i32(appliedCount);
@@ -398,19 +399,19 @@ public final class Family15 implements Family {
         if (total < 0) {
             throw new ProtocolError("negative record count");
         }
-        final Batches.Source src = new Batches.Source() {
+        final Iterator<byte[]> src = new Iterator<>() {
             private long i;
 
             @Override
-            public byte[] next() throws Stock.Raised {
-                if (i == total) {
-                    return null;
-                }
+            public boolean hasNext() {
+                return i < total;
+            }
+
+            @Override
+            public byte[] next() {
                 if (i == failAt) {
                     i++;
-                    Stock.run(() -> {
-                        throw new IllegalStateException("test source fails at record " + failAt);
-                    });
+                    throw new IllegalStateException("test source fails at record " + failAt);
                 }
                 final byte[] r = new byte[sizes[(int) (i % n)]];
                 ByteBuffer.wrap(r).order(ByteOrder.LITTLE_ENDIAN).putLong(i);
@@ -418,13 +419,8 @@ public final class Family15 implements Family {
                 i++;
                 return r;
             }
-
-            @Override
-            public String kind() {
-                return kind;
-            }
         };
-        out.i64(Handles.put(new Batches.Cursor(src)));
+        out.i64(Handles.put(new Rows<>(kind, src, r -> r.length, (r, item) -> item.bytes(r))));
         return Status.OK;
     }
 
