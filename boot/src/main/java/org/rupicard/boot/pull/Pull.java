@@ -71,8 +71,14 @@ public final class Pull {
     private static final int UNKNOWN = 254;
     private static final int RAISE = 255;
 
-    /** The stock chain: built on, and used from, the pump only. */
-    public interface Chain {
+    /**
+     * The stock chain: built on, and used from, the pump only. What {@link #open}, {@link #hasNext} and
+     * {@link #next} raise goes to Rust as raised by stock, so they make stock's calls and do nothing
+     * else (L127).
+     *
+     * @param <T> the element type
+     */
+    public interface Chain<T> {
         /**
          * Builds the chain as stock builds it.
          *
@@ -83,8 +89,14 @@ public final class Pull {
 
         boolean hasNext() throws Throwable;
 
-        /** Advances and writes the element. */
-        void next(Out item) throws Throwable;
+        T next() throws Throwable;
+
+        /**
+         * Writes the columns of an element, directly after {@link #next} returned it. As in
+         * {@link Rows.Columns}: accessors without an effect only, and one that raises ends the run as an
+         * internal error.
+         */
+        void write(T element, Out item) throws Throwable;
     }
 
     /** The limits of a session. */
@@ -133,7 +145,7 @@ public final class Pull {
         }
     }
 
-    private final Chain chain;
+    private final Chain<Object> chain;
     private final SamReader real;
     private final int[] values;
     private final Limits limits;
@@ -154,9 +166,11 @@ public final class Pull {
     private int head;
     private int count;
 
-    private Pull(final SamReader real, final Chain chain, final int[] values, final Limits limits) {
+    @SuppressWarnings("unchecked")
+    private Pull(final SamReader real, final Chain<?> chain, final int[] values, final Limits limits) {
         this.real = real;
-        this.chain = chain;
+        // it gets back only what it returned itself
+        this.chain = (Chain<Object>) chain;
         this.values = values;
         this.limits = limits;
     }
@@ -167,7 +181,7 @@ public final class Pull {
      *
      * @param values per Picard filter, what it evaluates when it rejects a record
      */
-    public static int open(final SamReader real, final Chain chain, final int[] values, final Limits limits,
+    public static int open(final SamReader real, final Chain<?> chain, final int[] values, final Limits limits,
                            final Out out) {
         if (values.length >= UNKNOWN) {
             throw new ProtocolError(values.length + " filters");
@@ -204,7 +218,21 @@ public final class Pull {
         }, out);
     }
 
+    /**
+     * The body. What stock's calls raise reaches Rust through {@link #raise}; so whatever leaves the
+     * body is an error of our own work, and never a token (L127).
+     */
     private byte[] run(final Sessions.Pump p, final byte[] first) {
+        try {
+            return serve(p, first);
+        } catch (final Sessions.Closed c) {
+            throw c;
+        } catch (final Throwable t) {
+            throw own("pull session", t);
+        }
+    }
+
+    private byte[] serve(final Sessions.Pump p, final byte[] first) throws Throwable {
         pump = p;
         go(first);
         Capture.swap(shipment.printed());
@@ -212,27 +240,42 @@ public final class Pull {
         for (int j = 1; j <= values.length; j++) {
             filters.add(new VerdictFilter(j));
         }
+        final WindowReader reader = new WindowReader(real, limits.window, limits.windowBytes, this::read, this::misuse);
+        final List<SamRecordFilter> verdicts = Collections.unmodifiableList(filters);
+        Throwable error = null;
         try {
-            chain.open(new WindowReader(real, limits.window, limits.windowBytes, this::read),
-                    Collections.unmodifiableList(filters));
+            chain.open(reader, verdicts);
         } catch (final Throwable t) {
-            raise(t);
+            error = t;
+        }
+        if (error != null) {
+            raise(error);
             throw misuse("pull session: its chain was not built");
         }
         // stock does other things between building the iterator and using it
         ship(Shipment.MORE);
         while (true) {
+            boolean more = false;
+            Object element = null;
             try {
-                if (!chain.hasNext()) {
-                    ship(Shipment.END);
-                    throw misuse("pull session: resumed after its end");
+                more = chain.hasNext();
+                if (more) {
+                    element = chain.next();
                 }
-                chain.next(shipment.item());
-                shipment.mark();
             } catch (final Throwable t) {
-                raise(t);
+                error = t;
+            }
+            if (error != null) {
+                raise(error);
+                error = null;
                 continue;
             }
+            if (!more) {
+                ship(Shipment.END);
+                throw misuse("pull session: resumed after its end");
+            }
+            chain.write(element, shipment.item());
+            shipment.mark();
             if (shipment.items() >= limits.nextItems(shipped) || shipment.bytes() >= limits.itemBytes) {
                 ship(Shipment.MORE);
             }
@@ -271,7 +314,7 @@ public final class Pull {
             shipment.write(tail, d);
             demand = d.toByteArray();
         } catch (final Throwable t) {
-            throw misuse(ProtocolError.of("pull session: nothing shipped", t).getMessage());
+            throw own("pull session: nothing shipped", t);
         }
         go(pump.need(demand));
     }
@@ -291,10 +334,19 @@ public final class Pull {
 
     /** Keeps the first misuse, and returns it to be thrown. */
     private ProtocolError misuse(final String message) {
+        return misuse(new ProtocolError(message));
+    }
+
+    private ProtocolError misuse(final ProtocolError e) {
         if (fault == null) {
-            fault = new ProtocolError(message);
+            fault = e;
         }
         return fault;
+    }
+
+    /** What to throw when our own work failed, also under HTSJDK's frames. */
+    private ProtocolError own(final String what, final Throwable t) {
+        return misuse(ProtocolError.of(what, t));
     }
 
     // --- records -----------------------------------------------------------------------------
@@ -470,60 +522,67 @@ public final class Pull {
             if (fault != null) {
                 throw fault;
             }
-            final int i = locate(r);
-            if ((codes[i] & 0xFF) == UNKNOWN) {
-                try {
+            final int code;
+            Throwable raised = null;
+            try {
+                final int i = locate(r);
+                if ((codes[i] & 0xFF) == UNKNOWN) {
                     demand();
-                } catch (final Sessions.Closed c) {
-                    throw c;
-                } catch (final Throwable t) {
-                    throw misuse(ProtocolError.of("pull session: no verdicts", t).getMessage());
                 }
-            }
-            // what reading this filter's column printed happens here
-            Cell c = cells[i];
-            while (c != null && c.filter != j) {
-                c = c.next;
-            }
-            if (c != null) {
-                shipment.printed().append(c.printed);
-            }
-            final int code = codes[i] & 0xFF;
-            if (code == RAISE && raiseAt[i] == j) {
-                final Throwable t = raises[i] != null ? raises[i] : c == null ? null : c.error;
-                if (t == null) {
-                    throw misuse("pull session: filter " + j + " raises nothing");
+                // what reading this filter's column printed happens here
+                Cell c = cells[i];
+                while (c != null && c.filter != j) {
+                    c = c.next;
                 }
-                throw Ahead.<RuntimeException>raise(t);
+                if (c != null) {
+                    shipment.printed().append(c.printed);
+                }
+                code = codes[i] & 0xFF;
+                if (code == RAISE && raiseAt[i] == j) {
+                    raised = raises[i] != null ? raises[i] : c == null ? null : c.error;
+                    if (raised == null) {
+                        throw misuse("pull session: filter " + j + " raises nothing");
+                    }
+                } else if (code == j || j == values.length) {
+                    shipment.log().i8(code == j ? j : 0);
+                    shipment.logged();
+                }
+            } catch (final Sessions.Closed c) {
+                throw c;
+            } catch (final Throwable t) {
+                throw own("pull session: no verdict", t);
             }
-            if (code == j) {
-                reject(r);
-                return true;
+            if (raised != null) {
+                throw Ahead.<RuntimeException>raise(raised);
             }
-            if (j == values.length) {
-                shipment.log().i8(0);
-                shipment.logged();
+            if (code == j && values[j - 1] == VALUES_BLOCK_LENGTHS) {
+                blockLengths(r);
             }
-            return false;
+            return code == j;
         }
 
-        /** Logs the rejection, with its values evaluated here, where stock evaluates them. */
-        private void reject(final SAMRecord r) {
-            final Out log = shipment.log();
-            log.i8(j);
-            shipment.logged();
-            if (values[j - 1] == VALUES_BLOCK_LENGTHS) {
-                final List<AlignmentBlock> blocks;
-                try {
-                    blocks = r.getAlignmentBlocks();
-                } catch (final Throwable t) {
-                    log.i32(-1);
-                    throw t;
+        /** Logs the values of a rejection, evaluated here, where stock evaluates them. */
+        private void blockLengths(final SAMRecord r) {
+            List<AlignmentBlock> blocks = null;
+            Throwable raised = null;
+            try {
+                blocks = r.getAlignmentBlocks();
+            } catch (final Throwable t) {
+                raised = t;
+            }
+            try {
+                final Out log = shipment.log();
+                log.i32(raised != null ? -1 : blocks.size());
+                if (raised == null) {
+                    for (final AlignmentBlock b : blocks) {
+                        log.i32(b.getLength());
+                    }
                 }
-                log.i32(blocks.size());
-                for (final AlignmentBlock b : blocks) {
-                    log.i32(b.getLength());
-                }
+            } catch (final Throwable t) {
+                throw own("pull session: no values of a rejection", t);
+            }
+            if (raised != null) {
+                throw Ahead.<RuntimeException>raise(raised);
             }
         }
 

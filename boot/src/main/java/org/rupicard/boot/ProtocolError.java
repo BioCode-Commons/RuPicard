@@ -18,6 +18,17 @@ public final class ProtocolError extends RuntimeException {
      * catch it and go on without the element.
      */
     public static ProtocolError of(final String what, final Throwable t) {
-        return t instanceof ProtocolError ? (ProtocolError) t : new ProtocolError(what + ": " + t);
+        if (t instanceof ProtocolError) {
+            return (ProtocolError) t;
+        }
+        try {
+            return new ProtocolError(what + ": " + t);
+        } catch (final Throwable again) {
+            // no memory for a message either: still never an error of HTSJDK
+            return WITHOUT_MESSAGE;
+        }
     }
+
+    private static final ProtocolError WITHOUT_MESSAGE =
+            new ProtocolError("the boundary's own work failed, and the message for it too");
 }

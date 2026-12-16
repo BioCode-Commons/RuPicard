@@ -1,5 +1,6 @@
 package org.rupicard.boot.pull;
 
+import java.util.function.Supplier;
 import org.rupicard.boot.Handles;
 import org.rupicard.boot.In;
 import org.rupicard.boot.ProtocolError;
@@ -8,20 +9,60 @@ import org.rupicard.boot.ProtocolError;
  * The window slots of one source (PLAN-v2 M11): the objects of the batch delivered last, named by
  * generation and index. The next batch starts a new generation, and an older name is then refused:
  * a {@link ProtocolError}, never another object. An object that must live longer gets a handle.
+ *
+ * <p>A family may also keep slots for objects that its effects make ({@link #made}, L134). Rust counts
+ * them, so it can name an object before it exists; an effect that uses one reads its reference with
+ * {@link #readLater}.
  */
 public final class Slots {
     private Object[] objects = new Object[16];
     private int n;
     private int generation;
+    /** Whether effects fill these slots; else a source does. */
+    private final boolean made;
+
+    private Slots(final boolean made) {
+        this.made = made;
+    }
+
+    /** The slots of a source. */
+    Slots() {
+        this(false);
+    }
+
+    /** Slots that a family fills, in its first generation, 1. */
+    public static Slots made() {
+        final Slots s = new Slots(true);
+        s.advance();
+        return s;
+    }
+
+    /** Starts the next generation of a family's own slots. */
+    public void next() {
+        own();
+        advance();
+    }
+
+    /** Gives the object the next index in a family's own slots. */
+    public void add(final Object o) {
+        own();
+        put(o);
+    }
+
+    private void own() {
+        if (!made) {
+            throw new ProtocolError("only a source fills its own slots");
+        }
+    }
 
     /** Starts the next generation, forgetting the objects of the last one. */
-    void next() {
+    void advance() {
         java.util.Arrays.fill(objects, 0, n, null);
         n = 0;
         generation++;
     }
 
-    void add(final Object o) {
+    void put(final Object o) {
         if (n == objects.length) {
             objects = java.util.Arrays.copyOf(objects, 2 * n);
         }
@@ -48,16 +89,35 @@ public final class Slots {
      * object), or u8 1, i64 handle of the source's slots, i32 generation, i32 index.
      */
     public static <T> T read(final In in, final Class<T> type) {
+        return readLater(in, type).get();
+    }
+
+    /**
+     * Reads a reference as {@link #read} does, for an effect. An object that effects make is looked up
+     * when the result is asked for it, which the effect does while it runs: an earlier effect of the same
+     * log may make it, and none has run when the log is decoded. Everything else is looked up here, so
+     * that a wrong name stops the log before any effect runs.
+     */
+    public static <T> Supplier<T> readLater(final In in, final Class<T> type) {
         final int kind = in.u8();
-        final Object o;
         if (kind == 0) {
-            o = Handles.get(in.i64());
-        } else if (kind == 1) {
-            final Slots s = Handles.get(in.i64(), Holder.class).slots();
-            o = s.get(in.i32(), in.i32());
-        } else {
+            final T o = checked(Handles.get(in.i64()), type);
+            return () -> o;
+        }
+        if (kind != 1) {
             throw new ProtocolError("reference kind " + kind);
         }
+        final Slots s = Handles.get(in.i64(), Holder.class).slots();
+        final int generation = in.i32();
+        final int index = in.i32();
+        if (!s.made) {
+            final T o = checked(s.get(generation, index), type);
+            return () -> o;
+        }
+        return () -> checked(s.get(generation, index), type);
+    }
+
+    private static <T> T checked(final Object o, final Class<T> type) {
         if (!type.isInstance(o)) {
             throw new ProtocolError("the reference names a " + o.getClass().getName() + ", not a " + type.getName());
         }

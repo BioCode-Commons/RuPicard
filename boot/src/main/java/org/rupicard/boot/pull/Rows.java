@@ -68,7 +68,7 @@ public final class Rows<T> implements Slots.Holder {
         final int maxBytes = in.i32();
         in.end();
         Caps.check(maxRecords, maxBytes);
-        slots.next();
+        slots.advance();
         if (error != null) {
             final Throwable t = error;
             error = null;
@@ -110,7 +110,7 @@ public final class Rows<T> implements Slots.Holder {
     private long keep(final T x) {
         try {
             columns.write(x, shipment.item());
-            slots.add(x);
+            slots.put(x);
             shipment.mark();
             return held.bytes(x);
         } catch (final Throwable t) {

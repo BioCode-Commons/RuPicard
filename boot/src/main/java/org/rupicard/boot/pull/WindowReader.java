@@ -5,28 +5,34 @@ import htsjdk.samtools.SAMFileHeader;
 import htsjdk.samtools.SAMRecord;
 import htsjdk.samtools.SAMRecordIterator;
 import htsjdk.samtools.SamReader;
+import java.util.function.Function;
 import org.rupicard.boot.ProtocolError;
 
 /**
  * The reader an HTSJDK chain gets in a pull session: its iterators read ahead ({@link Ahead}). Only
  * what the locus iterators, the interval factory and plain iteration call is here; any other method
  * is a {@link ProtocolError}. Opening an iterator is not done ahead: it happens when it is called.
+ * HTSJDK's frames are above these methods and could swallow a ProtocolError, so the session is told of
+ * each ({@code misuse}).
  */
 final class WindowReader implements SamReader {
     private final SamReader real;
     private final int window;
     private final long windowBytes;
     private final Ahead.Reader<SAMRecord> reader;
+    private final Function<ProtocolError, ProtocolError> misuse;
 
-    WindowReader(final SamReader real, final int window, final long windowBytes, final Ahead.Reader<SAMRecord> reader) {
+    WindowReader(final SamReader real, final int window, final long windowBytes, final Ahead.Reader<SAMRecord> reader,
+                 final Function<ProtocolError, ProtocolError> misuse) {
         this.real = real;
         this.window = window;
         this.windowBytes = windowBytes;
         this.reader = reader;
+        this.misuse = misuse;
     }
 
-    private static ProtocolError refused(final String method) {
-        return new ProtocolError("SamReader." + method + " is not available in a pull session");
+    private ProtocolError refused(final String method) {
+        return misuse.apply(new ProtocolError("SamReader." + method + " is not available in a pull session"));
     }
 
     @Override
@@ -65,12 +71,20 @@ final class WindowReader implements SamReader {
 
         @Override
         public boolean hasNext() {
-            return ahead.hasNext();
+            try {
+                return ahead.hasNext();
+            } catch (final ProtocolError e) {
+                throw misuse.apply(e);
+            }
         }
 
         @Override
         public SAMRecord next() {
-            return ahead.next();
+            try {
+                return ahead.next();
+            } catch (final ProtocolError e) {
+                throw misuse.apply(e);
+            }
         }
 
         @Override

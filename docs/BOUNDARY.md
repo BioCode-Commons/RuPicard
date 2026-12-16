@@ -357,10 +357,12 @@ They differ in what it means when nobody makes that request:
   Throwable never meets it in stock either, so it is dropped without a word.
   A loop that goes on can't miss it: `spi::pull` makes the request when the
   loop goes past the last item.
-- A stepwise operation did only what stock's loop does, so stock has thrown.
-  A Throwable that was announced and never fetched is an error at the end of
-  the command, and until it is fetched every other operation on that object is
-  refused: protocol errors, exit 70.
+- A stepwise operation did only what stock's loop does. A Throwable that was
+  announced and never fetched is therefore an error when the command ends with
+  an exit code (protocol error, exit 70). When the command ends with another
+  Throwable, which came from an earlier element than step k, the announced one
+  is dropped: stock never met it (L125). Until it is fetched, every other
+  operation on that object is refused.
 
 A stepwise operation does the same at step 0: `done` 0 and `u8 1`. A shipment
 with nothing before the Throwable is EXCEPTION at once.
@@ -411,15 +413,44 @@ record) is asked for the rows that stock asks, when stock asks. A column that
 reads the header sees it as it was when the record was read, before any change
 the loop makes to it. Which accessors are free of effects is the oracle's table
 (`oracle/schemas/effects-*.jsonl`, class `pure`). The rule is checked on the
-compiled classes: from everything that implements `Rows.Columns` or `Held`,
-lambdas included, each call that leaves RuPicard must be in that table or in a
+compiled classes: from everything that implements `Rows.Columns`, `Held` or
+`Pull.Chain` (its `write`), lambdas included, each call that leaves RuPicard must be in that table or in a
 reviewed list with a reason (`rust-tests/s0p/bytecode.py`).
+
+**Values that stock asks for only sometimes** (L133). Such a value must not
+raise earlier than in stock, nor print, count or change anything earlier, and
+for an element where stock doesn't ask it must not do so at all. If it isn't
+needed for most elements, it is an operation, called where stock asks. If it is,
+the column writer may compute it ahead, provided that nothing but a Throwable or
+a printed line can show:
+
+- It calls the accessor in a `try` of its own. If that raises, the item gets a
+  mark instead of the value, and the family keeps the Throwable. The loop asks
+  for it when it gets to the value (a task of the session), and never
+  otherwise.
+- What the accessor prints is captured apart and released with the value, as
+  the cells of `Pull` do.
+- An accessor that counts or changes something stock can see is always an
+  operation.
+
+Example: the base and the quality of a record at a locus. A record can have
+fewer qualities than bases, stock's loop asks after other work, and
+CollectWgsMetrics doesn't ask at all where the reference has N. The pattern is
+`LocusChain` in `rust-tests/s0p`.
 
 **Errors.** Every Throwable of HTSJDK's own calls comes where the loop gets to
 that call, OutOfMemoryError and StackOverflowError included. A Throwable of
 the boundary's own work on an element (its columns, the window, a shipment) is
 a protocol error, exit 70: a tool could otherwise catch it and go on without
 the element.
+
+So in every family (L127): a `try` that turns Throwables into tokens holds
+stock's calls and nothing else. Their results go into local variables, and the
+answer, and every handle in it, is written after the `try`. What our own code
+raises is a protocol error. `Rows.next` with its `keep`, and `Pull.serve`, are
+the examples. Our code that HTSJDK calls (a filter, a reader) can't rely on
+its error coming back through HTSJDK's frames, so it also tells the session
+(`Pull.own`).
 
 **Memory.** Reading ahead holds up to the byte cap per source in the heap, by
 the estimate of `Held`, plus the shipment and its copies. A command with n
@@ -460,6 +491,12 @@ lives until the next batch of its source; after that the name is refused
 (protocol error, exit 70) and never means another record. A record that lives
 longer gets a handle from a family operation, and Rust releases it.
 
+An object that an effect makes goes into slots of the family's own
+(`Slots.made()`, L134), where Rust names it by counting. A reference to such an
+object is looked up when the effect that names it runs (`Slots.readLater`), so
+one log can make it and use it. A wrong one is then a protocol error during the
+replay, after the effects before it have taken place.
+
 **Read your writes.** A setter is an effect. If it is a plain assignment, Rust
 changes its own copy of the column too. Any other setter makes the columns
 that depend on it stale; reading one runs the queued effects and asks for the
@@ -470,6 +507,16 @@ value again.
 `pull.Pull` runs a real HTSJDK iterator chain on a session's pump, with a
 reader that reads ahead and one verdict filter in the place of each Picard
 filter. `spi::pull::Pull` is the Rust side; `Filters` decides.
+
+A family implements `Pull.Chain`. Its `open`, `hasNext` and `next` make
+stock's calls and do nothing else, because what they raise reaches Rust as
+raised by stock. Its `write` writes the columns of the element that `next`
+returned, by the same rule as `Rows.Columns`. `write(x)` runs before the next
+call of `next()`, because some iterators of stock return the same object again.
+For the same reason nothing from x is kept beyond `write`, unless it has a
+handle. References to the records of a SAM, BAM or CRAM reader may be kept to
+recognise a record: those readers make a new object for each. So do the sources
+that are read ahead or kept in slots, and any new kind of source must.
 
 An open operation of a family takes its own arguments, the values of each
 filter (`i32 n`, n x `u8`: 0 none, 1 the lengths of `getAlignmentBlocks()`) and

@@ -84,13 +84,13 @@ public final class Ahead<T> {
         started = true;
         if (window == 1) {
             final T t = source.next();
-            reader.read(t);
+            read(t);
             return t;
         }
         if (answered == null && !hasNext() || !answered) {
             // past the end: the source itself raises what it raises
             final T t = source.next();
-            reader.read(t);
+            read(t);
             answered = null;
             return t;
         }
@@ -100,13 +100,18 @@ public final class Ahead<T> {
 
     /** Takes the next outcome: releases its output, then raises its error if it has one. */
     private Outcome<T> deliver() {
-        final Outcome<T> o = outcomes.remove();
-        if (o.printed != null) {
-            final Capture.Buffer mine = Capture.current();
-            if (mine == null) {
-                throw new IllegalStateException("captured output has no buffer to go to");
+        final Outcome<T> o;
+        try {
+            o = outcomes.remove();
+            if (o.printed != null) {
+                final Capture.Buffer mine = Capture.current();
+                if (mine == null) {
+                    throw new ProtocolError("captured output has no buffer to go to");
+                }
+                mine.append(o.printed);
             }
-            mine.append(o.printed);
+        } catch (final Throwable t) {
+            throw ProtocolError.of("an outcome read ahead was not delivered", t);
         }
         if (o.error != null) {
             answered = null;
@@ -119,6 +124,15 @@ public final class Ahead<T> {
     @SuppressWarnings("unchecked")
     static <E extends Throwable> E raise(final Throwable t) throws E {
         throw (E) t;
+    }
+
+    /** The owner's work on an element, outside of the source's own calls: not an outcome (L127). */
+    private long read(final T element) {
+        try {
+            return reader.read(element);
+        } catch (final Throwable t) {
+            throw ProtocolError.of("an element read could not be kept", t);
+        }
     }
 
     private void fill() {
@@ -141,7 +155,7 @@ public final class Ahead<T> {
             if (x.error != null) {
                 return;
             }
-            bytes += reader.read(x.element);
+            bytes += read(x.element);
         }
     }
 
