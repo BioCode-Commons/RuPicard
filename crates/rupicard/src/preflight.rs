@@ -13,8 +13,36 @@
 //!   with the four bytes by which HTSJDK recognises CRAM
 //!   (`SamStreams.isCRAMFile`). An empty file, or one shorter than that, is not
 //!   CRAM for HTSJDK either;
+//! - a file that HTSJDK finds by its name beside an input (L104: an index, a
+//!   `.dict`; see [`companions`]) is an input too, if it exists: it must be a
+//!   regular file, and no output may be the same file. It is looked for where
+//!   the value points and, as `SamFiles.findIndex` does, where links end;
 //! - an output goes to stock if it exists and is not a regular file, if it is a
 //!   dangling link, or on any error but "does not exist";
+//! - a file that stock may write beside an output under a name the launcher
+//!   knows (L170: an index, a `.md5`; see [`written_beside`]) is an output too,
+//!   whether or not the arguments ask for it: if it exists it must be a regular
+//!   file, not a link to one, and it may not be the same file as any other;
+//! - where the tool makes files whose names the launcher cannot know, it looks at
+//!   their directory: it must exist and hold nothing but regular files and
+//!   directories (no link, not even to a regular file), and at most
+//!   [`MAX_ENTRIES`]. For a `prefix`, the entries that start like the files to
+//!   be made must be regular files. A `name` must be one plain component, with
+//!   the directory given by another argument;
+//! - an output that is not given but made all the same (a `made` row, L99) is
+//!   checked like a given one, under the name the tool gives it, and its
+//!   directory like one in which the tool makes files;
+//! - an output that is the same file as an input or as another output goes to
+//!   stock (L94): a native command reads ahead, so it would see another input
+//!   than stock does. Files are compared by device and inode after links, so
+//!   other spellings, links and hard links count; two outputs that do not exist
+//!   yet are compared by their directory and name. Where the tool makes files in
+//!   a directory, no input and no other output may lie there under a name that a
+//!   made file could have, and no two `name` values may look alike. Only one
+//!   argument may give a place for such files, or one directory and one output
+//!   that files are made beside. Two inputs
+//!   may be one file. This needs no entry in
+//!   the rule or the table: it holds for every rule that asks for any check;
 //! - both go to stock if any step of the path, links included, is `/dev`,
 //!   `/proc` or `/sys` or below them, whatever it is redirected to;
 //! - an input or output that has a default value and is not given goes to stock;
@@ -30,17 +58,27 @@
 //! the two. Four bytes are read, without updating the access time where the
 //! user owns the file.
 //!
+//! Visible differences from running stock alone:
+//!
+//! - listing a directory can update the directory's own access time (the
+//!   standard library cannot list one without);
+//! - a file of another user that is read for the CRAM check can get a new access
+//!   time (`O_NOATIME` is the owner's right).
+//!
 //! Limits. The tool opens its files later, by name: a file replaced after this
-//! check is not covered. Neither are files the tool finds beside an argument
-//! (an index, a `.dict`).
+//! check is not covered, nor is an entry made in a directory after it was
+//! listed. Neither are other files a tool may find beside an argument: the
+//! names are those of [`companions`].
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use crate::ioargs::{Form, IoUse};
+use crate::ioargs::{Form, IoUse, MadeIn, MadeOutput};
 use crate::routing::{self, Arg, Evaluation, Invocation, Rule, State, Table};
 
 /// `CramHeader.MAGIC`: what `SamStreams.isCRAMFile` compares the first bytes
@@ -52,6 +90,10 @@ const O_NONBLOCK: i32 = 0o4000;
 const O_NOATIME: i32 = 0o1_000_000;
 const O_PATH: i32 = 0o10_000_000;
 
+/// Most entries a directory may have: looking at more takes longer than the
+/// native route saves.
+pub const MAX_ENTRIES: usize = 100_000;
+
 /// A check a rule can ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Check {
@@ -59,7 +101,8 @@ pub enum Check {
     InputRegular,
     /// The same, and no input is CRAM.
     InputCram,
-    /// Every output is absent or a regular file.
+    /// Every output is absent or a regular file, and a directory in which the
+    /// tool makes files holds nothing else either.
     OutputRegular,
 }
 
@@ -231,6 +274,375 @@ pub fn check_output(p: &Path, cwd: Option<&Path>) -> Result<(), String> {
     }
 }
 
+/// The same for a file that stock may write beside an output: no link either.
+fn check_written(p: &Path, cwd: Option<&Path>) -> Result<(), String> {
+    check_output(p, cwd)?;
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_symlink() => Err("is a link".to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// Splits a path into its directory and its last component, as `java.io.File`
+/// does for a value that ends in a plain name; None for one that does not.
+fn split_name(v: &str) -> Option<(&Path, &str)> {
+    let (dir, name) = match v.rsplit_once('/') {
+        None => (".", v),
+        Some(("", name)) => ("/", name),
+        Some(x) => x,
+    };
+    is_name(name).then_some((Path::new(dir), name))
+}
+
+/// True if the value is one component of a path that stays in its directory.
+fn is_name(v: &str) -> bool {
+    !v.is_empty() && !v.contains('/') && v != "." && v != ".."
+}
+
+/// The endings of `FileExtensions.FASTA`, in place of which
+/// `ReferenceSequenceFileFactory.getDefaultDictionaryForReferenceSequence` puts
+/// `.dict`.
+const FASTA: [&str; 10] = [
+    ".fasta",
+    ".fasta.gz",
+    ".fas",
+    ".fas.gz",
+    ".fa",
+    ".fa.gz",
+    ".fna",
+    ".fna.gz",
+    ".txt",
+    ".txt.gz",
+];
+
+/// The names under which HTSJDK 5.0.0 looks for a file beside an input of this
+/// name, whatever the input holds:
+///
+/// - `SamFiles.lookForIndex`: `x.bai`, `x.csi` for `x.bam`; `x.crai` and
+///   `x.cram.crai` for `x.cram`; for any name `<name>.bai`, `<name>.csi`;
+/// - `ReferenceSequenceFileFactory`, `GZIIndex`, `AbstractFastaSequenceFile`:
+///   `<name>.fai`, `<name>.gzi`, `<name>.dict`, and `x.dict` for `x.fasta` and
+///   the like;
+/// - `Tribble.indexFile`, `tabixIndexFile`: `<name>.idx`, `<name>.tbi`.
+pub fn companions(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = [
+        ".bai", ".csi", ".crai", ".fai", ".gzi", ".dict", ".idx", ".tbi",
+    ]
+    .iter()
+    .map(|e| format!("{name}{e}"))
+    .collect();
+    if let Some(stem) = name.strip_suffix(".bam") {
+        out.extend([format!("{stem}.bai"), format!("{stem}.csi")]);
+    }
+    if let Some(stem) = name.strip_suffix(".cram") {
+        out.push(format!("{stem}.crai"));
+    }
+    let stems = FASTA.iter().filter_map(|e| name.strip_suffix(e));
+    out.extend(stems.map(|stem| format!("{stem}.dict")));
+    out
+}
+
+/// The files beside an input that exist under one of the names of
+/// [`companions`], beside the value as it is spelled and beside the file that
+/// its links lead to.
+fn found_beside(v: &str, cwd: Option<&Path>) -> Result<Vec<String>, String> {
+    let mut places = vec![v.to_string()];
+    if let Some(real) = resolve(Path::new(v), cwd)? {
+        let real = real.to_str().ok_or("leads to a name that is not UTF-8")?;
+        places.push(real.to_string());
+    }
+    let mut out = Vec::new();
+    for place in places {
+        let Some((_, name)) = split_name(&place) else {
+            return Err("does not end in a file name".to_string());
+        };
+        let dir = &place[..place.len() - name.len()];
+        for c in companions(name) {
+            let path = format!("{dir}{c}");
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => out.push(path),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("has {c} beside it, which {}", unknown(e))),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The names under which stock may write a file beside an output of this name,
+/// as stock runs show (`MadeBeside` in `test_preflight.py`):
+///
+/// - `<name>.md5`: `SAMFileWriterFactory`, `BamFileIoUtils`, `IOUtil`;
+/// - `x.bai` for `x.bam` and `<name>.bai` for any other name
+///   (`BAMFileWriter.createBamIndex`), CRAM included (`SAMFileWriterFactory`);
+/// - `x.bam.bai` for `x.bam` too, when blocks are copied to a file with another
+///   header (`BamFileIoUtils.buildOutputStream`: AddCommentsToBam,
+///   ReplaceSamHeader);
+/// - `<name>.idx` and `<name>.tbi`: the VCF writers; which of the two can depend
+///   on where a link leads, so both count;
+/// - `<name>.incomplete`: VcfToIntervalList, after a write error;
+/// - GatherBamFiles cuts any ending off (`IOUtil.basename`): `x.bai` for `x.txt`.
+///
+/// They are beside the value as it is spelled, not where its links end.
+fn written_beside(tool: &str, name: &str) -> Vec<String> {
+    let mut out: Vec<String> = [".md5", ".bai", ".idx", ".tbi", ".incomplete"]
+        .iter()
+        .map(|e| format!("{name}{e}"))
+        .collect();
+    let stem = match name.rfind('.') {
+        Some(0) if tool == "GatherBamFiles" => None,
+        Some(i) if tool == "GatherBamFiles" => Some(&name[..i]),
+        _ => name.strip_suffix(".bam"),
+    };
+    out.extend(stem.map(|stem| format!("{stem}.bai")));
+    out
+}
+
+/// Which file a path leads to, whatever its spelling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ident {
+    /// Device and inode, after links.
+    File(u64, u64),
+    /// Not there yet: device and inode of the directory, and the name.
+    New(u64, u64, String),
+}
+
+/// An input or output that the value names itself.
+struct Named<'a> {
+    arg: &'a Arg,
+    io: &'a IoUse,
+    /// None if the directory does not exist, so that nothing can be made there.
+    ident: Option<Ident>,
+}
+
+/// Finds out which file a value leads to; an error if that stays unclear.
+fn identify(v: &str) -> Result<Option<Ident>, String> {
+    let of = |p: &Path| -> Result<Option<(u64, u64)>, String> {
+        match locate(p) {
+            Ok(f) => f
+                .metadata()
+                .map(|m| Some((m.dev(), m.ino())))
+                .map_err(unknown),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(unknown(e)),
+        }
+    };
+    if let Some((dev, ino)) = of(Path::new(v))? {
+        return Ok(Some(Ident::File(dev, ino)));
+    }
+    if std::fs::symlink_metadata(v).is_ok() {
+        return Err("is a link to nothing".to_string());
+    }
+    let (dir, name) = split_name(v).ok_or("does not end in a file name")?;
+    Ok(of(dir)?.map(|(dev, ino)| Ident::New(dev, ino, name.to_string())))
+}
+
+/// Why an output goes to stock because it is the file of another argument, if
+/// it is.
+fn check_distinct(files: &[Named<'_>]) -> Result<(), String> {
+    for (i, a) in files.iter().enumerate().filter(|(_, a)| a.io.output) {
+        let why = |e: String| format!("{}={} {e}", a.arg.name, a.arg.value);
+        if a.io.input {
+            return Err(why("is both read and written".to_string()));
+        }
+        let same =
+            |(j, b): &(usize, &Named<'_>)| *j != i && a.ident.is_some() && a.ident == b.ident;
+        if let Some((_, b)) = files.iter().enumerate().find(same) {
+            return Err(why(format!(
+                "is the same file as {}={}",
+                b.arg.name, b.arg.value
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The names of the files that a tool makes in a directory, as far as they are
+/// known.
+enum Made {
+    /// Nothing but files that were checked by name.
+    Known,
+    /// Any name.
+    Any,
+    /// Names that start like this.
+    Starts(String),
+    /// Names that contain one of these, after [`folded`].
+    Contains(Vec<String>),
+}
+
+/// A name as it can end up in a file name: a tool keeps letters and digits and
+/// may replace anything else by `_` (`IOUtil.makeFileNameSafe`).
+fn folded(v: &str) -> String {
+    let keep = |c: char| c.is_ascii_alphanumeric() || !c.is_ascii();
+    v.trim_matches(|c: char| c <= ' ')
+        .chars()
+        .map(|c| if keep(c) { c } else { '_' })
+        .collect()
+}
+
+impl Made {
+    /// True if a made file could have this name.
+    fn could_be(&self, name: &OsStr) -> bool {
+        match self {
+            Made::Known => false,
+            Made::Any => true,
+            Made::Starts(p) => begins(name, p),
+            Made::Contains(parts) => match name.to_str() {
+                Some(n) => parts.iter().any(|p| folded(n).contains(p.as_str())),
+                None => true,
+            },
+        }
+    }
+}
+
+fn begins(name: &OsStr, prefix: &str) -> bool {
+    name.as_encoded_bytes().starts_with(prefix.as_bytes())
+}
+
+/// Why a tool that makes files in this directory goes to stock, if it does.
+fn check_dir(p: &Path, cwd: Option<&Path>, made: &Made, files: &[Named<'_>]) -> Result<(), String> {
+    let at = |e: String| format!("{:?} {e}", p.as_os_str());
+    let Some(resolved) = resolve(p, cwd).map_err(at)? else {
+        return Err(at("does not exist".to_string()));
+    };
+    let dir = locate(p).map_err(|e| at(unknown(e)))?;
+    let meta = dir.metadata().map_err(|e| at(unknown(e)))?;
+    if !meta.is_dir() {
+        return Err(at("is not a directory".to_string()));
+    }
+    let here = fd_path(&dir);
+    if std::fs::read_link(&here).map_err(|e| at(unknown(e)))? != resolved {
+        return Err(at("changed while it was examined".to_string()));
+    }
+    let clash = |f: &Named<'_>| {
+        at(format!(
+            "can get a file that is also {}={}",
+            f.arg.name, f.arg.value
+        ))
+    };
+    let mut known: HashMap<(u64, u64), &Named<'_>> = HashMap::new();
+    for f in files {
+        match &f.ident {
+            Some(Ident::File(dev, ino)) => {
+                known.insert((*dev, *ino), f);
+            }
+            Some(Ident::New(dev, ino, name))
+                if (*dev, *ino) == (meta.dev(), meta.ino()) && made.could_be(OsStr::new(name)) =>
+            {
+                return Err(clash(f));
+            }
+            _ => {}
+        }
+    }
+    let cannot_list = |e: io::Error| at(format!("cannot be listed: {e}"));
+    for (n, entry) in std::fs::read_dir(&here).map_err(cannot_list)?.enumerate() {
+        if n == MAX_ENTRIES {
+            return Err(at(format!("holds more than {MAX_ENTRIES} entries")));
+        }
+        let name = entry.map_err(cannot_list)?.file_name();
+        let holds = |e: &str| at(format!("holds {name:?}, {e}"));
+        // not the listing's own type: that one misses a device mounted on a file
+        let m = match std::fs::symlink_metadata(here.join(&name)) {
+            Ok(m) => m,
+            Err(e) => return Err(holds(&format!("which {}", unknown(e)))),
+        };
+        if let Some(f) = known.get(&(m.dev(), m.ino()))
+            && made.could_be(&name)
+        {
+            return Err(clash(f));
+        }
+        if m.is_file() {
+            continue;
+        }
+        if !m.is_dir() {
+            return Err(holds("which is not a regular file or a directory"));
+        }
+        if matches!(made, Made::Starts(_)) && made.could_be(&name) {
+            return Err(holds("which is a directory named like an output"));
+        }
+    }
+    Ok(())
+}
+
+/// Why two arguments that say where the tool makes files go to stock, if they
+/// do: such files are not compared with each other, as their names are not
+/// known. One `dir` and one `beside` are fine: the output beside which files
+/// are made is compared with what the directory can get.
+fn check_places(given: &[(&Arg, &IoUse)]) -> Result<(), String> {
+    let of = |beside: bool| {
+        given.iter().filter(move |(_, io)| match io.form {
+            Form::Beside => beside,
+            Form::Dir | Form::Prefix => !beside,
+            _ => false,
+        })
+    };
+    let prefix = given.iter().any(|(_, io)| io.form == Form::Prefix);
+    let clash = of(false).nth(1).is_some()
+        || of(true).nth(1).is_some()
+        || (prefix && of(true).next().is_some());
+    if clash {
+        let names: Vec<&str> = of(false)
+            .chain(of(true))
+            .map(|(a, _)| a.name.as_str())
+            .collect();
+        return Err(format!(
+            "more than one argument says where files are made ({})",
+            names.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// The path of an output that is not given, and its directory; None if the
+/// launcher cannot work it out.
+fn made_path(m: &MadeOutput, input: &str) -> Option<(String, String)> {
+    let (_, name) = split_name(input)?;
+    let cut = m.cut.as_deref().and_then(|c| name.strip_suffix(c));
+    let made = format!("{}{}", cut.unwrap_or(name), m.add);
+    let dir = match m.directory {
+        MadeIn::Work => "",
+        MadeIn::Input => &input[..input.len() - name.len()],
+    };
+    let shown = if dir.is_empty() { "." } else { dir };
+    Some((format!("{dir}{made}"), shown.to_string()))
+}
+
+/// Why an output goes to stock because of the files that the tool makes beside
+/// it or from it, if it does. `parts` are the values that become part of a file
+/// name; `has_dir`: an argument gives the directory for them.
+fn check_made(
+    io: &IoUse,
+    v: &str,
+    cwd: Option<&Path>,
+    files: &[Named<'_>],
+    parts: &[String],
+    has_dir: bool,
+) -> Result<(), String> {
+    let split = || split_name(v).ok_or("does not end in a file name".to_string());
+    match io.form {
+        Form::Path | Form::Tmp => Ok(()),
+        Form::Beside => {
+            let made = match parts {
+                [] => Made::Any,
+                p => Made::Contains(p.to_vec()),
+            };
+            check_dir(split()?.0, cwd, &made, files)
+                .map_err(|e| format!("makes files in a directory: {e}"))
+        }
+        Form::Dir => check_dir(Path::new(v), cwd, &Made::Any, files)
+            .map_err(|e| format!("is a directory to make files in: {e}")),
+        Form::Prefix => {
+            let (dir, name) = split()?;
+            check_dir(dir, cwd, &Made::Starts(name.to_string()), files)
+                .map_err(|e| format!("is a prefix in a directory: {e}"))
+        }
+        Form::Name if !is_name(v) => Err("is not a plain part of a file name".to_string()),
+        Form::Name if !has_dir => Err("is given without the directory".to_string()),
+        Form::Name => Ok(()),
+        Form::Derived => Err("stands for files the launcher cannot name".to_string()),
+    }
+}
+
 /// True if the tool reads this value as a list of files: it ends in `.list` or
 /// `.args` (any case), or the argument is unrolled and no known ending fits.
 fn is_list(v: &str, endings: &[String]) -> bool {
@@ -242,52 +654,151 @@ fn is_list(v: &str, endings: &[String]) -> bool {
 }
 
 /// Runs the rule's checks on the invocation's files: why it goes to stock, if
-/// it does.
+/// it does. A rule that asks for no check gets none.
 pub fn run(table: &Table, rule: &Rule, args: &[Arg], cwd: Option<&Path>) -> Result<(), String> {
-    let asked = |c: Check| rule.preflight.contains(&c);
-    let cram = asked(Check::InputCram);
-    let applies = |io: &IoUse| {
-        (
-            io.input && (cram || asked(Check::InputRegular)),
-            io.output && asked(Check::OutputRegular),
-        )
-    };
+    if rule.preflight.is_empty() {
+        return Ok(());
+    }
     // Every look at a file is confirmed through /proc/self/fd.
-    if !rule.preflight.is_empty() && !Path::new("/proc/self/fd").is_dir() {
+    if !Path::new("/proc/self/fd").is_dir() {
         return Err("/proc is not available".to_string());
     }
+    let asked = |c: Check| rule.preflight.contains(&c);
+    let cram = asked(Check::InputCram);
+    let used = |io: &IoUse| (io.input || io.output) && io.form != Form::Tmp;
     for (n, io) in &table.defaults {
-        if applies(io) != (false, false)
-            && io.form != Form::Tmp
-            && !args.iter().any(|a| &a.name == n)
-        {
+        if used(io) && !args.iter().any(|a| &a.name == n) {
             return Err(format!("{n} is not given and has a default"));
         }
     }
-    for a in args {
-        let def = table.names.iter().find(|d| d.canonical == a.name);
-        let Some(io) = def.and_then(|d| d.io.as_ref()) else {
+    let why = |a: &Arg, e: String| format!("{}={} {e}", a.name, a.value);
+    // outputs that are not given and made all the same
+    let path_out = IoUse {
+        input: false,
+        output: true,
+        form: Form::Path,
+        endings: Vec::new(),
+    };
+    let mut made: Vec<(Arg, String)> = Vec::new();
+    for m in &table.made {
+        if args.iter().any(|a| a.name == m.output) {
             continue;
+        }
+        let from = args.iter().find(|a| a.name == m.input);
+        let Some((path, dir)) = from.and_then(|a| made_path(m, &a.value)) else {
+            return Err(format!(
+                "{} is not given, and its name cannot be told from {}",
+                m.output, m.input
+            ));
         };
-        let (input, output) = applies(io);
-        let why = |e: String| format!("{}={} {e}", a.name, a.value);
-        match io.form {
-            Form::Derived if input || output => {
-                return Err(why("stands for files the launcher cannot name".to_string()));
-            }
-            Form::Derived | Form::Tmp => continue,
-            Form::Path => {}
+        made.push((
+            Arg {
+                name: m.output.clone(),
+                value: path,
+            },
+            dir,
+        ));
+    }
+    let given: Vec<(&Arg, &IoUse)> = args
+        .iter()
+        .filter_map(|a| {
+            let def = table.names.iter().find(|d| d.canonical == a.name)?;
+            Some((a, def.io.as_ref().filter(|io| used(io))?))
+        })
+        .chain(made.iter().map(|(a, _)| (a, &path_out)))
+        .collect();
+    let path_in = IoUse {
+        input: true,
+        output: false,
+        ..path_out.clone()
+    };
+    let mut beside: Vec<Arg> = Vec::new();
+    let mut files: Vec<Named<'_>> = Vec::new();
+    for &(a, io) in &given {
+        if !matches!(io.form, Form::Path | Form::Beside) {
+            continue;
         }
         let p = Path::new(&a.value);
-        if input {
-            if is_list(&a.value, &io.endings) {
-                return Err(why("is read as a list of files".to_string()));
+        // whatever was asked: the files it lists cannot be compared
+        if io.input && is_list(&a.value, &io.endings) {
+            return Err(why(a, "is read as a list of files".to_string()));
+        }
+        if io.input && (cram || asked(Check::InputRegular)) {
+            check_input(p, cwd, cram).map_err(|e| why(a, e))?;
+        }
+        if io.output && asked(Check::OutputRegular) {
+            check_output(p, cwd).map_err(|e| why(a, e))?;
+        }
+        files.push(Named {
+            arg: a,
+            io,
+            ident: identify(&a.value).map_err(|e| why(a, e))?,
+        });
+    }
+    // files that HTSJDK finds beside the inputs are inputs
+    for &(a, _) in given.iter().filter(|(_, io)| io.input) {
+        for path in found_beside(&a.value, cwd).map_err(|e| why(a, e))? {
+            check_input(Path::new(&path), cwd, false)
+                .map_err(|e| why(a, format!("has {path} beside it, which {e}")))?;
+            beside.push(Arg {
+                name: format!("a file beside {}", a.name),
+                value: path,
+            });
+        }
+    }
+    let inputs_beside = beside.len();
+    // files that stock may write beside the outputs are outputs
+    let outputs = given
+        .iter()
+        .filter(|(_, io)| io.output && matches!(io.form, Form::Path | Form::Beside));
+    for &(a, _) in outputs {
+        let (_, name) = split_name(&a.value)
+            .ok_or_else(|| why(a, "does not end in a file name".to_string()))?;
+        let dir = &a.value[..a.value.len() - name.len()];
+        for n in written_beside(&table.tool, name) {
+            let path = format!("{dir}{n}");
+            if asked(Check::OutputRegular) {
+                check_written(Path::new(&path), cwd)
+                    .map_err(|e| why(a, format!("has {path} beside it, which {e}")))?;
             }
-            check_input(p, cwd, cram).map_err(why)?;
+            beside.push(Arg {
+                name: format!("a file beside {}", a.name),
+                value: path,
+            });
         }
-        if output {
-            check_output(p, cwd).map_err(why)?;
+    }
+    for (i, a) in beside.iter().enumerate() {
+        files.push(Named {
+            arg: a,
+            io: if i < inputs_beside {
+                &path_in
+            } else {
+                &path_out
+            },
+            ident: identify(&a.value).map_err(|e| why(a, e))?,
+        });
+    }
+    check_distinct(&files)?;
+    for (a, dir) in &made {
+        check_dir(Path::new(dir), cwd, &Made::Known, &files)
+            .map_err(|e| why(a, format!("is made in a directory: {e}")))?;
+    }
+    check_places(&given)?;
+    let parts: Vec<String> = given
+        .iter()
+        .filter(|(_, io)| io.form == Form::Name)
+        .map(|(a, _)| folded(&a.value))
+        .collect();
+    for (i, p) in parts.iter().enumerate() {
+        if parts[..i].contains(p) {
+            return Err(format!("two arguments can give one file name ({p:?})"));
         }
+    }
+    let has_dir = given
+        .iter()
+        .any(|(_, io)| matches!(io.form, Form::Dir | Form::Beside));
+    for &(a, io) in &given {
+        check_made(io, &a.value, cwd, &files, &parts, has_dir).map_err(|e| why(a, e))?;
     }
     Ok(())
 }

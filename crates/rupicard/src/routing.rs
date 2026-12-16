@@ -33,13 +33,13 @@
 //! require = ["INPUT", "OUTPUT"]         # must be present
 //! allow = ["SORT_ORDER"]                # may be present
 //! [rule.properties]                     # -D<name>=<value> admitted, with their values
-//! "samjdk.compression_level" = ["1", "5"]
+//! "user.variant" = ["POSIX"]           # a name on the reviewed list, PROPERTIES
 //! [rule.count]                          # occurrences: n, or [min, max]
 //! INPUT = 1
 //! [rule.values]                         # literal values (every occurrence)
 //! SORT_ORDER = ["coordinate"]
 //! [rule.paths]                          # path spelling (every occurrence matches one)
-//! INPUT = ["suffix:.bam", "special:/dev/stdin"]   # plain | suffix:S | scheme:S | special:/dev/...
+//! INPUT = ["suffix:.bam", "special:/dev/stdin"]   # plain | dotted | suffix:S | scheme:S | special:/dev/...
 //! ```
 //!
 //! The arguments a rule admits are `require`, `allow` and the keys of `count`,
@@ -72,7 +72,7 @@ use std::path::Path;
 
 use crate::approvals::Approvals;
 use crate::argschema::{self, ArgSchema};
-use crate::ioargs::{IoArgs, IoUse};
+use crate::ioargs::{Form, IoArgs, IoUse, MadeOutput};
 use crate::preflight::Check;
 use crate::sha256;
 use crate::toml_subset::{self, Table as TomlTable, Value, json_string};
@@ -200,6 +200,9 @@ impl JvmClass {
 pub enum PathPattern {
     /// A canonical plain path (see [`is_plain_path`]).
     Plain,
+    /// Like a plain path, but with a `.` or `..` component (see
+    /// [`is_dotted_path`]).
+    Dotted,
     /// Plain, ending in this suffix.
     Suffix(String),
     /// `<scheme>://...`.
@@ -212,6 +215,9 @@ impl PathPattern {
     fn parse(s: &str) -> Result<PathPattern, String> {
         if s == "plain" {
             return Ok(PathPattern::Plain);
+        }
+        if s == "dotted" {
+            return Ok(PathPattern::Dotted);
         }
         if let Some(x) = s.strip_prefix("suffix:") {
             if x.is_empty() {
@@ -245,6 +251,7 @@ impl PathPattern {
     pub fn as_string(&self) -> String {
         match self {
             PathPattern::Plain => "plain".to_string(),
+            PathPattern::Dotted => "dotted".to_string(),
             PathPattern::Suffix(x) => format!("suffix:{x}"),
             PathPattern::Scheme(x) => format!("scheme:{x}"),
             PathPattern::Special(x) => format!("special:{x}"),
@@ -254,6 +261,7 @@ impl PathPattern {
     fn matches(&self, v: &str, cwd: Option<&Path>) -> bool {
         match self {
             PathPattern::Plain => is_plain_path(v, cwd),
+            PathPattern::Dotted => is_dotted_path(v, cwd),
             PathPattern::Suffix(x) => is_plain_path(v, cwd) && v.ends_with(x.as_str()),
             PathPattern::Scheme(x) => v
                 .strip_prefix(x.as_str())
@@ -298,6 +306,27 @@ pub fn is_plain_path(v: &str, cwd: Option<&Path>) -> bool {
         Some(d) if d.starts_with('/') => !under_special_root(d) && d != "/",
         _ => false,
     }
+}
+
+/// A path that is plain but for `.` or `..` components, at least one of them and
+/// none at the end (L108). Where it leads is not judged here: a `..` after a
+/// link goes up from where the link ends, which only the preflight can follow.
+/// So [`parse_table`] takes the pattern only where the preflight looks.
+pub fn is_dotted_path(v: &str, cwd: Option<&Path>) -> bool {
+    let dots = |c: &&str| *c == "." || *c == "..";
+    let (root, rest) = match v.strip_prefix('/') {
+        Some(r) => ("/", r),
+        None => ("", v),
+    };
+    let steps: Vec<&str> = rest.split('/').collect();
+    // an empty step is a repeated slash: without the dots it could even look
+    // like the start of an absolute path
+    if steps.contains(&"") || !steps.iter().any(dots) || steps.last().is_none_or(dots) {
+        return false;
+    }
+    // the same path without those components has to be plain
+    let kept: Vec<&str> = steps.into_iter().filter(|c| !dots(c)).collect();
+    is_plain_path(&format!("{root}{}", kept.join("/")), cwd)
 }
 
 /// One argument the weak grammar knows.
@@ -413,6 +442,9 @@ pub struct Table {
     /// The inputs and outputs that have a value when they are not given (by
     /// long name), whether or not the table names them.
     pub defaults: Vec<(String, IoUse)>,
+    /// The outputs the tool makes when their arguments are not given, whether
+    /// or not the table names them.
+    pub made: Vec<MadeOutput>,
     /// Rules in file order.
     pub rules: Vec<Rule>,
     /// sha256 of the table file's bytes.
@@ -527,6 +559,7 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
     Ok(Table {
         tool: table_tool,
         defaults: defaults(tool, ctx.schema, ctx.io),
+        made: ctx.io.made(tool),
         names,
         rules,
         sha256: sha256::hex_of(bytes),
@@ -696,8 +729,8 @@ fn rule_json(r: &Rule, s: &mut String) {
 /// state), the [names] entries the rule references (long name, aliases,
 /// collection), the argument-schema rows of those names, and the tool's `needs`
 /// row and those names' rows in the table of input and output arguments (with
-/// the rows of inputs and outputs that have a default: the preflight looks at
-/// them in every invocation). Other rules and
+/// the rows of inputs and outputs that have a default and the tool's `made`
+/// rows: the preflight looks at them in every invocation). Other rules and
 /// other names are not part of it: a rule admits an invocation by its own
 /// predicates alone (an invocation using any other name is not admitted), so
 /// editing another rule never changes what this one admits.
@@ -850,15 +883,25 @@ fn unique(key: &str, v: Vec<String>) -> Result<Vec<String>, String> {
     Ok(v)
 }
 
-/// A `-D` property a rule may admit: the locale and time-zone properties and
-/// listed `samjdk.*` properties. Never `picard.*` or anything else.
+/// The `-D` properties a rule may admit, each with the reason it was reviewed
+/// for (L98); any other goes to stock. No `samjdk.*` property is here. HTSJDK's
+/// `Defaults` reads them, and each one changes more than a native command
+/// follows: `compression_level` also becomes the default of Picard's
+/// COMPRESSION_LEVEL, which stock prints with the command line and writes into
+/// headers; `use_async_io_*` moves reading, writing and messages to other
+/// threads; `reference_fasta` is an input the preflight cannot see;
+/// `custom_reader` loads a class; `create_index` and `create_md5` make files.
+pub const PROPERTIES: [(&str, &str); 5] = [
+    ("user.language", "part of the default locale"),
+    ("user.country", "part of the default locale"),
+    ("user.region", "part of the default locale"),
+    ("user.variant", "part of the default locale"),
+    ("user.timezone", "the default time zone"),
+];
+
+/// True if a rule may admit this `-D` property.
 pub fn property_allowed(name: &str) -> bool {
-    matches!(
-        name,
-        "user.language" | "user.country" | "user.region" | "user.variant" | "user.timezone"
-    ) || name.strip_prefix("samjdk.").is_some_and(|rest| {
-        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-    })
+    PROPERTIES.iter().any(|(n, _)| *n == name)
 }
 
 fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule, String> {
@@ -941,8 +984,7 @@ fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule,
         for (k, v) in p.entries() {
             if !property_allowed(k) {
                 return Err(format!(
-                    "properties: -D{k} may never be admitted (only user.* locale and time-zone \
-                     properties and samjdk.*)"
+                    "properties: -D{k} may never be admitted (it is not on the reviewed list)"
                 ));
             }
             let vals =
@@ -1058,6 +1100,27 @@ fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule,
              rule does not ask for it",
             c.as_str()
         ));
+    }
+    // L108: only the preflight can tell where a path with `..` leads
+    for (n, _) in paths
+        .iter()
+        .filter(|(_, p)| p.contains(&PathPattern::Dotted))
+    {
+        let looked_at = def("paths", n)?.io.as_ref().is_some_and(|io| {
+            let input = preflight
+                .iter()
+                .any(|c| matches!(c, Check::InputRegular | Check::InputCram));
+            io.form == Form::Path
+                && (io.input || io.output)
+                && (!io.input || input)
+                && (!io.output || preflight.contains(&Check::OutputRegular))
+        });
+        if !looked_at {
+            return Err(format!(
+                "paths.{n}: \"dotted\" is only for an input or output of form path that the \
+                 rule's preflight looks at"
+            ));
+        }
     }
     Ok(Rule {
         id,
