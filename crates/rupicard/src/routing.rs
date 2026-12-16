@@ -1370,6 +1370,13 @@ pub fn weak_grammar(
                 def.canonical
             ));
         }
+        // Every other level fails in stock, or is read by rules of its own
+        // (`05`, `+5`); a rule's `values` can narrow this, not widen it.
+        if def.canonical == "COMPRESSION_LEVEL" && !matches!(v.as_bytes(), [b'0'..=b'9']) {
+            return Err(format!(
+                "COMPRESSION_LEVEL={v}: only one digit, 0 to 9, is recognised"
+            ));
+        }
         if let Some(why) = expansion(def, v) {
             return Err(format!("{t}: {why}"));
         }
