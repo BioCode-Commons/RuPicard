@@ -32,6 +32,8 @@ pub const OP_HASH: u8 = 4;
 pub const OP_ORDER: u8 = 5;
 /// `BinomialDistribution.sample`.
 pub const OP_BINOMIAL: u8 = 6;
+/// `RandomDataGenerator.nextPermutation`.
+pub const OP_PERMUTATION: u8 = 7;
 /// `CigarUtil.softClipEndOfRead`. Number 8 is reserved (L140, L176).
 pub const OP_CIGAR_CLIP: u8 = 9;
 /// `MessageDigest`.
@@ -1141,6 +1143,54 @@ impl Binomial {
             return Err(Fault::Internal(format!("{done} samples of {count}")));
         }
         Ok(samples)
+    }
+
+    /// Frees Java's object.
+    pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        release(ch, self.handle)
+    }
+}
+
+/// `new RandomDataGenerator(new MersenneTwister(seed))`.
+#[derive(Debug)]
+pub struct Permutations {
+    seed: i64,
+    handle: i64,
+}
+
+impl Permutations {
+    /// Java makes the generator with the first permutations.
+    pub fn new(seed: i64) -> Permutations {
+        Permutations { seed, handle: 0 }
+    }
+
+    /// `nextPermutation(n, k)`, `times` times. Sizes that stock refuses raise
+    /// before anything is drawn, and the generator stays as it was.
+    pub fn next<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        (n, k): (i32, i32),
+        times: usize,
+    ) -> Result<Vec<Vec<i32>>, Fault> {
+        let size = k.max(0) as usize;
+        let most = (caps.bytes as usize / 4 / size.max(1)).clamp(1, caps.records as usize);
+        let mut out = Vec::with_capacity(times);
+        while out.len() < times {
+            let part = (times - out.len()).min(most);
+            let w = ch.req();
+            if self.handle == 0 {
+                w.i64(self.seed);
+            }
+            w.i32(n).i32(k).count(part)?;
+            let mut r = ch.call_ok(SERVICE, OP_PERMUTATION, self.handle)?;
+            self.handle = read_handle(&mut r, self.handle)?;
+            for _ in 0..part {
+                out.push((0..size).map(|_| r.i32()).collect::<Result<_, _>>()?);
+            }
+            r.end()?;
+        }
+        Ok(out)
     }
 
     /// Frees Java's object.

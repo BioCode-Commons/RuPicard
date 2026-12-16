@@ -29,6 +29,7 @@ public final class Family4 implements Family {
     static final int HASH = 4;
     static final int ORDER = 5;
     static final int BINOMIAL = 6;
+    static final int PERMUTATION = 7;
     // 8 is reserved for DECIMAL (L140, L176)
     static final int CIGAR_CLIP = 9;
     static final int DIGEST = 10;
@@ -50,6 +51,8 @@ public final class Family4 implements Family {
                 return Family4Order.call(handle, in, out);
             case BINOMIAL:
                 return Family4Binomial.sample(handle, in, out);
+            case PERMUTATION:
+                return Family4Permutation.next(handle, in, out);
             case CIGAR_CLIP:
                 return Family4Cigar.softClipEnd(in, out);
             case DIGEST:
