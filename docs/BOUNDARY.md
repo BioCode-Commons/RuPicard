@@ -388,6 +388,7 @@ The weak grammar and the global checks already keep these out of every rule:
 | Input | Refused by |
 |---|---|
 | a control character in an argument value (HTSJDK's `StringHeader` throws on a command line with a line feed) | no value with one is recognised, whatever the rule admits |
+| a URI as the reference: a `file:` URI that names a host, has a query or a fragment, or is not hierarchical throws | no path or String argument with a URI is recognised; the reference argument of every tool has a path type |
 | a null value in either syntax (`QUIET=null`, `--VERBOSITY null`) | the value `null`, in any case |
 | values from a file (`--arguments_file`, `OPTIONS_FILE=`, a `.list` or `.args` value of a collection argument) | names no table may declare; the expansion suffixes |
 | `picard.convertCommandLine`, `picard.useLegacyParser` | `-D` properties no table may admit |
@@ -401,15 +402,11 @@ The rest depends on how a table is written, so every rule of every
    part of the command line (`samjdk.reference_fasta`).
 2. Compression level: only 0 to 9 are valid. `COMPRESSION_LEVEL` and
    `samjdk.compression_level` list values from `0` to `9` only.
-3. Reference: a `file:` URI that names a host, has a query or a fragment, or
-   is not hierarchical throws. The tool's reference argument (the long name
-   with the alias `R`, or `REFERENCE_SEQUENCE`) has `paths`, and no
-   `scheme:file`.
-4. A tool whose `customCommandLineValidation` can throw needs a requirement of
+3. A tool whose `customCommandLineValidation` can throw needs a requirement of
    its own, from its package.
 
-`rust-tests/s0c/tests/routing.rs` in the verify repository checks 1 to 3 for
-every table.
+`rust-tests/s0c/tests/routing.rs` in the verify repository checks 1 and 2 for
+every table, and that the launcher covers the rows above.
 
 ## Families
 
