@@ -35,8 +35,11 @@ way, so nothing the gate compiles escapes the checks:
   target directory or the pinned toolchain's sysroot, except native= to a
   directory a [[native_lib]] entry approves (`search`). Workspace units also:
   no --cap-lints, no lint flag other than [workspace.lints] and cargo's own
-  --force-warn=unused_crate_dependencies, --forbid=unsafe_code present,
-  edition 2024, crate type lib or bin (staticlib in step 4).
+  --force-warn=unused_crate_dependencies, --forbid=unsafe_code present (for
+  the one L30 package --deny=unsafe_code instead, and then every crate root
+  but deps_check.UNSAFE_FILE must carry #![forbid(unsafe_code)] in its source),
+  edition 2024, crate type lib or bin (staticlib in step 4; rlib + cdylib for
+  the core library, deps_check.CORE_LIB_ROOT, L34).
 
   Rust crate inputs. Every --extern path, and every Rust crate file (.rlib,
   .rmeta, a shared object carrying Rust metadata) in a directory a crate-capable
@@ -88,6 +91,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import deps_check  # noqa: E402
 import gate_env  # noqa: E402
 import gen_layout  # noqa: E402
+import rust_lex  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 # The build configurations the gate compiles (lead decision, round 3).
@@ -267,14 +271,44 @@ def audit(cmd, ctx, ws, step):
         if f == "--edition" and v != "2024":
             errs.append("%s: edition %s; workspace units must be edition 2024" % (where, v))
         if f == "--crate-type" and v not in ("lib", "bin"):
-            ok = (v == "proc-macro" and (rel, cmd.name) in ctx["macros"]) or (v == "staticlib" and step == "staticlib")
+            ok = ((v == "proc-macro" and (rel, cmd.name) in ctx["macros"]) or (v == "staticlib" and step == "staticlib")
+                  or (v in deps_check.CORE_LIB_CRATE_TYPES and rel == deps_check.CORE_LIB_ROOT
+                      and cmd.name == deps_check.CORE_LIB_NAME))
             if not ok:
                 errs.append("%s: crate type %s; workspace units are lib or bin" % (where, v))
-    extra = lints - ctx["lints"] - CARGO_OWN_LINTS
+    # Lead rulings L30 and L34: the units of deps_check.UNSAFE_PACKAGE get
+    # --deny=unsafe_code (its package lints) instead of the workspace's --forbid,
+    # so that its two files deps_check.UNSAFE_FILES can allow unsafe code; each of
+    # its other target roots must forbid unsafe code in its own source, except
+    # the core library root, which denies it and forbids it on every module but
+    # `jni` (deps_check.core_lib_root_errors).
+    special = under(cmd.src, os.path.join(root, deps_check.UNSAFE_PACKAGE_DIR))
+    want = ctx["lints"]
+    if special:
+        want = (want - {("--forbid", "unsafe_code")}) | {("--deny", "unsafe_code")}
+    extra = lints - want - CARGO_OWN_LINTS
     for f, v in sorted(extra, key=str):
-        errs.append("%s: lint flag %s=%s is not from [workspace.lints]" % (where, f, v))
-    if ("--forbid", "unsafe_code") not in lints:
+        errs.append("%s: lint flag %s=%s is not from [workspace.lints]%s" % (
+            where, f, v, " or the L30 package lints" if special else ""))
+    if not special and ("--forbid", "unsafe_code") not in lints:
         errs.append("%s: --forbid=unsafe_code is missing" % where)
+    if special:
+        if ("--deny", "unsafe_code") not in lints:
+            errs.append("%s: --deny=unsafe_code is missing (L30 package lints)" % where)
+        if rel not in deps_check.UNSAFE_FILES:
+            try:
+                with open(cmd.src, "rb") as fh:
+                    src = rust_lex.Source(fh.read().decode("utf-8", "replace"))
+                if rel == deps_check.CORE_LIB_ROOT and cmd.name == deps_check.CORE_LIB_NAME:
+                    errs += ["%s: %s" % (where, e) for e in deps_check.core_lib_root_errors(rel, src)]
+                    ok = True
+                else:
+                    ok = deps_check.has_inner_attr(src, "forbid", "unsafe_code")
+            except (OSError, rust_lex.LexError):
+                ok = False
+            if not ok:
+                errs.append("%s: the crate root must carry #![forbid(unsafe_code)] (L30): only %s may allow "
+                            "unsafe code (and %s, L34)" % (where, deps_check.UNSAFE_FILE, deps_check.JNI_FILE))
     return errs
 
 
@@ -787,7 +821,8 @@ def run(root, env=None, out=sys.stdout, keep=None):
                             and m["target"]["kind"] == ["bin"] and not m["profile"].get("test")):
                         bins.append((config, m["target"]["name"], m["executable"]))
                 for pkg in sorted(meta["packages"], key=lambda x: x["name"]):
-                    if pkg["id"] not in ws or not any(t["kind"] == ["lib"] for t in pkg["targets"]):
+                    if pkg["id"] not in ws or not any(t["kind"] in (["lib"], deps_check.CORE_LIB_CRATE_TYPES)
+                                                      for t in pkg["targets"]):
                         continue
                     label = "%s (staticlib)" % pkg["name"]
                     sp = insp.run("staticlib", "cargo rustc " + label,

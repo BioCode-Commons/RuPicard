@@ -1,0 +1,353 @@
+package org.rupicard.boot;
+
+import java.util.Arrays;
+
+/**
+ * Suspendable pull sessions (PLAN-v2 2.2; docs/BOUNDARY.md, "Sessions").
+ *
+ * <p>Java never calls Rust. When a Java computation (an HTSJDK chain) needs an answer from Rust,
+ * it runs on the session's own daemon thread, the pump, and suspends: the call that resumed it
+ * returns NEED_INPUT(session, demand), and Rust answers with a later RESUME. Main and pump hand
+ * control to each other through a rendezvous and are never runnable at the same time. Every
+ * operation on a session's objects runs on its pump: the body, the tasks Rust sends while it is
+ * suspended, and the unwinding on CLOSE.
+ *
+ * <p>Payloads: a step that leaves the session suspended answers NEED_INPUT with i32 session, then
+ * the demand; a body that returns answers OK with i32 session, then its result; a body that throws
+ * answers EXCEPTION (a token) and the session is finished. A finished or suspended session must
+ * still be closed.
+ */
+public final class Sessions {
+    private Sessions() {}
+
+    /** What runs on the pump. */
+    public interface Body {
+        /**
+         * @param pump the session's pump, to suspend with {@link Pump#need}
+         * @param input the input of the first RESUME
+         * @return the result delivered with OK
+         */
+        byte[] run(Pump pump, byte[] input) throws Throwable;
+    }
+
+    /** Work Rust asks the pump to do while the body is suspended. */
+    public interface Task {
+        /** @return the response, or throws (EXCEPTION) */
+        byte[] run() throws Throwable;
+    }
+
+    /** Thrown on the pump out of {@link Pump#need} when Rust closes a suspended session. */
+    public static final class Closed extends Error {
+        private static final long serialVersionUID = 1L;
+
+        public Closed() {
+            super("session closed", null, false, false);
+        }
+    }
+
+    private static final int CREATED = 0;
+    private static final int RUNNING = 1;
+    private static final int WAITING = 2;
+    private static final int FINISHED = 3;
+    private static final int CLOSED = 4;
+
+    // messages to the pump
+    private static final int M_INPUT = 1;
+    private static final int M_TASK = 2;
+    private static final int M_CLOSE = 3;
+    // posts to main
+    private static final int P_NEED = 1;
+    private static final int P_DONE = 2;
+    private static final int P_FAILED = 3;
+    private static final int P_TASK_DONE = 4;
+    private static final int P_TASK_FAILED = 5;
+    private static final int P_CLOSED = 6;
+
+    /** The pump side of a session. */
+    public static final class Pump {
+        private final Session s;
+
+        private Pump(final Session s) {
+            this.s = s;
+        }
+
+        /**
+         * Suspends the body: Rust receives NEED_INPUT with {@code demand}. Runs the tasks Rust sends
+         * meanwhile. Returns the next RESUME's input, or throws {@link Closed}.
+         */
+        public byte[] need(final byte[] demand) {
+            return s.needFromPump(demand);
+        }
+
+        /** The session id. */
+        public int id() {
+            return s.id;
+        }
+
+        /** True when called on this session's pump thread. */
+        public boolean onPump() {
+            return Thread.currentThread() == s.thread;
+        }
+    }
+
+    private static final class Session {
+        final int id;
+        final Thread thread;
+        final Object lock = new Object();
+        int state = CREATED;
+        boolean pumpTurn;
+        int msg;
+        byte[] msgInput;
+        Task msgTask;
+        int post;
+        byte[] postBytes;
+        Throwable postError;
+        boolean closing;
+
+        Session(final int id, final Body body) {
+            this.id = id;
+            final Pump pump = new Pump(this);
+            // stack size 0: the JVM's thread stack size, the one -Xss sets for main as well
+            this.thread = new Thread(null, () -> pumpMain(body, pump), "rupicard-pump-" + id, 0);
+            this.thread.setDaemon(true);
+        }
+
+        private void pumpMain(final Body body, final Pump pump) {
+            byte[] input;
+            synchronized (lock) {
+                input = msgInput;
+                msgInput = null;
+            }
+            int kind;
+            byte[] bytes = null;
+            Throwable err = null;
+            try {
+                bytes = body.run(pump, input);
+                kind = P_DONE;
+            } catch (final Closed c) {
+                kind = P_CLOSED;
+            } catch (final Throwable t) {
+                // also a Throwable other than Closed thrown while the body unwound from CLOSE
+                kind = P_FAILED;
+                err = t;
+            }
+            synchronized (lock) {
+                post = kind;
+                postBytes = bytes;
+                postError = err;
+                pumpTurn = false;
+                lock.notifyAll();
+            }
+        }
+
+        /** Pump: post to main and wait for the next message; tasks run here. */
+        byte[] needFromPump(final byte[] demand) {
+            if (Thread.currentThread() != thread) {
+                throw new IllegalStateException("Pump.need called off the pump thread");
+            }
+            if (closing) {
+                throw new Closed();
+            }
+            int kind = P_NEED;
+            byte[] bytes = demand;
+            Throwable err = null;
+            while (true) {
+                final Task task;
+                synchronized (lock) {
+                    post = kind;
+                    postBytes = bytes;
+                    postError = err;
+                    pumpTurn = false;
+                    lock.notifyAll();
+                    waitFor(true);
+                    if (msg == M_INPUT) {
+                        final byte[] in = msgInput;
+                        msgInput = null;
+                        return in;
+                    }
+                    if (msg == M_CLOSE) {
+                        closing = true;
+                        throw new Closed();
+                    }
+                    task = msgTask;
+                    msgTask = null;
+                }
+                try {
+                    bytes = task.run();
+                    kind = P_TASK_DONE;
+                    err = null;
+                } catch (final Closed c) {
+                    throw c;
+                } catch (final Throwable t) {
+                    bytes = null;
+                    kind = P_TASK_FAILED;
+                    err = t;
+                }
+            }
+        }
+
+        /** Waits, holding the lock, until it is the given side's turn. Never interrupted out. */
+        private void waitFor(final boolean pump) {
+            boolean interrupted = false;
+            while (pumpTurn != pump) {
+                try {
+                    lock.wait();
+                } catch (final InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        /** Main: send a message to the pump (starting it if needed) and wait for its post. */
+        void send(final int m, final byte[] input, final Task task) {
+            synchronized (lock) {
+                msg = m;
+                msgInput = input;
+                msgTask = task;
+                pumpTurn = true;
+                if (state == CREATED) {
+                    state = RUNNING;
+                    thread.start();
+                } else {
+                    state = RUNNING;
+                    lock.notifyAll();
+                }
+                waitFor(false);
+            }
+        }
+    }
+
+    private static Session[] table = new Session[8];
+
+    private static synchronized int register(final Body body) {
+        int id = 0;
+        for (int i = 1; i < table.length && id == 0; i++) {
+            if (table[i] == null) {
+                id = i;
+            }
+        }
+        if (id == 0) {
+            id = table.length;
+            table = Arrays.copyOf(table, 2 * table.length);
+        }
+        table[id] = new Session(id, body);
+        Tally.sessionOpened();
+        return id;
+    }
+
+    private static synchronized Session get(final long id) {
+        if (id < 1 || id >= table.length || table[(int) id] == null) {
+            throw new ProtocolError("unknown session " + id);
+        }
+        return table[(int) id];
+    }
+
+    /** OPEN (called by a family's open operation): answers OK with i32 session. */
+    public static int open(final Body body, final Out out) {
+        final int id = register(body);
+        out.i32(id);
+        return Status.OK;
+    }
+
+    /** RESUME: starts or continues the body with {@code input}. */
+    public static int resume(final long id, final byte[] input, final Out out) {
+        final Session s = get(id);
+        if (s.state != CREATED && s.state != WAITING) {
+            throw new ProtocolError("session " + id + " cannot be resumed (state " + s.state + ")");
+        }
+        s.send(M_INPUT, input, null);
+        return answer(s, out);
+    }
+
+    /** TASK: runs {@code task} on the pump of a suspended session. */
+    public static int task(final long id, final Task task, final Out out) {
+        final Session s = get(id);
+        if (s.state != WAITING) {
+            throw new ProtocolError("session " + id + " is not suspended (state " + s.state + ")");
+        }
+        s.send(M_TASK, null, task);
+        return answer(s, out);
+    }
+
+    /** True when {@code id} names a session that is suspended (state WAITING). */
+    public static boolean suspended(final long id) {
+        return get(id).state == WAITING;
+    }
+
+    private static int answer(final Session s, final Out out) {
+        switch (s.post) {
+            case P_NEED:
+                s.state = WAITING;
+                out.i32(s.id);
+                out.bytes(s.postBytes == null ? new byte[0] : s.postBytes);
+                return Status.NEED_INPUT;
+            case P_TASK_DONE:
+                s.state = WAITING;
+                out.bytes(s.postBytes == null ? new byte[0] : s.postBytes);
+                return Status.OK;
+            case P_TASK_FAILED:
+                s.state = WAITING;
+                return raise(out, s.postError);
+            case P_DONE:
+                s.state = FINISHED;
+                join(s);
+                out.i32(s.id);
+                out.bytes(s.postBytes == null ? new byte[0] : s.postBytes);
+                return Status.OK;
+            case P_FAILED:
+                s.state = FINISHED;
+                join(s);
+                return raise(out, s.postError);
+            default:
+                throw new ProtocolError("session " + s.id + ": unexpected post " + s.post);
+        }
+    }
+
+    /** CLOSE: unwinds a suspended body on its pump (finally blocks run there) and ends it. */
+    public static int close(final long id, final Out out) {
+        final Session s = get(id);
+        int status = Status.OK;
+        if (s.state == WAITING) {
+            s.send(M_CLOSE, null, null);
+            join(s);
+            if (s.post == P_FAILED) {
+                status = raise(out, s.postError);
+            } else if (s.post != P_CLOSED && s.post != P_DONE) {
+                throw new ProtocolError("session " + id + ": unexpected post " + s.post + " on close");
+            }
+        } else if (s.state == RUNNING || s.state == CLOSED) {
+            throw new ProtocolError("session " + id + " cannot be closed (state " + s.state + ")");
+        }
+        s.state = CLOSED;
+        synchronized (Sessions.class) {
+            table[(int) id] = null;
+        }
+        Tally.sessionClosed();
+        return status;
+    }
+
+    /** A Throwable from the pump: a token, unless it is a boundary misuse (PROTOCOL). */
+    private static int raise(final Out out, final Throwable t) {
+        if (t instanceof ProtocolError) {
+            throw (ProtocolError) t;
+        }
+        return Tokens.raise(out, t);
+    }
+
+    private static void join(final Session s) {
+        boolean interrupted = false;
+        while (s.thread.isAlive()) {
+            try {
+                s.thread.join();
+            } catch (final InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}

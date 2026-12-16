@@ -1,0 +1,207 @@
+package org.rupicard.boot;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+/**
+ * Main class of the native route (docs/BOUNDARY.md).
+ *
+ * <pre>
+ * java &lt;JVM options&gt; -Drupicard.core=&lt;library&gt; -Drupicard.route=&lt;rule&gt;:&lt;table sha256&gt;
+ *      -cp &lt;boot jar&gt;:&lt;pinned picard.jar&gt; org.rupicard.boot.Boot &lt;Tool&gt; &lt;arguments&gt;
+ * </pre>
+ *
+ * <p>{@link #main} loads the Rust core and calls it once, on the main thread. From then on Rust
+ * drives: it calls {@link #call} for every operation, and Java never calls Rust. When the core
+ * returns, the command ends as stock ends: {@code System.exit(code)}, or the original Throwable is
+ * rethrown from {@code main}, so the JVM prints it and exits 1.
+ *
+ * <p>Nothing in this class, nor in the classes the handshake uses, touches Picard, HTSJDK,
+ * Barclay, GKL or Commons: the service families that do are separate classes, loaded only when a
+ * call reaches them.
+ */
+public final class Boot {
+    private Boot() {}
+
+    /** Version of the wire protocol; the handshake refuses any other. */
+    public static final int PROTOCOL = 1;
+
+    /** Family 0's FETCH: delivers a parked response; answered here, before any family loads. */
+    static final int FETCH = 0;
+
+    /** Exit status of an internal error (EX_SOFTWARE). */
+    static final int EXIT_INTERNAL = 70;
+
+    /** Outcome kinds returned by the core: (kind &lt;&lt; 32) | value. */
+    static final int OUTCOME_EXIT = 0;
+    static final int OUTCOME_RETHROW = 1;
+
+    /** Highest family number. */
+    static final int MAX_FAMILY = 15;
+    /** The test family: refused unless -Drupicard.selftest=true. */
+    static final int TEST_FAMILY = 15;
+
+    private static final Family[] families = new Family[MAX_FAMILY + 1];
+    private static String[] appArgs = new String[0];
+    private static boolean prepared;
+    private static boolean selfTest;
+    private static Thread mainThread;
+
+    /**
+     * The native route's main method.
+     *
+     * @param args the tool name and its arguments, exactly as stock's PicardCommandLine gets them
+     * @throws Throwable the original Throwable of an exception that stock leaves uncaught
+     */
+    public static void main(final String[] args) throws Throwable {
+        prepare(args);
+        final String core = System.getProperty("rupicard.core");
+        if (core == null || core.isEmpty()) {
+            internalError("the system property rupicard.core does not name the core library");
+        }
+        try {
+            System.load(core);
+        } catch (final Throwable t) {
+            internalError("cannot load the core library " + core + ": " + t);
+        }
+        finish(run());
+    }
+
+    /** The core's single native entry point: runs the command and returns its outcome. */
+    private static native long run();
+
+    /**
+     * Records the application arguments and the start-up flags. Called once, by {@link #main} or
+     * by a test driver standing in for it.
+     *
+     * @param args the tool name and its arguments
+     */
+    public static void prepare(final String[] args) {
+        if (prepared) {
+            throw new IllegalStateException("Boot.prepare called twice");
+        }
+        prepared = true;
+        appArgs = args.clone();
+        mainThread = Thread.currentThread();
+        selfTest = "true".equals(System.getProperty("rupicard.selftest"));
+    }
+
+    /**
+     * Ends the command with the core's outcome.
+     *
+     * @param outcome (kind &lt;&lt; 32) | value: exit with the value, or rethrow the token's Throwable
+     * @throws Throwable the original Throwable, for a rethrow
+     */
+    public static void finish(final long outcome) throws Throwable {
+        final int kind = (int) (outcome >>> 32);
+        final int value = (int) outcome;
+        if (kind == OUTCOME_EXIT) {
+            System.exit(value);
+        } else if (kind == OUTCOME_RETHROW) {
+            final Throwable t = Tokens.take(value);
+            if (t == null) {
+                internalError("the core asked to rethrow token " + value + ", which does not exist");
+            }
+            throw t;
+        }
+        internalError("the core returned the unknown outcome 0x" + Long.toHexString(outcome));
+    }
+
+    private static void internalError(final String message) {
+        System.err.println("rupicard: internal error: " + message);
+        System.err.flush();
+        System.exit(EXIT_INTERNAL);
+    }
+
+    /** The application arguments (a copy). */
+    public static String[] appArgs() {
+        return appArgs.clone();
+    }
+
+    /** The thread that called {@link #prepare}: the JVM's main thread. */
+    public static Thread mainThread() {
+        return mainThread;
+    }
+
+    /** True when the family 15 test hooks are enabled (-Drupicard.selftest=true at start-up). */
+    public static boolean selfTest() {
+        return selfTest;
+    }
+
+    /**
+     * The family object for a service number, loaded on first use from
+     * {@code org.rupicard.boot.svc.Family<N>}.
+     */
+    static synchronized Family family(final int service) {
+        if (service < 0 || service > MAX_FAMILY) {
+            throw new ProtocolError("unknown service " + service);
+        }
+        if (service == TEST_FAMILY && !selfTest) {
+            throw new ProtocolError("service 15 (test hooks) is disabled");
+        }
+        Family f = families[service];
+        if (f == null) {
+            final String name = "org.rupicard.boot.svc.Family" + service;
+            final Class<?> c;
+            try {
+                c = Class.forName(name, true, Boot.class.getClassLoader());
+            } catch (final ClassNotFoundException e) {
+                throw new ProtocolError("unknown service " + service);
+            }
+            if (!Family.class.isAssignableFrom(c)) {
+                throw new ProtocolError(name + " is not a service family");
+            }
+            try {
+                f = (Family) c.getConstructor().newInstance();
+            } catch (final ReflectiveOperationException e) {
+                throw new ProtocolError("cannot instantiate " + name + ": " + e);
+            }
+            families[service] = f;
+        }
+        return f;
+    }
+
+    /**
+     * The one method Rust calls. Never throws: a malformed call is answered with PROTOCOL.
+     *
+     * @param service the service family
+     * @param op the operation
+     * @param handle an object handle, ticket, session or token, as the operation defines
+     * @param req the request: a u32 length, then that many payload bytes
+     * @param resp the response buffer
+     * @return the status word (see {@link Status})
+     */
+    public static long call(final int service, final int op, final long handle, final ByteBuffer req,
+                            final ByteBuffer resp) {
+        Tally.call(service, op);
+        if (req == null || resp == null || !req.isDirect() || !resp.isDirect()) {
+            return Status.protocol(resp, "request and response must be direct buffers");
+        }
+        final ByteBuffer in = req.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        final ByteBuffer outBuf = resp.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        final Out out = new Out(outBuf);
+        try {
+            if (in.capacity() < 4) {
+                throw new ProtocolError("request buffer smaller than its length field");
+            }
+            final long len = in.getInt(0) & 0xFFFFFFFFL;
+            if (len > in.capacity() - 4L) {
+                throw new ProtocolError("request length " + len + " exceeds the buffer (" + in.capacity() + ")");
+            }
+            in.position(4);
+            in.limit(4 + (int) len);
+            final In r = new In(in);
+            if (service == 0 && op == FETCH) {
+                r.end();
+                return Tickets.fetch(handle, out, outBuf.capacity());
+            }
+            final int status = family(service).call(op, handle, r, out);
+            return out.finish(status);
+        } catch (final ProtocolError e) {
+            return Status.protocol(resp, e.getMessage());
+        } catch (final Throwable t) {
+            // A Throwable that no operation turned into a token is a bug of the boot jar itself.
+            return Status.protocol(resp, "boot jar failure in " + service + "." + op + ": " + t);
+        }
+    }
+}

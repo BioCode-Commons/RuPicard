@@ -26,3 +26,29 @@ module	jdk	crates/jdk/src/java/util/gaussian.rs	B4J
 # (gen_layout.py ignores `#` lines). A change to the file needs a new pin from the lead.
 #pin	sha256	crates/jdk/src/java/util/gaussian.rs	ceb92f4c14b112407035839c206b4592be3d576c08100f80c29e592267f87c09	B4J
 module	jdk	crates/jdk/src/java/util/tree_map.rs	B4J
+module	cli	crates/rupicard/src/bin/rupicard.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/bin/rupicard_route.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/launch.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/routing.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/pins.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/sha256.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/toml_subset.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/argschema.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/approvals.rs	P0-LAUNCH
+module	boundary	crates/boundary/src/wire.rs	S0A
+module	boundary	crates/boundary/src/value.rs	S0A
+module	boundary	crates/boundary/src/status.rs	S0A
+module	boundary	crates/boundary/src/token.rs	S0A
+module	boundary	crates/boundary/src/tally.rs	S0A
+module	boundary	crates/boundary/src/effects.rs	S0A
+module	boundary	crates/boundary/src/channel.rs	S0A
+module	boundary	crates/boundary/src/session.rs	S0A
+module	boundary	crates/boundary/src/batch.rs	S0A
+module	spi	crates/spi/src/runtime.rs	S0A
+module	spi	crates/spi/src/arguments.rs	S0A
+module	spi	crates/spi/src/selftest.rs	S0A
+module	cli	crates/rupicard/src/native.rs	S0A
+module	cli	crates/rupicard/src/provenance.rs	S0A
+module	cli	crates/rupicard/src/platform.rs	S0A
+module	cli	crates/rupicard/src/jni.rs	S0A
+module	cli	crates/rupicard/src/native_exec.rs	S0A
