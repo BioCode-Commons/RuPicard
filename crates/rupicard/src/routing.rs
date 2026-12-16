@@ -1092,8 +1092,9 @@ fn expansion(def: &NameDef, v: &str) -> Option<String> {
 }
 
 /// The weak grammar (PLAN-v2 2.4): all-modern (`--NAME value`, `-N value`) or
-/// all-legacy (`NAME=value`), exact names from the table only, no value that
-/// Barclay would expand or reset, and a non-collection argument at most once.
+/// all-legacy (`NAME=value`), exact names from the table only, no value with a
+/// control character (0x00-0x1F, 0x7F) or that Barclay would expand or reset,
+/// and a non-collection argument at most once.
 /// Returns the syntax (None for no arguments) and the occurrences, or why the
 /// tokens are not recognised.
 pub fn weak_grammar(
@@ -1115,6 +1116,14 @@ pub fn weak_grammar(
     let looks_legacy = |t: &str| !t.starts_with('-') && t.contains('=');
     let mut out: Vec<Arg> = Vec::new();
     let mut push = |def: &NameDef, t: &str, v: &str| -> Result<(), String> {
+        // Stock Picard throws before doWork on a line feed in its command line.
+        // The value is not echoed: it would break the one-line reason.
+        if v.bytes().any(|b| b.is_ascii_control()) {
+            return Err(format!(
+                "{}: a value with a control character is not recognised",
+                def.canonical
+            ));
+        }
         if let Some(why) = expansion(def, v) {
             return Err(format!("{t}: {why}"));
         }
