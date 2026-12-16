@@ -9,7 +9,8 @@
 //!                                            record names) and its canonical text
 //! rupicard-route eval [CTX] FILE [--min-state S] -- LAUNCHER-ARGV...
 //!                                            evaluate one table on an invocation (env and
-//!                                            cwd from this process); ignores the registry
+//!                                            cwd from this process), then its preflight
+//!                                            (reads files, starts nothing); ignores the registry
 //!                                            route; the invocation's tool must be the table's
 //! rupicard-route decide [CTX] DIR -- LAUNCHER-ARGV...
 //!                                            the launcher's decision with tables from DIR,
@@ -17,10 +18,12 @@
 //! rupicard-route pins FILE                   validate a pins file and verify its hashes
 //! rupicard-route approvals DIR               validate DIR/verified.toml and DIR/eligible.toml
 //! rupicard-route schema FILE                 validate an argument schema file
+//! rupicard-route io [CTX] FILE               validate a table of input and output arguments
 //! rupicard-route sha256 FILE                 sha256 of a file
 //!
-//! CTX: [--schema FILE] [--approvals DIR], by default the checkout's
-//! layout/args-schema.tsv and layout/ (verified.toml, eligible.toml).
+//! CTX: [--schema FILE] [--io FILE] [--approvals DIR], by default the checkout's
+//! layout/args-schema.tsv, layout/io-args.tsv and layout/ (verified.toml,
+//! eligible.toml).
 //! ```
 //!
 //! Exit status: 0 ok, 1 a check failed or nothing matched, 2 usage.
@@ -31,7 +34,9 @@ use std::path::{Path, PathBuf};
 
 use rupicard::approvals::{self, Approvals};
 use rupicard::argschema::{self, ArgSchema};
-use rupicard::launch::{self, TableDir};
+use rupicard::ioargs::{self, IoArgs};
+use rupicard::launch::{self, Loaded, TableDir};
+use rupicard::preflight;
 use rupicard::registry::TOOLS;
 use rupicard::routing::{self, Evaluation, State};
 use rupicard::{pins, sha256, toml_subset};
@@ -40,7 +45,8 @@ fn usage() -> i32 {
     eprintln!(
         "usage: rupicard-route check [CTX] FILE... | parse FILE | envelope [CTX] FILE RULE | \
          eval [CTX] FILE [--min-state S] -- ARGV... | decide [CTX] DIR -- ARGV... | pins FILE | \
-         approvals DIR | schema FILE | sha256 FILE   (CTX: [--schema FILE] [--approvals DIR])"
+         approvals DIR | schema FILE | io [CTX] FILE | sha256 FILE   \
+         (CTX: [--schema FILE] [--io FILE] [--approvals DIR])"
     );
     2
 }
@@ -55,9 +61,10 @@ fn after_dashdash(args: &[OsString]) -> Option<(&[OsString], &[OsString])> {
     Some((&args[..i], &args[i + 1..]))
 }
 
-/// Options: (--schema, --approvals, --min-state), and the other words.
+/// Options: (--schema, --io, --approvals, --min-state), and the other words.
 struct Opts {
     schema: PathBuf,
+    io: PathBuf,
     approvals: PathBuf,
     min: State,
     rest: Vec<OsString>,
@@ -66,6 +73,7 @@ struct Opts {
 fn opts(args: &[OsString]) -> Option<Opts> {
     let mut o = Opts {
         schema: argschema::schema_path(),
+        io: ioargs::io_args_path(),
         approvals: approvals::approvals_dir(),
         min: State::Implemented,
         rest: Vec::new(),
@@ -74,6 +82,7 @@ fn opts(args: &[OsString]) -> Option<Opts> {
     while i < args.len() {
         match args[i].to_str() {
             Some("--schema") => o.schema = PathBuf::from(args.get(i + 1)?),
+            Some("--io") => o.io = PathBuf::from(args.get(i + 1)?),
             Some("--approvals") => o.approvals = PathBuf::from(args.get(i + 1)?),
             Some("--min-state") => {
                 o.min = match args.get(i + 1)?.to_str()? {
@@ -94,9 +103,9 @@ fn opts(args: &[OsString]) -> Option<Opts> {
     Some(o)
 }
 
-fn context(o: &Opts) -> Result<(ArgSchema, Approvals), String> {
+fn context(o: &Opts) -> Result<Loaded, String> {
     let p = pins::load(&pins::pins_path())?;
-    launch::load_context(&o.schema, &o.approvals, &p.picard_jar_sha256)
+    launch::load_context(&o.schema, &o.io, &o.approvals, &p.picard_jar_sha256)
 }
 
 fn stem(p: &Path) -> String {
@@ -109,7 +118,7 @@ fn stem(p: &Path) -> String {
 fn read_table(
     p: &Path,
     names: &[&str],
-    ctx: &(ArgSchema, Approvals),
+    ctx: &Loaded,
     claims: bool,
 ) -> Result<routing::Table, String> {
     if p.extension().and_then(|e| e.to_str()) != Some("toml") {
@@ -118,8 +127,9 @@ fn read_table(
     let b = std::fs::read(p).map_err(|e| e.to_string())?;
     let c = routing::Context {
         registry: names,
-        schema: &ctx.0,
-        approvals: &ctx.1,
+        schema: &ctx.schema,
+        io: &ctx.io,
+        approvals: &ctx.approvals,
     };
     if claims {
         routing::parse_table(&b, &stem(p), &c)
@@ -213,8 +223,8 @@ fn run(args: &[OsString]) -> i32 {
             };
             let rule = rule.to_string_lossy();
             match (
-                routing::envelope_sha256(&t, &rule, &ctx.0),
-                routing::envelope_of(&t, &rule, &ctx.0),
+                routing::envelope_sha256(&t, &rule, &ctx.schema, &ctx.io),
+                routing::envelope_of(&t, &rule, &ctx.schema, &ctx.io),
             ) {
                 (Some(h), Some(e)) => {
                     println!("{h}\n{e}");
@@ -263,8 +273,8 @@ fn run(args: &[OsString]) -> i32 {
                 env: &env,
                 cwd: cwd.as_deref(),
             };
-            match routing::evaluate(&table, &inv, o.min) {
-                Evaluation::Matched(r) => {
+            match preflight::admit(&table, &inv, o.min) {
+                Evaluation::Matched(r, _) => {
                     println!(
                         "matched {} state={} verified={} eligible={}",
                         r.id,
@@ -357,6 +367,21 @@ fn run(args: &[OsString]) -> i32 {
             }
             Err(e) => fail(e),
         },
+        "io" => {
+            let Some(o) = opts(rest) else { return usage() };
+            let [file] = o.rest.as_slice() else {
+                return usage();
+            };
+            let t = ArgSchema::load(&o.schema).and_then(|s| IoArgs::load(Path::new(file), &s));
+            match t {
+                Ok(t) => {
+                    let (tools, args) = t.len();
+                    println!("ok tools={tools} args={args}");
+                    0
+                }
+                Err(e) => fail(e),
+            }
+        }
         "sha256" if rest.len() == 1 => match sha256::hex_of_file(Path::new(&rest[0])) {
             Ok(h) => {
                 println!("{h}");

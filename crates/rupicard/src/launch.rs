@@ -26,8 +26,9 @@
 //! - unset or `stock`: exec `<pinned java> [JVM options] -jar <pinned
 //!   picard.jar> [Picard arguments]` with the process's own environment
 //!   pointer, fds, signal dispositions and mask, printing nothing of its own;
-//! - `rust`: strict. The commit point: inside an implemented envelope the
-//!   native JVM starts; otherwise exit 69 before any side effect, with one
+//! - `rust`: strict. The commit point: inside an implemented envelope, and if
+//!   the preflight of its files passes ([`crate::preflight`]), the native JVM
+//!   starts; otherwise exit 69 before any side effect, with one
 //!   fixed line on stderr (and the refusal record when the harness asks for
 //!   one). Exit 70 on an internal error (a broken routing table or pins file);
 //! - `auto`: refused until the user enables it (exit 2).
@@ -39,7 +40,9 @@ use std::path::{Path, PathBuf};
 
 use crate::approvals::Approvals;
 use crate::argschema::ArgSchema;
+use crate::ioargs::IoArgs;
 use crate::pins::{self, Pins};
+use crate::preflight;
 use crate::routing::{self, Evaluation, State};
 use crate::sha256;
 use crate::tool::{Route, Tool};
@@ -314,17 +317,28 @@ impl Tables for TableDir {
     }
 }
 
-/// What a routing table is checked against: the pinned jar's argument schema
-/// and the approval records. Loaded only when a table is read.
-pub type LoadContext<'a> = dyn Fn() -> Result<(ArgSchema, Approvals), String> + 'a;
+/// What a routing table is checked against: the pinned jar's argument schema,
+/// the table of input and output arguments, and the approval records.
+pub struct Loaded {
+    /// The argument schema.
+    pub schema: ArgSchema,
+    /// The input and output arguments.
+    pub io: IoArgs,
+    /// The approval records.
+    pub approvals: Approvals,
+}
 
-/// Loads the schema and the approval records, checking that the schema was
-/// generated from the pinned jar.
+/// Loads a [`Loaded`]; called only when a table is read.
+pub type LoadContext<'a> = dyn Fn() -> Result<Loaded, String> + 'a;
+
+/// Loads the schema, the input and output arguments and the approval records,
+/// checking that the first two were generated from the pinned jar.
 pub fn load_context(
     schema: &Path,
+    io: &Path,
     approvals: &Path,
     pinned_jar_sha256: &str,
-) -> Result<(ArgSchema, Approvals), String> {
+) -> Result<Loaded, String> {
     let s = ArgSchema::load(schema)?;
     if s.picard_jar_sha256 != pinned_jar_sha256 {
         return Err(format!(
@@ -333,8 +347,13 @@ pub fn load_context(
             s.picard_jar_sha256
         ));
     }
-    let a = Approvals::load_dir(approvals)?;
-    Ok((s, a))
+    let io = IoArgs::load(io, &s)?;
+    let approvals = Approvals::load_dir(approvals)?;
+    Ok(Loaded {
+        schema: s,
+        io,
+        approvals,
+    })
 }
 
 /// Decides an invocation. `registry` is the tool registry (the generated
@@ -381,14 +400,15 @@ fn decide_strict(
         Err(e) => return Decision::Internal { reason: e },
         Ok(None) => None,
         Ok(Some(bytes)) => {
-            let (schema, approvals) = match context() {
+            let loaded = match context() {
                 Ok(c) => c,
                 Err(e) => return Decision::Internal { reason: e },
             };
             let ctx = routing::Context {
                 registry: &names,
-                schema: &schema,
-                approvals: &approvals,
+                schema: &loaded.schema,
+                io: &loaded.io,
+                approvals: &loaded.approvals,
             };
             match routing::parse_table(&bytes, tool.name, &ctx) {
                 Ok(t) => Some(t),
@@ -415,8 +435,8 @@ fn decide_strict(
         env,
         cwd,
     };
-    match routing::evaluate(&table, &inv, State::Implemented) {
-        Evaluation::Matched(rule) => Decision::Native {
+    match preflight::admit(&table, &inv, State::Implemented) {
+        Evaluation::Matched(rule, _) => Decision::Native {
             rule: rule.id,
             state: rule.state,
             table_sha256: table.sha256,
@@ -677,6 +697,7 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
     let context = move || {
         load_context(
             &crate::argschema::schema_path(),
+            &crate::ioargs::io_args_path(),
             &crate::approvals::approvals_dir(),
             &jar_sha,
         )

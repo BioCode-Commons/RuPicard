@@ -4,8 +4,10 @@
 //!
 //! A rule looks only at the tool name (the table's), the JVM options, the
 //! environment, the argument tokens (a weak grammar over exact names) and the
-//! spelling of path values. It never opens an input and never resolves a path.
-//! Whatever the weak grammar does not recognise is outside every rule.
+//! spelling of path values. It never opens an input and never resolves a path;
+//! the files are looked at afterwards, by the preflight checks the rule asks for
+//! ([`crate::preflight`]). Whatever the weak grammar does not recognise is
+//! outside every rule.
 //!
 //! Table format (`schema = "rupicard-routing/1"`; unknown keys are errors):
 //!
@@ -27,6 +29,7 @@
 //! locale_unset = false                  # also admit no locale at all (default false)
 //! timezone = ["UTC"]                    # TZ values admitted (exact; "" is a value)
 //! timezone_unset = false                # also admit TZ absent (default false)
+//! preflight = ["input-cram"]            # input-regular, input-cram, output-regular
 //! require = ["INPUT", "OUTPUT"]         # must be present
 //! allow = ["SORT_ORDER"]                # may be present
 //! [rule.properties]                     # -D<name>=<value> admitted, with their values
@@ -45,10 +48,10 @@
 //! (a value or `locale_unset`) and one time zone.
 //!
 //! An admitted argument whose Java type is a path (`File`, `HtsPath`, ...; from
-//! the argument schema) must have a `paths` entry, or the table is refused. A
-//! String that Picard uses as a path cannot be told from free text there: the
-//! table's author must give it one. Whatever the patterns say, a URI (`x://` or
-//! `file:`) in a path or String argument is outside every rule, so a `scheme:`
+//! the argument schema), or that the table of input and output arguments names
+//! ([`crate::ioargs`]; some Strings are paths), must have a `paths` entry, or
+//! the table is refused. Whatever the patterns say, a URI (`x://` or `file:`; in
+//! those arguments any leading `x:`) is outside every rule, so a `scheme:`
 //! pattern admits nothing.
 //!
 //! States are never inferred and never recorded in the table. `state` is a
@@ -68,6 +71,8 @@ use std::path::Path;
 
 use crate::approvals::Approvals;
 use crate::argschema::{self, ArgSchema};
+use crate::ioargs::{IoArgs, IoUse};
+use crate::preflight::Check;
 use crate::sha256;
 use crate::toml_subset::{self, Table as TomlTable, Value, json_string};
 
@@ -75,7 +80,7 @@ use crate::toml_subset::{self, Table as TomlTable, Value, json_string};
 pub const SCHEMA: &str = "rupicard-routing/1";
 
 /// Tag of the canonical envelope text that [`envelope_sha256`] hashes.
-pub const ENVELOPE: &str = "rupicard-envelope/2";
+pub const ENVELOPE: &str = "rupicard-envelope/3";
 
 /// Environment variables whose presence alone sends an invocation to stock.
 pub const STOCK_ENV: [&str; 4] = [
@@ -305,6 +310,17 @@ pub struct NameDef {
     pub collection: bool,
     /// The Java type of a value (from the schema).
     pub java_type: String,
+    /// What the tool does with the files it names, if the table of input and
+    /// output arguments names it.
+    pub io: Option<IoUse>,
+}
+
+impl NameDef {
+    /// True if a value is a path as far as is known: the type is a path, or the
+    /// table of input and output arguments names the argument.
+    pub fn is_path(&self) -> bool {
+        self.io.is_some() || argschema::is_path_type(&self.java_type)
+    }
 }
 
 /// The lead's verification record of a rule (from `layout/verified.toml`).
@@ -356,6 +372,8 @@ pub struct Rule {
     pub values: Vec<(String, Vec<String>)>,
     /// Path syntax.
     pub paths: Vec<(String, Vec<PathPattern>)>,
+    /// Preflight checks of the files.
+    pub preflight: Vec<Check>,
     /// sha256 of the rule's envelope (see [`envelope_sha256`]).
     pub envelope_sha256: String,
     /// Present iff the state is verified or eligible.
@@ -391,6 +409,9 @@ pub struct Table {
     pub tool: String,
     /// The arguments the weak grammar knows.
     pub names: Vec<NameDef>,
+    /// The inputs and outputs that have a value when they are not given (by
+    /// long name), whether or not the table names them.
+    pub defaults: Vec<(String, IoUse)>,
     /// Rules in file order.
     pub rules: Vec<Rule>,
     /// sha256 of the table file's bytes.
@@ -403,12 +424,14 @@ pub struct Context<'a> {
     pub registry: &'a [&'a str],
     /// The pinned jar's argument schema.
     pub schema: &'a ArgSchema,
+    /// The input and output arguments.
+    pub io: &'a IoArgs,
     /// The approval records.
     pub approvals: &'a Approvals,
 }
 
 const TABLE_KEYS: [&str; 4] = ["schema", "tool", "names", "rule"];
-const RULE_KEYS: [&str; 14] = [
+const RULE_KEYS: [&str; 15] = [
     "id",
     "state",
     "syntax",
@@ -423,6 +446,7 @@ const RULE_KEYS: [&str; 14] = [
     "count",
     "values",
     "paths",
+    "preflight",
 ];
 
 /// A rule id: `[a-z0-9][a-z0-9._-]*`, at most 64 bytes.
@@ -476,7 +500,12 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
             "{tool:?} is not in the pinned jar's argument schema"
         ));
     }
-    let names = parse_names(doc.get("names"), tool, ctx.schema)?;
+    let names = parse_names(doc.get("names"), tool, ctx)?;
+    let Some(needs) = ctx.io.needs(tool) else {
+        return Err(format!(
+            "the table of input and output arguments (layout/io-args.tsv) does not cover {tool}"
+        ));
+    };
     let rules_v = match doc.get("rule") {
         Some(Value::TableArray(list)) => list,
         Some(_) => return Err("rule must be written as [[rule]] tables".to_string()),
@@ -484,21 +513,33 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
     };
     let mut rules: Vec<Rule> = Vec::new();
     for (i, t) in rules_v.iter().enumerate() {
-        let r = parse_rule(t, &names).map_err(|e| format!("rule {}: {e}", i + 1))?;
+        let r = parse_rule(t, &names, needs).map_err(|e| format!("rule {}: {e}", i + 1))?;
         if rules.iter().any(|x| x.id == r.id) {
             return Err(format!("rule {}: duplicate id {:?}", i + 1, r.id));
         }
         rules.push(r);
     }
     for r in rules.iter_mut() {
-        r.envelope_sha256 = sha256::hex_of(rule_envelope(tool, &names, r, ctx.schema).as_bytes());
+        r.envelope_sha256 =
+            sha256::hex_of(rule_envelope(tool, &names, r, ctx.schema, ctx.io).as_bytes());
     }
     Ok(Table {
         tool: table_tool,
+        defaults: defaults(tool, ctx.schema, ctx.io),
         names,
         rules,
         sha256: sha256::hex_of(bytes),
     })
+}
+
+/// The tool's inputs and outputs that have a value when they are not given.
+fn defaults(tool: &str, schema: &ArgSchema, io: &IoArgs) -> Vec<(String, IoUse)> {
+    schema
+        .tool(tool)
+        .iter()
+        .filter(|d| d.has_default)
+        .filter_map(|d| Some((d.long.clone(), io.io(tool, &d.long)?.clone())))
+        .collect()
 }
 
 /// Attaches the approval records that back a rule's claimed state, or refuses.
@@ -636,20 +677,43 @@ fn rule_json(r: &Rule, s: &mut String) {
         json_list(&v.iter().map(PathPattern::as_string).collect::<Vec<_>>(), s);
         s.push(']');
     }
-    s.push_str("]}");
+    s.push_str("],\"preflight\":");
+    json_list(
+        &r.preflight
+            .iter()
+            .map(|c| c.as_str().to_string())
+            .collect::<Vec<_>>(),
+        s,
+    );
+    s.push('}');
 }
 
-/// The canonical envelope text of one rule (`rupicard-envelope/2`):
-/// `{"envelope":..,"grammar":..,"tool":..,"args_schema_sha256":..,"names":[..],
-/// "rule":{..}}`. It covers the tool, the rule's own predicates (not its
+/// The canonical envelope text of one rule (`rupicard-envelope/3`):
+/// `{"envelope":..,"grammar":..,"tool":..,"args_schema_sha256":..,
+/// "io_args_sha256":..,"names":[..],"rule":{..}}`.
+/// It covers the tool, the rule's own predicates (not its
 /// state), the [names] entries the rule references (long name, aliases,
-/// collection) and the argument-schema rows of those names. Other rules and
+/// collection), the argument-schema rows of those names, and the tool's `needs`
+/// row and those names' rows in the table of input and output arguments (with
+/// the rows of inputs and outputs that have a default: the preflight looks at
+/// them in every invocation). Other rules and
 /// other names are not part of it: a rule admits an invocation by its own
 /// predicates alone (an invocation using any other name is not admitted), so
 /// editing another rule never changes what this one admits.
-fn rule_envelope(tool: &str, names: &[NameDef], r: &Rule, schema: &ArgSchema) -> String {
+fn rule_envelope(
+    tool: &str,
+    names: &[NameDef],
+    r: &Rule,
+    schema: &ArgSchema,
+    io: &IoArgs,
+) -> String {
     let used = used_names(names, r);
-    let longs: Vec<&str> = used.iter().map(|n| n.canonical.as_str()).collect();
+    let defaults = defaults(tool, schema, io);
+    let longs: Vec<&str> = used
+        .iter()
+        .map(|n| n.canonical.as_str())
+        .chain(defaults.iter().map(|(n, _)| n.as_str()))
+        .collect();
     let mut s = String::from("{\"envelope\":");
     json_string(ENVELOPE, &mut s);
     s.push_str(",\"grammar\":");
@@ -658,6 +722,8 @@ fn rule_envelope(tool: &str, names: &[NameDef], r: &Rule, schema: &ArgSchema) ->
     json_string(tool, &mut s);
     s.push_str(",\"args_schema_sha256\":");
     json_string(&schema.rows_sha256(tool, &longs), &mut s);
+    s.push_str(",\"io_args_sha256\":");
+    json_string(&io.rows_sha256(tool, &longs), &mut s);
     s.push_str(",\"names\":[");
     for (i, n) in used.iter().enumerate() {
         if i > 0 {
@@ -679,14 +745,19 @@ fn rule_envelope(tool: &str, names: &[NameDef], r: &Rule, schema: &ArgSchema) ->
 
 /// The canonical envelope text of one rule of a parsed table (see
 /// [`rule_envelope`]), or None if the table has no such rule.
-pub fn envelope_of(table: &Table, rule: &str, schema: &ArgSchema) -> Option<String> {
+pub fn envelope_of(table: &Table, rule: &str, schema: &ArgSchema, io: &IoArgs) -> Option<String> {
     let r = table.rules.iter().find(|r| r.id == rule)?;
-    Some(rule_envelope(&table.tool, &table.names, r, schema))
+    Some(rule_envelope(&table.tool, &table.names, r, schema, io))
 }
 
 /// sha256 of [`envelope_of`]: what an approval record names.
-pub fn envelope_sha256(table: &Table, rule: &str, schema: &ArgSchema) -> Option<String> {
-    envelope_of(table, rule, schema).map(|e| sha256::hex_of(e.as_bytes()))
+pub fn envelope_sha256(
+    table: &Table,
+    rule: &str,
+    schema: &ArgSchema,
+    io: &IoArgs,
+) -> Option<String> {
+    envelope_of(table, rule, schema, io).map(|e| sha256::hex_of(e.as_bytes()))
 }
 
 fn is_arg_name(s: &str) -> bool {
@@ -697,7 +768,7 @@ fn never_name(n: &str) -> bool {
     NEVER_NAMES.iter().any(|x| n.eq_ignore_ascii_case(x))
 }
 
-fn parse_names(v: Option<&Value>, tool: &str, schema: &ArgSchema) -> Result<Vec<NameDef>, String> {
+fn parse_names(v: Option<&Value>, tool: &str, ctx: &Context<'_>) -> Result<Vec<NameDef>, String> {
     let t = match v {
         None => return Ok(Vec::new()),
         Some(Value::Table(t)) => t,
@@ -723,7 +794,7 @@ fn parse_names(v: Option<&Value>, tool: &str, schema: &ArgSchema) -> Result<Vec<
             }
             seen.push(n.clone());
         }
-        let def = schema.arg(tool, k).ok_or_else(|| {
+        let def = ctx.schema.arg(tool, k).ok_or_else(|| {
             format!("names.{k}: {tool} has no argument with the long name {k} in the pinned jar's schema")
         })?;
         if def.special {
@@ -743,6 +814,7 @@ fn parse_names(v: Option<&Value>, tool: &str, schema: &ArgSchema) -> Result<Vec<
             aliases,
             collection: def.collection,
             java_type: def.java_type.clone(),
+            io: ctx.io.io(tool, k).cloned(),
         });
     }
     Ok(out)
@@ -788,7 +860,7 @@ pub fn property_allowed(name: &str) -> bool {
     })
 }
 
-fn parse_rule(t: &TomlTable, names: &[NameDef]) -> Result<Rule, String> {
+fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule, String> {
     for (k, _) in t.entries() {
         if !RULE_KEYS.contains(&k.as_str()) {
             if k == "verified" || k == "eligible" {
@@ -953,7 +1025,8 @@ fn parse_rule(t: &TomlTable, names: &[NameDef]) -> Result<Rule, String> {
             paths.push((k.clone(), pats));
         }
     }
-    // Change list 2 (L57.3): every admitted argument of a path type has a pattern.
+    // Change list 2 (L57.3, L65.1): every admitted argument of a path type, or
+    // named as an input or output, has a pattern.
     let admitted = require
         .iter()
         .chain(&allow)
@@ -961,12 +1034,22 @@ fn parse_rule(t: &TomlTable, names: &[NameDef]) -> Result<Rule, String> {
         .chain(values.iter().map(|(n, _)| n));
     for n in admitted {
         let d = def("paths", n)?;
-        if argschema::is_path_type(&d.java_type) && !paths.iter().any(|(p, _)| p == n) {
+        if d.is_path() && !paths.iter().any(|(p, _)| p == n) {
             return Err(format!(
                 "{n} is a path argument ({}) and the rule gives it no path pattern ([rule.paths])",
                 d.java_type
             ));
         }
+    }
+    let preflight = get_list("preflight")?.unwrap_or_default();
+    let preflight = Check::parse_list(preflight.iter().map(String::as_str))
+        .map_err(|e| format!("preflight: {e}"))?;
+    if let Some(c) = needs.iter().find(|c| !preflight.contains(c)) {
+        return Err(format!(
+            "the tool's stock routes need the preflight check {:?} (layout/io-args.tsv), and the \
+             rule does not ask for it",
+            c.as_str()
+        ));
     }
     Ok(Rule {
         id,
@@ -983,6 +1066,7 @@ fn parse_rule(t: &TomlTable, names: &[NameDef]) -> Result<Rule, String> {
         count,
         values,
         paths,
+        preflight,
         envelope_sha256: String::new(),
         verification: None,
         eligibility: None,
@@ -1116,11 +1200,19 @@ fn expansion(def: &NameDef, v: &str) -> Option<String> {
     None
 }
 
-/// True if a value names a URI: `://` anywhere (a String such as
-/// CollectMultipleMetrics EXTRA_ARGUMENT may embed one), or a leading `file:`
-/// in any case.
-fn has_uri_scheme(v: &str) -> bool {
-    v.contains("://") || v.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+/// True if a value of this argument may name a URI: `://` anywhere (a String
+/// such as CollectMultipleMetrics EXTRA_ARGUMENT may embed one), a leading
+/// `file:` in any case, and for a path any leading `scheme:` (RFC 3986: a
+/// letter, then letters, digits, `+`, `-` and `.`; L65.2).
+fn has_uri_scheme(def: &NameDef, v: &str) -> bool {
+    let leading = v.split_once(':').is_some_and(|(s, _)| {
+        s.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    });
+    v.contains("://")
+        || v.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+        || (def.is_path() && leading)
 }
 
 /// The weak grammar (PLAN-v2 2.4): all-modern (`--NAME value`, `-N value`) or
@@ -1157,7 +1249,7 @@ pub fn weak_grammar(
                 def.canonical
             ));
         }
-        if argschema::may_hold_path(&def.java_type) && has_uri_scheme(v) {
+        if argschema::may_hold_path(&def.java_type) && has_uri_scheme(def, v) {
             return Err(format!(
                 "{}={v}: a URI is never routed natively",
                 def.canonical
@@ -1332,8 +1424,8 @@ pub struct Invocation<'a> {
 /// Result of evaluating a table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Evaluation {
-    /// The first rule that matched.
-    Matched(Box<Rule>),
+    /// The first rule that matched, and the argument occurrences.
+    Matched(Box<Rule>, Vec<Arg>),
     /// No rule matched, with the reason (global, or per rule).
     NoMatch(String),
 }
@@ -1467,7 +1559,8 @@ pub fn rule_mismatch(
 }
 
 /// Evaluates a table: the first rule (in file order) whose state is at least
-/// `min_state` and which admits the invocation.
+/// `min_state` and which admits the invocation by its tokens alone (the files
+/// are [`crate::preflight::admit`]'s part).
 pub fn evaluate(table: &Table, inv: &Invocation<'_>, min_state: State) -> Evaluation {
     let (jvm, syntax, args) = match global_checks(inv, &table.names) {
         Ok(x) => x,
@@ -1490,7 +1583,7 @@ pub fn evaluate(table: &Table, inv: &Invocation<'_>, min_state: State) -> Evalua
             continue;
         }
         match rule_mismatch(r, &jvm, syntax, &args, inv) {
-            None => return Evaluation::Matched(Box::new(r.clone())),
+            None => return Evaluation::Matched(Box::new(r.clone()), args),
             Some(w) => why.push(format!("{}: {w}", r.id)),
         }
     }
