@@ -12,6 +12,9 @@ public final class Out {
     /** Responses are capped below 2 GiB (the status word carries a 32-bit length). */
     public static final int MAX = Integer.MAX_VALUE - 16;
 
+    /** From this size on the heap array grows by a quarter, no longer to twice its size (L215). */
+    private static final int DOUBLES_TO = 1 << 20;
+
     private final ByteBuffer direct;
     private byte[] heap;
     private int pos;
@@ -48,12 +51,39 @@ public final class Out {
             if (pos + n <= direct.capacity()) {
                 return;
             }
-            heap = new byte[(int) Math.min(MAX, Math.max(64L, Math.max((long) pos + n, 2L * direct.capacity())))];
-            for (int i = 0; i < pos; i++) {
-                heap[i] = direct.get(i);
-            }
+            move(Math.max(64L, Math.max((long) pos + n, grown(direct.capacity()))));
         } else if (pos + n > heap.length) {
-            heap = Arrays.copyOf(heap, (int) Math.min(MAX, Math.max((long) pos + n, 2L * heap.length)));
+            move(Math.max((long) pos + n, grown(heap.length)));
+        }
+    }
+
+    private static long grown(final int size) {
+        return size + (size < DOUBLES_TO ? (long) size : size / 4);
+    }
+
+    /** Moves what was written into a heap array of this size. */
+    private void move(final long size) {
+        final byte[] a = new byte[(int) Math.min(MAX, size)];
+        if (heap == null) {
+            for (int i = 0; i < pos; i++) {
+                a[i] = direct.get(i);
+            }
+        } else {
+            System.arraycopy(heap, 0, a, 0, pos);
+        }
+        heap = a;
+    }
+
+    /**
+     * Makes room for exactly {@code n} more bytes. A response whose size is known then needs one array
+     * on the heap, which {@link #finish} parks as it is.
+     */
+    public void reserve(final long n) {
+        if (n < 0 || pos + n > MAX) {
+            throw new ProtocolError("response larger than " + MAX + " bytes");
+        }
+        if (pos + n > (heap == null ? direct.capacity() : heap.length)) {
+            move(pos + n);
         }
     }
 
@@ -166,7 +196,8 @@ public final class Out {
         if (heap == null) {
             return Status.pack(status, pos);
         }
-        final int ticket = Tickets.park(status, Arrays.copyOf(heap, pos));
-        return Status.tooSmall(ticket, pos);
+        final byte[] response = heap.length == pos ? heap : Arrays.copyOf(heap, pos);
+        heap = null;
+        return Status.tooSmall(Tickets.park(status, response), pos);
     }
 }

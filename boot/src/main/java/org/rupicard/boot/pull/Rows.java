@@ -61,7 +61,7 @@ public final class Rows<T> implements Slots.Holder {
 
     /**
      * NEXT: i32 record cap, i32 byte cap. Answers i64 generation and a shipment. The batch ends with the
-     * element that reaches a cap; the byte cap holds for the columns and for what the elements hold.
+     * element that reaches a cap; the byte cap holds for the columns and what the elements hold together.
      * Starts the next generation, also when it raises.
      */
     public int next(final In in, final Out out) throws Stock.Raised {
@@ -81,7 +81,7 @@ public final class Rows<T> implements Slots.Holder {
         final Capture.Buffer mine = Capture.swap(shipment.printed());
         try {
             long holds = 0;
-            while (shipment.items() < maxRecords && shipment.bytes() < maxBytes && holds < maxBytes) {
+            while (shipment.items() < maxRecords && shipment.bytes() + holds < maxBytes) {
                 if (!Stock.call(source::hasNext)) {
                     ended = true;
                     break;
@@ -107,11 +107,14 @@ public final class Rows<T> implements Slots.Holder {
 
     /** Returns what the element holds. */
     private long keep(final T x) {
+        if (x == null) {
+            throw new ProtocolError(kind + ": next() returned null");
+        }
         try {
             columns.write(x, shipment.item());
             slots.put(x);
             shipment.mark();
-            return held.bytes(x);
+            return Held.BESIDE + held.bytes(x);
         } catch (final Throwable t) {
             throw ProtocolError.of(kind + ": an element read could not be kept", t);
         }

@@ -213,6 +213,10 @@ nested at most 32 deep.
 | 16 | htsjdk HtsPath | class, raw input string (Java to Rust only) |
 | 17 | date | u8 class (0 `java.util.Date`, 1 htsjdk `Iso8601Date`), i64 milliseconds. Exactly these classes: any other subclass of Date has tag 14 |
 
+The columns of a batch are written before stock would look at the element, so
+they use `Values.writePlain`: tags 0 to 9 and 12 only, with the same bytes. It
+runs no code of the value and refuses every other type with exit 70 (M12, L243).
+
 In the tables below, `string?` is a string that may be null. If stock's code
 returns null where an answer is a plain string, Rust refuses it as an internal
 error; the null is never turned into a text.
@@ -461,7 +465,8 @@ Effects are side effects with no result. Rust queues them in stock order with
 The channel flushes the log at these points:
 
 - before every other call, so the log never reorders against calls;
-- when it reaches 4 MiB or 65,536 effects;
+- when it reaches the byte cap ("Batches"), each effect counted as its bytes and
+  64 more, because Java holds all of a log's effects before it runs the first;
 - at the end of the run.
 
 Flushing early is unobservable, because effects only ever run in order.
@@ -497,8 +502,19 @@ record requires the two counts to be equal.
 
 ## Batches
 
-Each batch holds at most 65,536 records and at most 32 MiB. The byte cap is
-also bounded by the window, `min(64 MiB, maxMemory / 16)`.
+Each batch holds at most 65,536 records. The byte cap is
+`min(4 MiB, maxMemory / 128)`. What stock can do in a heap, native must do in it
+too, and a batch is in the heap beside all that stock has there; "Memory" below
+says what counts. The same number bounds a window, a shipment and the effect
+log. The sources open at once share it: each request asks for the cap divided
+by their number (`spi::pull` counts them). A pull session keeps the share that
+it was opened with, so n sessions opened one after the other may hold
+1 + 1/2 + ... + 1/n times the cap: 3.6 times for 20.
+
+Small caps cost time in a session, whose two threads often run on different
+cores: a loop over loci took a third longer with 1 MiB than with 2 to 32 MiB.
+So a heap below about 256 MiB costs time, and so do shared caps with several
+sessions. That is known and accepted: at small heaps correct running comes first.
 
 `RUPICARD_BATCH_SIZE` sets the record cap. It must be a whole number from 1
 to 65,536 in plain decimal: no sign, no leading zero, no spaces. Larger values
@@ -572,10 +588,11 @@ takes `i32 records, i32 bytes` and answers `i64 generation` and a shipment. A
 Throwable ends the shipment, and the next request raises it. Caps are those of
 "Batches". Java fills a shipment greedily and contiguously until an item
 reaches one of the caps, so a shipment can exceed the byte cap by part of its
-last item. The byte cap holds twice: for the items' bytes, and for what the
-elements hold in the heap while they are slots (`Held`, an argument of every
-`Rows`). Rust refuses a shipment with more items, or with a full cap before
-its last item. Both sides count, per source kind, the shipments, the items and
+last item. The byte cap holds for the sum of the items' bytes, what the elements
+hold in the heap while they are slots (`Held`, an argument of every `Rows`), and
+64 bytes for each element (its slot and positions). So an element larger than the
+cap is the last of its batch, and two of them never share one. Rust refuses a
+shipment with more items, or with a full cap before its last item. Both sides count, per source kind, the shipments, the items and
 the largest shipment.
 
 What a family may rely on (L102):
@@ -649,21 +666,57 @@ do their own work outside ("What may become a token"). `Rows.next` with its
 `keep` is the example. Our code that HTSJDK calls in a session (the verdict
 filters, the reader) runs in `Stock.callback`.
 
-**Memory.** Reading ahead holds up to the byte cap per source in the heap, by
-the estimate of `Held`, plus the shipment and its copies. A command with n
-sources open at once asks each for 1/n of the cap. A heap in which stock just
-runs can be too small.
+**Memory.** The loops of the proofs run in the heap in which stock's loop runs,
+with at most 1 MiB more. That is not so for every command (below). Near the limit
+a run ends well or not by chance, in stock too, so a smallest heap is the one
+from which on five of five runs end well.
+
+Elements larger than a source's share of the cap need more, because a batch holds
+at least one: each open source holds its element, also where a Java loop would
+hold only the current one, and the source that delivers needs three copies of that
+element's columns (two, and what the heap can't use between them). Measured: 20
+sources of reads of 100,000 bases ran in 13 MiB in stock and in 21 here; reads of
+up to 3 million bases, with their bases as columns, in 21 and 37. A package that
+reads several sources in turn itself measures its own smallest heap against
+stock's.
+
+What reading ahead holds beside that is bounded by a few times the cap:
+
+- the elements and their columns, by the estimate of `Held`;
+- the array that the columns grow in: at most a quarter larger than they are,
+  from 1 MiB on, and the old one beside it while it grows;
+- the answer, only while Rust's response buffer is still too small for it. It
+  is written once, into an array of its exact size, which waits for FETCH. A
+  session's answer has no array of its own: main writes it into the response
+  while the pump waits (`Pump.need(Answer)`);
+- the effects of one log.
+
+*Not reached yet: commands with spill structures at very small heaps.*
+MarkDuplicates' loops over family 8, without the reads (1,000,000 elements with
+duplicate-set tags, record cap 65,536), runs that end well out of 5:
+
+| `-Xmx`, MiB | 44 | 46 | 48 | 50 | 52 | 56 | 60 |
+|---|---|---|---|---|---|---|---|
+| stock | 3 | 4 | 2 | 5 | 5 | 5 | 5 |
+| the services, Java in Rust's place | 0 | 4 | 0 | 1 | 4 | 5 | 5 |
+
+Stock is safe from 50 MiB on, these services from 56. The cap isn't the cause: at
+50 MiB, 1/128, 1/512 and 1/4096 of the heap each ended well in 2 of 6 runs. Both
+fail in stock's own sort, when stock's data fill 83% of the heap, and here about
+0.4 MB stands beside them. SortingCollection's limits grow with the heap, so 1 MB
+more of `-Xmx` frees only about 0.2 MB. This is an open point of family 8 (L237):
+the first native run of MarkDuplicates measures it again, five runs at each heap.
 
 A family makes its estimate from lengths that the element knows without
-decoding anything: the sum of its arrays and strings as the heap holds them,
-and a constant for the objects around them. `Held` has those for reads and
-variants; another kind of element gets its own there, measured once against
-the heap. Measured on four files, reads hold 0.75 to 3.0 times the estimate as
-read, and up to 3.2 times once everything is decoded; variants of two
-multi-sample files 0.9 and 2.1 times. An estimate that is too low costs
-memory, one that is too high makes batches smaller. Neither can change a
-result, because no result depends on where a batch or a window ends: that is
-what the proofs compare over all W and L.
+decoding anything, and it asks for nothing that decodes or stores a value in the
+element: that can raise or print where stock never looks, and `equals()` sees some of it. What counts is the element after everything was
+asked of it: the columns and the loop's effects decode it while it is a slot.
+`Held` has the estimates for reads and variants; another kind of element gets
+its own, measured once against the heap. Measured on 20 kinds of reads and
+variants (`HeldSizes`), the estimate is 1.0 to 1.4 times what they hold. An
+estimate that is too low costs memory, one that is too high makes batches
+smaller. Neither can change a result, because no result depends on where a batch
+or a window ends: that is what the proofs compare over all W and L.
 
 The byte cap doesn't bound what the chain builds up on the way to a locus: a
 pump that works through 65,536 loci ahead fills HTSJDK's accumulator with

@@ -9,16 +9,16 @@
 
 use crate::wire::{WireError, Writer};
 
-/// The log flushes itself once it holds this many bytes.
-pub const FLUSH_BYTES: usize = 4 << 20;
-/// ... or this many effects.
-pub const FLUSH_EFFECTS: u32 = 65_536;
+/// What Java holds for each effect beside its payload: REPLAY decodes all of
+/// them before it applies the first (L215).
+pub const EFFECT: usize = 64;
 
 /// Queued effects, encoded as the REPLAY request.
 #[derive(Debug)]
 pub struct EffectLog {
     w: Writer,
     count: u32,
+    limit: usize,
 }
 
 impl Default for EffectLog {
@@ -32,7 +32,17 @@ impl EffectLog {
     pub fn new() -> EffectLog {
         let mut w = Writer::request();
         w.i32(0);
-        EffectLog { w, count: 0 }
+        EffectLog {
+            w,
+            count: 0,
+            limit: crate::batch::MAX_BYTES as usize,
+        }
+    }
+
+    /// The bytes of heap that the log may need in Java before it flushes
+    /// itself: the byte cap of this run.
+    pub fn set_limit(&mut self, bytes: u32) {
+        self.limit = bytes as usize;
     }
 
     /// Number of queued effects.
@@ -47,7 +57,7 @@ impl EffectLog {
 
     /// True when the log should be flushed before more effects are queued.
     pub fn full(&self) -> bool {
-        self.w.len() >= FLUSH_BYTES || self.count >= FLUSH_EFFECTS
+        self.count > 0 && self.w.len() + EFFECT * self.count as usize >= self.limit
     }
 
     /// Queues one effect: `u8 service, u8 opcode, i32 length, payload`. On
@@ -97,6 +107,28 @@ impl EffectLog {
 mod tests {
     use super::*;
     use crate::wire::Reader;
+
+    #[test]
+    fn is_full_at_its_limit_counting_every_effect() {
+        let mut log = EffectLog::new();
+        let fill = |log: &mut EffectLog| {
+            while !log.full() {
+                log.push(0, 1, |w| {
+                    w.bytes(&[0; 30]);
+                    Ok(())
+                })
+                .unwrap();
+            }
+            (log.len(), log.clear()).0
+        };
+        // 100 bytes for each effect, and 8 for the frame
+        assert_eq!(fill(&mut log), 41_943, "by default, 4 MiB");
+        log.set_limit(1000);
+        assert_eq!(fill(&mut log), 10);
+        log.set_limit(1);
+        assert!(!log.full(), "an empty log is never full");
+        assert_eq!(fill(&mut log), 1);
+    }
 
     #[test]
     fn encodes_count_and_entries() {
