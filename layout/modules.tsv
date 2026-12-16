@@ -5,6 +5,28 @@
 module	cli	crates/rupicard/src/main.rs	P0-LAYOUT
 module	cli	crates/rupicard/src/cli.rs	P0-LAYOUT
 module	registry	crates/rupicard/src/tool.rs	P0-LAYOUT
+# B4J (lead-rows): clean-room JDK value semantics imported from RuGATK 5ad05b3 staging/j1, staging/j2 (D-SCOPE exception 2)
+module	jdk	crates/jdk/src/java/lang/character.rs	B4J
+module	jdk	crates/jdk/src/java/lang/character_data.rs	B4J
+module	jdk	crates/jdk/src/java/lang/double.rs	B4J
+module	jdk	crates/jdk/src/java/lang/integer.rs	B4J
+module	jdk	crates/jdk/src/java/lang/j_str.rs	B4J
+module	jdk	crates/jdk/src/java/lang/jls.rs	B4J
+module	jdk	crates/jdk/src/java/lang/long.rs	B4J
+module	jdk	crates/jdk/src/java/lang/math.rs	B4J
+module	jdk	crates/jdk/src/java/lang/object.rs	B4J
+module	jdk	crates/jdk/src/java/lang/throwable.rs	B4J
+module	jdk	crates/jdk/src/java/util/arrays.rs	B4J
+module	jdk	crates/jdk/src/java/util/hash_map.rs	B4J
+module	jdk	crates/jdk/src/java/util/hash_set.rs	B4J
+module	jdk	crates/jdk/src/java/util/linked_hash_map.rs	B4J
+module	jdk	crates/jdk/src/java/util/linked_hash_set.rs	B4J
+module	jdk	crates/jdk/src/java/util/random.rs	B4J
+module	jdk-private	crates/jdk/src/java/util/gaussian.rs	B4J
+# L25.1 frozen Gaussian module: sha256 pin, read by verify/b4j rust-tests/jdk/checks/strict_math_callers.py
+# (gen_layout.py ignores `#` lines). A change to the file needs a new pin from the lead.
+#pin	sha256	crates/jdk/src/java/util/gaussian.rs	ceb92f4c14b112407035839c206b4592be3d576c08100f80c29e592267f87c09	B4J
+module	jdk	crates/jdk/src/java/util/tree_map.rs	B4J
 module	cli	crates/rupicard/src/bin/rupicard.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/bin/rupicard_route.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/launch.rs	P0-LAUNCH
