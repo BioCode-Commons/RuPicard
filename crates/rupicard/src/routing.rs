@@ -44,6 +44,13 @@
 //! match: an envelope is a closed set. A rule must admit at least one locale
 //! (a value or `locale_unset`) and one time zone.
 //!
+//! An admitted argument whose Java type is a path (`File`, `HtsPath`, ...; from
+//! the argument schema) must have a `paths` entry, or the table is refused. A
+//! String that Picard uses as a path cannot be told from free text there: the
+//! table's author must give it one. Whatever the patterns say, a URI (`x://` or
+//! `file:`) in a path or String argument is outside every rule, so a `scheme:`
+//! pattern admits nothing.
+//!
 //! States are never inferred and never recorded in the table. `state` is a
 //! claim; `verified` and `eligible` hold only when the lead's and the user's
 //! approval files back them for the rule's exact envelope (see
@@ -60,7 +67,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use crate::approvals::Approvals;
-use crate::argschema::ArgSchema;
+use crate::argschema::{self, ArgSchema};
 use crate::sha256;
 use crate::toml_subset::{self, Table as TomlTable, Value, json_string};
 
@@ -296,6 +303,8 @@ pub struct NameDef {
     pub aliases: Vec<String>,
     /// A collection argument (from the schema).
     pub collection: bool,
+    /// The Java type of a value (from the schema).
+    pub java_type: String,
 }
 
 /// The lead's verification record of a rule (from `layout/verified.toml`).
@@ -733,6 +742,7 @@ fn parse_names(v: Option<&Value>, tool: &str, schema: &ArgSchema) -> Result<Vec<
             canonical: k.clone(),
             aliases,
             collection: def.collection,
+            java_type: def.java_type.clone(),
         });
     }
     Ok(out)
@@ -943,6 +953,21 @@ fn parse_rule(t: &TomlTable, names: &[NameDef]) -> Result<Rule, String> {
             paths.push((k.clone(), pats));
         }
     }
+    // Change list 2 (L57.3): every admitted argument of a path type has a pattern.
+    let admitted = require
+        .iter()
+        .chain(&allow)
+        .chain(count.iter().map(|(n, _, _)| n))
+        .chain(values.iter().map(|(n, _)| n));
+    for n in admitted {
+        let d = def("paths", n)?;
+        if argschema::is_path_type(&d.java_type) && !paths.iter().any(|(p, _)| p == n) {
+            return Err(format!(
+                "{n} is a path argument ({}) and the rule gives it no path pattern ([rule.paths])",
+                d.java_type
+            ));
+        }
+    }
     Ok(Rule {
         id,
         state,
@@ -1091,10 +1116,18 @@ fn expansion(def: &NameDef, v: &str) -> Option<String> {
     None
 }
 
+/// True if a value names a URI: `://` anywhere (a String such as
+/// CollectMultipleMetrics EXTRA_ARGUMENT may embed one), or a leading `file:`
+/// in any case.
+fn has_uri_scheme(v: &str) -> bool {
+    v.contains("://") || v.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+}
+
 /// The weak grammar (PLAN-v2 2.4): all-modern (`--NAME value`, `-N value`) or
 /// all-legacy (`NAME=value`), exact names from the table only, no value with a
 /// control character (0x00-0x1F, 0x7F) or that Barclay would expand or reset,
-/// and a non-collection argument at most once.
+/// no URI in a path or String argument, and a non-collection argument at most
+/// once.
 /// Returns the syntax (None for no arguments) and the occurrences, or why the
 /// tokens are not recognised.
 pub fn weak_grammar(
@@ -1121,6 +1154,12 @@ pub fn weak_grammar(
         if v.bytes().any(|b| b.is_ascii_control()) {
             return Err(format!(
                 "{}: a value with a control character is not recognised",
+                def.canonical
+            ));
+        }
+        if argschema::may_hold_path(&def.java_type) && has_uri_scheme(v) {
+            return Err(format!(
+                "{}={v}: a URI is never routed natively",
                 def.canonical
             ));
         }
