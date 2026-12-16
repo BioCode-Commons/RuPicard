@@ -23,6 +23,7 @@ public final class Family4 implements Family {
     public Family4() {}
 
     static final int MATH = 0;
+    static final int COLUMNS = 1;
     static final int TEXT = 2;
     static final int REGEX = 3;
     static final int HASH = 4;
@@ -35,6 +36,8 @@ public final class Family4 implements Family {
         switch (op) {
             case MATH:
                 return Family4Math.call(in, out);
+            case COLUMNS:
+                return Family4Columns.call(in, out);
             case TEXT:
                 return Family4Text.call(in, out);
             case REGEX:

@@ -20,6 +20,8 @@ pub const SERVICE: u8 = 4;
 
 /// `Math.exp`, `log`, `log10`, `log1p` and `pow`.
 pub const OP_MATH: u8 = 0;
+/// Helpers whose arguments and results have a fixed width.
+pub const OP_COLUMNS: u8 = 1;
 /// Helpers on strings and byte arrays.
 pub const OP_TEXT: u8 = 2;
 /// `Pattern` and the methods of `String` that take a regex.
@@ -942,4 +944,131 @@ pub fn pow<T: Transport>(
         read_f64,
     )?
     .all()
+}
+
+const PHRED_SCORE: u8 = 0;
+const ERROR_PROBABILITY: u8 = 1;
+const CYCLE: u8 = 2;
+const END: u8 = 3;
+const BISULFITE_BASES_EQUAL: u8 = 4;
+const UPPER_CASE: u8 = 5;
+
+/// A call of COLUMNS; `put` writes the columns of some items.
+fn column_list<T: Transport, I, R>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    (call, width): (u8, usize),
+    items: &[I],
+    put: impl Fn(&mut Writer, &[I]),
+    read: impl Fn(&mut Reader<'_>) -> Result<R, WireError>,
+) -> Result<Results<R>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_COLUMNS,
+        items,
+        |_| width,
+        |w, part| {
+            put(w.u8(call).count(part.len())?, part);
+            Ok(())
+        },
+        read,
+    )
+}
+
+/// `QualityUtil.getErrorProbabilityFromPhredScore(score)`. It raises outside 0
+/// to 100, so ask once for all of these and keep the table.
+pub fn error_probabilities<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    scores: &[i32],
+) -> Result<Results<f64>, Fault> {
+    let put = |w: &mut Writer, part: &[i32]| {
+        for s in part {
+            w.i32(*s);
+        }
+    };
+    column_list(ch, caps, (ERROR_PROBABILITY, 4), scores, put, read_f64)
+}
+
+/// `QualityUtil.getPhredScoreFromErrorProbability(probability)`.
+pub fn phred_scores<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    probabilities: &[f64],
+) -> Result<Vec<i32>, Fault> {
+    let put = |w: &mut Writer, part: &[f64]| part.iter().for_each(|p| put_f64(w, *p));
+    column_list(ch, caps, (PHRED_SCORE, 8), probabilities, put, |r| r.i32())?.all()
+}
+
+/// `CoordMath.getCycle(negative, read length, index)`. Ask once for each strand
+/// and read length and keep the table.
+pub fn cycles<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    bases: &[(bool, i32, i32)],
+) -> Result<Vec<i32>, Fault> {
+    let put = |w: &mut Writer, part: &[(bool, i32, i32)]| {
+        for (negative, _, _) in part {
+            w.bool(*negative);
+        }
+        for (_, length, _) in part {
+            w.i32(*length);
+        }
+        for (_, _, index) in part {
+            w.i32(*index);
+        }
+    };
+    column_list(ch, caps, (CYCLE, 9), bases, put, |r| r.i32())?.all()
+}
+
+/// `CoordMath.getEnd(start, length)`.
+pub fn ends<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    blocks: &[(i32, i32)],
+) -> Result<Vec<i32>, Fault> {
+    let put = |w: &mut Writer, part: &[(i32, i32)]| {
+        for (start, _) in part {
+            w.i32(*start);
+        }
+        for (_, length) in part {
+            w.i32(*length);
+        }
+    };
+    column_list(ch, caps, (END, 8), blocks, put, |r| r.i32())?.all()
+}
+
+/// `SequenceUtil.bisulfiteBasesEqual(negative, read base, reference base)`. Ask
+/// once for all of them and keep the table.
+pub fn bisulfite_bases_equal<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    bases: &[(bool, u8, u8)],
+) -> Result<Vec<bool>, Fault> {
+    let put = |w: &mut Writer, part: &[(bool, u8, u8)]| {
+        for (negative, _, _) in part {
+            w.bool(*negative);
+        }
+        for (_, read, _) in part {
+            w.u8(*read);
+        }
+        for (_, _, reference) in part {
+            w.u8(*reference);
+        }
+    };
+    let width = (BISULFITE_BASES_EQUAL, 3);
+    column_list(ch, caps, width, bases, put, |r| r.bool())?.all()
+}
+
+/// `StringUtil.toUpperCase(byte)`. Ask once for all 256 and keep the table.
+pub fn upper_case<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    bytes: &[u8],
+) -> Result<Vec<u8>, Fault> {
+    let put = |w: &mut Writer, part: &[u8]| {
+        w.bytes(part);
+    };
+    column_list(ch, caps, (UPPER_CASE, 1), bytes, put, |r| r.u8())?.all()
 }
