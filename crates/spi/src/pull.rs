@@ -16,6 +16,8 @@ use rupicard_boundary::session::{self, Step};
 use rupicard_boundary::token::Token;
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::{JavaString, Reader, Writer};
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::ops::Range;
 
 /// What follows the items of a shipment.
@@ -284,8 +286,37 @@ impl Ref {
     }
 }
 
+thread_local! {
+    static OPEN: Cell<u32> = const { Cell::new(0) };
+}
+
+/// One of the sources open on this thread. What they hold in Java's heap they
+/// hold at once, so they share the byte cap (L214). It can't leave the thread
+/// that counts it.
+#[derive(Debug)]
+struct Open(PhantomData<*const ()>);
+
+impl Open {
+    fn new() -> Open {
+        OPEN.set(OPEN.get() + 1);
+        Open(PhantomData)
+    }
+
+    /// The part of `bytes` for one source, with `more` about to be opened.
+    fn share(bytes: u32, more: u32) -> u32 {
+        (bytes / (OPEN.get() + more).max(1)).max(1)
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        OPEN.set(OPEN.get() - 1);
+    }
+}
+
 /// The elements of a loop `while (it.hasNext()) { x = it.next(); ... }`.
 pub struct Rows {
+    _open: Open,
     service: u8,
     op: u8,
     source: i64,
@@ -301,7 +332,8 @@ pub struct Rows {
 
 impl Rows {
     /// The loop over `source`, whose next batch is the operation
-    /// `service.op`; `kind` is the source kind of the tally.
+    /// `service.op`; `kind` is the source kind of the tally. `bytes` is the
+    /// byte cap of the run: the sources open at once share it.
     pub fn new(
         service: u8,
         op: u8,
@@ -311,6 +343,7 @@ impl Rows {
         kind: &'static str,
     ) -> Rows {
         Rows {
+            _open: Open::new(),
             service,
             op,
             source,
@@ -347,10 +380,11 @@ impl Rows {
             if self.shipment.tail == Tail::End {
                 return Ok(None);
             }
-            ch.req().i32(self.records as i32).i32(self.bytes as i32);
+            let bytes = Open::share(self.bytes, 0);
+            ch.req().i32(self.records as i32).i32(bytes as i32);
             let mut r = ch.call_ok(self.service, self.op, self.source)?;
             self.generation = r.i64()?;
-            self.shipment = Shipment::read(&mut r, &[])?.within(self.records, self.bytes)?;
+            self.shipment = Shipment::read(&mut r, &[])?.within(self.records, bytes)?;
             let n = self.shipment.items.len();
             if n > 0 {
                 ch.tally_mut().batch(self.kind, n as u64);
@@ -448,12 +482,13 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Writes the limits (`Pull.Limits`).
+    /// Writes the limits (`Pull.Limits`) for a session about to be opened: its
+    /// bytes are its share beside the sources open already.
     pub fn write(&self, w: &mut Writer) {
         w.i32(self.window as i32)
-            .i32(self.window_bytes as i32)
+            .i32(Open::share(self.window_bytes, 1) as i32)
             .i32(self.items as i32)
-            .i32(self.item_bytes as i32)
+            .i32(Open::share(self.item_bytes, 1) as i32)
             .i64(match self.take {
                 Take::AtMost(n) => i64::try_from(n).unwrap_or(i64::MAX),
                 Take::ToTheEnd => -1,
@@ -485,6 +520,7 @@ const RAISE: u8 = 255;
 
 /// A pull session.
 pub struct Pull {
+    _open: Open,
     session: i64,
     limits: Limits,
     /// Items of all shipments so far.
@@ -506,6 +542,7 @@ impl Pull {
     /// `valued` says for each filter whether its rejections carry values.
     pub fn opened(session: i64, limits: Limits, valued: &[bool]) -> Pull {
         Pull {
+            _open: Open::new(),
             session,
             limits,
             shipped: 0,
@@ -855,6 +892,36 @@ mod tests {
         assert_eq!(written(Take::AtMost(25)), 25i64.to_le_bytes());
         assert_eq!(written(Take::AtMost(u64::MAX)), i64::MAX.to_le_bytes());
         assert_eq!(written(Take::ToTheEnd), (-1i64).to_le_bytes());
+    }
+
+    #[test]
+    fn open_sources_share_the_byte_cap() {
+        let rows = || Rows::new(1, 2, 3, 4, 1000, "reads");
+        let limits = Limits {
+            window: 7,
+            window_bytes: 1000,
+            items: 10,
+            item_bytes: 100,
+            take: Take::ToTheEnd,
+        };
+        let written = || {
+            let mut w = Writer::new();
+            limits.write(&mut w);
+            let mut r = Reader::new(w.as_bytes());
+            [0; 4].map(|_| r.i32().expect("a limit"))
+        };
+        assert_eq!(written(), [7, 1000, 10, 100]);
+        let first = rows();
+        assert_eq!(Open::share(1000, 0), 1000, "one source has all of it");
+        assert_eq!(written(), [7, 500, 10, 50], "a session to be opened counts");
+        let session = Pull::opened(1, limits, &[]);
+        let many: Vec<Rows> = (0..18).map(|_| rows()).collect();
+        assert_eq!(Open::share(1000, 0), 50, "twenty");
+        assert_eq!(Open::share(7, 0), 1, "never nothing");
+        drop(many);
+        assert_eq!(Open::share(1000, 0), 500);
+        drop((first, session));
+        assert_eq!(Open::share(1000, 0), 1000);
     }
 
     #[test]

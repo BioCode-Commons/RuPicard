@@ -368,6 +368,7 @@ fn drive<T: Transport>(
     }
     let memory = runtime::memory(ch).map_err(fault)?;
     let caps: Caps = batch::caps(requested, memory.max.max(0) as u64);
+    ch.limit_effects(caps.bytes);
     let probe = tool == PROBE;
     let (class, entry) = if probe {
         (
