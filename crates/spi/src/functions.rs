@@ -7,9 +7,11 @@
 //! an item comes back with the results before it ([`Results`]); the port raises
 //! it where stock gets to that item, and never if stock doesn't.
 
+use crate::runtime;
 use rupicard_boundary::batch::Caps;
 use rupicard_boundary::channel::{Answer, Channel, Fault, Transport};
 use rupicard_boundary::token::Token;
+use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::{JavaString, Reader, WireError, Writer};
 use std::borrow::Borrow;
 
@@ -20,6 +22,10 @@ pub const SERVICE: u8 = 4;
 pub const OP_TEXT: u8 = 2;
 /// `Pattern` and the methods of `String` that take a regex.
 pub const OP_REGEX: u8 = 3;
+/// `Objects.hash`.
+pub const OP_HASH: u8 = 4;
+/// The iteration order of a hash map or set.
+pub const OP_ORDER: u8 = 5;
 /// `CigarUtil.softClipEndOfRead`. Number 8 is reserved (L140, L176).
 pub const OP_CIGAR_CLIP: u8 = 9;
 
@@ -173,6 +179,23 @@ fn read_bytes(r: &mut Reader<'_>) -> Result<Option<Vec<u8>>, WireError> {
 
 fn read_f64(r: &mut Reader<'_>) -> Result<f64, WireError> {
     Ok(f64::from_bits(r.i64()? as u64))
+}
+
+/// The handle that an operation on an object answers: the one it was asked
+/// with, or a new one.
+fn read_handle(r: &mut Reader<'_>, asked: i64) -> Result<i64, Fault> {
+    match r.i64()? {
+        h if h > 0 && (asked == 0 || asked == h) => Ok(h),
+        h => Err(Fault::Internal(format!("handle {h} for handle {asked}"))),
+    }
+}
+
+/// RELEASE for an object that may not have been made yet.
+fn release<T: Transport>(ch: &mut Channel<T>, handle: i64) -> Result<(), Fault> {
+    if handle == 0 {
+        return Ok(());
+    }
+    runtime::release(ch, handle)
 }
 
 /// A list with a count of its own; -1 is None.
@@ -661,4 +684,158 @@ pub fn validate_arg_failure<T: Transport>(
         Err(f) => f,
         Ok(_) => Fault::Internal("validateArg(false, ...) threw nothing".into()),
     }
+}
+
+/// A hash container of stock's code; the number is the capacity given to its
+/// constructor, None for the constructor without one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Container {
+    /// `java.util.HashMap`.
+    HashMap(Option<i32>),
+    /// `java.util.HashSet`.
+    HashSet(Option<i32>),
+    /// `CollectionUtil.DefaultingMap` with a default value.
+    DefaultingMap,
+}
+
+/// A key of a hash container.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Key {
+    /// Null, a string, or a boxed boolean, character or number.
+    Value(Value),
+    /// An object of a Picard class that Rust holds: `id` names it (equal objects
+    /// have the same), `hash` is what its `hashCode` gives.
+    Ticket {
+        /// Its name.
+        id: i32,
+        /// Its hash code.
+        hash: i32,
+    },
+}
+
+/// What stock's code does with a container.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// `put` or `add`, also of a key that is there.
+    Put(Key),
+    /// `remove`, also of a key that isn't there.
+    Remove(Key),
+}
+
+/// The iteration order of a hash container. Every step since its creation must
+/// be given, removed keys too: the table's size and its tree bins depend on them
+/// (L140.3).
+#[derive(Debug)]
+pub struct Order {
+    container: Container,
+    handle: i64,
+}
+
+impl Order {
+    /// A new, empty container.
+    pub fn new(container: Container) -> Order {
+        Order {
+            container,
+            handle: 0,
+        }
+    }
+
+    /// Does the steps, then answers for each key in iteration order the number of
+    /// the step that brought it, counted from 0 over the life of the container.
+    pub fn after<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        steps: &[Step],
+    ) -> Result<Vec<i32>, Fault> {
+        let mut rest = steps;
+        loop {
+            let n = cut(caps, rest, |s| match s {
+                Step::Put(Key::Value(v)) | Step::Remove(Key::Value(v)) => 2 + value_size(v),
+                _ => 10,
+            });
+            let (part, behind) = rest.split_at(n);
+            rest = behind;
+            if let Some(order) = self.steps(ch, part, rest.is_empty())? {
+                return Ok(order);
+            }
+        }
+    }
+
+    fn steps<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        steps: &[Step],
+        last: bool,
+    ) -> Result<Option<Vec<i32>>, Fault> {
+        let w = ch.req();
+        if self.handle == 0 {
+            let (kind, capacity) = match self.container {
+                Container::HashMap(n) => (0, n),
+                Container::HashSet(n) => (1, n),
+                Container::DefaultingMap => (2, None),
+            };
+            w.u8(kind).i32(capacity.unwrap_or(-1));
+        }
+        w.bool(last).count(steps.len())?;
+        for s in steps {
+            let (step, key) = match s {
+                Step::Put(k) => (0, k),
+                Step::Remove(k) => (1, k),
+            };
+            w.u8(step);
+            match key {
+                Key::Value(v) => v.write(w.bool(false))?,
+                Key::Ticket { id, hash } => {
+                    w.bool(true).i32(*id).i32(*hash);
+                }
+            }
+        }
+        let mut r = ch.call_ok(SERVICE, OP_ORDER, self.handle)?;
+        self.handle = read_handle(&mut r, self.handle)?;
+        let order = if last {
+            let n = r.count(4)?;
+            Some((0..n).map(|_| r.i32()).collect::<Result<_, _>>()?)
+        } else {
+            None
+        };
+        r.end()?;
+        Ok(order)
+    }
+
+    /// Frees Java's object.
+    pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        release(ch, self.handle)
+    }
+}
+
+/// The size of a value that can be hashed, or more.
+fn value_size(v: &Value) -> usize {
+    match v {
+        Value::Str(s) => 6 + 2 * s.len(),
+        _ => 9,
+    }
+}
+
+/// `Objects.hash(values...)` for each list of values: null, strings and boxed
+/// booleans, characters and numbers.
+pub fn hashes<T: Transport, L: AsRef<[Value]>>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    lists: &[L],
+) -> Result<Vec<i32>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_HASH,
+        lists,
+        |l| 4 + l.as_ref().iter().map(value_size).sum::<usize>(),
+        |w, part| {
+            w.count(part.len())?;
+            part.iter()
+                .try_for_each(|l| Value::write_all(l.as_ref(), w))
+        },
+        |r| r.i32(),
+    )?
+    .all()
 }
