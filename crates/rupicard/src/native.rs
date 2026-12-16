@@ -5,14 +5,16 @@
 //!    is an internal error: the message on stderr, exit 70, nothing run.
 //! 2. The "begin" provenance record.
 //! 3. The command: the no-op probe, or the template around a tool body
-//!    ([`template`]). No tool body is ported yet: with
+//!    ([`template`]), which [`crate::native_tools`] gives for the tools of
+//!    `layout/native.tsv`; any other tool is an internal error. With
 //!    `-Drupicard.selftest=true` the tools of [`TEMPLATE_PROBE_TOOLS`] run the
-//!    template around [`StockBody`], their own stock body in Java (the S0C
-//!    template probe); any other tool is an internal error.
+//!    template around [`StockBody`] instead, their own stock body in Java (the
+//!    S0C template probe).
 //! 4. The effect log flushed, the Java tally read and compared with the
 //!    core's, the "end" record, and the outcome for `Boot.finish`.
 
 use crate::launch::{EXIT_INTERNAL, argv_sha256};
+use crate::native_tools;
 use crate::pins::{self, Pins};
 use crate::platform::{self, Expected, Verified};
 use crate::provenance::{self, Ending, Phase, Record, Route, ToolId, Trace};
@@ -247,6 +249,10 @@ impl<T: Transport> Program<T> for StockBody {
     }
 }
 
+/// What a command that ran its course leaves: the outcome, and what the record
+/// says of it. Err is an internal error.
+pub type Ran = Result<(Outcome, Ending), String>;
+
 /// Runs `new PicardCommandLine().instanceMain(args)` for a known tool around
 /// `body`: the class scan, the tool object, then the template. Each phase is
 /// added to `trace` when it is reached. The second value is what the record
@@ -256,7 +262,7 @@ pub fn template<T: Transport, P: Program<T>>(
     args: &[JavaString],
     body: &mut P,
     trace: &mut Vec<Trace>,
-) -> Result<(Outcome, Ending), String> {
+) -> Ran {
     let (tool, argv) = args.split_first().ok_or("no tool name")?;
     trace.push(Trace::Phase("discovery"));
     let mut phase = |p: &TemplatePhase| {
@@ -386,13 +392,15 @@ fn drive<T: Transport>(
                 .ok_or_else(|| format!("{PROBE}: exit code {a:?} is not an int"))?,
         };
         (Outcome::Exit(code), Ending::Exit(code))
-    } else if h.self_test && TEMPLATE_PROBE_TOOLS.contains(&tool.as_str()) {
-        let r = template(ch, &h.args, &mut StockBody, &mut trace);
+    } else {
+        let ran = if h.self_test && TEMPLATE_PROBE_TOOLS.contains(&tool.as_str()) {
+            Some(template(ch, &h.args, &mut StockBody, &mut trace))
+        } else {
+            native_tools::run(&tool, ch, &h.args, &mut trace)
+        };
         rec.trace.clone_from(&trace);
         run.record = Some(rec.clone());
-        r?
-    } else {
-        return Err(format!("{tool} has no native implementation in this build"));
+        ran.ok_or_else(|| format!("{tool} has no native implementation in this build"))??
     };
 
     ch.flush().map_err(fault)?;

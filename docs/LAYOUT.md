@@ -6,6 +6,7 @@ Cargo.lock                    committed; every gate step runs cargo with --locke
 layout/ownership.tsv          verbatim copy of P0-INVENTORY's ownership.tsv (lead only)
 layout/ownership.sha256       its sha256; the generator refuses a mismatch
 layout/modules.tsv            approved non-mirrored modules (lead only)
+layout/native.tsv             the tools with a native implementation (lead only)
 layout/members.tsv            the six approved workspace members (lead only)
 layout/toolchain.tsv          pinned Rust toolchain (lead only)
 layout/cargo-config.sha256    sha256 of an approved .cargo/config.toml; none approved (lead only)
@@ -94,8 +95,11 @@ module declarations come from the rows alone, never from what is on disk:
 
 - every `mod.rs` in the six crates' `src/` trees;
 - every crate's `lib.rs`;
-- `crates/rupicard/src/registry.rs` (the `TOOLS` table, every route `Stock`,
-  stamped with the sha256 of `layout/ownership.tsv`);
+- `crates/rupicard/src/registry.rs` (the `TOOLS` table, stamped with the sha256
+  of `layout/ownership.tsv`; a tool is `Native` if `layout/native.tsv` lists it,
+  else `Stock`);
+- `crates/rupicard/src/native_tools.rs` (the dispatcher: a native tool's name to
+  its body);
 - `gen/registry.tsv`, `gen/modules.tsv`, `gen/owned.tsv`.
 
 A missing module file for a `file` or `helper` row is created once as a stub;
@@ -128,11 +132,28 @@ layout/modules.tsv
 module  <area>  <path from the repository root>  <package>
 macro   <path from the repository root>  <macro or target name>  <package>
 
+layout/native.tsv
+native  <tool name>  <package>
+
 layout/members.tsv
 <package name>  <manifest path from the repository root>
 ```
 
 A tool's Java path and a helper's donor must have a `file` row.
+
+## A tool becomes native (lead ruling L68)
+
+1. The tool's package writes the body in the mirrored file: a
+   `#[derive(Default)] pub struct <Java class name>;` that implements
+   `command_line_program::Program`.
+2. The lead adds its `native` row, and `scripts/gen_layout.py` writes the
+   registry and the dispatcher. No shared file is edited by hand.
+
+A row for an unknown tool, with another package than `layout/ownership.tsv`'s,
+twice, or for a tool whose mirrored file has no `pub struct <Java class name>`
+is refused. `Route::Native` means only that an implementation exists. Whether an
+invocation runs natively is decided by `RUPICARD_BACKEND`, `routing/<Tool>.toml`
+and the approvals; by default every tool runs stock Picard.
 
 ## Helpers (PLAN-v2 section 2.3)
 

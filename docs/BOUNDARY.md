@@ -369,12 +369,15 @@ like stock with an unknown tool.
 when it is reached. A Throwable that stock leaves uncaught ends the command
 with the rethrow outcome, and the record names its class.
 
-No tool body is ported yet. With `-Drupicard.selftest=true` two tools,
+The generated `native_tools::run` gives the body of each tool that
+`layout/native.tsv` lists (docs/LAYOUT.md, "A tool becomes native"). Any other
+tool is an internal error.
+
+The probe: with `-Drupicard.selftest=true` two tools,
 CalculateReadGroupChecksum and ViewSam (`native::TEMPLATE_PROBE_TOOLS`), run
-the template around `native::StockBody`, the stock tool's own
+the template around `native::StockBody` instead, the stock tool's own
 `customCommandLineValidation` and `doWork` (family 15, operations 9 and 10).
-Any other tool, and every tool without the property, is an internal error. The launcher
-never sets the property, so no production route reaches the probe.
+The launcher never sets the property, so no production route reaches the probe.
 
 ### Inputs that stay on stock (S0C)
 

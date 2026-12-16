@@ -1,0 +1,5 @@
+# Tools with a native implementation (lead ruling L68). Only the lead edits this file.
+# native <Tool name> <owning package, as in layout/ownership.tsv>
+# The tool's mirrored file defines `pub struct <Java class name>`, its tool body.
+# A row makes the tool Route::Native in the registry and adds it to the generated dispatcher. It
+# does not make any invocation run natively: the backend, routing/<Tool>.toml and the approvals do.

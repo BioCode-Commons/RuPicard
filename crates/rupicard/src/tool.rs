@@ -1,10 +1,13 @@
 //! Registry entry types. The entries themselves are generated (`registry.rs`).
 
-/// How a tool is executed.
+/// What the build has for a tool. How an invocation runs is decided per
+/// invocation (`crate::launch`): a native tool still runs stock by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// Run stock Picard in the pinned JVM.
+    /// Stock Picard only.
     Stock,
+    /// `layout/native.tsv` lists it: a native implementation exists.
+    Native,
 }
 
 impl Route {
@@ -12,6 +15,7 @@ impl Route {
     pub fn as_str(self) -> &'static str {
         match self {
             Route::Stock => "stock",
+            Route::Native => "native",
         }
     }
 }

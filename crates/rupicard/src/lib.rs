@@ -16,6 +16,8 @@ pub mod native;
 #[forbid(unsafe_code)]
 pub mod native_exec;
 #[forbid(unsafe_code)]
+pub mod native_tools;
+#[forbid(unsafe_code)]
 pub mod pins;
 #[forbid(unsafe_code)]
 pub mod platform;
