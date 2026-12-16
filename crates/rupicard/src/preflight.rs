@@ -49,6 +49,16 @@
 //! - so does any invocation where a step fails for any reason (`/proc` is not
 //!   mounted, a directory cannot be searched).
 //!
+//! Files that nobody names (L301), looked at for every rule, whatever it asks for:
+//!
+//! - an entry [`HOTSPOT_FILES`] in the working directory: the JVM warns about it
+//!   on stderr;
+//! - one of the [`CLOUD_FILES`] below the home directory: stock's cloud library
+//!   reads them in every command. What they change depends on the content and on
+//!   the machine (a stored login adds a warning on a Google Cloud machine, deep
+//!   nesting ends stock), so that one exists is enough. The home directory is
+//!   the JVM's `user.home`, which is not HOME; see [`home_of`].
+//!
 //! Nothing is created, written, locked or printed; the reason is only for
 //! `--explain-route`, and stock reports every error itself. No stream is
 //! touched: a path is first opened with `O_PATH`, which does not open the file
@@ -803,15 +813,122 @@ pub fn run(table: &Table, rule: &Rule, args: &[Arg], cwd: Option<&Path>) -> Resu
     Ok(())
 }
 
+/// Files in the working directory that make the JVM print a warning.
+pub const HOTSPOT_FILES: [&str; 2] = [".hotspotrc", ".hotspot_compiler"];
+
+/// The files stock's cloud library looks for, below the home directory. With an
+/// `active_config` it reads another configuration than `config_default`; that
+/// one exists then too, so these four are enough.
+pub const CLOUD_FILES: [&str; 4] = [
+    ".config/gcloud/active_config",
+    ".config/gcloud/application_default_credentials.json",
+    ".config/gcloud/configurations/config_default",
+    ".config/gcloud/properties",
+];
+
+/// Refuses an entry of any kind, a dangling link included, and one of which it
+/// cannot be told whether it exists.
+fn absent(p: &Path, reader: &str) -> Result<(), String> {
+    match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{p:?} {}", unknown(e))),
+        Ok(_) => Err(format!("{p:?} exists: {reader}")),
+    }
+}
+
+/// The real user id, from `/proc/self/status`: std has no getuid.
+fn user_id(status: &str) -> Option<&str> {
+    let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    line.split_ascii_whitespace().next()
+}
+
+/// Whether the C library takes a user from `/etc/passwd` before it asks anyone
+/// else.
+fn passwd_decides(nsswitch: &str) -> bool {
+    let mut rows = nsswitch.lines().filter_map(|l| {
+        let (name, sources) = l.split('#').next()?.split_once(':')?;
+        (name.trim() == "passwd").then_some(sources)
+    });
+    let (Some(sources), None) = (rows.next(), rows.next()) else {
+        return false;
+    };
+    let mut sources = sources.split_ascii_whitespace();
+    // an action in brackets after it can change what its answer means
+    sources.next() == Some("files") && !sources.next().is_some_and(|s| s.starts_with('['))
+}
+
+/// The home directory of a user, as the C library and so the JVM find it: the
+/// first row with the user's id. A row that is not plainly one of the seven
+/// fields before it, or a directory that is not absolute and printable ASCII,
+/// refuses: the C library accepts more than this does, and the JVM goes on
+/// without a home directory.
+fn home_of(uid: &str, passwd: &[u8]) -> Result<PathBuf, String> {
+    for row in passwd.split(|b| *b == b'\n') {
+        if row.is_empty() || row[0] == b'#' {
+            continue;
+        }
+        let f: Vec<&[u8]> = row.split(|b| *b == b':').collect();
+        let plain = f.len() == 7
+            && f[0]
+                .first()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            && !f[2].is_empty()
+            && f[2].iter().all(u8::is_ascii_digit)
+            && (f[2] == b"0" || f[2][0] != b'0');
+        if !plain {
+            return Err("/etc/passwd has a row that is not understood".to_string());
+        }
+        if f[2] != uid.as_bytes() {
+            continue;
+        }
+        return match std::str::from_utf8(f[5]) {
+            Ok(d) if d.starts_with('/') && d.bytes().all(|b| (0x20..0x7F).contains(&b)) => {
+                Ok(PathBuf::from(d))
+            }
+            _ => Err("the home directory is not an absolute path in printable ASCII".to_string()),
+        };
+    }
+    Err(format!("/etc/passwd has no row for user {uid}"))
+}
+
+/// The JVM's `user.home`.
+fn home() -> Result<PathBuf, String> {
+    let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p} cannot be read: {e}"));
+    let text = |p: &str| read(p).map(|b| String::from_utf8_lossy(&b).into_owned());
+    let status = text("/proc/self/status")?;
+    let uid = user_id(&status).ok_or("/proc/self/status has no user id")?;
+    if !passwd_decides(&text("/etc/nsswitch.conf")?) {
+        return Err("/etc/nsswitch.conf does not name /etc/passwd as the first source".to_string());
+    }
+    home_of(uid, &read("/etc/passwd")?)
+}
+
+/// The files that stock reads, or warns about, though no argument names them.
+fn surroundings(cwd: Option<&Path>) -> Result<(), String> {
+    let cwd = cwd.ok_or("the path of the working directory is not known")?;
+    for f in HOTSPOT_FILES {
+        absent(&cwd.join(f), "the JVM prints a warning")?;
+    }
+    let home = home().map_err(|e| format!("the JVM's home directory is not known: {e}"))?;
+    for f in CLOUD_FILES {
+        absent(&home.join(f), "stock's cloud library reads it")?;
+    }
+    Ok(())
+}
+
 /// The launcher's whole decision on one table: the token rules, then the
-/// preflight of the rule that admits the invocation. A rule whose preflight
-/// fails ends it: no later rule is tried.
+/// preflight of the rule that admits the invocation, then the files stock finds
+/// by itself. A rule whose preflight fails ends it: no later rule is tried.
 pub fn admit(table: &Table, inv: &Invocation<'_>, min_state: State) -> Evaluation {
     match routing::evaluate(table, inv, min_state) {
-        Evaluation::Matched(rule, args) => match run(table, &rule, &args, inv.cwd) {
-            Ok(()) => Evaluation::Matched(rule, args),
-            Err(e) => Evaluation::NoMatch(format!("preflight of rule {}: {e}", rule.id)),
-        },
+        Evaluation::Matched(rule, args) => {
+            let files = run(table, &rule, &args, inv.cwd)
+                .map_err(|e| format!("preflight of rule {}: {e}", rule.id));
+            match files.and_then(|()| surroundings(inv.cwd)) {
+                Ok(()) => Evaluation::Matched(rule, args),
+                Err(e) => Evaluation::NoMatch(e),
+            }
+        }
         no => no,
     }
 }
