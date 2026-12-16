@@ -94,7 +94,7 @@ public final class Sessions {
     private static final class PumpThread extends Thread {
         PumpThread(final Runnable body, final long id) {
             // stack size 0: the JVM's thread stack size, the one -Xss sets for main as well
-            super(null, body, "rupicard-pump-" + id, 0);
+            super(null, body, "rupicard-pump-" + (id & Kind.COUNT), 0);
             setDaemon(true);
         }
     }
@@ -233,7 +233,7 @@ public final class Sessions {
         }
     }
 
-    /** The open sessions. They are numbered 1, 2, ... and no number is given out twice (L171). */
+    /** The open sessions. Their numbers count 1, 2, ... and none is given out twice (L171). */
     private static Session[] table = new Session[8];
     private static long next = 1;
 
@@ -245,7 +245,7 @@ public final class Sessions {
         if (i == table.length) {
             table = Arrays.copyOf(table, 2 * i);
         }
-        final Session s = new Session(next, body);
+        final Session s = new Session(Kind.number(Kind.SESSION, next), body);
         next++;
         table[i] = s;
         Tally.sessionOpened();
@@ -253,12 +253,13 @@ public final class Sessions {
     }
 
     private static synchronized Session get(final long id) {
+        final long count = Kind.count(Kind.SESSION, id);
         for (final Session s : table) {
-            if (s != null && s.id == id) {
+            if (s != null && (s.id & Kind.COUNT) == count) {
                 return s;
             }
         }
-        throw new ProtocolError("unknown session " + id);
+        throw new ProtocolError("unknown session " + count);
     }
 
     private static synchronized void remove(final Session s) {
@@ -280,7 +281,7 @@ public final class Sessions {
     public static int resume(final long id, final byte[] input, final Out out) throws Stock.Raised {
         final Session s = get(id);
         if (s.state != CREATED && s.state != WAITING) {
-            throw new ProtocolError("session " + id + " cannot be resumed (state " + s.state + ")");
+            throw new ProtocolError(Kind.text(id) + " cannot be resumed (state " + s.state + ")");
         }
         s.send(M_INPUT, input, null);
         return answer(s, out);
@@ -290,7 +291,7 @@ public final class Sessions {
     public static int task(final long id, final Task task, final Out out) throws Stock.Raised {
         final Session s = get(id);
         if (s.state != WAITING) {
-            throw new ProtocolError("session " + id + " is not suspended (state " + s.state + ")");
+            throw new ProtocolError(Kind.text(id) + " is not suspended (state " + s.state + ")");
         }
         s.send(M_TASK, null, task);
         return answer(s, out);
@@ -326,7 +327,7 @@ public final class Sessions {
                 join(s);
                 throw raise(s.postError);
             default:
-                throw new ProtocolError("session " + s.id + ": unexpected post " + s.post);
+                throw new ProtocolError(Kind.text(s.id) + ": unexpected post " + s.post);
         }
     }
 
@@ -340,10 +341,10 @@ public final class Sessions {
             if (s.post == P_FAILED) {
                 raised = raise(s.postError);
             } else if (s.post != P_CLOSED && s.post != P_DONE) {
-                throw new ProtocolError("session " + id + ": unexpected post " + s.post + " on close");
+                throw new ProtocolError(Kind.text(id) + ": unexpected post " + s.post + " on close");
             }
         } else if (s.state == RUNNING || s.state == CLOSED) {
-            throw new ProtocolError("session " + id + " cannot be closed (state " + s.state + ")");
+            throw new ProtocolError(Kind.text(id) + " cannot be closed (state " + s.state + ")");
         }
         s.state = CLOSED;
         remove(s);

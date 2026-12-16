@@ -159,7 +159,7 @@ public final class Stock {
     public static Raised again(final long token) {
         final Throwable t = Tokens.take(token);
         if (t == null) {
-            throw new ProtocolError("unknown token " + token);
+            throw new ProtocolError("unknown " + Kind.text(token));
         }
         return new Raised(t, Tokens.NO_CONTEXT);
     }

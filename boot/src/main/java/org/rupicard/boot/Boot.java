@@ -36,7 +36,7 @@ public final class Boot {
     /** Exit status of an internal error (EX_SOFTWARE). */
     static final int EXIT_INTERNAL = 70;
 
-    /** Outcome kinds returned by the core: (kind &lt;&lt; 32) | value. */
+    /** Outcome kinds returned by the core: (kind &lt;&lt; 56) | value. */
     static final int OUTCOME_EXIT = 0;
     static final int OUTCOME_RETHROW = 1;
     /** The bits of an outcome below its kind: an exit code or a token. */
@@ -121,9 +121,13 @@ public final class Boot {
         }
         Throwable rethrown = null;
         if (kind == OUTCOME_RETHROW) {
-            rethrown = Tokens.take(value);
+            try {
+                rethrown = Tokens.take(value);
+            } catch (final ProtocolError e) {
+                internalError("the core asked to rethrow " + Kind.text(value) + ": " + e.getMessage());
+            }
             if (rethrown == null) {
-                internalError("the core asked to rethrow token " + value + ", which does not exist");
+                internalError("the core asked to rethrow " + Kind.text(value) + ", which does not exist");
             }
         } else if (kind != OUTCOME_EXIT || value >>> 32 != 0) {
             internalError("the core returned the unknown outcome " + kind + ", " + value);

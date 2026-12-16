@@ -7,8 +7,7 @@ import java.util.Arrays;
  * Rust gets a token: its id, the context (the failing effect's index in a replay), and the cause
  * chain as class, message and toString() per level. Rust raises it where stock would throw: it
  * may catch it (and release it) or end the command by rethrowing the very same object from
- * {@code Boot.main}. Tokens are numbered 1, 2, ... and no number is given out twice (L171). The
- * outcome of a command has 56 bits for one ({@link Boot#finish}).
+ * {@code Boot.main}. The numbers count 1, 2, ... and none is given out twice (L171).
  */
 public final class Tokens {
     private Tokens() {}
@@ -19,7 +18,7 @@ public final class Tokens {
     public static final int MAX_CHAIN = 64;
 
     private static Throwable[] table = new Throwable[16];
-    /** The token of each place in {@code table}; 0 where it is free. */
+    /** The count of the token at each place in {@code table}; 0 where it is free. */
     private static long[] ids = new long[16];
     private static long next = 1;
     private static int live;
@@ -29,9 +28,7 @@ public final class Tokens {
         if (t == null) {
             throw new ProtocolError("a null Throwable cannot be a token");
         }
-        if (next > Boot.OUTCOME_VALUE) {
-            throw new ProtocolError("no token numbers are left");
-        }
+        final long id = Kind.number(Kind.TOKEN, next);
         int i = place(0);
         if (i < 0) {
             i = table.length;
@@ -42,12 +39,12 @@ public final class Tokens {
         ids[i] = next++;
         live++;
         peak = Math.max(peak, live);
-        return ids[i];
+        return id;
     }
 
-    private static int place(final long id) {
+    private static int place(final long count) {
         for (int i = 0; i < ids.length; i++) {
-            if (ids[i] == id) {
+            if (ids[i] == count) {
                 return i;
             }
         }
@@ -55,9 +52,10 @@ public final class Tokens {
     }
 
     public static synchronized Throwable get(final long id) {
-        final int i = id < 1 ? -1 : place(id);
+        final long count = Kind.count(Kind.TOKEN, id);
+        final int i = count == 0 ? -1 : place(count);
         if (i < 0) {
-            throw new ProtocolError("unknown token " + id);
+            throw new ProtocolError("unknown token " + count);
         }
         return table[i];
     }
@@ -69,7 +67,8 @@ public final class Tokens {
 
     /** The Throwable of a token, removed from the table; null if there is none. */
     public static synchronized Throwable take(final long id) {
-        final int i = id < 1 ? -1 : place(id);
+        final long count = Kind.count(Kind.TOKEN, id);
+        final int i = count == 0 ? -1 : place(count);
         if (i < 0) {
             return null;
         }

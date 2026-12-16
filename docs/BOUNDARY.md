@@ -244,16 +244,28 @@ handle.
 
 The number of a handle, a token, a session or a generation of slots is never used
 again in a JVM, and an old one is refused as an internal error (L171). Rust treats
-each as an opaque `i64`. No command can run out of them (L174):
+each as an opaque `i64`.
+
+Bits 52 to 55 of a number say whether it is a handle (1), a session (2) or a
+token (3), and every reader in Java refuses another kind, and a number without
+one, with exit 70 before it looks anything up (L199). Tickets have no kind, but
+only 24 bits, so nobody takes one for the other. The generation and the index of
+a slot always stand behind the handle of their source. A family reads numbers
+with `Handles`, `Sessions`, `Tokens`, `Stock.again`, `Values` or `Slots` only, so
+it needs no check of its own.
+
+No command can run out of numbers (L174):
 
 - **Handle**: one for each object that a family puts under one, so there can be
-  several per record. Its place in the table is retired after 2^31 - 1 releases,
-  and a new place takes over. Only the objects alive at one time are limited, by
-  the length of a Java array.
+  several per record. 32 bits name the place in the table and 20 count its
+  releases. A place is given out 2^20 times; then a new one takes over, and the
+  table is one entry longer, which is all that it costs: 8 bytes per million
+  handles. Only the objects alive at one time are limited, by the length of a
+  Java array.
 - **Token**: one for each Throwable that reaches Rust or that Rust makes, so one
-  per record in a loop that catches one per record. 56 bits, because the outcome
-  of a command has to carry one.
-- **Session**: one for each open, so one per iterator chain. 64 bits.
+  per record in a loop that catches one per record. 52 bits; with the kind they
+  fit into the 56 that the outcome of a command has for one.
+- **Session**: one for each open, so one per iterator chain. 52 bits.
 - **Generation**: one for each NEXT of a source and for each step of a family's
   own slots, so one per record at batch size 1. 64 bits.
 
