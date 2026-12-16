@@ -395,7 +395,10 @@ inputs, and what Picard's Illumina commands build themselves.
 
 **The reader's state.** Between two calls the reader can stand further on than
 the loop. A record of a SAM, BAM or CRAM file answers every accessor from
-itself and its header, so that doesn't show. A text VCF record decodes its
+itself and its header, so that doesn't show. The exception is a reader with
+INCLUDE_SOURCE_IN_RECORDS (only BuildBamIndex, L107): ask for the source at
+batch size 1, or while the record is the reader's current one. A text VCF
+record decodes its
 genotypes through its reader's codec, and the error text names the codec's
 current line. Such an operation also names where the loop stands
 (`spi::pull::Rows::position()`: the element handed out last, or none when the
@@ -404,8 +407,9 @@ in its column writer for that element, not for the record asked about.
 
 **Columns** use only accessors without an effect. An accessor that decodes,
 caches, prints or can raise (genotypes of a variant, CIGAR and bases of a
-record) is asked for the rows that stock asks, when stock asks. Which
-accessors are free of effects is the oracle's table
+record) is asked for the rows that stock asks, when stock asks. A column that
+reads the header sees it as it was when the record was read, before any change
+the loop makes to it. Which accessors are free of effects is the oracle's table
 (`oracle/schemas/effects-*.jsonl`, class `pure`). The rule is checked on the
 compiled classes: from everything that implements `Rows.Columns` or `Held`,
 lambdas included, each call that leaves RuPicard must be in that table or in a
@@ -439,10 +443,10 @@ every read up to there. So whoever opens a pull session says how many items
 the loop takes (`pull::Take`): at most n (STOP_AFTER), or to the end, which is
 also the answer when only the data decide where it stops. There is no default.
 Both sides derive the size of each shipment from it: no shipment goes past the
-n-th item, and a loop that goes on gets one at a time, so a wrong n costs time
-and never a result. With that, 400 reads of
-100,000 bases and a stop after 50 loci run in stock's heap of 96m; to the end
-they run out of memory even in 512m.
+n-th item, and a loop that goes on gets one at a time. A wrong n costs time or
+memory, never a result. With the right one, 400 reads of 100,000 bases and a
+stop after 50 loci run in stock's heap of 96m; to the end they run out of
+memory even in 512m.
 
 **What the command writes** must not reach what it still reads: reading ahead
 doesn't see it, stock does. An output opened on the input empties it before
@@ -470,9 +474,10 @@ filter. `spi::pull::Pull` is the Rust side; `Filters` decides.
 An open operation of a family takes its own arguments, the values of each
 filter (`i32 n`, n x `u8`: 0 none, 1 the lengths of `getAlignmentBlocks()`) and
 the limits (`i32` records and bytes of the window W, `i32` items and bytes of a
-shipment L, `i64` items the loop takes at most, -1: to the end). It answers as any session. The body never returns: after the end
-and after a Throwable it stays suspended, so that stock's `close()` (a task),
-or another `hasNext()`, still runs on the pump. Rust closes the session.
+shipment L, `i64` items the loop takes at most, -1: to the end). It answers as
+any session. The body never returns: after the end and after a Throwable it
+stays suspended, so that stock's `close()` (a task), or another `hasNext()`,
+still runs on the pump. Rust closes the session.
 
 Demands, pump to Rust:
 
