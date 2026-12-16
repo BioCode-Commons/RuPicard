@@ -829,7 +829,7 @@ let (answer, names) = made.filled(ch, |ch, names| ...)?;   // an operation makes
   happens to be full.
 - A call inside the group replays the log. The next object that is made then drops
   those from before the call, once it is made: it can still be made from one of
-  them. One that is used after that gets a handle before (LiftoverVcf). Without the
+  them. One that is used after that gets a handle before. Without the
   handle that use gives exit 70, however full the log is.
 - An object that the loop keeps beyond its element gets a handle too.
 - An operation may fill such slots as well. It is the first call in
