@@ -103,7 +103,6 @@ public final class Shipment {
     private void put(final int tail, final Out out) {
         out.i8(tail);
         printed.write(out);
-        out.reserve(12L + log.size() + 4L * (3 * n) + items.size());
         out.i32(entries);
         out.i32(log.size());
         log.copyTo(out);
@@ -111,9 +110,12 @@ public final class Shipment {
         for (int i = 0; i < 3 * n; i++) {
             out.i32(marks[i]);
         }
-        items.copyTo(out);
+        final boolean large = items.size() > KEPT;
+        out.take(items);
+        if (large) {
+            items = Out.onHeap();
+        }
         log = restart(log);
-        items = restart(items);
         if (marks.length > KEPT / 4) {
             marks = new int[3 * 16];
         }

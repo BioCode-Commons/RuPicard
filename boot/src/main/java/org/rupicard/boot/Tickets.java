@@ -13,28 +13,28 @@ final class Tickets {
     static final int MAX = (1 << 24) - 1;
 
     private static int[] status = new int[16];
-    private static byte[][] bytes = new byte[16][];
+    private static Out[] parked = new Out[16];
     private static int live;
 
-    static synchronized int park(final int st, final byte[] response) {
-        for (int i = 1; i < bytes.length; i++) {
-            if (bytes[i] == null) {
+    static synchronized int park(final int st, final Out response) {
+        for (int i = 1; i < parked.length; i++) {
+            if (parked[i] == null) {
                 return store(i, st, response);
             }
         }
-        final int i = bytes.length;
+        final int i = parked.length;
         if (i > MAX) {
             throw new ProtocolError("more than " + MAX + " undelivered responses");
         }
-        final int n = Math.min(MAX + 1, 2 * bytes.length);
+        final int n = Math.min(MAX + 1, 2 * parked.length);
         status = java.util.Arrays.copyOf(status, n);
-        bytes = java.util.Arrays.copyOf(bytes, n);
+        parked = java.util.Arrays.copyOf(parked, n);
         return store(i, st, response);
     }
 
-    private static int store(final int i, final int st, final byte[] response) {
+    private static int store(final int i, final int st, final Out response) {
         status[i] = st;
-        bytes[i] = response;
+        parked[i] = response;
         live++;
         return i;
     }
@@ -44,17 +44,17 @@ final class Tickets {
      * ticket stays parked and RESPONSE_TOO_SMALL is answered again.
      */
     static synchronized long fetch(final long ticket, final Out out, final int capacity) {
-        if (ticket < 1 || ticket >= bytes.length || bytes[(int) ticket] == null) {
+        if (ticket < 1 || ticket >= parked.length || parked[(int) ticket] == null) {
             throw new ProtocolError("unknown ticket " + ticket);
         }
         final int t = (int) ticket;
-        final byte[] b = bytes[t];
-        if (b.length > capacity) {
-            return Status.tooSmall(t, b.length);
+        final Out response = parked[t];
+        if (response.size() > capacity) {
+            return Status.tooSmall(t, response.size());
         }
-        bytes[t] = null;
+        parked[t] = null;
         live--;
-        out.bytes(b);
+        response.copyTo(out);
         return out.finish(status[t]);
     }
 

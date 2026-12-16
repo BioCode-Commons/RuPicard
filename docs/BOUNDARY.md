@@ -666,29 +666,47 @@ do their own work outside ("What may become a token"). `Rows.next` with its
 `keep` is the example. Our code that HTSJDK calls in a session (the verdict
 filters, the reader) runs in `Stock.callback`.
 
-**Memory.** The loops of the proofs run in the heap in which stock's loop runs,
-with at most 1 MiB more. That is not so for every command (below). Near the limit
-a run ends well or not by chance, in stock too, so a smallest heap is the one
-from which on five of five runs end well.
+**Memory.** The loops of the proofs run in the heap in which stock's loop runs and
+an allowance. That is not so for every command (below). The allowance is derived,
+not measured (L266):
 
-Elements larger than a source's share of the cap need more, because a batch holds
-at least one: each open source holds its element, also where a Java loop would
-hold only the current one, and the source that delivers needs three copies of that
-element's columns (two, and what the heap can't use between them). Measured: 20
-sources of reads of 100,000 bases ran in 13 MiB in stock and in 21 here; reads of
-up to 3 million bases, with their bases as columns, in 21 and 37. A package that
-reads several sources in turn itself measures its own smallest heap against
-stock's.
+- the bytes of all batches that are open at once, less what stock's loop holds
+  itself, rounded up to whole MiB. A batch is its elements, with everything that was
+  asked of them, and its shipment. Together the batches stay below the cap, except
+  that each open source holds at least one element, however large it is;
+- 2 MiB more if an element has an array larger than half a region of the collector,
+  which is 512 KiB in a small heap. Such an array needs whole regions in a row, and
+  JDK 17's G1 doesn't move it. So whether one finds room is partly chance, in stock
+  too.
+
+The JVM rounds `-Xmx` up to the next even number of MiB, so every heap here is even
+and an allowance ends at the next even one. Near the limit a run ends well or not by
+chance, in stock too, so a smallest heap is the one from which on five of five runs
+end well.
+
+Two examples. 20 sources of reads of 100,000 bases: each holds one of 350,000 bytes
+(150,000 as it was read, and its bases and qualities decoded), where a Java loop
+holds one in all. So stock's 14 MiB become 14 + 7, and the next even number is 22.
+
+A read of 3 million bases with its bases and qualities as columns, in regions of
+1 MiB. Stock needs 21: 4 for the JDK's directory of picard.jar, 5 for the
+record as it was read, 3 and 3 for the decoded bases and qualities, 5 for small
+objects and the JVM's archive, 1 for new objects. Stock's loop holds the element too,
+so only the shipment comes on top, 6,000,035 bytes. Stock's 22 MiB become
+22 + 6 + 2 = 30.
+
+A package that reads several sources in turn itself derives its allowance the same
+way.
 
 What reading ahead holds beside that is bounded by a few times the cap:
 
 - the elements and their columns, by the estimate of `Held`;
-- the array that the columns grow in: at most a quarter larger than they are,
-  from 1 MiB on, and the old one beside it while it grows;
-- the answer, only while Rust's response buffer is still too small for it. It
-  is written once, into an array of its exact size, which waits for FETCH. A
-  session's answer has no array of its own: main writes it into the response
-  while the pump waits (`Pump.need(Answer)`);
+- the columns stand in pieces of at most 64 KiB (`Out`). Nothing is copied when a
+  shipment grows, and no array of ours is large for the collector;
+- the answer: written straight into Rust's response buffer. Only while that is still
+  too small it waits in the heap for FETCH, and it takes over the pieces of the
+  shipment instead of copying them. A session's answer has no memory of its own: main
+  writes it into the response while the pump waits (`Pump.need(Answer)`);
 - the effects of one log.
 
 *Not reached yet: commands with spill structures at very small heaps.*
