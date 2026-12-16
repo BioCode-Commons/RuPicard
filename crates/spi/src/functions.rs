@@ -34,6 +34,8 @@ pub const OP_ORDER: u8 = 5;
 pub const OP_BINOMIAL: u8 = 6;
 /// `CigarUtil.softClipEndOfRead`. Number 8 is reserved (L140, L176).
 pub const OP_CIGAR_CLIP: u8 = 9;
+/// `MessageDigest`.
+pub const OP_DIGEST: u8 = 10;
 
 /// What stock's code gave for a list of items.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1139,6 +1141,88 @@ impl Binomial {
             return Err(Fault::Internal(format!("{done} samples of {count}")));
         }
         Ok(samples)
+    }
+
+    /// Frees Java's object.
+    pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        release(ch, self.handle)
+    }
+}
+
+/// A `MessageDigest`.
+#[derive(Debug)]
+pub struct Digest {
+    handle: i64,
+}
+
+impl Digest {
+    /// `MessageDigest.getInstance(algorithm)`.
+    pub fn new<T: Transport>(ch: &mut Channel<T>, algorithm: &str) -> Result<Digest, Fault> {
+        ch.req().str(algorithm)?.i32(0);
+        let (handle, texts) = Digest::answer(ch, 0)?;
+        if !texts.is_empty() {
+            return Err(Fault::Internal("a digest of nothing".into()));
+        }
+        Ok(Digest { handle })
+    }
+
+    /// Its handle.
+    pub fn handle(&self) -> i64 {
+        self.handle
+    }
+
+    /// For each sequence `reset()`, `update(sequence)` and `new BigInteger(1,
+    /// digest()).toString(16)`, which has no leading zeros: Picard adds them
+    /// itself. A long sequence goes to Java in pieces.
+    pub fn hash<T: Transport, B: AsRef<[u8]>>(
+        &self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        sequences: &[B],
+    ) -> Result<Vec<JavaString>, Fault> {
+        let most = (caps.bytes as usize).max(1);
+        let pieces: Vec<(bool, &[u8])> = sequences
+            .iter()
+            .flat_map(|s| {
+                let s = s.as_ref();
+                let n = s.len().div_ceil(most).max(1);
+                (0..n).map(move |i| {
+                    let to = s.len().min((i + 1) * most);
+                    (i + 1 == n, &s[i * most..to])
+                })
+            })
+            .collect();
+        let mut texts = Vec::with_capacity(sequences.len());
+        let mut rest = &pieces[..];
+        while !rest.is_empty() {
+            let (part, behind) = rest.split_at(cut(caps, rest, |(_, b)| 5 + b.len()));
+            rest = behind;
+            let w = ch.req();
+            w.count(part.len())?;
+            for (last, b) in part {
+                w.bool(*last).count(b.len())?.bytes(b);
+            }
+            texts.extend(Digest::answer(ch, self.handle)?.1);
+        }
+        if texts.len() != sequences.len() {
+            return Err(Fault::Internal(format!(
+                "{} digests of {} sequences",
+                texts.len(),
+                sequences.len()
+            )));
+        }
+        Ok(texts)
+    }
+
+    fn answer<T: Transport>(
+        ch: &mut Channel<T>,
+        handle: i64,
+    ) -> Result<(i64, Vec<JavaString>), Fault> {
+        let mut r = ch.call_ok(SERVICE, OP_DIGEST, handle)?;
+        let h = read_handle(&mut r, handle)?;
+        let texts = read_strings(&mut r)?;
+        r.end()?;
+        Ok((h, texts))
     }
 
     /// Frees Java's object.

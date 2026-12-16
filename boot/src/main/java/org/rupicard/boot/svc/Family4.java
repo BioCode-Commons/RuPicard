@@ -31,6 +31,7 @@ public final class Family4 implements Family {
     static final int BINOMIAL = 6;
     // 8 is reserved for DECIMAL (L140, L176)
     static final int CIGAR_CLIP = 9;
+    static final int DIGEST = 10;
 
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
@@ -51,6 +52,8 @@ public final class Family4 implements Family {
                 return Family4Binomial.sample(handle, in, out);
             case CIGAR_CLIP:
                 return Family4Cigar.softClipEnd(in, out);
+            case DIGEST:
+                return Family4Digest.call(handle, in, out);
             default:
                 throw new ProtocolError("service 4 has no operation " + op);
         }
