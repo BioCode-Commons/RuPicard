@@ -21,6 +21,8 @@ public final class Shipment {
     /** Delivered without an item from here on: a round trip costs little against this many records. */
     private static final int LOG_BYTES = 1 << 16;
     private static final int PRINTED_CALLS = 1 << 10;
+    /** Bytes written in a shipment whose writers serve the next one too. */
+    private static final int KEPT = 1 << 15;
 
     /** Where the calls printed for this consumer are recorded. */
     private final Capture.Buffer printed = new Capture.Buffer();
@@ -101,6 +103,7 @@ public final class Shipment {
     private void put(final int tail, final Out out) {
         out.i8(tail);
         printed.write(out);
+        out.reserve(12L + log.size() + 4L * (3 * n) + items.size());
         out.i32(entries);
         out.i32(log.size());
         log.copyTo(out);
@@ -111,14 +114,20 @@ public final class Shipment {
         items.copyTo(out);
         log = restart(log);
         items = restart(items);
+        if (marks.length > KEPT / 4) {
+            marks = new int[3 * 16];
+        }
         entries = 0;
         start = 0;
         n = 0;
     }
 
-    /** Keeps a writer of moderate size for the next shipment, so that small ones allocate little. */
+    /**
+     * Keeps a small writer for the next shipment, so that small ones allocate little. A large one goes:
+     * the sources that are open at once would hold one each (L214).
+     */
     private static Out restart(final Out o) {
-        if (o.size() > 1 << 20) {
+        if (o.size() > KEPT) {
             return Out.onHeap();
         }
         o.reset();

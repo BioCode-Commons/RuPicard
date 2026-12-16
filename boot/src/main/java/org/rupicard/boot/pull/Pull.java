@@ -268,6 +268,9 @@ public final class Pull {
                 ship(Shipment.END);
                 throw new ProtocolError("pull session: resumed after its end");
             }
+            if (element == null) {
+                throw new ProtocolError("pull session: next() returned null");
+            }
             chain.write(element, shipment.item());
             shipment.mark();
             if (shipment.items() >= limits.nextItems(shipped) || shipment.bytes() >= limits.itemBytes) {
@@ -287,7 +290,7 @@ public final class Pull {
         final Out d = Out.onHeap();
         d.i8(NEED_THREW);
         payload.copyTo(d);
-        go(pump.need(d.toByteArray()));
+        go(pump.need(d::copyTo));
     }
 
     private void ship(final int tail) {
@@ -295,10 +298,10 @@ public final class Pull {
             Tally.batch("pull-items", shipment.items());
             shipped += shipment.items();
         }
-        final Out d = Out.onHeap();
-        d.i8(NEED_ITEMS);
-        shipment.write(tail, d);
-        go(pump.need(d.toByteArray()));
+        go(pump.need(out -> {
+            out.i8(NEED_ITEMS);
+            shipment.write(tail, out);
+        }));
     }
 
     private static In input(final byte[] b) {
@@ -329,13 +332,16 @@ public final class Pull {
 
     /** A record was read from the real reader. Uses effect-free accessors only. */
     private long read(final SAMRecord r) {
+        if (r == null) {
+            throw new ProtocolError("pull session: the reader returned null");
+        }
         if (count == records.length) {
             grow();
         }
         final int i = at(count++);
         records[i] = r;
         codes[i] = (byte) UNKNOWN;
-        return Held.read(r);
+        return Held.BESIDE + Held.read(r);
     }
 
     private void grow() {
@@ -394,10 +400,10 @@ public final class Pull {
         for (int k = 0; k < n; k++) {
             d.i8(records[at(k)].getMappingQuality());
         }
-        In in = input(pump.need(d.toByteArray()));
+        In in = input(pump.need(d::copyTo));
         int kind = in.u8();
         while (kind == IN_WANT) {
-            in = input(pump.need(cells(in, n)));
+            in = input(pump.need(cells(in, n)::copyTo));
             kind = in.u8();
         }
         if (kind != IN_VERDICT) {
@@ -439,7 +445,7 @@ public final class Pull {
     }
 
     /** Evaluates a second-stage column for the rows asked for. */
-    private byte[] cells(final In in, final int n) {
+    private Out cells(final In in, final int n) {
         final int filter = in.u8();
         final int column = in.u8();
         if (filter < 1 || filter > values.length || column != COLUMN_BASES) {
@@ -475,7 +481,7 @@ public final class Pull {
             c.value = null;
         }
         in.end();
-        return d.toByteArray();
+        return d;
     }
 
     /** Stands where stock has its j-th Picard filter. */

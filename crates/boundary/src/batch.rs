@@ -1,20 +1,26 @@
 //! The caps of record batches (PLAN-v2 2.1; docs/BOUNDARY.md, "Batches").
 //! Batches themselves are `rupicard_spi::pull::Rows`.
 //!
-//! At most 65,536 records and at most 32 MiB per batch; the byte cap is also
-//! bounded by the window, min(64 MiB, max heap / 16). `RUPICARD_BATCH_SIZE`
-//! selects the record cap of the batch matrix (the harness runs 1, 7, 4096 and
-//! the default); a value that is not a whole number from 1 to 65,536 is a
-//! usage error (exit 2, before any side effect).
+//! At most 65,536 records and at most min(4 MiB, max heap / 128) bytes per
+//! batch. What stock can do in a heap, native must do in it too (L162), and
+//! what a batch holds comes on top of what stock holds. So the share is small:
+//! up to about three times the cap is in the heap at once, the elements with
+//! their columns, the effect log and an answer that outgrew its buffer.
+//! `RUPICARD_BATCH_SIZE` selects the record cap of the batch matrix (the
+//! harness runs 1, 7, 4096 and the default); a value that is not a whole
+//! number from 1 to 65,536 is a usage error (exit 2, before any side effect).
 
 use std::ffi::OsStr;
 
 /// Record cap.
 pub const MAX_RECORDS: u32 = 65_536;
-/// Byte cap.
-pub const MAX_BYTES: u32 = 32 << 20;
-/// Window cap.
-pub const MAX_WINDOW: u64 = 64 << 20;
+/// Byte cap. It bounds a batch, a window, a shipment and the effect log alike.
+/// With 1 MiB a pull session took a third longer, because its two threads
+/// often ran on different cores and each batch moved between their caches;
+/// from 2 MiB on time didn't depend on it (L221).
+pub const MAX_BYTES: u32 = 4 << 20;
+/// The byte cap is at most this part of the heap.
+pub const HEAP_PART: u64 = 128;
 /// The environment variable of the batch matrix.
 pub const ENV: &str = "RUPICARD_BATCH_SIZE";
 
@@ -72,8 +78,7 @@ pub fn caps(requested: Requested, max_heap: u64) -> Caps {
         Requested::Default => MAX_RECORDS,
         Requested::Env(n) => n.min(u64::from(MAX_RECORDS)) as u32,
     };
-    let window = MAX_WINDOW.min(max_heap / 16).max(1);
-    let bytes = u64::from(MAX_BYTES).min(window) as u32;
+    let bytes = u64::from(MAX_BYTES).min(max_heap / HEAP_PART).max(1) as u32;
     Caps {
         requested,
         records,
@@ -91,15 +96,18 @@ mod tests {
         let d = caps(requested(&[]).unwrap(), 4 * gib);
         assert_eq!(
             (d.requested, d.records, d.bytes),
-            (Requested::Default, 65_536, 32 << 20)
+            (Requested::Default, 65_536, 4 << 20)
         );
         for (v, want) in [("1", 1), ("7", 7), ("4096", 4096), ("65536", 65_536)] {
             let r = requested(&[OsStr::new(v)]).unwrap();
             assert_eq!(r, Requested::Env(want));
             assert_eq!(caps(r, 4 * gib).records, want as u32);
         }
-        // a small heap bounds the byte cap through the window
-        assert_eq!(caps(Requested::Default, 256 << 20).bytes, 16 << 20);
+        // a small heap bounds the byte cap
+        assert_eq!(caps(Requested::Default, 512 << 20).bytes, 4 << 20);
+        assert_eq!(caps(Requested::Default, 128 << 20).bytes, 1 << 20);
+        assert_eq!(caps(Requested::Default, 32 << 20).bytes, 256 << 10);
+        assert_eq!(caps(Requested::Default, 9 << 20).bytes, 72 << 10);
         assert_eq!(caps(Requested::Default, 0).bytes, 1);
     }
 
