@@ -1,8 +1,11 @@
 //! Port of `picard/util/GraphUtils.java` (owner: U-BASE).
 
-use rupicard_jdk::java::lang::object::{JavaEq, JavaHash};
-use rupicard_jdk::java::lang::throwable::JdkUnsupported;
-use rupicard_jdk::java::util::hash_map::HashMap;
+use rupicard_boundary::batch::Caps;
+use rupicard_boundary::channel::{Channel, Fault, Transport};
+use rupicard_spi::functions::{History, Key, orders};
+
+/// Each node and its cluster number, in the iteration order of stock's map.
+pub type Clusters<'a, Node> = Vec<(&'a Node, i32)>;
 
 /// An undirected graph and its connected components. `Node`'s `==` must be Java's `equals`: for a
 /// floating-point node that is not Rust's `==` (NaN, -0.0). A null node is an `Option`'s `None`.
@@ -81,17 +84,64 @@ impl<Node: PartialEq> Graph<Node> {
             self.add_neighbor(right, left);
         }
     }
-}
 
-impl<Node: PartialEq + Clone + JavaHash + JavaEq> Graph<Node> {
-    /// The cluster of every node, in a `HashMap` as stock's collector makes it: its iteration order
-    /// reaches output.
-    pub fn cluster(&self) -> Result<HashMap<Node, i32>, JdkUnsupported> {
-        let mut clusters = HashMap::new();
-        for (node, cluster) in self.nodes.iter().zip(self.cluster_of_each_node()) {
-            clusters.put(node.clone(), cluster)?;
+    /// Pass the whole graph. Stock collects one map across all connected components,
+    /// and its iteration order affects which optical duplicate represents a cluster.
+    /// `key` must give the Java key for each node, including null.
+    pub fn cluster<T: Transport>(
+        &self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        key: impl Fn(&Node) -> Key,
+    ) -> Result<Clusters<'_, Node>, Fault> {
+        let mut result = Self::cluster_batch(std::slice::from_ref(self), ch, caps, key)?;
+        Ok(result.remove(0))
+    }
+
+    /// Like [`cluster`](Self::cluster) for independent whole graphs in input order.
+    /// Each graph has one history. The JVM can process several in one request.
+    pub fn cluster_batch<'a, T: Transport>(
+        graphs: &'a [Self],
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        key: impl Fn(&Node) -> Key,
+    ) -> Result<Vec<Clusters<'a, Node>>, Fault> {
+        let mut histories = Vec::with_capacity(graphs.len());
+        for graph in graphs {
+            let mut history = History::new();
+            // Register in getNodes order so a place is also a node index.
+            let places: Vec<_> = graph
+                .get_nodes()
+                .iter()
+                .map(|node| history.key(key(node)))
+                .collect();
+            let map = history.to_map(&places);
+            history.ask(map);
+            histories.push(history);
         }
-        Ok(clusters)
+
+        let mut results = Vec::with_capacity(graphs.len());
+        for (graph, maps) in graphs.iter().zip(orders(ch, caps, &histories)?) {
+            let order = &maps[0]; // one ask per history
+            let clusters = graph.cluster_of_each_node();
+            if order.len() != clusters.len() {
+                return Err(Fault::Internal(format!(
+                    "ORDERS returned {} places for {} graph nodes",
+                    order.len(),
+                    clusters.len()
+                )));
+            }
+            let mut entries = Vec::with_capacity(order.len());
+            for &place in order {
+                let i = place as usize;
+                let node = graph.nodes.get(i).ok_or_else(|| {
+                    Fault::Internal(format!("ORDERS returned graph node index {place}"))
+                })?;
+                entries.push((node, clusters[i]));
+            }
+            results.push(entries);
+        }
+        Ok(results)
     }
 }
 
