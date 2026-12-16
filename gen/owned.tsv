@@ -529,5 +529,6 @@ crates/rupicard/src/sha256.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/toml_subset.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/tool.rs	module:registry	P0-LAYOUT
 crates/spi/src/arguments.rs	module:spi	S0A
+crates/spi/src/pull.rs	module:spi	S0P
 crates/spi/src/runtime.rs	module:spi	S0A
 crates/spi/src/selftest.rs	module:spi	S0A
