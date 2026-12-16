@@ -345,7 +345,9 @@ it stops.
 
 **Rows** (`pull.Rows`, `spi::pull::Rows`) is the source of a plain loop. NEXT
 takes `i32 records, i32 bytes` and answers `i32 generation` and a shipment. A
-Throwable ends the shipment, and the next request raises it.
+Throwable ends the shipment, and the next request raises it. Caps are those of
+"Batches"; a shipment ends with the item that reaches the byte cap, so it can
+exceed the cap by part of one item.
 
 The columns of a row may use only accessors without an effect. An accessor
 that decodes, caches or can raise (genotypes of a variant, bases of a record)

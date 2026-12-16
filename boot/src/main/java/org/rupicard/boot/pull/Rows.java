@@ -47,14 +47,15 @@ public final class Rows<T> implements Slots.Holder {
         return slots;
     }
 
-    /** NEXT: i32 record cap, i32 byte cap. Answers i32 generation and a shipment. */
+    /**
+     * NEXT: i32 record cap, i32 byte cap. Answers i32 generation and a shipment. The batch ends with the
+     * element that reaches the byte cap.
+     */
     public int next(final In in, final Out out) {
         final int maxRecords = in.i32();
         final int maxBytes = in.i32();
         in.end();
-        if (maxRecords < 1 || maxBytes < 1) {
-            throw new ProtocolError("batch caps " + maxRecords + ", " + maxBytes);
-        }
+        Pull.Limits.check(maxRecords, maxBytes);
         slots.next();
         if (error != null) {
             final Throwable t = error;

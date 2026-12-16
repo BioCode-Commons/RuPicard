@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import org.rupicard.boot.Batches;
 import org.rupicard.boot.Capture;
 import org.rupicard.boot.In;
 import org.rupicard.boot.Out;
@@ -99,9 +100,14 @@ public final class Pull {
             windowBytes = in.i32();
             items = in.i32();
             itemBytes = in.i32();
-            if (window < 1 || windowBytes < 1 || items < 1 || itemBytes < 1) {
-                throw new ProtocolError("session limits " + window + ", " + windowBytes + ", " + items + ", "
-                        + itemBytes);
+            check(window, windowBytes);
+            check(items, itemBytes);
+        }
+
+        /** The caps the core may send (PLAN-v2 2.1). */
+        static void check(final int count, final int bytes) {
+            if (count < 1 || count > Batches.MAX_RECORDS || bytes < 1 || bytes > Batches.MAX_BYTES) {
+                throw new ProtocolError("caps of " + count + " elements, " + bytes + " bytes");
             }
         }
     }
