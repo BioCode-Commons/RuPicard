@@ -507,9 +507,11 @@ crates/rupicard/src/argschema.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard_route.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/cli.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/ioargs.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/launch.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/main.rs	module:cli	P0-LAYOUT
 crates/rupicard/src/pins.rs	module:cli	P0-LAUNCH
+crates/rupicard/src/preflight.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/routing.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/sha256.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/toml_subset.rs	module:cli	P0-LAUNCH
