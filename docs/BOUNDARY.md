@@ -397,8 +397,10 @@ it means when nobody fetches it:
   or not its object was released. If the command ends by rethrowing another
   Throwable, which came from an earlier element than step k, the announced one is
   dropped: stock never met it (L125). Until it is fetched, the object refuses
-  every other request; if the operation has no object, its family does. That is
-  the family's work, not the core's.
+  every other operation; if the operation has no object, its family does. That
+  is the family's work, not the core's. Effects still pass: by rule 2 the
+  results before the Throwable come first, and their effects run before the
+  request that fetches it.
 
 A stepwise operation does the same at step 0: `done` 0 and `u8 1`. A shipment with
 nothing before the Throwable is EXCEPTION at once.
