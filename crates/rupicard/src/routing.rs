@@ -50,7 +50,8 @@
 //! An admitted argument whose Java type is a path (`File`, `HtsPath`, ...; from
 //! the argument schema), or that the table of input and output arguments names
 //! ([`crate::ioargs`]; some Strings are paths), must have a `paths` entry, or
-//! the table is refused. Whatever the patterns say, a URI (`x://` or `file:`; in
+//! the table is refused. So is a table whose rule admits an argument of a type
+//! in [`argschema::is_opaque_type`]. Whatever the patterns say, a URI (`x://` or `file:`; in
 //! those arguments any leading `x:`) is outside every rule, so a `scheme:`
 //! pattern admits nothing.
 //!
@@ -1156,8 +1157,15 @@ fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule,
         .chain(&allow)
         .chain(count.iter().map(|(n, _, _)| n))
         .chain(values.iter().map(|(n, _)| n));
-    for n in admitted {
+    for n in admitted.chain(paths.iter().map(|(n, _)| n)) {
         let d = def("paths", n)?;
+        if argschema::is_opaque_type(&d.java_type) {
+            return Err(format!(
+                "{n} has the type {}, and the native route can't compare its parsed value with \
+                 the command line: no rule may admit it",
+                d.java_type
+            ));
+        }
         if d.is_path() && !paths.iter().any(|(p, _)| p == n) {
             return Err(format!(
                 "{n} is a path argument ({}) and the rule gives it no path pattern ([rule.paths])",

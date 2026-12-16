@@ -45,6 +45,17 @@ pub fn may_hold_path(java_type: &str) -> bool {
     is_path_type(java_type) || java_type == "java.lang.String"
 }
 
+/// True if no routing rule may admit an argument of this Java type: its
+/// values, once parsed, can't be compared with their tokens (L78, L95).
+pub fn is_opaque_type(java_type: &str) -> bool {
+    matches!(
+        java_type,
+        "java.util.Date"
+            | "htsjdk.samtools.util.Iso8601Date"
+            | "picard.illumina.parser.ReadStructure"
+    )
+}
+
 /// One argument of one tool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArgDef {

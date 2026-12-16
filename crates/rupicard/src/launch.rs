@@ -16,7 +16,8 @@
 //! different program instead of the pinned jar (`-jar`, `-m`, `--module`,
 //! `--source`, and any `@argfile` before the tool: java expands those), a
 //! separate-value option without its value, `--dry-run` together with
-//! `--explain-route`, and an unknown or disabled `RUPICARD_BACKEND`. An `@`
+//! `--explain-route`, an unknown or disabled `RUPICARD_BACKEND`, and under
+//! `rust` an invalid `RUPICARD_BATCH_SIZE`. An `@`
 //! argument after the tool is Picard's and passes through untouched.
 //!
 //! The launcher's entry point is `src/bin/rupicard.rs` (`#![no_main]`, the one
@@ -386,6 +387,9 @@ fn decide_strict(
     context: &LoadContext<'_>,
 ) -> Decision {
     let refused = |reason: String| Decision::Refused { reason };
+    if let Some(reason) = foreign_rupicard_property(cl, env) {
+        return refused(reason);
+    }
     let Some(tool_os) = cl.tool() else {
         return refused("no tool name".to_string());
     };
@@ -443,6 +447,40 @@ fn decide_strict(
         },
         Evaluation::NoMatch(reason) => refused(reason),
     }
+}
+
+/// The JVM options of the environment that the `java` launcher reads.
+pub const JAVA_OPTION_ENV: [&str; 3] = ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"];
+
+/// The `rupicard.*` system properties (`rupicard.core`, `rupicard.route`,
+/// `rupicard.launcher`, `rupicard.selftest`) come only from the launcher's own
+/// native command line. An invocation that already carries one, in its JVM
+/// options or in an environment variable the `java` launcher reads, is never
+/// routed natively (S0A, lead ruling on the launcher properties).
+pub fn foreign_rupicard_property(cl: &CommandLine, env: &[(OsString, OsString)]) -> Option<String> {
+    if let Some(o) = cl
+        .jvm
+        .iter()
+        .find(|o| o.as_encoded_bytes().starts_with(b"-Drupicard."))
+    {
+        return Some(format!(
+            "JVM option {}: rupicard.* properties come only from the launcher",
+            o.to_string_lossy()
+        ));
+    }
+    for (n, v) in env {
+        if JAVA_OPTION_ENV.iter().any(|e| n == e)
+            && v.as_encoded_bytes()
+                .windows(11)
+                .any(|w| w == b"-Drupicard.")
+        {
+            return Some(format!(
+                "environment variable {} sets a rupicard.* property: they come only from the launcher",
+                n.to_string_lossy()
+            ));
+        }
+    }
+    None
 }
 
 /// The `--explain-route` text.
@@ -663,6 +701,17 @@ pub fn backend_value(env: &[(OsString, OsString)]) -> Result<Option<&OsStr>, Str
     Ok(first)
 }
 
+/// Checks `RUPICARD_BATCH_SIZE` in `env` (every value it has there); the
+/// error is the one-line message without its newline.
+pub fn batch_size(env: &[(OsString, OsString)]) -> Result<(), String> {
+    let values: Vec<&OsStr> = env
+        .iter()
+        .filter(|(n, _)| n == rupicard_boundary::batch::ENV)
+        .map(|(_, v)| v.as_os_str())
+        .collect();
+    rupicard_boundary::batch::requested(&values).map(|_| ())
+}
+
 /// The launcher (`src/bin/rupicard.rs` calls this): `args` without argv[0],
 /// `env` the process's environment entries exactly as received, `closed` the
 /// standard descriptors closed at start. Decides, prints what it has to, and
@@ -688,6 +737,15 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
         Ok(m) => m,
         Err(msg) => return exit(&msg, EXIT_USAGE),
     };
+    // Under RUPICARD_BACKEND=rust an invalid RUPICARD_BATCH_SIZE is a usage
+    // error before anything else, as a conflicting RUPICARD_BACKEND is: no
+    // routing, no JVM, no record. Stock never reads it. The core checks it
+    // again, first, for a JVM started without the launcher.
+    if matches!(mode, Mode::Rust)
+        && let Err(msg) = batch_size(&env)
+    {
+        return exit(&format!("{msg}\n"), EXIT_USAGE);
+    }
     let cl = match split(args) {
         Ok(c) => c,
         Err(msg) => return exit(&msg, EXIT_USAGE),
@@ -743,12 +801,14 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
             }
             exit(REFUSAL_LINE, EXIT_REFUSED)
         }
-        Decision::Native { .. } => {
+        Decision::Native {
+            rule, table_sha256, ..
+        } => {
             // Reached only for a tool registered native with an implemented
             // rule. Before any JVM starts, the pins are verified (PLAN-v2 2.4,
             // item 3): a mismatch is not the verified platform, so strict mode
-            // refuses. No tool is registered native until S0A provides the
-            // native runtime, so after the check this is an internal error,
+            // refuses. Then the native command (S0A, crate::native_exec); a
+            // core library or boot jar that is missing is an internal error,
             // never a fallback.
             match p.verify() {
                 Err(mismatches) => {
@@ -757,10 +817,24 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
                     }
                     exit(REFUSAL_LINE, EXIT_REFUSED)
                 }
-                Ok(()) => exit(
-                    "rupicard: internal error: the native runtime is not part of this build\n",
-                    EXIT_INTERNAL,
-                ),
+                Ok(()) => match crate::native_exec::command(&p, &cl, &rule, &table_sha256) {
+                    Err(e) => exit(&format!("rupicard: internal error: {e}\n"), EXIT_INTERNAL),
+                    Ok(cmd) => {
+                        if cl.dry_run {
+                            if let Err(e) = out.write("dry-run command", &dry_run_line(&cmd)) {
+                                return exit(&e, EXIT_INTERNAL);
+                            }
+                            return Outcome::Exit(0);
+                        }
+                        if !runs {
+                            return Outcome::Exit(0);
+                        }
+                        Outcome::Exec {
+                            path: p.java.clone(),
+                            argv: cmd,
+                        }
+                    }
+                },
             }
         }
         Decision::Internal { reason } => exit(
