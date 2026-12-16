@@ -11,10 +11,10 @@
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::arguments::{self, Filter, Found, Handle};
-use rupicard_spi::runtime;
+use rupicard_spi::runtime::{self, Join};
 
 use crate::picard::cmdline::command_line_program::{self, ToolClass};
-use crate::picard::picard_exception::throwable;
+use crate::picard::picard_exception::{throwable, throwable_from};
 
 const PICARD_COMMAND_LINE: &str = "picard.cmdline.PicardCommandLine";
 /// `PicardCommandLine.getPackageList()`.
@@ -26,28 +26,28 @@ const RUNTIME_EXCEPTION: &str = "java.lang.RuntimeException";
 pub enum Programs {
     /// The programs, by simple name (in scan order).
     Map(Vec<ToolClass>),
-    /// Stock throws a RuntimeException with this message.
-    Failure(JavaString),
+    /// Two programs have this simple name.
+    Collision(JavaString),
+    /// The simple names of classes without the annotation.
+    Missing(Vec<JavaString>),
 }
 
 /// The consumer of `processAllCommandLinePrograms` and the check after it: a
 /// collision throws at once, the missing annotations after the whole scan.
 pub fn programs(found: &[Found]) -> Programs {
     let mut map: Vec<ToolClass> = Vec::new();
-    let mut missing: Vec<&JavaString> = Vec::new();
+    let mut missing = Vec::new();
     for f in found {
         match f.filter {
             Filter::Passed {
                 annotated: false, ..
-            } => missing.push(&f.simple_name),
+            } => missing.push(f.simple_name.clone()),
             Filter::Passed {
                 omit_from_command_line: false,
                 ..
             } => {
                 if map.iter().any(|t| t.simple_name == f.simple_name) {
-                    let mut m = JavaString::of("Simple class name collision: ").0;
-                    m.extend_from_slice(f.simple_name.units());
-                    return Programs::Failure(JavaString(m));
+                    return Programs::Collision(f.simple_name.clone());
                 }
                 map.push(ToolClass {
                     name: f.name.clone(),
@@ -60,17 +60,14 @@ pub fn programs(found: &[Found]) -> Programs {
     if missing.is_empty() {
         return Programs::Map(map);
     }
-    let mut m = JavaString::of(
-        "The following classes are missing the required CommandLineProgramProperties annotation: ",
-    )
-    .0;
-    for (i, s) in missing.iter().enumerate() {
-        if i > 0 {
-            m.extend(", ".encode_utf16());
-        }
-        m.extend_from_slice(s.units());
-    }
-    Programs::Failure(JavaString(m))
+    Programs::Missing(missing)
+}
+
+/// `new RuntimeException(text + names)`.
+fn failure<T: Transport>(ch: &mut Channel<T>, text: &str, names: &JavaString) -> Fault {
+    let mut m = JavaString::of(text).0;
+    m.extend_from_slice(names.units());
+    throwable(ch, RUNTIME_EXCEPTION, Some(&JavaString(m)), None)
 }
 
 /// `extractCommandLineProgram(args, packageList, commandLineName)` for a
@@ -89,7 +86,14 @@ pub fn extract_command_line_program<T: Transport>(
     )?;
     let map = match programs(&found) {
         Programs::Map(m) => m,
-        Programs::Failure(m) => return Err(throwable(ch, RUNTIME_EXCEPTION, Some(&m), None)),
+        Programs::Collision(name) => {
+            return Err(failure(ch, "Simple class name collision: ", &name));
+        }
+        Programs::Missing(names) => {
+            let names = runtime::join(ch, Join::Collectors, &names, ", ")?;
+            let m = "The following classes are missing the required CommandLineProgramProperties annotation: ";
+            return Err(failure(ch, m, &names));
+        }
     };
     let Some(class) = map.into_iter().find(|t| t.simple_name == *tool) else {
         return Ok(None);
@@ -106,8 +110,7 @@ pub fn extract_command_line_program<T: Transport>(
         Err(Fault::Thrown(t))
             if runtime::token_instanceof(ch, t.id, "java.lang.ReflectiveOperationException")? =>
         {
-            let m = t.text().clone();
-            Err(throwable(ch, RUNTIME_EXCEPTION, Some(&m), Some(&t)))
+            Err(throwable_from(ch, RUNTIME_EXCEPTION, &t))
         }
         Err(f) => Err(f),
     }
@@ -156,7 +159,7 @@ mod tests {
                 found("picard.a.One", OK),
                 found("picard.b.One", OK),
             ]),
-            Programs::Failure(JavaString::of("Simple class name collision: One"))
+            Programs::Collision(JavaString::of("One"))
         );
         assert_eq!(
             programs(&[
@@ -164,9 +167,7 @@ mod tests {
                 found("a.One", OK),
                 found("a.Y", MISSING)
             ]),
-            Programs::Failure(JavaString::of(
-                "The following classes are missing the required CommandLineProgramProperties annotation: X, Y"
-            ))
+            Programs::Missing(vec![JavaString::of("X"), JavaString::of("Y")])
         );
     }
 }

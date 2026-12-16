@@ -70,6 +70,10 @@ public final class Family0 implements Family {
     static final int CHECK_FIELDS = 24;
     static final int PARSE_NUMBER = 25;
     static final int SPLIT = 26;
+    static final int STRING_HEADER = 27;
+    static final int NOT_BLANK = 28;
+    static final int JOIN = 29;
+    static final int PACKAGE_NAME = 30;
 
     // FILE kinds: u8 kind, str path; each on new File(path)
     static final int F_EXISTS = 0;
@@ -85,6 +89,11 @@ public final class Family0 implements Family {
     static final int N_LONG = 1;
     static final int N_FLOAT = 2;
     static final int N_DOUBLE = 3;
+
+    // NEW_THROWABLE: the constructor's arguments
+    static final int A_MESSAGE = 0;
+    static final int A_MESSAGE_AND_CAUSE = 1;
+    static final int A_CAUSE = 2;
 
     // effects
     static final int E_PRINT = 0;
@@ -240,6 +249,19 @@ public final class Family0 implements Family {
                 }
                 return Status.OK;
             }
+            case STRING_HEADER:
+                return Family0Hts.stringHeader(in);
+            case NOT_BLANK:
+                return Family0Hts.notBlank(in, out);
+            case JOIN:
+                return Family0Hts.join(in, out);
+            case PACKAGE_NAME: {
+                final Class<?> c = loaded(in.strNonNull());
+                in.end();
+                final String name = Stock.call(() -> c.getPackage().getName());
+                out.str(name);
+                return Status.OK;
+            }
             case PARSE_NUMBER: {
                 final int kind = in.u8();
                 final String text = in.strNonNull();
@@ -385,16 +407,29 @@ public final class Family0 implements Family {
         return false;
     }
 
+    /** A class that stock has loaded at this point. Initializes nothing. */
+    private static Class<?> loaded(final String name) {
+        try {
+            return Class.forName(name, false, Boot.class.getClassLoader());
+        } catch (final ClassNotFoundException e) {
+            throw new ProtocolError("no class " + name);
+        }
+    }
+
     /**
-     * NEW_THROWABLE: str class, str message (nullable), i64 cause token (0 for none). Answers OK
-     * with i64 token, or EXCEPTION when the constructor itself throws.
+     * NEW_THROWABLE: str class, u8 the constructor's arguments (A_MESSAGE, A_MESSAGE_AND_CAUSE,
+     * A_CAUSE), then those: str message (nullable), i64 token of the cause. Answers OK with the new
+     * token as an EXCEPTION carries it, or EXCEPTION when the constructor itself throws.
      */
     private static int newThrowable(final In in, final Out out) throws Stock.Raised {
         final String cls = in.strNonNull();
-        final String message = in.str();
-        final long cause = in.i64();
+        final int kind = in.u8();
+        if (kind > A_CAUSE) {
+            throw new ProtocolError("unknown constructor arguments " + kind);
+        }
+        final String message = kind == A_CAUSE ? null : in.str();
+        final Throwable cause = kind == A_MESSAGE ? null : Tokens.get(in.i64());
         in.end();
-        final Throwable causeT = cause == 0 ? null : Tokens.get(cause);
         final ClassLoader loader = Boot.class.getClassLoader();
         final Class<?> c = Stock.call(() -> {
             try {
@@ -408,19 +443,23 @@ public final class Family0 implements Family {
         }
         final Throwable t = Stock.call(() -> {
             try {
-                return (Throwable) (causeT == null
-                        ? c.getConstructor(String.class).newInstance(message)
-                        : c.getConstructor(String.class, Throwable.class).newInstance(message, causeT));
+                switch (kind) {
+                    case A_MESSAGE:
+                        return (Throwable) c.getConstructor(String.class).newInstance(message);
+                    case A_MESSAGE_AND_CAUSE:
+                        return (Throwable) c.getConstructor(String.class, Throwable.class).newInstance(message, cause);
+                    default:
+                        return (Throwable) c.getConstructor(Throwable.class).newInstance(cause);
+                }
             } catch (final NoSuchMethodException e) {
-                throw new ProtocolError(
-                        cls + " has no public (String" + (causeT == null ? "" : ", Throwable") + ") constructor");
+                throw new ProtocolError(cls + " has no such public constructor: " + e.getMessage());
             } catch (final InvocationTargetException e) {
                 throw e.getCause();
             } catch (final ReflectiveOperationException e) {
                 throw new ProtocolError("cannot construct " + cls + ": " + e);
             }
         });
-        out.i64(Tokens.put(t));
+        Tokens.describe(out, Tokens.put(t), Tokens.NO_CONTEXT);
         return Status.OK;
     }
 

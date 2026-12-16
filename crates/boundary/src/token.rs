@@ -9,15 +9,59 @@
 
 use crate::wire::{JavaString, Reader, WireError};
 
+/// What a Throwable says when it is asked for a text: its class may compute the
+/// text, and that may raise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Said<T> {
+    Text(T),
+    Raises,
+}
+
 /// One level of a cause chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Level {
+    class: JavaString,
+    message: Said<Option<JavaString>>,
+    text: Said<JavaString>,
+}
+
+impl Level {
     /// Binary class name.
-    pub class: JavaString,
-    /// `getMessage()`, None for null.
-    pub message: Option<JavaString>,
-    /// `toString()`.
-    pub to_string: JavaString,
+    pub fn class(&self) -> &JavaString {
+        &self.class
+    }
+
+    /// `getMessage()`, None for null. If it raises, stock's code would raise
+    /// where it asks; Rust has no text to go on with, and the panic ends the
+    /// command with exit 70.
+    pub fn message(&self) -> Option<&JavaString> {
+        match &self.message {
+            Said::Text(m) => m.as_ref(),
+            Said::Raises => panic!("getMessage() of a {} raises", self.class),
+        }
+    }
+
+    /// `toString()`. If it raises: as for [`Level::message`].
+    pub fn text(&self) -> &JavaString {
+        match &self.text {
+            Said::Text(t) => t,
+            Said::Raises => panic!("toString() of a {} raises", self.class),
+        }
+    }
+}
+
+/// How the chain that Rust got ends. Only [`ChainEnd::Complete`] says that the
+/// last level has no cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainEnd {
+    /// `getCause()` of the last level is null.
+    Complete,
+    /// There are more than [`MAX_CHAIN`] levels.
+    TooLong,
+    /// The cause of the last level is one of the levels.
+    Cycle,
+    /// `getCause()` of the last level raises.
+    CauseRaises,
 }
 
 /// A Java Throwable held in Java.
@@ -27,18 +71,21 @@ pub struct Token {
     pub id: i64,
     /// The failing effect's index, when the Throwable came from a replay.
     pub context: Option<u32>,
-    /// The cause chain, outermost first. It is cut at 64 levels, at a cycle, and
-    /// before a level whose `getMessage()`, `toString()` or `getCause()` raises:
-    /// empty if that is the Throwable itself.
-    pub chain: Vec<Level>,
+    /// The Throwable itself.
+    own: Level,
+    /// Its causes.
+    causes: Vec<Level>,
+    end: ChainEnd,
 }
 
 /// The longest chain Java ships.
 pub const MAX_CHAIN: usize = 64;
 
 impl Token {
-    /// Decodes an EXCEPTION payload: i32 context (-1 none), i64 token, i32
-    /// chain length, then per level class, message, toString.
+    /// Decodes an EXCEPTION payload: i32 context (-1 none), i64 token, u8 how
+    /// the chain ends, i32 its length (at least 1), then per level the class,
+    /// the message and the toString, the last two each as u8 1 if it raises, or
+    /// u8 0 and the string.
     pub fn read(r: &mut Reader<'_>) -> Result<Token, WireError> {
         let context = r.i32()?;
         let context = if context == -1 {
@@ -53,48 +100,49 @@ impl Token {
         if id < 1 {
             return Err(WireError(format!("token id {id}")));
         }
-        let n = r.count(15)?;
-        if n > MAX_CHAIN {
+        let end = match r.u8()? {
+            0 => ChainEnd::Complete,
+            1 => ChainEnd::TooLong,
+            2 => ChainEnd::Cycle,
+            3 => ChainEnd::CauseRaises,
+            e => return Err(WireError(format!("the end {e} of a cause chain"))),
+        };
+        let n = r.count(6)?;
+        if n == 0 || n > MAX_CHAIN {
             return Err(WireError(format!("cause chain of {n} levels")));
         }
-        let mut chain = Vec::with_capacity(n);
-        for _ in 0..n {
-            chain.push(Level {
-                class: r.java()?,
-                message: r.java_opt()?,
-                to_string: r.java()?,
-            });
-        }
+        let own = level(r)?;
+        let causes = (1..n).map(|_| level(r)).collect::<Result<_, _>>()?;
         r.end()?;
-        Ok(Token { id, context, chain })
-    }
-
-    /// The Throwable's own level. Without one its text can't be had: stock's
-    /// code would raise here, so going on with another text would be wrong, and
-    /// the panic ends the command with exit 70. Raising the token needs no text.
-    fn own(&self) -> &Level {
-        match self.chain.first() {
-            Some(l) => l,
-            None => panic!(
-                "token {}: its Throwable raises when it is asked for its text",
-                self.id
-            ),
-        }
+        Ok(Token {
+            id,
+            context,
+            own,
+            causes,
+            end,
+        })
     }
 
     /// The Throwable's own class.
     pub fn class(&self) -> &JavaString {
-        &self.own().class
+        &self.own.class
     }
 
-    /// `getMessage()`, None for null.
+    /// `getMessage()`: see [`Level::message`].
     pub fn message(&self) -> Option<&JavaString> {
-        self.own().message.as_ref()
+        self.own.message()
     }
 
-    /// `toString()`.
+    /// `toString()`: see [`Level::text`].
     pub fn text(&self) -> &JavaString {
-        &self.own().to_string
+        self.own.text()
+    }
+
+    /// The causes that Java shipped, outermost first, and how the chain ends.
+    /// Whoever decides something by a cause that is not there has to look at
+    /// the second value: only a complete chain has no more causes.
+    pub fn causes(&self) -> (&[Level], ChainEnd) {
+        (&self.causes, self.end)
     }
 
     /// True when the Throwable's own class has this binary name (exact
@@ -102,6 +150,33 @@ impl Token {
     pub fn is_class(&self, name: &str) -> bool {
         self.class().eq_str(name)
     }
+
+    /// For a message of ours: the `toString()`, or the class if that raises.
+    pub fn describe(&self) -> String {
+        match &self.own.text {
+            Said::Text(t) => t.to_string_lossy(),
+            Said::Raises => format!("{} (its toString() raises)", self.own.class),
+        }
+    }
+}
+
+fn level(r: &mut Reader<'_>) -> Result<Level, WireError> {
+    let class = r.java()?;
+    let message = if r.bool()? {
+        Said::Raises
+    } else {
+        Said::Text(r.java_opt()?)
+    };
+    let text = if r.bool()? {
+        Said::Raises
+    } else {
+        Said::Text(r.java()?)
+    };
+    Ok(Level {
+        class,
+        message,
+        text,
+    })
 }
 
 #[cfg(test)]
@@ -109,62 +184,101 @@ mod tests {
     use super::*;
     use crate::wire::Writer;
 
-    fn payload(ctx: i32, id: i64, levels: &[(&str, Option<&str>, &str)]) -> Vec<u8> {
+    /// Class, message and toString of a level; None where it raises.
+    type Row<'a> = (&'a str, Option<Option<&'a str>>, Option<&'a str>);
+
+    fn payload(ctx: i32, id: i64, end: u8, levels: &[Row<'_>]) -> Vec<u8> {
         let mut w = Writer::new();
-        w.i32(ctx).i64(id).i32(levels.len() as i32);
+        w.i32(ctx).i64(id).u8(end).i32(levels.len() as i32);
         for (c, m, t) in levels {
-            w.str(c).unwrap().str_opt(*m).unwrap().str(t).unwrap();
+            w.str(c).unwrap().bool(m.is_none());
+            if let Some(m) = m {
+                w.str_opt(*m).unwrap();
+            }
+            w.bool(t.is_none());
+            if let Some(t) = t {
+                w.str(t).unwrap();
+            }
         }
         w.take()
     }
 
+    fn read(b: &[u8]) -> Result<Token, WireError> {
+        Token::read(&mut Reader::new(b))
+    }
+
+    const A: Row<'static> = ("a", Some(None), Some("a"));
+    const SILENT: Row<'static> = ("b.Silent", None, None);
+
     #[test]
     fn decodes_a_chain() {
-        let b = payload(
-            3,
-            7,
-            &[
-                (
-                    "java.lang.RuntimeException",
-                    Some("outer"),
-                    "java.lang.RuntimeException: outer",
-                ),
-                ("java.io.IOException", None, "java.io.IOException"),
-            ],
+        let outer = (
+            "java.lang.RuntimeException",
+            Some(Some("outer")),
+            Some("java.lang.RuntimeException: outer"),
         );
-        let t = Token::read(&mut Reader::new(&b)).unwrap();
-        assert_eq!(t.id, 7);
-        assert_eq!(t.context, Some(3));
+        let io = ("java.io.IOException", Some(None), Some("x"));
+        let t = read(&payload(3, 7, 0, &[outer, io])).unwrap();
+        assert_eq!((t.id, t.context), (7, Some(3)));
         assert!(t.is_class("java.lang.RuntimeException"));
-        assert_eq!(t.chain[1].message, None);
-    }
-
-    /// Its Throwable raises when it is asked for its text.
-    fn silent() -> Token {
-        Token::read(&mut Reader::new(&payload(-1, 9, &[]))).unwrap()
-    }
-
-    #[test]
-    fn a_token_without_texts_can_be_raised() {
-        assert_eq!(silent().id, 9);
-        let f = crate::channel::Fault::Thrown(silent());
-        assert_eq!(f.to_string(), "Java exception (token 9, no text)");
+        assert_eq!(t.message().unwrap().to_string_lossy(), "outer");
+        assert_eq!(
+            t.text().to_string_lossy(),
+            "java.lang.RuntimeException: outer"
+        );
+        let (causes, end) = t.causes();
+        assert_eq!((causes.len(), end), (1, ChainEnd::Complete));
+        assert!(causes[0].class().eq_str("java.io.IOException"));
+        assert_eq!(causes[0].message(), None);
     }
 
     #[test]
-    #[should_panic(expected = "token 9: its Throwable raises when it is asked for its text")]
-    fn the_text_of_a_token_without_texts_is_refused() {
-        silent().message();
+    fn a_chain_says_why_it_ends() {
+        for (b, want) in [
+            (0, ChainEnd::Complete),
+            (1, ChainEnd::TooLong),
+            (2, ChainEnd::Cycle),
+            (3, ChainEnd::CauseRaises),
+        ] {
+            assert_eq!(
+                read(&payload(-1, 1, b, &[A])).unwrap().causes(),
+                (&[][..], want)
+            );
+        }
+        assert!(read(&payload(-1, 1, 4, &[A])).is_err());
+    }
+
+    #[test]
+    fn a_throwable_without_texts_can_be_raised() {
+        let t = read(&payload(-1, 9, 0, &[SILENT])).unwrap();
+        assert!(t.is_class("b.Silent"));
+        assert_eq!(
+            crate::channel::Fault::Thrown(t).to_string(),
+            "Java exception b.Silent (its toString() raises)"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "getMessage() of a b.Silent raises")]
+    fn a_message_that_raises_is_refused() {
+        let _ = read(&payload(-1, 9, 0, &[SILENT])).unwrap().message();
+    }
+
+    #[test]
+    #[should_panic(expected = "toString() of a b.Silent raises")]
+    fn a_text_that_raises_is_refused() {
+        let _ = read(&payload(-1, 9, 0, &[SILENT])).unwrap().text();
     }
 
     #[test]
     fn refuses_bad_tokens() {
-        assert!(Token::read(&mut Reader::new(&payload(-1, 0, &[("a", None, "a")]))).is_err());
-        let long = vec![("a", None, "a"); MAX_CHAIN + 1];
-        assert!(Token::read(&mut Reader::new(&payload(-1, 1, &long))).is_err());
-        assert!(Token::read(&mut Reader::new(&payload(-5, 1, &[("a", None, "a")]))).is_err());
-        let mut b = payload(-1, 1, &[("a", None, "a")]);
+        assert!(read(&payload(-1, 1, 0, &[A; MAX_CHAIN])).is_ok());
+        assert!(read(&payload(-1, 1, 0, &[A; MAX_CHAIN + 1])).is_err());
+        assert!(read(&payload(-1, 1, 0, &[])).is_err());
+        assert!(read(&payload(-1, 0, 0, &[A])).is_err());
+        assert!(read(&payload(-5, 1, 0, &[A])).is_err());
+        let mut b = payload(-1, 1, 0, &[A]);
         b.push(0);
-        assert!(Token::read(&mut Reader::new(&b)).is_err());
+        assert!(read(&b).is_err());
     }
 }

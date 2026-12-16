@@ -21,7 +21,7 @@ use rupicard_boundary::token::Token;
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::arguments::{self, Handle, Parser, Target};
-use rupicard_spi::runtime::{self, FileOp, Global, Stream};
+use rupicard_spi::runtime::{self, FileOp, Global, Join, Stream};
 
 use super::argumentcollections::reference_argument_collection;
 use super::command_line_syntax_translater::{
@@ -29,7 +29,6 @@ use super::command_line_syntax_translater::{
 };
 use crate::picard::nio::path_provider;
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
-use crate::picard::picard_exception::throwable;
 use crate::picard::util::r_executor::{self, RService};
 
 /// The class.
@@ -288,11 +287,13 @@ impl<T: Transport> Clp<'_, T> {
 
         // the default headers
         let (start_millis, start_date) = runtime::now(self.ch)?;
-        let command_line = self.command_line.clone().unwrap_or_default();
-        self.string_header(&command_line)?;
-        self.default_headers.push(command_line);
-        self.default_headers
-            .push(concat(&[&u("Started on: "), start_date.units()]));
+        // a line feed in the command line raises here: such a command never
+        // reaches doWork
+        let started = concat(&[&u("Started on: "), start_date.units()]);
+        let command_line = self.command_line.clone();
+        runtime::string_headers(self.ch, &[command_line.as_ref(), Some(&started)])?;
+        self.default_headers.extend(command_line);
+        self.default_headers.push(started);
 
         (self.phase)(&Phase::Globals);
         let common = self.load_common()?;
@@ -350,21 +351,6 @@ impl<T: Transport> Clp<'_, T> {
             }
         }
         result
-    }
-
-    /// The check in HTSJDK's `new StringHeader(text)`: a line feed in the
-    /// text throws, so a command line with one never reaches `doWork`.
-    fn string_header(&mut self, text: &JavaString) -> Result<(), Fault> {
-        if !text.units().contains(&u16::from(b'\n')) {
-            return Ok(());
-        }
-        let m = JavaString::of("Supplied String contains illegal character '\n'.");
-        Err(throwable(
-            self.ch,
-            "java.lang.IllegalArgumentException",
-            Some(&m),
-            None,
-        ))
     }
 
     /// `Log.getInstance(getClass()).info(...)` of the syntax note.
@@ -702,20 +688,17 @@ impl<T: Transport> Clp<'_, T> {
 
     fn banner_environment(&mut self) -> Result<(), Fault> {
         let mut providers = Vec::new();
-        for (i, p) in path_provider::values(self.ch)?.into_iter().enumerate() {
-            if i > 0 {
-                providers.push(u16::from(b' '));
-            }
-            let s = runtime::format(
+        for p in path_provider::values(self.ch)? {
+            providers.push(runtime::format(
                 self.ch,
                 "Provider %s is%s available;",
                 &[
                     Value::Str(p.name),
                     Value::str(if p.is_available { "" } else { " not" }),
                 ],
-            )?;
-            providers.extend_from_slice(s.units());
+            )?);
         }
+        let providers = runtime::join(self.ch, Join::Collectors, &providers, " ")?;
         let (deflater, inflater) = runtime::using_intel(self.ch)?;
         let intel = |b: bool| Value::str(if b { "Intel" } else { "Jdk" });
         let (_, date) = runtime::now(self.ch)?;
@@ -733,7 +716,7 @@ impl<T: Transport> Clp<'_, T> {
         }
         args.push(intel(deflater));
         args.push(intel(inflater));
-        args.push(Value::Str(JavaString(providers)));
+        args.push(Value::Str(providers));
         args.push(opt_value(self.version()?));
         let msg = runtime::format(
             self.ch,
@@ -767,7 +750,7 @@ impl<T: Transport> Clp<'_, T> {
             Stream::Err,
             &Value::str(&format!("Runtime.totalMemory()={total}")),
         )?;
-        if ret != 0 && has_web_documentation(&self.class.name) {
+        if ret != 0 && has_web_documentation(self.ch, &self.class.name)? {
             runtime::println(self.ch, Stream::Err, &Value::str(&faq_link()))?;
         }
         self.ch.flush()
@@ -804,22 +787,15 @@ pub fn use_legacy_parser<T: Transport>(ch: &mut Channel<T>) -> Result<bool, Faul
     }
 }
 
-/// `clazz.getPackage().getName()` for a class in a named package.
-fn package_name(class: &JavaString) -> JavaString {
-    let units = class.units();
-    let end = units
+/// `hasWebDocumentation(clazz)`, for a class that is loaded.
+pub fn has_web_documentation<T: Transport>(
+    ch: &mut Channel<T>,
+    class: &JavaString,
+) -> Result<bool, Fault> {
+    let package = runtime::package_name(ch, class)?;
+    Ok(PACKAGES_WITH_WEB_DOCUMENTATION
         .iter()
-        .rposition(|&c| c == u16::from(b'.'))
-        .unwrap_or(0);
-    JavaString(units[..end].to_vec())
-}
-
-/// `hasWebDocumentation(clazz)`.
-pub fn has_web_documentation(class: &JavaString) -> bool {
-    let package = package_name(class);
-    PACKAGES_WITH_WEB_DOCUMENTATION
-        .iter()
-        .any(|p| package.units().starts_with(&u(p)))
+        .any(|p| package.units().starts_with(&u(p))))
 }
 
 /// `getFaqLink()`.
@@ -828,19 +804,22 @@ pub fn faq_link() -> String {
 }
 
 /// The static `getStandardUsagePreamble(mainClass)`.
-pub fn standard_usage_preamble(class: &ToolClass) -> JavaString {
+pub fn standard_usage_preamble<T: Transport>(
+    ch: &mut Channel<T>,
+    class: &ToolClass,
+) -> Result<JavaString, Fault> {
     let simple = class.simple_name.units();
     let mut v = u("USAGE: ");
     v.extend_from_slice(simple);
     v.extend(u(" [options]\n\n"));
-    if has_web_documentation(&class.name) {
+    if has_web_documentation(ch, &class.name)? {
         v.extend(u(
             "Documentation: http://broadinstitute.github.io/picard/command-line-overview.html",
         ));
         v.extend_from_slice(simple);
         v.extend(u("\n\n"));
     }
-    JavaString(v)
+    Ok(JavaString(v))
 }
 
 /// `checkRInstallation(has_chart_output)`: false when R cannot run (an
@@ -865,33 +844,4 @@ pub fn check_r_installation<T: Transport, S: RService<T>>(
         }
     }
     Ok(true)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn j(s: &str) -> JavaString {
-        JavaString::of(s)
-    }
-
-    #[test]
-    fn web_documentation_follows_the_package() {
-        assert!(has_web_documentation(&j("picard.sam.ViewSam")));
-        assert!(has_web_documentation(&j("picardx.Tool")));
-        assert!(!has_web_documentation(&j("org.other.Tool")));
-        assert!(!has_web_documentation(&j("NoPackage")));
-    }
-
-    #[test]
-    fn usage_preamble_text() {
-        let t = ToolClass {
-            name: j("picard.sam.ViewSam"),
-            simple_name: j("ViewSam"),
-        };
-        assert_eq!(
-            standard_usage_preamble(&t).to_string_lossy(),
-            "USAGE: ViewSam [options]\n\nDocumentation: http://broadinstitute.github.io/picard/command-line-overview.htmlViewSam\n\n"
-        );
-    }
 }

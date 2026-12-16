@@ -6,6 +6,7 @@
 
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::tally::{JavaTally, SourceCount};
+use rupicard_boundary::token::Token;
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::{JavaString, Reader, WireError, Writer};
 
@@ -68,6 +69,14 @@ pub const OP_CHECK_FIELDS: u8 = 24;
 pub const OP_PARSE_NUMBER: u8 = 25;
 /// `String.split(separator, limit)` of each text.
 pub const OP_SPLIT: u8 = 26;
+/// `new StringHeader(text)` of each text.
+pub const OP_STRING_HEADER: u8 = 27;
+/// `StringUtils.isNotBlank`.
+pub const OP_NOT_BLANK: u8 = 28;
+/// Texts joined by a library method.
+pub const OP_JOIN: u8 = 29;
+/// `getPackage().getName()` of a class.
+pub const OP_PACKAGE_NAME: u8 = 30;
 
 /// Print to System.out or System.err.
 pub const EFFECT_PRINT: u8 = 0;
@@ -346,22 +355,95 @@ pub fn check_fields<T: Transport>(ch: &mut Channel<T>, fields: &[Field]) -> Resu
     unit(ch, OP_CHECK_FIELDS, 0)
 }
 
-/// NEW_THROWABLE: `new <class>(message[, cause])`; answers the new token. A
-/// constructor that throws answers that Throwable as `Fault::Thrown`.
+/// The arguments of a Throwable's constructor. A cause is a live token.
+#[derive(Clone, Copy, Debug)]
+pub enum Arguments<'a> {
+    /// `(String)`.
+    Message(Option<&'a JavaString>),
+    /// `(String, Throwable)`.
+    MessageAndCause(Option<&'a JavaString>, i64),
+    /// `(Throwable)`.
+    Cause(i64),
+}
+
+/// NEW_THROWABLE: `new <class>(arguments)`; answers the new token. A constructor
+/// that throws answers that Throwable as `Fault::Thrown`.
 pub fn new_throwable<T: Transport>(
     ch: &mut Channel<T>,
     class: &str,
-    message: Option<&str>,
-    cause: Option<i64>,
-) -> Result<i64, Fault> {
-    ch.req()
-        .str(class)?
-        .str_opt(message)?
-        .i64(cause.unwrap_or(0));
+    arguments: Arguments<'_>,
+) -> Result<Token, Fault> {
+    let w = ch.req();
+    w.str(class)?;
+    match arguments {
+        Arguments::Message(m) => w.u8(0).java_opt(m)?,
+        Arguments::MessageAndCause(m, cause) => w.u8(1).java_opt(m)?.i64(cause),
+        Arguments::Cause(cause) => w.u8(2).i64(cause),
+    };
     let mut r = ch.call_ok(SERVICE, OP_NEW_THROWABLE, 0)?;
-    let t = r.i64()?;
+    Ok(Token::read(&mut r)?)
+}
+
+/// STRING_HEADER: `new StringHeader(text)` for each text, in this order.
+pub fn string_headers<T: Transport>(
+    ch: &mut Channel<T>,
+    texts: &[Option<&JavaString>],
+) -> Result<(), Fault> {
+    let w = ch.req();
+    w.count(texts.len())?;
+    for t in texts {
+        w.java_opt(*t)?;
+    }
+    unit(ch, OP_STRING_HEADER, 0)
+}
+
+/// NOT_BLANK: `StringUtils.isNotBlank(text)` of Commons Lang.
+pub fn is_not_blank<T: Transport>(
+    ch: &mut Channel<T>,
+    text: Option<&JavaString>,
+) -> Result<bool, Fault> {
+    ch.req().java_opt(text)?;
+    let mut r = ch.call_ok(SERVICE, OP_NOT_BLANK, 0)?;
+    let b = r.bool()?;
     r.end()?;
-    Ok(t)
+    Ok(b)
+}
+
+/// The library method that joins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    /// `CollectionUtil.join(texts, separator)` of HTSJDK. It leaves the
+    /// separator out as long as the result is empty.
+    CollectionUtil = 0,
+    /// `Collectors.joining(separator)`.
+    Collectors = 1,
+}
+
+/// JOIN: the texts, joined.
+pub fn join<T: Transport>(
+    ch: &mut Channel<T>,
+    method: Join,
+    texts: &[JavaString],
+    separator: &str,
+) -> Result<JavaString, Fault> {
+    let w = ch.req();
+    w.u8(method as u8).str(separator)?.count(texts.len())?;
+    for t in texts {
+        w.java(t)?;
+    }
+    non_null(one_string(ch.call_ok(SERVICE, OP_JOIN, 0)?)?, "JOIN")
+}
+
+/// PACKAGE_NAME: `clazz.getPackage().getName()` of a class that is loaded.
+pub fn package_name<T: Transport>(
+    ch: &mut Channel<T>,
+    class: &JavaString,
+) -> Result<JavaString, Fault> {
+    ch.req().java(class)?;
+    non_null(
+        one_string(ch.call_ok(SERVICE, OP_PACKAGE_NAME, 0)?)?,
+        "PACKAGE_NAME",
+    )
 }
 
 fn one_string(mut r: Reader<'_>) -> Result<Option<JavaString>, Fault> {

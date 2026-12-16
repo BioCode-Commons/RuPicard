@@ -7,12 +7,17 @@ import htsjdk.samtools.SAMFileWriterFactory;
 import htsjdk.samtools.SAMFileWriterImpl;
 import htsjdk.samtools.SamReaderFactory;
 import htsjdk.samtools.ValidationStringency;
+import htsjdk.samtools.metrics.StringHeader;
 import htsjdk.samtools.util.BlockCompressedOutputStream;
 import htsjdk.samtools.util.BlockGunzipper;
+import htsjdk.samtools.util.CollectionUtil;
 import htsjdk.samtools.util.IOUtil;
 import htsjdk.samtools.util.Log;
 import htsjdk.variant.variantcontext.writer.Options;
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder;
+import java.util.Arrays;
+import java.util.stream.Collectors;
+import org.apache.commons.lang3.StringUtils;
 import picard.nio.PathProvider;
 import org.rupicard.boot.Effects;
 import org.rupicard.boot.In;
@@ -25,8 +30,9 @@ import org.rupicard.boot.Values;
 
 /**
  * Family 0's operations on HTSJDK, GKL and Picard global state: the template's global settings
- * (CommandLineProgram.instanceMain, in stock order), their read-backs, and logging through
- * HTSJDK's {@code Log}. A separate class so that the handshake and the no-op probe never load a
+ * (CommandLineProgram.instanceMain, in stock order), their read-backs, logging through HTSJDK's
+ * {@code Log}, and the small library methods that the template and RExecutor call (L194). A
+ * separate class so that the handshake and the no-op probe never load a
  * third-party class.
  */
 final class Family0Hts {
@@ -48,6 +54,10 @@ final class Family0Hts {
     static final int Q_INDEX_MD5_DEFAULTS = 0;
     static final int Q_USING_INTEL = 1;
     static final int Q_PATH_PROVIDERS = 2;
+
+    // JOIN methods: u8 method
+    static final int J_COLLECTION_UTIL = 0;
+    static final int J_COLLECTORS = 1;
 
     // HTS_PATH kinds: u8 kind, str argument
     static final int P_SCHEME = 0;
@@ -234,6 +244,53 @@ final class Family0Hts {
                     return IOUtil.getPath(arg).toFile().getPath();
             }
         });
+        out.str(s);
+        return Status.OK;
+    }
+
+    /**
+     * STRING_HEADER: i32 n, n x str (nullable): {@code new StringHeader(text)} for each, in this
+     * order. Empty answer, or EXCEPTION with the index of the text that it refused.
+     */
+    static int stringHeader(final In in) throws Stock.Raised {
+        final String[] texts = in.strings(true);
+        in.end();
+        for (int i = 0; i < texts.length; i++) {
+            final String text = texts[i];
+            try {
+                Stock.call(() -> new StringHeader(text));
+            } catch (final Stock.Raised e) {
+                throw e.at(i);
+            }
+        }
+        return Status.OK;
+    }
+
+    /** NOT_BLANK: str text (nullable). Answers {@code StringUtils.isNotBlank(text)} (Commons Lang 3). */
+    static int notBlank(final In in, final Out out) throws Stock.Raised {
+        final String text = in.str();
+        in.end();
+        final boolean b = Stock.call(() -> StringUtils.isNotBlank(text));
+        out.bool(b);
+        return Status.OK;
+    }
+
+    /**
+     * JOIN: u8 method, str separator, i32 n, n x str. Answers the texts joined by
+     * {@code CollectionUtil.join(texts, separator)} of HTSJDK (it leaves the separator out while the
+     * result is empty) or by {@code Collectors.joining(separator)}.
+     */
+    static int join(final In in, final Out out) throws Stock.Raised {
+        final int method = in.u8();
+        final String separator = in.strNonNull();
+        final String[] texts = in.strings(false);
+        in.end();
+        if (method > J_COLLECTORS) {
+            throw new ProtocolError("unknown way to join " + method);
+        }
+        final String s = Stock.call(() -> method == J_COLLECTION_UTIL
+                ? CollectionUtil.join(Arrays.asList(texts), separator)
+                : Arrays.stream(texts).collect(Collectors.joining(separator)));
         out.str(s);
         return Status.OK;
     }

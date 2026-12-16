@@ -15,7 +15,7 @@ public final class Tokens {
 
     /** Context of a token that is not tied to an effect. */
     public static final int NO_CONTEXT = -1;
-    /** Longest cause chain shipped; a longer or cyclic chain is cut there. */
+    /** Longest cause chain shipped; a longer one is cut there, and Rust is told. */
     public static final int MAX_CHAIN = 64;
 
     private static Throwable[] table = new Throwable[16];
@@ -89,53 +89,117 @@ public final class Tokens {
     }
 
     /**
-     * Writes an EXCEPTION payload for what stock's code raised: i32 context, i64 token, i32 chain
-     * length, then per level str class, str message (nullable), str toString. Anything written
-     * before is dropped. There is no such method for a plain Throwable: only {@link Stock} can say
-     * that it came from stock's code.
-     *
-     * A class may compute its message, and that may raise (Picard's MultiException does for a child
-     * without a message). Stock meets it only where it asks for the text, so the chain ends before
-     * such a level; with the Throwable itself it has length 0. The token is good all the same.
+     * Writes an EXCEPTION payload for what stock's code raised: {@link #describe} of a new token.
+     * Anything written before is dropped. There is no such method for a plain Throwable: only
+     * {@link Stock} can say that it came from stock's code.
      */
     public static void write(final Out out, final Stock.Raised raised, final int context) {
         out.reset();
-        final Throwable t = raised.thrown();
-        final long id = put(t);
+        describe(out, put(raised.thrown()), context);
+    }
+
+    // how a shipped chain ends
+    static final int COMPLETE = 0;
+    static final int TOO_LONG = 1;
+    static final int CYCLE = 2;
+    static final int CAUSE_RAISES = 3;
+
+    /**
+     * Writes what Rust gets to know of a token: i32 context, i64 token, u8 how the chain ends, i32
+     * chain length, then per level str class, the message and the toString(). Both are u8 1 if the
+     * Throwable raises when it is asked for them, else u8 0 and the str (the message is nullable).
+     *
+     * <p>A class may compute its message, and that may raise (Picard's MultiException does for a
+     * child without a message). Stock meets it only where it asks for the text, and so does Rust.
+     */
+    public static void describe(final Out out, final long id, final int context) {
         final Throwable[] chain = new Throwable[MAX_CHAIN];
-        final String[] texts = new String[2 * MAX_CHAIN];
-        final int n = levels(t, chain, texts);
+        final Object[] texts = new Object[2 * MAX_CHAIN];
+        int n = 0;
+        int end = COMPLETE;
+        Object next = get(id);
+        while (next != null) {
+            if (next == RAISES) {
+                end = CAUSE_RAISES;
+                break;
+            }
+            final Throwable t = (Throwable) next;
+            if (among(chain, n, t)) {
+                end = CYCLE;
+                break;
+            }
+            if (n == MAX_CHAIN) {
+                end = TOO_LONG;
+                break;
+            }
+            chain[n] = t;
+            texts[2 * n] = ask(t, Ask.MESSAGE);
+            texts[2 * n + 1] = ask(t, Ask.TEXT);
+            n++;
+            next = ask(t, Ask.CAUSE);
+        }
         out.i32(context);
         out.i64(id);
+        out.i8(end);
         out.i32(n);
         for (int i = 0; i < n; i++) {
             out.str(chain[i].getClass().getName());
-            out.str(texts[2 * i]);
-            out.str(texts[2 * i + 1]);
+            text(out, texts[2 * i]);
+            text(out, texts[2 * i + 1]);
         }
     }
 
-    /** Fills in the levels of the chain with their messages and toString(), and returns their number. */
-    private static int levels(final Throwable t, final Throwable[] chain, final String[] texts) {
-        final int[] n = new int[1];
-        try {
-            Stock.run(() -> {
-                for (Throwable c = t; c != null && n[0] < MAX_CHAIN; c = c.getCause()) {
-                    final int at = n[0];
-                    for (int i = 0; i < at; i++) {
-                        if (chain[i] == c) {
-                            return;
-                        }
-                    }
-                    texts[2 * at] = c.getMessage();
-                    texts[2 * at + 1] = c.toString();
-                    chain[at] = c;
-                    n[0]++;
-                }
-            });
-        } catch (final Stock.Raised e) {
-            return n[0]; // the levels before the one that raised
+    private static boolean among(final Throwable[] chain, final int n, final Throwable t) {
+        for (int i = 0; i < n; i++) {
+            if (chain[i] == t) {
+                return true;
+            }
         }
-        return n[0];
+        return false;
+    }
+
+    private static void text(final Out out, final Object text) {
+        out.bool(text == RAISES);
+        if (text != RAISES) {
+            out.str((String) text);
+        }
+    }
+
+    /** The answer of a Throwable that raises. */
+    private static final Object RAISES = new Object();
+
+    private static Object ask(final Throwable t, final int what) {
+        try {
+            return Stock.call(new Ask(t, what));
+        } catch (final Stock.Raised e) {
+            return RAISES;
+        }
+    }
+
+    /** One question to a Throwable: its class answers, so it is stock's code. */
+    private static final class Ask implements Stock.Call<Object> {
+        static final int MESSAGE = 0;
+        static final int TEXT = 1;
+        static final int CAUSE = 2;
+
+        private final Throwable t;
+        private final int what;
+
+        Ask(final Throwable t, final int what) {
+            this.t = t;
+            this.what = what;
+        }
+
+        @Override
+        public Object run() {
+            switch (what) {
+                case MESSAGE:
+                    return t.getMessage();
+                case TEXT:
+                    return t.toString();
+                default:
+                    return t.getCause();
+            }
+        }
     }
 }

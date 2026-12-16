@@ -10,7 +10,7 @@ use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::runtime;
 
-use crate::picard::picard_exception::throwable;
+use crate::picard::picard_exception::throwable_from;
 
 /// The class.
 pub const CLASS: &str = "picard.nio.PicardHtsPath";
@@ -62,14 +62,7 @@ impl PicardHtsPath {
             Err(Fault::Thrown(t))
                 if runtime::token_instanceof(ch, t.id, "java.io.IOException")? =>
             {
-                // new RuntimeIOException(e): its message is e.toString()
-                let message = t.text().clone();
-                Err(throwable(
-                    ch,
-                    RUNTIME_IO_EXCEPTION,
-                    Some(&message),
-                    Some(&t),
-                ))
+                Err(throwable_from(ch, RUNTIME_IO_EXCEPTION, &t))
             }
             r => r,
         }

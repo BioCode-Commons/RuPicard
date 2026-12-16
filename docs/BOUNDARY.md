@@ -291,16 +291,23 @@ A token is a Throwable that stays in Java. The EXCEPTION payload is:
   failing step or item in the request of an operation on a list, and -1
   otherwise;
 - `i64 token`;
-- `i32 n`;
-- `n` times: class, message (nullable), `toString()`, outermost first. The
-  chain is cut at 64 levels or at a cycle, and before a level whose
-  `getMessage()`, `toString()` or `getCause()` raises itself.
+- `u8`: how the chain ends. 0: the last level has no cause; 1: there are more
+  than 64 levels; 2: the cause of the last level is one of the levels; 3:
+  `getCause()` of the last level raises;
+- `i32 n`, at least 1;
+- `n` times, outermost first: class, message, `toString()`. The message and the
+  `toString()` are each a `u8`: 1 if the Throwable raises when it is asked for
+  it, or 0 and the string (the message is nullable).
 
-`n` is 0 if the Throwable itself raises when it is asked for its text. Picard's
-MultiException does for a child without a message. The token is good: Rust can
+Only a chain that ends with 0 says that there is no further cause. So Rust gets
+the causes and the end together (`Token::causes`), and nobody can take a chain
+that was cut for a whole one (L193).
+
+A Throwable that raises when it is asked for its text exists: Picard's
+MultiException does for a child without a message. Its token is good. Rust can
 raise it, test its type or release it, and at the end the JVM prints what it
-prints in stock. Asking the token for its class or text ends the command with
-exit 70, because stock's code would raise there.
+prints in stock. Asking the token for such a text ends the command with exit 70,
+because stock's code would raise there.
 
 Rust raises the token where stock would throw (`Fault::Thrown`). Rust can then
 handle it three ways:
@@ -311,10 +318,11 @@ handle it three ways:
 - end the command with `Outcome::Rethrow(token)`, so that `Boot.main` throws
   the very same object.
 
-NEW_THROWABLE (0.9) builds a Throwable with its `(String[, Throwable])`
-constructor. Some constructors take only a cause, such as
-`new RuntimeIOException(e)`. Their message is the cause's `toString()`, so Rust
-sends that text, which the token carries, as the message, and not null.
+NEW_THROWABLE (0.9) builds a Throwable with its `(String)`,
+`(String, Throwable)` or `(Throwable)` constructor and answers with the token as
+above. So the texts that Rust knows are the object's own: Rust never puts a
+`toString()` together, nor the message that `new RuntimeIOException(e)` takes
+from its cause. Use the constructor that stock uses.
 
 ### What may become a token
 
@@ -903,7 +911,7 @@ Operations:
 | 6 | RELEASE | none (handle) | none |
 | 7 | TOKEN_RELEASE | none (handle = token) | none |
 | 8 | TOKEN_INSTANCEOF | class name | bool |
-| 9 | NEW_THROWABLE | class, message?, i64 cause token or 0 | i64 token |
+| 9 | NEW_THROWABLE | class, u8 the constructor's arguments, then them: 0 message?; 1 message?, i64 token of the cause; 2 i64 token of the cause | the new token as in an EXCEPTION payload, context -1; or EXCEPTION, if the constructor raises |
 | 10 | GET_PROPERTY | key | string? |
 | 11 | NOW | none | i64 millis, `Date.toString()` |
 | 12 | DATE_STRING | i64 millis | `new Date(millis).toString()` |
@@ -921,6 +929,10 @@ Operations:
 | 24 | CHECK_FIELDS | i32 n, n x (class, field, type) | none, if each class declares the field with this type; otherwise an internal error, exit 70 (L186: never a change to stock) |
 | 25 | PARSE_NUMBER | u8 type (0 Integer, 1 Long, 2 Float, 3 Double), text | value: `<type>.valueOf(text)`, or EXCEPTION |
 | 26 | SPLIT | separator, i32 limit, texts: string[n] | i32 n, n x string[m]: `text.split(separator, limit)` for each text, in this order; or EXCEPTION. All that stock splits at one place go in one call (L191) |
+| 27 | STRING_HEADER | texts: string?[n] | none: `new StringHeader(text)` of HTSJDK for each text, in this order; or EXCEPTION, context = the text's index (a line feed) |
+| 28 | NOT_BLANK | string? | bool: `StringUtils.isNotBlank(text)` of Commons Lang 3 |
+| 29 | JOIN | u8 method, separator, texts: string[n] | string: 0 `CollectionUtil.join(texts, separator)` of HTSJDK, 1 `Collectors.joining(separator)`. They differ: the first leaves the separator out while the result is empty |
+| 30 | PACKAGE_NAME | class name | string: `getPackage().getName()` of the class, which is loaded at this point in stock |
 
 Effects:
 

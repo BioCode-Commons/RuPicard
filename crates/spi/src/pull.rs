@@ -700,8 +700,10 @@ fn verdicts<T: Transport>(
             Verdict::Reject(j) => *j,
             Verdict::Raise(j, class, message) => {
                 // the session takes the token over
-                let token = runtime::new_throwable(ch, class, Some(message), None)?;
-                raises.push((i, *j, token));
+                let message = JavaString::of(message);
+                let arguments = runtime::Arguments::Message(Some(&message));
+                let token = runtime::new_throwable(ch, class, arguments)?;
+                raises.push((i, *j, token.id));
                 RAISE
             }
             Verdict::RaiseCell(j) => {

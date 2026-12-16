@@ -207,6 +207,14 @@ impl Writer {
         self.java_units(&s.0)
     }
 
+    /// A Java string, None for null.
+    pub fn java_opt(&mut self, s: Option<&JavaString>) -> Result<&mut Self, WireError> {
+        match s {
+            None => Ok(self.i32(-1)),
+            Some(s) => self.java(s),
+        }
+    }
+
     /// A Rust string as a Java string.
     pub fn str(&mut self, s: &str) -> Result<&mut Self, WireError> {
         let units: Vec<u16> = s.encode_utf16().collect();
