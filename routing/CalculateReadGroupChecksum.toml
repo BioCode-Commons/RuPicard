@@ -1,9 +1,9 @@
 # CalculateReadGroupChecksum (S0B). What no rule admits runs stock Picard.
 #
 # Stock conditions of this tool (PLAN-v2 2.4; P0-MANIFEST, stock_routes.tsv):
-#   CRAM       INPUT has an admitted ending, so a .cram name never matches. CRAM bytes under another
-#              name are for the launcher's preflight (input-cram), which this table asks for as soon
-#              as the launcher has it.
+#   CRAM       INPUT may have any name, because HTSJDK goes by the content (L100). The launcher's
+#              preflight looks at the first bytes (input-cram) and leaves CRAM to stock, as it does a
+#              missing or unreadable INPUT and an OUTPUT that isn't a regular file (output-regular).
 #   REF-JSON   REFERENCE_SEQUENCE has a FASTA ending, so a .json bundle never matches.
 #   REMOTE, FRONT-LIST, FRONT-SCAN, options and arguments from files or the environment, null
 #              values, control characters: never recognised by the grammar, whatever a table says.
@@ -32,6 +32,7 @@ syntax = "modern"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8", "C"]
 timezone = ["UTC", "America/New_York"]
+preflight = ["input-cram", "output-regular"]
 require = ["INPUT"]
 [rule.properties]
 "user.language" = ["de"]
@@ -46,7 +47,7 @@ CREATE_MD5_FILE = ["true", "false"]
 USE_JDK_DEFLATER = ["true", "false"]
 USE_JDK_INFLATER = ["true", "false"]
 [rule.paths]
-INPUT = ["suffix:.bam", "suffix:.sam"]
+INPUT = ["plain"]
 OUTPUT = ["plain"]
 REFERENCE_SEQUENCE = ["suffix:.fasta", "suffix:.fa", "suffix:.fna", "suffix:.fasta.gz", "suffix:.fa.gz", "suffix:.fna.gz"]
 TMP_DIR = ["plain"]
@@ -58,6 +59,7 @@ syntax = "legacy"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8", "C"]
 timezone = ["UTC", "America/New_York"]
+preflight = ["input-cram", "output-regular"]
 require = ["INPUT"]
 [rule.properties]
 "user.language" = ["de"]
@@ -72,7 +74,7 @@ CREATE_MD5_FILE = ["true", "false"]
 USE_JDK_DEFLATER = ["true", "false"]
 USE_JDK_INFLATER = ["true", "false"]
 [rule.paths]
-INPUT = ["suffix:.bam", "suffix:.sam"]
+INPUT = ["plain"]
 OUTPUT = ["plain"]
 REFERENCE_SEQUENCE = ["suffix:.fasta", "suffix:.fa", "suffix:.fna", "suffix:.fasta.gz", "suffix:.fa.gz", "suffix:.fna.gz"]
 TMP_DIR = ["plain"]
