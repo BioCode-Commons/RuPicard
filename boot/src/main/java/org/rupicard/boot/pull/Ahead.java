@@ -37,6 +37,11 @@ public final class Ahead<T> {
         Outcome(final boolean isNext) {
             this.isNext = isNext;
         }
+
+        /** The bytes of what the operation printed. */
+        long printed() {
+            return printed == null ? 0L : printed.bytes();
+        }
     }
 
     private final Iterator<T> source;
@@ -136,7 +141,7 @@ public final class Ahead<T> {
             if (x.error != null) {
                 return;
             }
-            bytes += read(x.element);
+            bytes += read(x.element) + h.printed() + x.printed();
         }
     }
 

@@ -20,6 +20,8 @@ use std::cell::Cell;
 use std::marker::PhantomData;
 use std::ops::Range;
 
+pub use rupicard_boundary::effects::{Filled, Group, Made, Name};
+
 /// What follows the items of a shipment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tail {
@@ -251,13 +253,36 @@ fn read_values(log: &mut Reader<'_>) -> Result<Option<Vec<i32>>, Fault> {
     Ok(Some(v))
 }
 
-/// The object of one element of a [`Rows`] batch, or a retained one, as an
-/// operation or effect names it (PLAN-v2 M11).
+/// The object of one element of a [`Rows`] batch, a retained one, or one that
+/// an effect makes, as an operation or effect names it (PLAN-v2 M11).
+///
+/// A name of a [`Made`] can't leave its group in here either:
+///
+/// ```compile_fail,E0521
+/// # use rupicard_boundary::channel::{Channel, Fault, Transport};
+/// # use rupicard_spi::pull::{Made, Ref};
+/// fn leaves<T: Transport>(made: &mut Made, ch: &mut Channel<T>) -> Result<(), Fault> {
+///     let mut last = None;
+///     made.group(ch, |ch, made| {
+///         last = Some(Ref::from(made.make(ch, 6, |_| Ok(()))?));
+///         Ok(())
+///     })
+/// }
+/// ```
+///
+/// and only a source names its slots:
+///
+/// ```compile_fail,E0639
+/// # use rupicard_spi::pull::Ref;
+/// let r = Ref::Slot { source: 1, generation: 1, index: 0 };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ref {
+pub enum Ref<'a> {
     /// A handle, valid until released.
     Handle(i64),
-    /// A window slot, valid until the next batch of its source.
+    /// A window slot, valid until the next batch of its source. Only the
+    /// source names it.
+    #[non_exhaustive]
     Slot {
         /// The source's handle.
         source: i64,
@@ -266,9 +291,17 @@ pub enum Ref {
         /// The position in the batch.
         index: i32,
     },
+    /// An object of a [`Made`], valid as long as its name.
+    Made(Name<'a>),
 }
 
-impl Ref {
+impl<'a> From<Name<'a>> for Ref<'a> {
+    fn from(n: Name<'a>) -> Ref<'a> {
+        Ref::Made(n)
+    }
+}
+
+impl Ref<'_> {
     /// Writes the reference (`Slots.read`).
     pub fn write(self, w: &mut Writer) {
         match self {
@@ -282,6 +315,7 @@ impl Ref {
             } => {
                 w.u8(1).i64(source).i64(generation).i32(index);
             }
+            Ref::Made(n) => n.write(w),
         }
     }
 }
@@ -369,7 +403,7 @@ impl Rows {
     pub fn next<T: Transport>(
         &mut self,
         ch: &mut Channel<T>,
-    ) -> Result<Option<(Ref, Reader<'_>)>, Fault> {
+    ) -> Result<Option<(Ref<'static>, Reader<'_>)>, Fault> {
         loop {
             if let Some(i) = self.shipment.advance(ch, &mut |_| {})? {
                 let slot = Ref::Slot {
@@ -406,7 +440,7 @@ impl Rows {
     /// names this position too, whichever element it is about (L102). None
     /// when the reader stands where the loop does: before the first element,
     /// at the end and after an error.
-    pub fn position(&self) -> Option<Ref> {
+    pub fn position(&self) -> Option<Ref<'static>> {
         self.last.map(|index| Ref::Slot {
             source: self.source,
             generation: self.generation,

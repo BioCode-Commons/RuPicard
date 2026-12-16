@@ -666,29 +666,61 @@ do their own work outside ("What may become a token"). `Rows.next` with its
 `keep` is the example. Our code that HTSJDK calls in a session (the verdict
 filters, the reader) runs in `Stock.callback`.
 
-**Memory.** The loops of the proofs run in the heap in which stock's loop runs,
-with at most 1 MiB more. That is not so for every command (below). Near the limit
-a run ends well or not by chance, in stock too, so a smallest heap is the one
-from which on five of five runs end well.
+**Memory.** The loops of the proofs run in the heap in which stock's loop runs and
+an allowance. That is not so for every command (below). The allowance is derived,
+not measured (L266):
 
-Elements larger than a source's share of the cap need more, because a batch holds
-at least one: each open source holds its element, also where a Java loop would
-hold only the current one, and the source that delivers needs three copies of that
-element's columns (two, and what the heap can't use between them). Measured: 20
-sources of reads of 100,000 bases ran in 13 MiB in stock and in 21 here; reads of
-up to 3 million bases, with their bases as columns, in 21 and 37. A package that
-reads several sources in turn itself measures its own smallest heap against
-stock's.
+- the bytes of all batches that are open at once, less what stock's loop holds
+  itself, rounded up to whole MiB. A batch is its elements, with everything that was
+  asked of them, and its shipment. The sources that are open share the cap, but a
+  batch ends with the element that reaches its share, so each open source holds at
+  least one element, however large it is;
+- 2 MiB more if an element has an array larger than half a region of the collector,
+  which is 512 KiB in a small heap. Such an array needs whole regions in a row, and
+  JDK 17's G1 doesn't move it. So whether one finds room is partly chance, in stock
+  too.
+
+What stock's loop holds itself:
+
+| loop | stock holds | ours beyond that |
+|---|---|---|
+| over the elements of one source | the element it works on | the rest of the batch, and the shipment |
+| over several sources in turn | the element it works on, of one source | the batches of all sources but that element, and their shipments |
+| over a locus iterator | the reads over its locus, and the last one it read | the window of reads ahead of that one, and a shipment of loci up to the cap |
+
+The proofs compute the allowance of each case from the sizes of the reads in its
+input (`beyond` and `allowed` in `rust-tests/s0p/proofs.py`); none is set by hand.
+
+The JVM rounds `-Xmx` up to the next even number of MiB, so every heap here is even
+and an allowance ends at the next even one. Near the limit a run ends well or not by
+chance, in stock too, so a smallest heap is the one from which on five of five runs
+end well.
+
+Two examples. 20 sources of reads of 100,000 bases: each holds one of 350,000 bytes
+(150,000 as it was read, and its bases and qualities decoded), where a Java loop
+holds one in all. So the allowance is 7 MiB, and a stock heap of 14 becomes 22.
+
+A read of 3 million bases with its bases and qualities as columns, in regions of
+1 MiB. Stock needs 21: 4 for the JDK's directory of picard.jar, 5 for the
+record as it was read, 3 and 3 for the decoded bases and qualities, 5 for small
+objects and the JVM's archive, 1 for new objects. Stock's loop holds the element too,
+so only the shipment comes on top, 6,000,047 bytes. Stock's 22 MiB become
+22 + 6 + 2 = 30.
+
+A package that reads several sources in turn itself derives its allowance the same
+way.
 
 What reading ahead holds beside that is bounded by a few times the cap:
 
 - the elements and their columns, by the estimate of `Held`;
-- the array that the columns grow in: at most a quarter larger than they are,
-  from 1 MiB on, and the old one beside it while it grows;
-- the answer, only while Rust's response buffer is still too small for it. It
-  is written once, into an array of its exact size, which waits for FETCH. A
-  session's answer has no array of its own: main writes it into the response
-  while the pump waits (`Pump.need(Answer)`);
+- what HTSJDK printed while it read them, which counts as well: a lenient reader
+  prints the whole line of a SAM record with each thing that is wrong in it;
+- the columns stand in pieces of at most 64 KiB (`Out`). Nothing is copied when a
+  shipment grows, and no array of ours is large for the collector;
+- the answer: written straight into Rust's response buffer. Only while that is still
+  too small it waits in the heap for FETCH, and it takes over the pieces of the
+  shipment instead of copying them. A session's answer has no memory of its own: main
+  writes it into the response while the pump waits (`Pump.need(Answer)`);
 - the effects of one log.
 
 *Not reached yet: commands with spill structures at very small heaps.*
@@ -709,14 +741,42 @@ the first native run of MarkDuplicates measures it again, five runs at each heap
 
 A family makes its estimate from lengths that the element knows without
 decoding anything, and it asks for nothing that decodes or stores a value in the
-element: that can raise or print where stock never looks, and `equals()` sees some of it. What counts is the element after everything was
-asked of it: the columns and the loop's effects decode it while it is a slot.
-`Held` has the estimates for reads and variants; another kind of element gets
-its own, measured once against the heap. Measured on 20 kinds of reads and
-variants (`HeldSizes`), the estimate is 1.0 to 1.4 times what they hold. An
-estimate that is too low costs memory, one that is too high makes batches
-smaller. Neither can change a result, because no result depends on where a batch
-or a window ends: that is what the proofs compare over all W and L.
+element: that can raise or print where stock never looks, and `equals()` sees some
+of it. What counts is the element after everything was asked of it: the columns and
+the loop's effects decode it while it is a slot. `Held` has the estimates for reads
+and variants; another kind of element gets its own, tested against the size of its
+objects. `Held.text` counts the letters of a text: one byte each, or two each when one
+of them is outside of Latin-1, which SAM and VCF text can have (L282).
+
+An estimate counts each part of an element by its own length (L268). No length
+follows from another one: a lenient reader accepts a read with one base and 100,000
+qualities, and an estimate of twice the bases let 65,536 of them into a batch. So the
+proofs have an input for each part, in which only that part is large (`Parts`):
+
+| element | parts |
+|---|---|
+| read from text or CRAM | name, reference and mate reference, bases, qualities, the CIGAR's text and its operators, each tag by its type |
+| read from BAM | its bytes, and what is decoded from them |
+| variant | ID, bases of the alleles and their number, filters, INFO keys, texts, lists and entries, samples, numbers and other fields of the genotypes; the same in BCF, and in a file whose samples aren't in the order of their names, whose genotypes the codec decodes at once |
+
+The size is worked out from the objects that an element holds (`Size`), and what
+goes from the heap with 60 of them agrees with it. On these inputs the estimate is 1 to
+1.55 times that size, on 22 usual kinds of reads and variants 1 to 1.4 times. It is
+off by more where the length alone doesn't tell:
+
+- the tags of a BAM record: only their bytes are known, not their number. With 1,600
+  tags of 5 bytes each the estimate is a third of what they hold once decoded. The
+  worst case is a record of empty texts, the smallest tags there are: 0.24 times with
+  4,096 of them. A loop that decodes them all in full batches still ends in the same
+  smallest heap as stock's, 10 MiB, five runs of five (L289), so this stays;
+- the genotypes of a BCF file: neither the names nor the types of their fields are
+  known. The estimate is up to 2.1 times what they hold, and for numbers of one byte
+  that become four it can be half.
+
+The cap is at most 1/128 of the heap, so a quarter means 1/32 of it. An estimate that
+is too high makes batches smaller. Neither can change a result, because no result
+depends on where a batch or a window ends: that is what the proofs compare over all W
+and L.
 
 The byte cap doesn't bound what the chain builds up on the way to a locus: a
 pump that works through 65,536 loci ahead fills HTSJDK's accumulator with
@@ -741,11 +801,58 @@ lives until the next batch of its source; after that the name is refused
 (protocol error, exit 70) and never means another record. A record that lives
 longer gets a handle from a family operation, and Rust releases it.
 
-An object that an effect makes goes into slots of the family's own
-(`Slots.made()`, L134), where Rust names it by counting. A reference to such an
-object is looked up when the effect that names it runs (`Slots.readLater`), so
-one log can make it and use it. A wrong one is then a protocol error during the
-replay, after the effects before it have taken place.
+**Objects that effects make** (L134, L281, L283) go into slots of the family's
+own (`Slots.made()`), where Rust names them by counting. A reference to one is
+looked up when the effect that names it runs (`Slots.readLater`), so one log can
+make it and use it. A wrong one is then a protocol error during the replay,
+after the effects before it have taken place.
+
+No cap counts what these slots hold. So they keep the objects of one call only,
+which for effects is one log: the first object that a later call makes drops all
+before it. Their generation is the number of that call; both sides count the
+calls (`Boot.calls`, `Made`), so a replay that stops at an error leaves them in
+step. What the slots hold is then bounded by what one log carries and, for
+copies, by the window that they were copied from.
+
+A port uses them through `spi::pull::Made` and in no other way:
+
+```
+made.group(ch, |ch, made| {
+    let a = made.make(ch, MAKE, |w| ...)?;       // queues the effect, gives the name
+    ch.effect(service, ADD, |w| ...)             // names it: Ref::from(a)
+})?;
+let (answer, names) = made.filled(ch, |ch, names| ...)?;   // an operation makes them
+```
+
+- What one element needs of such objects stands in one group. Its effects go into
+  one log, also beyond the cap of the log: so a name never ends where the log
+  happens to be full.
+- A call inside the group replays the log. The next object that is made then drops
+  those from before the call, once it is made: it can still be made from one of
+  them. One that is used after that gets a handle before. Without the
+  handle that use gives exit 70, however full the log is.
+- An object that the loop keeps beyond its element gets a handle too.
+- An operation may fill such slots as well. It is the first call in
+  `Made::filled`, and its request can name already what it is to make. Objects of
+  two operations that are needed together have slots of their own.
+- `Made::clear` queues the family's effect that empties the slots. A loop that needs
+  none of them any more does it before it asks for the next batch, so that they
+  don't stay in the heap beside the new window.
+
+Only `Made` gives names (L289). A name can't leave its group, and what `filled`
+gives can't be used once something else is done with the slots: the compiler
+refuses both, also after `Ref::from`. Neither the number of a call nor the fields
+of a window slot can be had or set outside of `rupicard-boundary` and `spi::pull`.
+What types don't stop is a port that writes the 21 bytes of a reference by hand,
+so a port writes none: its requests and effects are functions of its family.
+
+A name that is out of date gives exit 70 and never another object. The number of a
+call has 64 bits on both sides and on the wire and is only compared for equality, so
+it would have to come round 2^64 calls later. An index isn't given out twice in one
+call, also after `clear`, and a log of at most 2 GiB can't make 2^31 objects. Two
+rules of a family stand behind this, because Rust counts what Java makes: each handle
+has one `Made`, and an effect that makes adds exactly one object or raises (`null`
+where there is none: its name is then refused).
 
 **Read your writes.** A setter is an effect. If it is a plain assignment, Rust
 changes its own copy of the column too. Any other setter makes the columns

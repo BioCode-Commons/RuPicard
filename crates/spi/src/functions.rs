@@ -38,6 +38,10 @@ pub const OP_PERMUTATION: u8 = 7;
 pub const OP_CIGAR_CLIP: u8 = 9;
 /// `MessageDigest`.
 pub const OP_DIGEST: u8 = 10;
+/// The iteration orders of many small hash maps and sets at once.
+pub const OP_ORDERS: u8 = 11;
+/// `Random.nextGaussian`.
+pub const OP_GAUSSIAN: u8 = 12;
 
 /// What stock's code gave for a list of items.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -727,6 +731,25 @@ pub enum Key {
     },
 }
 
+impl Key {
+    fn size(&self) -> usize {
+        match self {
+            Key::Value(v) => 1 + value_size(v),
+            Key::Ticket { .. } => 9,
+        }
+    }
+
+    fn write(&self, w: &mut Writer) -> Result<(), WireError> {
+        match self {
+            Key::Value(v) => v.write(w.bool(false)),
+            Key::Ticket { id, hash } => {
+                w.bool(true).i32(*id).i32(*hash);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// What stock's code does with a container.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -765,8 +788,7 @@ impl Order {
         let mut rest = steps;
         loop {
             let n = cut(caps, rest, |s| match s {
-                Step::Put(Key::Value(v)) | Step::Remove(Key::Value(v)) => 2 + value_size(v),
-                _ => 10,
+                Step::Put(k) | Step::Remove(k) => 1 + k.size(),
             });
             let (part, behind) = rest.split_at(n);
             rest = behind;
@@ -797,13 +819,7 @@ impl Order {
                 Step::Put(k) => (0, k),
                 Step::Remove(k) => (1, k),
             };
-            w.u8(step);
-            match key {
-                Key::Value(v) => v.write(w.bool(false))?,
-                Key::Ticket { id, hash } => {
-                    w.bool(true).i32(*id).i32(*hash);
-                }
-            }
+            key.write(w.u8(step))?;
         }
         let mut r = ch.call_ok(SERVICE, OP_ORDER, self.handle)?;
         self.handle = read_handle(&mut r, self.handle)?;
@@ -815,6 +831,221 @@ impl Order {
         };
         r.end()?;
         Ok(order)
+    }
+
+    /// Frees Java's object.
+    pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        release(ch, self.handle)
+    }
+}
+
+/// A container of a [`History`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slot(i32);
+
+/// A key of a [`History`]: what [`orders`] answers.
+pub type Place = i32;
+
+/// The argument of a copy or a bulk call of a [`History`].
+#[derive(Clone, Copy, Debug)]
+pub enum Source<'a> {
+    /// A list of keys; a key may be there twice.
+    List(&'a [Place]),
+    /// Another container, or an unmodifiable view of it.
+    Container(Slot),
+}
+
+/// What stock's code does with a few small hash maps and sets, from their
+/// creation to the moment at which it walks them: every step, as for [`Order`].
+/// For containers that live longer, or that the port asks several times, there
+/// is [`Order`].
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    keys: Vec<Key>,
+    steps: Vec<u8>,
+    count: usize,
+    slots: i32,
+    asked: Vec<Slot>,
+}
+
+impl History {
+    /// No keys and no containers yet.
+    pub fn new() -> History {
+        History::default()
+    }
+
+    /// Names a key for the steps: 0 for the first one, then 1, and so on.
+    pub fn key(&mut self, key: Key) -> Place {
+        self.keys.push(key);
+        self.keys.len() as Place - 1
+    }
+
+    /// `new HashMap<>()`, or with a capacity.
+    pub fn map(&mut self, capacity: Option<i32>) -> Slot {
+        self.step(0).int(capacity.unwrap_or(-1)).slot()
+    }
+
+    /// `new HashSet<>()`, or with a capacity.
+    pub fn set(&mut self, capacity: Option<i32>) -> Slot {
+        self.step(1).int(capacity.unwrap_or(-1)).slot()
+    }
+
+    /// `new HashMap<>(from)` of a map, `new HashSet<>(from)` of a set or a list.
+    pub fn copy(&mut self, from: Source<'_>) -> Slot {
+        self.step(2).source(from).slot()
+    }
+
+    /// `list.stream().collect(Collectors.toMap(k -> k, ...))`; no key twice.
+    pub fn to_map(&mut self, list: &[Place]) -> Slot {
+        self.step(3).list(list).slot()
+    }
+
+    /// `put` or `add`, also of a key that is there.
+    pub fn put(&mut self, to: Slot, key: Place) {
+        self.step(4).int(to.0).int(key);
+    }
+
+    /// `remove`, also of a key that isn't there.
+    pub fn remove(&mut self, from: Slot, key: Place) {
+        self.step(5).int(from.0).int(key);
+    }
+
+    /// `addAll` of a set, or `putAll` of a map; its source is a map then.
+    pub fn put_all(&mut self, to: Slot, from: Source<'_>) {
+        self.step(6).int(to.0).source(from);
+    }
+
+    /// `removeAll` of a set.
+    pub fn remove_all(&mut self, set: Slot, what: Source<'_>) {
+        self.step(7).int(set.0).source(what);
+    }
+
+    /// Asks for the order that the container has after ALL steps.
+    pub fn ask(&mut self, container: Slot) {
+        self.asked.push(container);
+    }
+
+    fn step(&mut self, step: u8) -> &mut History {
+        self.count += 1;
+        self.steps.push(step);
+        self
+    }
+
+    fn int(&mut self, i: i32) -> &mut History {
+        // the wire's byte order, see Writer::i32
+        self.steps.extend_from_slice(&i.to_le_bytes());
+        self
+    }
+
+    fn list(&mut self, list: &[Place]) -> &mut History {
+        self.int(list.len() as i32);
+        list.iter().fold(self, |h, k| h.int(*k))
+    }
+
+    fn source(&mut self, from: Source<'_>) -> &mut History {
+        match from {
+            Source::List(l) => {
+                self.steps.push(0);
+                self.list(l)
+            }
+            Source::Container(c) => {
+                self.steps.push(1);
+                self.int(c.0)
+            }
+        }
+    }
+
+    fn slot(&mut self) -> Slot {
+        self.slots += 1;
+        Slot(self.slots - 1)
+    }
+
+    fn size(&self) -> usize {
+        12 + self.keys.iter().map(Key::size).sum::<usize>()
+            + self.steps.len()
+            + 4 * self.asked.len()
+    }
+
+    fn write(&self, w: &mut Writer) -> Result<(), WireError> {
+        w.count(self.keys.len())?;
+        self.keys.iter().try_for_each(|k| k.write(w))?;
+        w.count(self.count)?.bytes(&self.steps);
+        w.count(self.asked.len())?;
+        self.asked.iter().for_each(|s| {
+            w.i32(s.0);
+        });
+        Ok(())
+    }
+}
+
+/// For each history, and for each container that it asks for, the keys in
+/// iteration order. Of keys that are equal it is always the first.
+pub fn orders<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    histories: &[History],
+) -> Result<Vec<Vec<Vec<Place>>>, Fault> {
+    // the answer doesn't say which history a container belongs to
+    let mut asked = histories.iter().map(|h| h.asked.len());
+    let mut flat = Vec::with_capacity(histories.len());
+    let mut rest = histories;
+    while !rest.is_empty() {
+        let (part, behind) = rest.split_at(cut(caps, rest, History::size));
+        rest = behind;
+        let w = ch.req();
+        w.count(part.len())?;
+        part.iter().try_for_each(|h| h.write(w))?;
+        let mut r = ch.call_ok(SERVICE, OP_ORDERS, 0)?;
+        for n in asked.by_ref().take(part.len()) {
+            let mut of_one = Vec::with_capacity(n);
+            for _ in 0..n {
+                let keys = r.count(4)?;
+                of_one.push((0..keys).map(|_| r.i32()).collect::<Result<_, _>>()?);
+            }
+            flat.push(of_one);
+        }
+        r.end()?;
+    }
+    Ok(flat)
+}
+
+/// `new Random(seed)`, of which stock takes nothing but `nextGaussian()`.
+#[derive(Debug)]
+pub struct Gaussians {
+    seed: i64,
+    handle: i64,
+}
+
+impl Gaussians {
+    /// Java makes the generator with the first numbers.
+    pub fn new(seed: i64) -> Gaussians {
+        Gaussians { seed, handle: 0 }
+    }
+
+    /// The next `count` numbers.
+    pub fn next<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        count: usize,
+    ) -> Result<Vec<f64>, Fault> {
+        let at_once = (caps.records as usize).min(caps.bytes as usize / 8).max(1);
+        let mut draws = Vec::with_capacity(count);
+        while draws.len() < count {
+            let n = at_once.min(count - draws.len());
+            let w = ch.req();
+            if self.handle == 0 {
+                w.i64(self.seed);
+            }
+            w.count(n)?;
+            let mut r = ch.call_ok(SERVICE, OP_GAUSSIAN, self.handle)?;
+            self.handle = read_handle(&mut r, self.handle)?;
+            for _ in 0..n {
+                draws.push(read_f64(&mut r)?);
+            }
+            r.end()?;
+        }
+        Ok(draws)
     }
 
     /// Frees Java's object.

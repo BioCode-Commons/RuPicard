@@ -79,7 +79,7 @@ final class Family4Order {
                 throw new ProtocolError("unknown step " + step);
             }
             remove[i] = step == REMOVE;
-            keys[i] = in.bool() ? new Ticket(in.i32(), in.i32()) : Family4Hash.hashable(Values.read(in));
+            keys[i] = key(in);
         }
         in.end();
         for (int i = 0; i < n; i++) {
@@ -94,6 +94,11 @@ final class Family4Order {
             }
         }
         return Status.OK;
+    }
+
+    /** A key of a request. */
+    static Object key(final In in) {
+        return in.bool() ? new Ticket(in.i32(), in.i32()) : Family4Hash.hashable(Values.read(in));
     }
 
     private void step(final boolean remove, final Object key) throws Stock.Raised {

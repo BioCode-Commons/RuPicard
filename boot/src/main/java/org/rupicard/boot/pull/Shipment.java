@@ -58,7 +58,8 @@ public final class Shipment {
      * nothing of them. Rust commits what follows the last item when the loop asks for the next one.
      */
     boolean isDue() {
-        return items.size() == start && (log.size() >= LOG_BYTES || printed.size() >= PRINTED_CALLS);
+        return items.size() == start && (log.size() >= LOG_BYTES || printed.size() >= PRINTED_CALLS
+                || printed.bytes() >= LOG_BYTES);
     }
 
     /** Completes the item: everything printed and logged so far belongs to it or to earlier ones. */
@@ -82,8 +83,9 @@ public final class Shipment {
         return n;
     }
 
-    int bytes() {
-        return items.size();
+    /** What it holds: the items, and what was printed. */
+    long bytes() {
+        return items.size() + printed.bytes();
     }
 
     /** True when there is nothing to deliver. */
@@ -103,7 +105,6 @@ public final class Shipment {
     private void put(final int tail, final Out out) {
         out.i8(tail);
         printed.write(out);
-        out.reserve(12L + log.size() + 4L * (3 * n) + items.size());
         out.i32(entries);
         out.i32(log.size());
         log.copyTo(out);
@@ -111,9 +112,12 @@ public final class Shipment {
         for (int i = 0; i < 3 * n; i++) {
             out.i32(marks[i]);
         }
-        items.copyTo(out);
+        final boolean large = items.size() > KEPT;
+        out.take(items);
+        if (large) {
+            items = Out.onHeap();
+        }
         log = restart(log);
-        items = restart(items);
         if (marks.length > KEPT / 4) {
             marks = new int[3 * 16];
         }
