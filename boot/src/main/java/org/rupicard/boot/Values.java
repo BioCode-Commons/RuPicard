@@ -36,8 +36,10 @@ public final class Values {
     /** A date of exactly one of two classes: u8 class, i64 milliseconds. */
     public static final int DATE = 17;
 
-    private static final int JDK_DATE = 0;
-    private static final int ISO8601_DATE = 1;
+    /** The class of a {@link #DATE}: {@code java.util.Date}. */
+    public static final int JDK_DATE = 0;
+    /** The class of a {@link #DATE}: HTSJDK's {@code Iso8601Date}. */
+    public static final int ISO8601_DATE = 1;
     private static final String ISO8601_CLASS = "htsjdk.samtools.util.Iso8601Date";
 
     /** Deepest list nesting accepted or produced. */
@@ -147,10 +149,22 @@ public final class Values {
         write(out, o, 0);
     }
 
-    private static void write(final Out out, final Object o, final int depth) {
+    /**
+     * As {@link #write}, for null, a boxed primitive, a String or an enum constant; anything else is
+     * refused. Runs no code of the value, so the columns of a batch may use it for an element that
+     * stock hasn't come to yet (M12, L243).
+     */
+    public static void writePlain(final Out out, final Object o) {
         if (o == null) {
             out.i8(NULL);
-        } else if (o instanceof Boolean) {
+        } else if (!plain(out, o)) {
+            throw new ProtocolError("a " + o.getClass().getName() + " is not a plain value");
+        }
+    }
+
+    /** Writes {@code o} if it is a boxed primitive, a String or an enum constant; otherwise nothing, and false. */
+    private static boolean plain(final Out out, final Object o) {
+        if (o instanceof Boolean) {
             out.i8(BOOLEAN);
             out.bool((Boolean) o);
         } else if (o instanceof Byte) {
@@ -181,6 +195,17 @@ public final class Values {
             out.i8(ENUM);
             out.str(((Enum<?>) o).getDeclaringClass().getName());
             out.str(((Enum<?>) o).name());
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    private static void write(final Out out, final Object o, final int depth) {
+        if (o == null) {
+            out.i8(NULL);
+        } else if (plain(out, o)) {
+            return;
         } else if (o instanceof Collection && depth < MAX_DEPTH) {
             final Collection<?> c = (Collection<?>) o;
             out.i8(LIST);

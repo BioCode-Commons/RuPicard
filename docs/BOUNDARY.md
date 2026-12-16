@@ -213,6 +213,10 @@ nested at most 32 deep.
 | 16 | htsjdk HtsPath | class, raw input string (Java to Rust only) |
 | 17 | date | u8 class (0 `java.util.Date`, 1 htsjdk `Iso8601Date`), i64 milliseconds. Exactly these classes: any other subclass of Date has tag 14 |
 
+The columns of a batch are written before stock would look at the element, so
+they use `Values.writePlain`: tags 0 to 9 and 12 only, with the same bytes. It
+runs no code of the value and refuses every other type with exit 70 (M12, L243).
+
 In the tables below, `string?` is a string that may be null. If stock's code
 returns null where an answer is a plain string, Rust refuses it as an internal
 error; the null is never turned into a text.
