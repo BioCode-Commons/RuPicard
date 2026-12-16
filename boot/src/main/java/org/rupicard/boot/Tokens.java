@@ -3,7 +3,7 @@ package org.rupicard.boot;
 import java.util.Arrays;
 
 /**
- * Exception tokens. A Throwable raised by a third-party call inside an operation is kept here, and
+ * Exception tokens. A Throwable raised by stock's code inside a {@link Stock#call} is kept here, and
  * Rust gets a token: its id, the context (the failing effect's index in a replay), and the cause
  * chain as class, message and toString() per level. Rust raises it where stock would throw: it
  * may catch it (and release it) or end the command by rethrowing the very same object from
@@ -75,11 +75,14 @@ public final class Tokens {
     }
 
     /**
-     * Writes an EXCEPTION payload for {@code t}: i32 context, i32 token, i32 chain length, then
-     * per level str class, str message (nullable), str toString.
+     * Writes an EXCEPTION payload for what stock's code raised: i32 context, i32 token, i32 chain
+     * length, then per level str class, str message (nullable), str toString. Anything written
+     * before is dropped. There is no such method for a plain Throwable: only {@link Stock} can say
+     * that it came from stock's code.
      */
-    public static void write(final Out out, final Throwable t, final int context) {
+    public static void write(final Out out, final Stock.Raised raised, final int context) {
         out.reset();
+        final Throwable t = raised.thrown();
         final int id = put(t);
         out.i32(context);
         out.i32(id);
@@ -101,11 +104,5 @@ public final class Tokens {
             out.str(chain[i].getMessage());
             out.str(chain[i].toString());
         }
-    }
-
-    /** The EXCEPTION status for {@code t}, written into {@code out}. */
-    public static int raise(final Out out, final Throwable t) {
-        write(out, t, NO_CONTEXT);
-        return Status.EXCEPTION;
     }
 }

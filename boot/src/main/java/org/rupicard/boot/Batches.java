@@ -23,8 +23,8 @@ public final class Batches {
 
     /** A producer of encoded records. */
     public interface Source {
-        /** The next record's encoding, or null at the end. May throw (a decode error). */
-        byte[] next() throws Throwable;
+        /** The next record's encoding, or null at the end. May raise (a decode error). */
+        byte[] next() throws Stock.Raised;
 
         /** The kind reported in the tally (for example "reads"). */
         String kind();
@@ -34,7 +34,7 @@ public final class Batches {
     public static final class Cursor {
         final Source source;
         private byte[] pending;
-        private Throwable error;
+        private Pending error;
         private boolean exhausted;
 
         public Cursor(final Source source) {
@@ -43,7 +43,7 @@ public final class Batches {
     }
 
     /** NEXT: i32 record cap, i32 byte cap. */
-    public static int next(final Cursor c, final In in, final Out out) {
+    public static int next(final Cursor c, final In in, final Out out) throws Stock.Raised {
         final int maxRecords = in.i32();
         final int maxBytes = in.i32();
         in.end();
@@ -54,10 +54,10 @@ public final class Batches {
             throw new ProtocolError("byte cap " + maxBytes + " outside 1.." + MAX_BYTES);
         }
         if (c.error != null) {
-            final Throwable t = c.error;
+            final Pending e = c.error;
             c.error = null;
             c.exhausted = true;
-            return Tokens.raise(out, t);
+            throw e.fetch();
         }
         final Out body = Out.onHeap();
         int n = 0;
@@ -68,12 +68,12 @@ public final class Batches {
             if (r == null) {
                 try {
                     r = c.source.next();
-                } catch (final Throwable t) {
+                } catch (final Stock.Raised e) {
                     if (n == 0) {
                         c.exhausted = true;
-                        return Tokens.raise(out, t);
+                        throw e;
                     }
-                    c.error = t;
+                    c.error = Pending.readAhead(e);
                     break;
                 }
                 if (r == null) {

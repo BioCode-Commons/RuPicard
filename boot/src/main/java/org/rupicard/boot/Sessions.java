@@ -13,8 +13,9 @@ import java.util.Arrays;
  * suspended, and the unwinding on CLOSE.
  *
  * <p>Payloads: a step that leaves the session suspended answers NEED_INPUT with i32 session, then
- * the demand; a body that returns answers OK with i32 session, then its result; a body that throws
- * answers EXCEPTION (a token) and the session is finished. A finished or suspended session must
+ * the demand; a body that returns answers OK with i32 session, then its result; a body whose stock
+ * code throws ({@link Stock.Raised}) answers EXCEPTION (a token) and the session is finished; any
+ * other Throwable of a body or a task is a PROTOCOL error. A finished or suspended session must
  * still be closed.
  */
 public final class Sessions {
@@ -27,13 +28,13 @@ public final class Sessions {
          * @param input the input of the first RESUME
          * @return the result delivered with OK
          */
-        byte[] run(Pump pump, byte[] input) throws Throwable;
+        byte[] run(Pump pump, byte[] input) throws Stock.Raised;
     }
 
     /** Work Rust asks the pump to do while the body is suspended. */
     public interface Task {
-        /** @return the response, or throws (EXCEPTION) */
-        byte[] run() throws Throwable;
+        /** @return the response; what its stock code raises answers EXCEPTION */
+        byte[] run() throws Stock.Raised;
     }
 
     /** Thrown on the pump out of {@link Pump#need} when Rust closes a suspended session. */
@@ -90,6 +91,19 @@ public final class Sessions {
         }
     }
 
+    private static final class PumpThread extends Thread {
+        PumpThread(final Runnable body, final int id) {
+            // stack size 0: the JVM's thread stack size, the one -Xss sets for main as well
+            super(null, body, "rupicard-pump-" + id, 0);
+            setDaemon(true);
+        }
+    }
+
+    /** True for the thread of a session. */
+    static boolean isPump(final Thread t) {
+        return t instanceof PumpThread;
+    }
+
     private static final class Session {
         final int id;
         final Thread thread;
@@ -107,9 +121,7 @@ public final class Sessions {
         Session(final int id, final Body body) {
             this.id = id;
             final Pump pump = new Pump(this);
-            // stack size 0: the JVM's thread stack size, the one -Xss sets for main as well
-            this.thread = new Thread(null, () -> pumpMain(body, pump), "rupicard-pump-" + id, 0);
-            this.thread.setDaemon(true);
+            this.thread = new PumpThread(() -> pumpMain(body, pump), id);
         }
 
         private void pumpMain(final Body body, final Pump pump) {
@@ -127,7 +139,8 @@ public final class Sessions {
             } catch (final Closed c) {
                 kind = P_CLOSED;
             } catch (final Throwable t) {
-                // also a Throwable other than Closed thrown while the body unwound from CLOSE
+                // Stock.Raised, or a failure of ours: raise() tells them apart. Also one thrown while
+                // the body unwound from CLOSE
                 kind = P_FAILED;
                 err = t;
             }
@@ -253,7 +266,7 @@ public final class Sessions {
     }
 
     /** RESUME: starts or continues the body with {@code input}. */
-    public static int resume(final long id, final byte[] input, final Out out) {
+    public static int resume(final long id, final byte[] input, final Out out) throws Stock.Raised {
         final Session s = get(id);
         if (s.state != CREATED && s.state != WAITING) {
             throw new ProtocolError("session " + id + " cannot be resumed (state " + s.state + ")");
@@ -263,7 +276,7 @@ public final class Sessions {
     }
 
     /** TASK: runs {@code task} on the pump of a suspended session. */
-    public static int task(final long id, final Task task, final Out out) {
+    public static int task(final long id, final Task task, final Out out) throws Stock.Raised {
         final Session s = get(id);
         if (s.state != WAITING) {
             throw new ProtocolError("session " + id + " is not suspended (state " + s.state + ")");
@@ -277,7 +290,7 @@ public final class Sessions {
         return get(id).state == WAITING;
     }
 
-    private static int answer(final Session s, final Out out) {
+    private static int answer(final Session s, final Out out) throws Stock.Raised {
         switch (s.post) {
             case P_NEED:
                 s.state = WAITING;
@@ -290,7 +303,7 @@ public final class Sessions {
                 return Status.OK;
             case P_TASK_FAILED:
                 s.state = WAITING;
-                return raise(out, s.postError);
+                throw raise(s.postError);
             case P_DONE:
                 s.state = FINISHED;
                 join(s);
@@ -300,21 +313,21 @@ public final class Sessions {
             case P_FAILED:
                 s.state = FINISHED;
                 join(s);
-                return raise(out, s.postError);
+                throw raise(s.postError);
             default:
                 throw new ProtocolError("session " + s.id + ": unexpected post " + s.post);
         }
     }
 
     /** CLOSE: unwinds a suspended body on its pump (finally blocks run there) and ends it. */
-    public static int close(final long id, final Out out) {
+    public static int close(final long id, final Out out) throws Stock.Raised {
         final Session s = get(id);
-        int status = Status.OK;
+        Stock.Raised raised = null;
         if (s.state == WAITING) {
             s.send(M_CLOSE, null, null);
             join(s);
             if (s.post == P_FAILED) {
-                status = raise(out, s.postError);
+                raised = raise(s.postError);
             } else if (s.post != P_CLOSED && s.post != P_DONE) {
                 throw new ProtocolError("session " + id + ": unexpected post " + s.post + " on close");
             }
@@ -326,15 +339,18 @@ public final class Sessions {
             table[(int) id] = null;
         }
         Tally.sessionClosed();
-        return status;
+        if (raised != null) {
+            throw raised;
+        }
+        return Status.OK;
     }
 
-    /** A Throwable from the pump: a token, unless it is a boundary misuse (PROTOCOL). */
-    private static int raise(final Out out, final Throwable t) {
-        if (t instanceof ProtocolError) {
-            throw (ProtocolError) t;
+    /** What came from the pump: raised by stock's code (a token), or a failure of ours (PROTOCOL). */
+    private static Stock.Raised raise(final Throwable t) {
+        if (t instanceof Stock.Raised) {
+            return (Stock.Raised) t;
         }
-        return Tokens.raise(out, t);
+        throw ProtocolError.of("a session failed", t);
     }
 
     private static void join(final Session s) {

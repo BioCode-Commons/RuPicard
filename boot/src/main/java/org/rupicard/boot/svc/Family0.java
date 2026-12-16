@@ -2,6 +2,7 @@ package org.rupicard.boot.svc;
 
 import java.io.File;
 import java.io.PrintStream;
+import java.lang.reflect.InvocationTargetException;
 import java.net.InetAddress;
 import java.net.URL;
 import java.security.CodeSource;
@@ -16,6 +17,7 @@ import org.rupicard.boot.Out;
 import org.rupicard.boot.ProtocolError;
 import org.rupicard.boot.Sessions;
 import org.rupicard.boot.Status;
+import org.rupicard.boot.Stock;
 import org.rupicard.boot.Tally;
 import org.rupicard.boot.Tokens;
 import org.rupicard.boot.Values;
@@ -31,7 +33,7 @@ public final class Family0 implements Family {
     public Family0() {}
 
     @Override
-    public int call(final int op, final long handle, final In in, final Out out) {
+    public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
         return dispatch(op, handle, in, out);
     }
 
@@ -84,7 +86,7 @@ public final class Family0 implements Family {
     static final int OUT = 1;
     static final int ERR = 2;
 
-    static int dispatch(final int op, final long handle, final In in, final Out out) {
+    static int dispatch(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
         switch (op) {
             case FETCH:
                 // answered by Boot.call before dispatch
@@ -137,14 +139,12 @@ public final class Family0 implements Family {
                 out.str(new Date(millis).toString());
                 return Status.OK;
             }
-            case HOSTNAME:
+            case HOSTNAME: {
                 in.end();
-                try {
-                    out.str(InetAddress.getLocalHost().getHostName());
-                    return Status.OK;
-                } catch (final Throwable t) {
-                    return Tokens.raise(out, t);
-                }
+                final String name = Stock.call(() -> InetAddress.getLocalHost().getHostName());
+                out.str(name);
+                return Status.OK;
+            }
             case MEMORY: {
                 in.end();
                 final Runtime r = Runtime.getRuntime();
@@ -158,23 +158,17 @@ public final class Family0 implements Family {
                 final String format = in.strNonNull();
                 final Object[] args = Values.readArray(in);
                 in.end();
-                try {
-                    out.str(String.format(format, args));
-                    return Status.OK;
-                } catch (final Throwable t) {
-                    return Tokens.raise(out, t);
-                }
+                final String s = Stock.call(() -> String.format(format, args));
+                out.str(s);
+                return Status.OK;
             }
             case DECIMAL_FORMAT: {
                 final String pattern = in.strNonNull();
                 final double value = Double.longBitsToDouble(in.i64());
                 in.end();
-                try {
-                    out.str(new DecimalFormat(pattern).format(value));
-                    return Status.OK;
-                } catch (final Throwable t) {
-                    return Tokens.raise(out, t);
-                }
+                final String s = Stock.call(() -> new DecimalFormat(pattern).format(value));
+                out.str(s);
+                return Status.OK;
             }
             case GET_ENV: {
                 final String name = in.strNonNull();
@@ -187,12 +181,9 @@ public final class Family0 implements Family {
             case TO_STRING: {
                 final Object v = Values.read(in);
                 in.end();
-                try {
-                    out.str(String.valueOf(v));
-                    return Status.OK;
-                } catch (final Throwable t) {
-                    return Tokens.raise(out, t);
-                }
+                final String s = Stock.call(() -> String.valueOf(v));
+                out.str(s);
+                return Status.OK;
             }
             case FILE:
                 return file(in, out);
@@ -214,42 +205,39 @@ public final class Family0 implements Family {
      * F_TO_URI {@code toURI().toString()}. A Throwable
      * answers EXCEPTION.
      */
-    private static int file(final In in, final Out out) {
+    private static int file(final In in, final Out out) throws Stock.Raised {
         final int kind = in.u8();
         final String path = in.strNonNull();
         in.end();
         if (kind > F_TO_URI) {
             throw new ProtocolError("unknown file operation " + kind);
         }
-        try {
+        // a Boolean or a String, by kind
+        final Object r = Stock.call(() -> {
             final File f = new File(path);
             switch (kind) {
                 case F_EXISTS:
-                    out.bool(f.exists());
-                    break;
+                    return f.exists();
                 case F_MKDIRS:
-                    out.bool(f.mkdirs());
-                    break;
+                    return f.mkdirs();
                 case F_SET_READABLE_ALL:
-                    out.bool(f.setReadable(true, false));
-                    break;
+                    return f.setReadable(true, false);
                 case F_SET_WRITABLE_ALL:
-                    out.bool(f.setWritable(true, false));
-                    break;
+                    return f.setWritable(true, false);
                 case F_ABSOLUTE_PATH:
-                    out.str(f.getAbsolutePath());
-                    break;
+                    return f.getAbsolutePath();
                 case F_PATH:
-                    out.str(f.getPath());
-                    break;
+                    return f.getPath();
                 default:
-                    out.str(f.toURI().toString());
-                    break;
+                    return f.toURI().toString();
             }
-            return Status.OK;
-        } catch (final Throwable t) {
-            return Tokens.raise(out, t);
+        });
+        if (r instanceof Boolean) {
+            out.bool((Boolean) r);
+        } else {
+            out.str((String) r);
         }
+        return Status.OK;
     }
 
     /**
@@ -306,39 +294,39 @@ public final class Family0 implements Family {
      * NEW_THROWABLE: str class, str message (nullable), i32 cause token (0 for none). Answers OK
      * with i32 token, or EXCEPTION when the constructor itself throws.
      */
-    private static int newThrowable(final In in, final Out out) {
+    private static int newThrowable(final In in, final Out out) throws Stock.Raised {
         final String cls = in.strNonNull();
         final String message = in.str();
         final int cause = in.i32();
         in.end();
         final Throwable causeT = cause == 0 ? null : Tokens.get(cause);
-        final Class<?> c;
-        try {
-            c = Class.forName(cls, true, Boot.class.getClassLoader());
-        } catch (final ClassNotFoundException e) {
-            throw new ProtocolError("no class " + cls);
-        } catch (final Throwable t) {
-            return Tokens.raise(out, t);
-        }
+        final ClassLoader loader = Boot.class.getClassLoader();
+        final Class<?> c = Stock.call(() -> {
+            try {
+                return Class.forName(cls, true, loader);
+            } catch (final ClassNotFoundException e) {
+                throw new ProtocolError("no class " + cls);
+            }
+        });
         if (!Throwable.class.isAssignableFrom(c)) {
             throw new ProtocolError(cls + " is not a Throwable");
         }
-        try {
-            final Throwable t;
-            if (causeT == null) {
-                t = (Throwable) c.getConstructor(String.class).newInstance(message);
-            } else {
-                t = (Throwable) c.getConstructor(String.class, Throwable.class).newInstance(message, causeT);
+        final Throwable t = Stock.call(() -> {
+            try {
+                return (Throwable) (causeT == null
+                        ? c.getConstructor(String.class).newInstance(message)
+                        : c.getConstructor(String.class, Throwable.class).newInstance(message, causeT));
+            } catch (final NoSuchMethodException e) {
+                throw new ProtocolError(
+                        cls + " has no public (String" + (causeT == null ? "" : ", Throwable") + ") constructor");
+            } catch (final InvocationTargetException e) {
+                throw e.getCause();
+            } catch (final ReflectiveOperationException e) {
+                throw new ProtocolError("cannot construct " + cls + ": " + e);
             }
-            out.i32(Tokens.put(t));
-            return Status.OK;
-        } catch (final NoSuchMethodException e) {
-            throw new ProtocolError(cls + " has no public (String" + (causeT == null ? "" : ", Throwable") + ") constructor");
-        } catch (final java.lang.reflect.InvocationTargetException e) {
-            return Tokens.raise(out, e.getCause());
-        } catch (final ReflectiveOperationException e) {
-            throw new ProtocolError("cannot construct " + cls + ": " + e);
-        }
+        });
+        out.i32(Tokens.put(t));
+        return Status.OK;
     }
 
     static Effects.Effect decode(final int opcode, final In p) {
@@ -348,34 +336,34 @@ public final class Family0 implements Family {
                 stream(which);
                 final int mode = p.u8();
                 if (mode == 2) {
-                    return () -> stream(which).println();
+                    return () -> Stock.run(() -> stream(which).println());
                 }
                 final Object v = Values.read(p);
                 if (mode == 0) {
-                    return () -> stream(which).print(String.valueOf(v));
+                    return () -> Stock.run(() -> stream(which).print(String.valueOf(v)));
                 }
                 if (mode == 1) {
-                    return () -> stream(which).println(String.valueOf(v));
+                    return () -> Stock.run(() -> stream(which).println(String.valueOf(v)));
                 }
                 throw new ProtocolError("print mode " + mode);
             }
             case E_FLUSH: {
                 final int which = p.u8();
                 stream(which);
-                return () -> stream(which).flush();
+                return () -> Stock.run(() -> stream(which).flush());
             }
             case E_LOG:
                 return Family0Hts.logEffect(p);
             case E_SET_PROPERTY: {
                 final String key = p.strNonNull();
                 final String value = p.str();
-                return () -> {
+                return () -> Stock.run(() -> {
                     if (value == null) {
                         System.clearProperty(key);
                     } else {
                         System.setProperty(key, value);
                     }
-                };
+                });
             }
             case E_HTS_GLOBAL:
                 return Family0Hts.globalEffect(p);

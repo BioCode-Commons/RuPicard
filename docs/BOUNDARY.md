@@ -145,7 +145,7 @@ The status word is laid out as follows:
 | 1 | EXCEPTION | a token (below) |
 | 2 | RESPONSE_TOO_SMALL | none: the operation ran and its whole response waits under the ticket |
 | 3 | NEED_INPUT | `i32 session`, then the session's demand |
-| 0x7F | PROTOCOL | UTF-8 message; the call was malformed (a boundary bug, never stock behaviour) |
+| 0x7F | PROTOCOL | UTF-8 message; the call was malformed, or the boot jar's own code failed (a boundary bug, never stock behaviour) |
 
 RESPONSE_TOO_SMALL never runs anything twice. Rust grows its buffer to at
 least `needed` and calls family 0 FETCH (op 0, handle = ticket, empty
@@ -197,6 +197,10 @@ nested at most 32 deep.
 | 15 | java.io.File | path |
 | 16 | htsjdk HtsPath | class, raw input string (Java to Rust only) |
 
+In the tables below, `string?` is a string that may be null. If stock's code
+returns null where an answer is a plain string, Rust refuses it as an internal
+error; the null is never turned into a text.
+
 ## Handles, tokens
 
 Java keeps its objects in arrays, never hash maps, so it takes no identity
@@ -222,6 +226,83 @@ handle it three ways:
 
 NEW_THROWABLE (0.9) builds a Throwable with its `(String[, Throwable])`
 constructor.
+
+### What may become a token
+
+Only what stock's code threw. An error of the boot jar's own code (an answer
+that does not fit, a full table, a bug) is PROTOCOL: stock would not have thrown
+it, and a caller that catches exceptions as stock does would hide it.
+`org.rupicard.boot.Stock` is the one way from a Throwable to a token, and the
+compiler keeps it so: `Tokens.write` takes only a `Stock.Raised`, and only
+`Stock` makes one.
+
+- `Stock.call(() -> ...)` and `Stock.run(() -> ...)` hold the calls into
+  stock's code (Picard, HTSJDK, Barclay, GKL, or the JDK called in their place)
+  **and nothing else**. Read the request and look up handles before, write the
+  answer after:
+
+      final CommandLineParser p = Handles.get(handle, CommandLineParser.class);
+      final String s = Stock.call(() -> p.usage(common, hidden));
+      out.str(s);
+
+- `Stock.invoke(method, target, args...)` does the same by reflection. What the
+  method throws is raised as it is; a failure of the reflection itself is ours.
+- What stock's code throws leaves as the checked `Stock.Raised`. An operation
+  declares it and lets it go; `Boot.call` writes the token. `raised.at(step)`
+  sets the token's context. A family may keep a Raised and throw it later.
+- `Stock.again(token)` takes a token back, to raise it in stock's code.
+- An operation checks the request itself, an index for example, before it calls
+  stock's code with it.
+
+### Code of ours that stock's code calls
+
+A filter, an iterator, a comparator, a codec or a stream of ours that stock's
+code calls puts its body into `Stock.callback(() -> ...)` and lets every error
+be thrown. Two kinds of Throwable can leave it:
+
+- **Stock's**: what a `Stock.call` inside the callback raised. It goes back to
+  stock's code as the original Throwable and does there what it does in stock.
+- **Ours**: everything else. The command ends with exit 70.
+  - On the thread that made the stock call (main, or a session's pump) the error
+    is recorded and thrown. The surrounding `Stock.call` finds the record whether
+    stock's code let the error through, wrapped it or swallowed it.
+  - On any other thread the command ends there and then, with the message and
+    exit 70. The error is not thrown, because stock's code may then wait for ever:
+    `Arrays.parallelSort`, which SortingCollection uses, hangs when a comparator
+    throws on a thread of the pool. Returning a harmless value is no way out
+    either: from there on the comparator contradicts itself, and the sort throws
+    on such a thread by itself. The measurements and their program are in
+    `rust-tests/s0c/evidence/parallel-sort` in the verify worktree. Stock itself
+    hangs like this if Picard's own comparator contradicts itself.
+
+### Exceptions that come later
+
+Stock's code may fail in a request whose answer cannot say so. `Pending` keeps
+the exception for a later request, and there are two kinds:
+
+- `Pending.announced(raised)`: the answer has told Rust that the exception
+  follows (an operation on a list that stopped at a step). Rust has to fetch it.
+  If one is left when the command ends with an exit code, the command ends with
+  exit 70 instead, whatever the code and whether or not its object was released.
+  If the command ends by rethrowing another Throwable, it is dropped silently.
+- `Pending.readAhead(raised)`: it belongs to an element that Rust has not asked
+  for yet, as in a batch. If the command ends before, stock would not have got
+  there either, and it is never reported.
+
+### How the command ends with exit 70
+
+Every internal error ends through `System.exit(70)`, as the other exit codes
+do, so shutdown hooks run and delete stock's temporary files. Three rules hold on
+top:
+
+- **It cannot hang.** A hook may wait for a lock that a thread of the command
+  holds for ever. If the JVM is still there after 5 seconds, it is halted.
+- **It wins.** If the main thread is ending the command at the same moment with
+  another exit code, the JVM is halted with 70. The command is over only when the
+  shutdown hook `rupicard-end` has run; a failure after that counts only if the
+  JVM is still there 5 seconds later.
+- **Nothing is cleaned up by us.** After a halt, the files that stock would
+  delete at exit may stay behind. That is accepted for an internal error.
 
 ## Effects and replay
 
@@ -291,7 +372,8 @@ fills the batch greedily and contiguously, and every batch holds at least one
 record. A record that would overflow a non-empty batch waits for the next one.
 
 If producing a record throws, the batch ends at the last good record, and the
-next request raises the exception.
+next request raises the exception. If there is no next request, the exception is
+not reported (`Pending.readAhead`).
 
 The response is `i32 n`, then `u8 flags` (bit 0: the source is exhausted),
 then `n` times `(i32 length, bytes)`. Both sides count, per source kind, the
@@ -477,10 +559,10 @@ The settings, in the order CommandLineProgram.instanceMain makes them:
 | 0 | NEW_OBJECT | class | i64 handle; `Class.forName(name, false, ...)`, then `getDeclaredConstructor().newInstance()` as stock's PicardCommandLine does; reflective exceptions as tokens |
 | 1 | NEW_PARSER | bool legacy (carrier) | i64 handle: `CommandLineArgumentParser(carrier, emptyList, {APPEND_TO_COLLECTIONS})` or `LegacyCommandLineArgumentParser(carrier)` |
 | 2 | PARSE | strings (parser) | bool `parseArguments(System.err, argv)`, or EXCEPTION |
-| 3 | COMMAND_LINE | none (parser) | `getCommandLine()` |
-| 4 | VERSION | none (parser) | `getVersion()` |
-| 5 | USAGE | bool common, bool hidden (parser) | `usage(common, hidden)` |
-| 6 | USAGE_PREAMBLE | class (parser) | `getStandardUsagePreamble(class)` |
+| 3 | COMMAND_LINE | none (parser) | `getCommandLine()` (string?) |
+| 4 | VERSION | none (parser) | `getVersion()` (string?) |
+| 5 | USAGE | bool common, bool hidden (parser) | `usage(common, hidden)` (string?) |
+| 6 | USAGE_PREAMBLE | class (parser) | `getStandardUsagePreamble(class)` (string?) |
 | 7 | FIELD_GET | declaring class, field (object, or 0 for static) | value |
 | 8 | FIELD_SET | declaring class, field, value (object, or 0) | none |
 | 9 | CLASS_INFO | class | name, simple name, modifiers (loaded, not initialized) |
@@ -507,7 +589,12 @@ call and effect of family 15 is PROTOCOL. Its operations:
 | 9 | CALL_VALIDATION | the S0C template probe: the carrier's (handle) own `customCommandLineValidation()`, most derived declaration, called reflectively; i32 -1 for null, else n nullable strings; or EXCEPTION |
 | 10 | CALL_DOWORK | the S0C template probe: the carrier's own `doWork()`; i32, or EXCEPTION |
 
-Its effects are RECORD (0) and FAIL (1).
+| 11 | CALLBACK | stock's code sorts with a comparator of ours that fails: u8 what stock's code does with it (0 lets it through, 1 wraps it, 2 swallows it, 3 `Arrays.parallelSort`, failing only on another thread), u8 how it fails (0 an error of ours, 1 stock's code called in it throws, 2 not at all); 3 x i32, or EXCEPTION |
+| 12 | KEEP | stock's code fails; bool announced, i32 step: keeps the exception as a `Pending` |
+| 13 | FETCH_KEPT | bool drop: raises the oldest exception kept, or only forgets it |
+
+Its effects are RECORD (0), FAIL (1, stock's code throws) and OWN_FAILURE (2, an
+error of ours).
 
 ## Threat model notes (L24)
 

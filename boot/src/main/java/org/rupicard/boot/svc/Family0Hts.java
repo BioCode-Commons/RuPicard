@@ -1,6 +1,5 @@
 package org.rupicard.boot.svc;
 
-import java.io.File;
 import com.intel.gkl.compression.IntelDeflaterFactory;
 import com.intel.gkl.compression.IntelInflaterFactory;
 import htsjdk.io.HtsPath;
@@ -20,6 +19,7 @@ import org.rupicard.boot.In;
 import org.rupicard.boot.Out;
 import org.rupicard.boot.ProtocolError;
 import org.rupicard.boot.Status;
+import org.rupicard.boot.Stock;
 import org.rupicard.boot.Tokens;
 import org.rupicard.boot.Values;
 
@@ -65,39 +65,39 @@ final class Family0Hts {
         switch (setting) {
             case LOG_LEVEL: {
                 final Log.LogLevel level = Log.LogLevel.valueOf(p.strNonNull());
-                return () -> Log.setGlobalLogLevel(level);
+                return () -> Stock.run(() -> Log.setGlobalLogLevel(level));
             }
             case BGZF_COMPRESSION: {
                 final int level = p.i32();
-                return () -> BlockCompressedOutputStream.setDefaultCompressionLevel(level);
+                return () -> Stock.run(() -> BlockCompressedOutputStream.setDefaultCompressionLevel(level));
             }
             case IOUTIL_COMPRESSION: {
                 final int level = p.i32();
-                return () -> IOUtil.setCompressionLevel(level);
+                return () -> Stock.run(() -> IOUtil.setCompressionLevel(level));
             }
             case VCF_DEFAULT_OPTION: {
                 final Options option = Options.valueOf(p.strNonNull());
-                return () -> VariantContextWriterBuilder.setDefaultOption(option);
+                return () -> Stock.run(() -> VariantContextWriterBuilder.setDefaultOption(option));
             }
             case MAX_RECORDS_IN_RAM: {
                 final int n = p.i32();
-                return () -> SAMFileWriterImpl.setDefaultMaxRecordsInRam(n);
+                return () -> Stock.run(() -> SAMFileWriterImpl.setDefaultMaxRecordsInRam(n));
             }
             case CREATE_INDEX: {
                 final boolean b = p.bool();
-                return () -> SAMFileWriterFactory.setDefaultCreateIndexWhileWriting(b);
+                return () -> Stock.run(() -> SAMFileWriterFactory.setDefaultCreateIndexWhileWriting(b));
             }
             case CREATE_MD5: {
                 final boolean b = p.bool();
-                return () -> SAMFileWriterFactory.setDefaultCreateMd5File(b);
+                return () -> Stock.run(() -> SAMFileWriterFactory.setDefaultCreateMd5File(b));
             }
             case INTEL_DEFLATER:
-                return () -> BlockCompressedOutputStream.setDefaultDeflaterFactory(new IntelDeflaterFactory());
+                return () -> Stock.run(() -> BlockCompressedOutputStream.setDefaultDeflaterFactory(new IntelDeflaterFactory()));
             case INTEL_INFLATER:
-                return () -> BlockGunzipper.setDefaultInflaterFactory(new IntelInflaterFactory());
+                return () -> Stock.run(() -> BlockGunzipper.setDefaultInflaterFactory(new IntelInflaterFactory()));
             case VALIDATION_STRINGENCY: {
                 final ValidationStringency v = ValidationStringency.valueOf(p.strNonNull());
-                return () -> SamReaderFactory.setDefaultValidationStringency(v);
+                return () -> Stock.run(() -> SamReaderFactory.setDefaultValidationStringency(v));
             }
             default:
                 throw new ProtocolError("unknown global setting " + setting);
@@ -123,7 +123,7 @@ final class Family0Hts {
         } catch (final ClassNotFoundException e) {
             throw new ProtocolError("no class " + cls);
         }
-        return () -> {
+        return () -> Stock.run(() -> {
             final Log log = Log.getInstance(c);
             switch (level) {
                 case ERROR:
@@ -155,7 +155,7 @@ final class Family0Hts {
                     }
                     break;
             }
-        };
+        });
     }
 
     /**
@@ -165,49 +165,49 @@ final class Family0Hts {
      * initializes {@code PathProvider} as stock's banner does and answers i32 n, then n x (str
      * name, bool available), in {@code values()} order.
      */
-    static int query(final In in, final Out out) {
+    static int query(final In in, final Out out) throws Stock.Raised {
         final int q = in.u8();
         in.end();
-        try {
-            switch (q) {
-                case Q_INDEX_MD5_DEFAULTS:
-                    out.bool(SAMFileWriterFactory.getDefaultCreateIndexWhileWriting());
-                    out.bool(SAMFileWriterFactory.getDefaultCreateMd5File());
-                    return Status.OK;
-                case Q_USING_INTEL: {
+        switch (q) {
+            case Q_INDEX_MD5_DEFAULTS: {
+                final boolean[] b = Stock.call(() -> new boolean[] {
+                    SAMFileWriterFactory.getDefaultCreateIndexWhileWriting(),
+                    SAMFileWriterFactory.getDefaultCreateMd5File()});
+                out.bool(b[0]);
+                out.bool(b[1]);
+                return Status.OK;
+            }
+            case Q_USING_INTEL: {
+                final boolean[] b = Stock.call(() -> {
                     final Object d = BlockCompressedOutputStream.getDefaultDeflaterFactory();
                     final Object i = BlockGunzipper.getDefaultInflaterFactory();
-                    out.bool(d instanceof IntelDeflaterFactory && ((IntelDeflaterFactory) d).usingIntelDeflater());
-                    out.bool(i instanceof IntelInflaterFactory && ((IntelInflaterFactory) i).usingIntelInflater());
-                    return Status.OK;
-                }
-                case Q_PATH_PROVIDERS: {
-                    final PathProvider[] ps = PathProvider.values();
-                    out.i32(ps.length);
-                    for (final PathProvider p : ps) {
-                        out.str(p.name());
-                        out.bool(p.isAvailable);
-                    }
-                    return Status.OK;
-                }
-                default:
-                    throw new ProtocolError("unknown HTS query " + q);
+                    return new boolean[] {
+                        d instanceof IntelDeflaterFactory && ((IntelDeflaterFactory) d).usingIntelDeflater(),
+                        i instanceof IntelInflaterFactory && ((IntelInflaterFactory) i).usingIntelInflater()};
+                });
+                out.bool(b[0]);
+                out.bool(b[1]);
+                return Status.OK;
             }
-        } catch (final ProtocolError e) {
-            throw e;
-        } catch (final Throwable t) {
-            return Tokens.raise(out, t);
+            case Q_PATH_PROVIDERS: {
+                final PathProvider[] ps = Stock.call(PathProvider::values);
+                out.i32(ps.length);
+                for (final PathProvider p : ps) {
+                    out.str(p.name());
+                    out.bool(p.isAvailable);
+                }
+                return Status.OK;
+            }
+            default:
+                throw new ProtocolError("unknown HTS query " + q);
         }
     }
 
     /** DEFAULT_TMP_DIR: {@code IOUtil.getDefaultTmpDir().getPath()}, or EXCEPTION. */
-    static int defaultTmpDir(final Out out) {
-        try {
-            out.str(IOUtil.getDefaultTmpDir().getPath());
-            return Status.OK;
-        } catch (final Throwable t) {
-            return Tokens.raise(out, t);
-        }
+    static int defaultTmpDir(final Out out) throws Stock.Raised {
+        final String path = Stock.call(() -> IOUtil.getDefaultTmpDir().getPath());
+        out.str(path);
+        return Status.OK;
     }
 
     /**
@@ -217,30 +217,24 @@ final class Family0Hts {
      * (for P_IOUTIL_FILE also the IOException that PicardHtsPath.toPath wraps) answers
      * EXCEPTION. The boot jar never calls PicardHtsPath code: Rust ports it (PLAN-v2 M15).
      */
-    static int htsPath(final In in, final Out out) {
+    static int htsPath(final In in, final Out out) throws Stock.Raised {
         final int kind = in.u8();
         final String arg = in.strNonNull();
         in.end();
         if (kind > P_IOUTIL_FILE) {
             throw new ProtocolError("unknown HtsPath operation " + kind);
         }
-        try {
+        final String s = Stock.call(() -> {
             switch (kind) {
                 case P_SCHEME:
-                    out.str(new HtsPath(arg).getScheme());
-                    break;
+                    return new HtsPath(arg).getScheme();
                 case P_URI_STRING:
-                    out.str(new HtsPath(arg).getURIString());
-                    break;
-                default: {
-                    final File f = IOUtil.getPath(arg).toFile();
-                    out.str(f.getPath());
-                    break;
-                }
+                    return new HtsPath(arg).getURIString();
+                default:
+                    return IOUtil.getPath(arg).toFile().getPath();
             }
-            return Status.OK;
-        } catch (final Throwable t) {
-            return Tokens.raise(out, t);
-        }
+        });
+        out.str(s);
+        return Status.OK;
     }
 }
