@@ -1,0 +1,100 @@
+package org.rupicard.boot.svc;
+
+import java.nio.ByteBuffer;
+import org.rupicard.boot.Caps;
+import org.rupicard.boot.Effects;
+import org.rupicard.boot.Family;
+import org.rupicard.boot.In;
+import org.rupicard.boot.Out;
+import org.rupicard.boot.ProtocolError;
+import org.rupicard.boot.Stock;
+
+/**
+ * Service family 4, Functions (docs/B4-MATH-FAMILY.md of the verify worktree): the JVM's math and
+ * the pure helpers of the JDK, HTSJDK and Commons on lists of items, and their few objects with a
+ * state behind handles. Each operation has a class of its own, so that a command loads only what it
+ * uses.
+ *
+ * <p>An operation without a state answers one result for each item. If stock's code throws at item
+ * k, the answer is EXCEPTION with context k and no results: Rust asks again for the items before it.
+ */
+public final class Family4 implements Family {
+    /** Loaded by {@link org.rupicard.boot.Boot} through its name. */
+    public Family4() {}
+
+    static final int REGEX = 3;
+    // 8 is reserved for DECIMAL (L140, L176)
+
+    @Override
+    public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
+        switch (op) {
+            case REGEX:
+                return Family4Regex.call(in, out);
+            default:
+                throw new ProtocolError("service 4 has no operation " + op);
+        }
+    }
+
+    @Override
+    public Effects.Effect effect(final int opcode, final In payload) {
+        throw new ProtocolError("service 4 has no effects");
+    }
+
+    /** The number of items, each of at least {@code minItemBytes}. */
+    static int items(final In in, final int minItemBytes) {
+        final int n = in.count(minItemBytes);
+        if (n > Caps.MAX_RECORDS) {
+            throw new ProtocolError(n + " items in one request");
+        }
+        return n;
+    }
+
+    /** How often an operation on an object runs in one request. */
+    static int times(final In in) {
+        final int n = in.i32();
+        if (n < 0 || n > Caps.MAX_RECORDS) {
+            throw new ProtocolError(n + " times in one request");
+        }
+        return n;
+    }
+
+    static double f64(final In in) {
+        return Double.longBitsToDouble(in.i64());
+    }
+
+    static double[] f64s(final In in, final int n) {
+        final double[] a = new double[n];
+        for (int i = 0; i < n; i++) {
+            a[i] = f64(in);
+        }
+        return a;
+    }
+
+    static void f64(final Out out, final double d) {
+        out.i64(Double.doubleToRawLongBits(d));
+    }
+
+    /** A byte string; length -1 is null. */
+    static byte[] bytes(final In in) {
+        final int n = in.i32();
+        if (n == -1) {
+            return null;
+        }
+        final ByteBuffer b = in.slice(n); // checks the length
+        final byte[] a = new byte[n];
+        b.get(a);
+        return a;
+    }
+
+    /**
+     * Runs stock's calls on the items of a request. {@code loop} keeps the index of its item in
+     * {@code at[0]}, which is the context of what it raises.
+     */
+    static void each(final int[] at, final Stock.Action loop) throws Stock.Raised {
+        try {
+            Stock.run(loop);
+        } catch (final Stock.Raised e) {
+            throw e.at(at[0]);
+        }
+    }
+}
