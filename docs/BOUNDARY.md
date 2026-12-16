@@ -1092,6 +1092,47 @@ object is made. A misfit is an internal error (exit 70), not a change to stock
 the pinned jar it can't happen. The launcher verifies the jar's hash before it
 starts a JVM, and the handshake does it again.
 
+### File checks before temporary-directory setup
+
+After reference conversion and before validation, Picard 3.5.0
+`CommandLineProgram.parseArgs` (345–365) visits **every** `TMP_DIR`. It tries
+`mkdirs` for a missing entry, requests read and write access for everyone on
+the final entry, and sets `java.io.tmpdir` to its absolute path. It ignores the
+boolean results. The last setting wins. The earlier file effects remain.
+This happens even for commands that never need a temporary file.
+
+With no entries, HTSJDK 5.0.0 `IOUtil.getDefaultTmpDir` (375–380) uses
+`java.io.tmpdir` if it ends in `/user.name` (the actual account name).
+Otherwise it appends that child. On the pinned Linux JVM the default base
+observed with `-XshowSettings:properties` is `/tmp`, including when `TMPDIR`
+is set. The launcher accepts one absolute plain override. It takes the name
+from the same account lookup as `user.home`. An uncertain name leaves the
+default to stock.
+
+The launcher checks this before starting Java, without making directories
+or changing modes.
+
+- A checked file may be absent only at the leaf of an identifiable directory.
+  A dangling link anywhere on the path goes to stock. This also covers default
+  outputs, potential output sidecars and index lookups beside both the given
+  input and its resolved target.
+- An existing temporary path must lead to a directory. Even a link or hard
+  link to a regular file could make that file writable. A directory missing
+  any of the `0666` bits goes to stock if it is an output parent or a place
+  where the command may generate files. This conservative test avoids having
+  to predict success of permission changes. They do not add search bits.
+- For a missing temporary path the launcher walks back to an existing
+  ancestor. A link that cannot be resolved there goes to stock, as does a
+  resolved name the JVM might decode differently. The remaining components
+  are plain names without links or `..`. Compare the first missing name by
+  the ancestor's device and inode plus that name, including possible generated
+  names. No deeper name can be a checked file or its ancestor because all
+  checked parents already exist. This argument also covers overlapping or
+  repeated temporary paths.
+
+A later replacement by another process is outside this check. Each command
+still needs its own analysis of file creation and lookup order after setup.
+
 ## Provenance (`rupicard-provenance/1`)
 
 The record goes to `$RUPICARD_PROVENANCE_OUT`, with the nonce from
