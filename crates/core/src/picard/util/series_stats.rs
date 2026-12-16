@@ -1,9 +1,10 @@
 //! Port of `picard/util/SeriesStats.java` (owner: U-BASE).
-//!
-//! Waiting for the B4 service (`Math.pow`): `getStd`.
 
+use rupicard_boundary::batch::Caps;
+use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_jdk::java::lang::{jls, math};
 use rupicard_jdk::java::util::tree_map::{NaturalDouble, TreeMap};
+use rupicard_spi::functions;
 
 /// Statistics of a series of numbers. The bins have `Double`'s order: -0.0 and 0.0 have a bin each,
 /// and all NaNs share the last one.
@@ -109,5 +110,20 @@ impl SeriesStats {
             .bins
             .lastKey()
             .expect("a series with a count has a bin")
+    }
+
+    /// The standard deviation. The squares are added in the order of the bins.
+    pub fn get_std<T: Transport>(&self, ch: &mut Channel<T>, caps: &Caps) -> Result<f64, Fault> {
+        if self.count == 0 {
+            return Ok(f64::NAN);
+        }
+        let mean = self.get_mean();
+        let deviations: Vec<f64> = self.bins.entrySet().map(|(v, _)| v - mean).collect();
+        let squares = functions::pow_to(ch, caps, &deviations, 2.0)?;
+        let mut vsum = 0.0;
+        for (square, (_, size)) in squares.iter().zip(self.bins.entrySet()) {
+            vsum += square * *size as f64;
+        }
+        Ok(math::sqrt(vsum / f64::from(self.count)))
     }
 }
