@@ -111,16 +111,17 @@ fn say(msg: &str) {
 struct Run {
     record: Option<Record>,
     out: Option<PathBuf>,
+    begin: Option<provenance::Begin>,
 }
 
 impl Run {
-    fn write(&self, rec: &Record) -> Result<(), String> {
-        match &self.out {
-            Some(p) => rec
-                .write(p)
-                .map_err(|e| format!("cannot write the provenance record {}: {e}", p.display())),
-            None => Ok(()),
+    fn finish(&mut self, rec: &Record) -> Result<(), String> {
+        if let Some(begin) = self.begin.take() {
+            begin
+                .finish(rec)
+                .map_err(|e| format!("cannot finish the provenance record: {e}"))?;
         }
+        Ok(())
     }
 }
 
@@ -160,6 +161,7 @@ pub fn run<T: Transport>(t: T, setup: &Setup) -> Outcome {
     let mut ch = Channel::new(t);
     let mut run = Run {
         record: None,
+        begin: None,
         out: setup.env(provenance::ENV_OUT).map(PathBuf::from),
     };
     match drive(&mut ch, setup, &mut run, requested) {
@@ -171,7 +173,7 @@ pub fn run<T: Transport>(t: T, setup: &Setup) -> Outcome {
                 rec.route = Route::InternalError;
                 rec.ending = Some(Ending::Exit(EXIT_INTERNAL));
                 rec.tally = ch.tally().clone();
-                if let Err(m) = run.write(&rec) {
+                if let Err(m) = run.finish(&rec) {
                     say(&format!("rupicard: internal error: {m}\n"));
                 }
             }
@@ -443,7 +445,16 @@ fn drive<T: Transport>(
         tally: ch.tally().clone(),
         java_tally: None,
     };
-    run.write(&rec)?;
+    if let Some(path) = &run.out {
+        match provenance::Begin::publish(path, &rec) {
+            Ok(begin) => run.begin = Some(begin),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                say(crate::launch::RECORD_EXISTS);
+                return Ok(Outcome::Exit(EXIT_USAGE));
+            }
+            Err(e) => return Err(format!("cannot write the provenance record: {e}")),
+        }
+    }
     run.record = Some(rec.clone());
 
     let mut trace = rec.trace.clone();
@@ -484,8 +495,9 @@ fn drive<T: Transport>(
     rec.ending = Some(ending);
     rec.tally = mine;
     rec.java_tally = Some(java);
-    run.record = Some(rec.clone());
-    run.write(&rec)?;
+    // Do not retry a failed end publication as an internal-error record.
+    run.record = None;
+    run.finish(&rec)?;
     Ok(outcome)
 }
 

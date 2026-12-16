@@ -105,6 +105,11 @@ pub enum EnvName {
 /// org.apache.logging.log4j.level are one. It looks some names up as they are.
 #[rustfmt::skip] // one row, one line: the table is read by a pattern
 pub const STOCK_ENV: &[(EnvName, &str, &str)] = &[
+    (EnvName::Exact, "LOCPATH", "the C library"),
+    (EnvName::Exact, "GCONV_PATH", "the C library"),
+    (EnvName::Exact, "LANGUAGE", "the C library"),
+    (EnvName::Exact, "NLSPATH", "the C library"),
+    (EnvName::Exact, "OUTPUT_CHARSET", "the C library"),
     (EnvName::Exact, "JAVA_TOOL_OPTIONS", "the JVM"),
     (EnvName::Exact, "_JAVA_OPTIONS", "the JVM"),
     (EnvName::Exact, "JDK_JAVA_OPTIONS", "the JVM"),
@@ -629,6 +634,21 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
     let mut rules: Vec<Rule> = Vec::new();
     for (i, t) in rules_v.iter().enumerate() {
         let r = parse_rule(t, &names, needs).map_err(|e| format!("rule {}: {e}", i + 1))?;
+        // FastqToSam.java 307-317, 353-360 discovers both mates by number.
+        // The default is false. Only an explicit literal restriction is safe.
+        const SEQUENTIAL: &str = "USE_SEQUENTIAL_FASTQS";
+        if tool == "FastqToSam"
+            && r.admits(SEQUENTIAL)
+            && !r
+                .values
+                .iter()
+                .any(|(n, v)| n == SEQUENTIAL && v == &["false"])
+        {
+            return Err(format!(
+                "rule {}: FastqToSam must restrict {SEQUENTIAL} to false until numbered files are checked",
+                i + 1
+            ));
+        }
         if rules.iter().any(|x| x.id == r.id) {
             return Err(format!("rule {}: duplicate id {:?}", i + 1, r.id));
         }

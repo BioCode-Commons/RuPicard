@@ -44,6 +44,7 @@ use crate::argschema::ArgSchema;
 use crate::ioargs::IoArgs;
 use crate::pins::{self, Pins};
 use crate::preflight;
+use crate::provenance;
 use crate::routing::{self, Evaluation, State};
 use crate::sha256;
 use crate::tool::{Route, Tool};
@@ -54,6 +55,9 @@ pub const EXIT_REFUSED: i32 = 69;
 pub const EXIT_INTERNAL: i32 = 70;
 /// Exit status of a launcher usage error.
 pub const EXIT_USAGE: i32 = 2;
+
+pub(crate) const RECORD_EXISTS: &str =
+    "rupicard: RUPICARD_PROVENANCE_OUT already exists; nothing was run\n";
 
 /// The one line a strict-mode refusal prints on stderr.
 pub const REFUSAL_LINE: &str = "rupicard: RUPICARD_BACKEND=rust: no native route for this invocation; nothing was run (exit 69). Run with --explain-route for the reason.\n";
@@ -291,6 +295,8 @@ pub enum Decision {
         /// Why.
         reason: String,
     },
+    /// The record would interfere with a native invocation (exit 2).
+    InvalidRecord { reason: String },
     /// The launcher's own inputs are broken (exit 70).
     Internal {
         /// What is broken.
@@ -440,12 +446,13 @@ fn decide_strict(
         cwd,
     };
     match preflight::admit(&table, &inv, State::Implemented) {
-        Evaluation::Matched(rule, _) => Decision::Native {
+        Ok(Evaluation::Matched(rule, _)) => Decision::Native {
             rule: rule.id,
             state: rule.state,
             table_sha256: table.sha256,
         },
-        Evaluation::NoMatch(reason) => refused(reason),
+        Ok(Evaluation::NoMatch(reason)) => refused(reason),
+        Err(reason) => Decision::InvalidRecord { reason },
     }
 }
 
@@ -493,6 +500,7 @@ pub fn explain(mode: Mode, d: &Decision) -> String {
             format!("admitted by rule {rule} (state {})", state.as_str()),
         ),
         Decision::Refused { reason } => ("refused", "-".to_string(), reason.clone()),
+        Decision::InvalidRecord { reason } => ("usage-error", "-".to_string(), reason.clone()),
         Decision::Internal { reason } => ("internal-error", "-".to_string(), reason.clone()),
     };
     format!(
@@ -562,34 +570,6 @@ pub fn refusal_record(
     }
     s.push_str("},\"outcome\":{\"kind\":\"exit\",\"code\":69}}\n");
     s
-}
-
-/// Writes a file through a temporary name in the same directory and a rename.
-/// The temporary file is created exclusively; only a temporary file this call
-/// created is ever removed, so an existing file of that name is left alone.
-pub fn write_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::other("no file name"))?;
-    let mut tmp_name = OsString::from(".");
-    tmp_name.push(name);
-    tmp_name.push(format!(".tmp.{}", std::process::id()));
-    let tmp = dir.join(tmp_name);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)?;
-    // From here on the temporary file is ours.
-    let r = (|| {
-        f.write_all(data)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
 }
 
 fn env_value<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStr> {
@@ -750,6 +730,21 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
         Ok(c) => c,
         Err(msg) => return exit(&msg, EXIT_USAGE),
     };
+    let runs = !cl.dry_run && !cl.explain;
+    // Fail before a stock exec, a native exec or even a strict refusal.
+    // The publisher still uses create_new in case the name changes hands.
+    if runs && let Some(path) = env_value(&env, provenance::ENV_OUT) {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return exit(RECORD_EXISTS, EXIT_USAGE),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return exit(
+                    "rupicard: cannot examine RUPICARD_PROVENANCE_OUT\n",
+                    EXIT_USAGE,
+                );
+            }
+        }
+    }
     let cwd = std::env::current_dir().ok();
     let jar_sha = p.picard_jar_sha256.clone();
     let context = move || {
@@ -769,7 +764,6 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
         &TableDir(pins::routing_dir()),
         &context,
     );
-    let runs = !cl.dry_run && !cl.explain;
     if cl.explain
         && let Err(e) = out.write("route explanation", explain(mode, &decision).as_bytes())
     {
@@ -797,6 +791,9 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
                 && let Some(o) = env_value(&env, "RUPICARD_PROVENANCE_OUT")
                 && let Err(e) = write_refusal(o, &env, &cl, &pins_path)
             {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    return exit(RECORD_EXISTS, EXIT_USAGE);
+                }
                 out.say(&format!("rupicard: cannot write the refusal record: {e}\n"));
             }
             exit(REFUSAL_LINE, EXIT_REFUSED)
@@ -837,6 +834,10 @@ pub fn run(args: &[OsString], env_raw: &[Vec<u8>], closed: [bool; 3]) -> Outcome
                 },
             }
         }
+        Decision::InvalidRecord { reason } => exit(
+            &format!("rupicard: RUPICARD_PROVENANCE_OUT {reason}\n"),
+            EXIT_USAGE,
+        ),
         Decision::Internal { reason } => exit(
             &format!("rupicard: internal error: {reason}\n"),
             EXIT_INTERNAL,
@@ -862,10 +863,10 @@ fn write_refusal(
     env: &[(OsString, OsString)],
     cl: &CommandLine,
     pins_path: &Path,
-) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("own executable: {e}"))?;
-    let launcher = Artifact::of(&exe)?;
-    let pins = Artifact::of(pins_path)?;
+) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let launcher = Artifact::of(&exe).map_err(std::io::Error::other)?;
+    let pins = Artifact::of(pins_path).map_err(std::io::Error::other)?;
     let nonce = env_value(env, "RUPICARD_PROVENANCE_NONCE")
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -874,5 +875,11 @@ fn write_refusal(
         .map(|t| t.to_string_lossy().into_owned())
         .unwrap_or_default();
     let rec = refusal_record(&nonce, &tool, cl.tool_args(), &launcher, &pins);
-    write_atomically(Path::new(out), rec.as_bytes()).map_err(|e| e.to_string())
+    let path = Path::new(out);
+    // Retain the refusal protocol for a stale staging file (M7). Do not
+    // reuse or remove it, even though a refusal needs only a first write.
+    if std::fs::symlink_metadata(provenance::temporary(path)?).is_ok() {
+        return Err(std::io::Error::other(std::io::Error::from_raw_os_error(17)));
+    }
+    provenance::create(path, rec.as_bytes()).map(drop)
 }

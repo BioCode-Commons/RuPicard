@@ -255,8 +255,11 @@ fn open_located(f: &File) -> Result<File, String> {
         (Ok(a), Ok(b)) => (a, b),
         _ => return Err("cannot be examined".to_string()),
     };
-    if !b.is_file() || (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+    if !b.is_file() {
         return Err("changed while it was examined".to_string());
+    }
+    if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+        return Err("changed while it was examined (different inode)".to_string());
     }
     Ok(r)
 }
@@ -706,7 +709,9 @@ fn is_list(v: &str, endings: &[String]) -> bool {
 /// What temporary-directory setup must leave alone. Keep the directory
 /// identities even for names derived by the tool and names reached by links.
 #[derive(Default)]
-struct Targets {
+pub struct Targets {
+    lookups: Vec<PathBuf>,
+    temporary: Vec<PathBuf>,
     absent: HashSet<Ident>,
     writers: HashSet<DirId>,
     made: Vec<(DirId, Made)>,
@@ -718,9 +723,10 @@ fn check_files(
     rule: &Rule,
     args: &[Arg],
     cwd: Option<&Path>,
+    protect_record: bool,
 ) -> Result<Targets, String> {
     let mut targets = Targets::default();
-    if rule.preflight.is_empty() {
+    if rule.preflight.is_empty() && !protect_record {
         return Ok(targets);
     }
     // Every look at a file is confirmed through /proc/self/fd.
@@ -959,10 +965,17 @@ impl PasswdRow<'_> {
 fn passwd_row(row: &[u8]) -> Option<PasswdRow<'_>> {
     let f: Vec<&[u8]> = row.split(|b| *b == b':').collect();
     let name = f[0].first()?;
+    // Linux uid_t and gid_t here are unsigned 32-bit. Reject signs,
+    // spaces and embedded NULs even where libc might consume a prefix.
+    let number = |v: &[u8]| {
+        v.iter().all(u8::is_ascii_digit)
+            && std::str::from_utf8(v).is_ok_and(|n| n.parse::<u32>().is_ok())
+    };
     let plain = f.len() == 7
+        && !row.contains(&0)
         && (name.is_ascii_alphanumeric() || *name == b'_')
-        && !f[2].is_empty()
-        && f[2].iter().all(u8::is_ascii_digit)
+        && number(f[2])
+        && number(f[3])
         && (f[2] == b"0" || f[2][0] != b'0');
     plain.then(|| PasswdRow {
         id: f[2],
@@ -1023,7 +1036,7 @@ fn home_from_getent(uid: &str) -> Result<Account, String> {
     // std cannot wait for a pipe with a time limit, a channel can
     std::thread::spawn(move || {
         let mut text = Vec::new();
-        let read = out.map(|o| o.take(GETENT_MOST).read_to_end(&mut text));
+        let read = out.map(|o| o.take(GETENT_MOST + 1).read_to_end(&mut text));
         let _ = tx.send(read.transpose().map(|_| text));
     });
     let text = rx.recv_timeout(GETENT_LIMIT);
@@ -1047,6 +1060,9 @@ fn home_from_getent(uid: &str) -> Result<Account, String> {
     if !status.success() {
         return Err(format!("{GETENT} knows no user {uid} ({status})"));
     }
+    if text.len() as u64 > GETENT_MOST {
+        return Err(format!("{GETENT} gives more than {GETENT_MOST} bytes"));
+    }
     let row = text.strip_suffix(b"\n").filter(|t| !t.contains(&b'\n'));
     match row.and_then(passwd_row) {
         Some(entry) if entry.id == uid.as_bytes() => entry.account(),
@@ -1061,6 +1077,13 @@ fn home() -> Result<Account, String> {
     let text = |p: &str| read(p).map(|b| String::from_utf8_lossy(&b).into_owned());
     let status = text("/proc/self/status")?;
     let uid = user_id(&status).ok_or("/proc/self/status has no user id")?;
+    let nss = text("/etc/nsswitch.conf")?;
+    if !nss
+        .bytes()
+        .all(|b| matches!(b, b' '..=b'~' | b'\t' | b'\n'))
+    {
+        return Err("/etc/nsswitch.conf has an unexpected byte".to_string());
+    }
     let Some(home) = home_of(uid, &read("/etc/passwd")?)? else {
         if !children_can_be_awaited(&status) {
             return Err(format!(
@@ -1069,7 +1092,7 @@ fn home() -> Result<Account, String> {
         }
         return home_from_getent(uid);
     };
-    if !passwd_decides(&text("/etc/nsswitch.conf")?) {
+    if !passwd_decides(&nss) {
         return Err("/etc/nsswitch.conf does not name /etc/passwd as the first source".to_string());
     }
     Ok(home)
@@ -1077,14 +1100,18 @@ fn home() -> Result<Account, String> {
 
 /// Check the files stock finds without an argument. Return the account name
 /// for HTSJDK's default without a second lookup or a second getent process.
-fn surroundings(cwd: Option<&Path>) -> Result<Vec<u8>, String> {
+fn surroundings(cwd: Option<&Path>, targets: &mut Targets) -> Result<Vec<u8>, String> {
     let cwd = cwd.ok_or("the path of the working directory is not known")?;
     for f in HOTSPOT_FILES {
-        absent(&cwd.join(f), "the JVM prints a warning")?;
+        let p = cwd.join(f);
+        absent(&p, "the JVM prints a warning")?;
+        targets.lookups.push(p);
     }
     let account = home().map_err(|e| format!("the JVM's home directory is not known: {e}"))?;
     for f in CLOUD_FILES {
-        absent(&account.home.join(f), "stock's cloud library reads it")?;
+        let p = account.home.join(f);
+        absent(&p, "stock's cloud library reads it")?;
+        targets.lookups.push(p);
     }
     Ok(account.name)
 }
@@ -1097,11 +1124,7 @@ fn default_tmp(inv: &Invocation<'_>, user: &[u8]) -> Result<String, String> {
         .ok()
         .filter(|s| is_name(s) && s.bytes().all(|b| (0x20..0x7f).contains(&b)))
         .ok_or("the JVM's user name is not a plain name in printable ASCII")?;
-    let base = inv
-        .jvm
-        .iter()
-        .find_map(|o| o.to_str()?.strip_prefix("-Djava.io.tmpdir="))
-        .unwrap_or("/tmp");
+    let base = jvm_tmp(inv);
     if base.ends_with(&format!("/{user}")) {
         Ok(base.to_string())
     } else {
@@ -1109,7 +1132,84 @@ fn default_tmp(inv: &Invocation<'_>, user: &[u8]) -> Result<String, String> {
     }
 }
 
+fn jvm_tmp<'a>(inv: &'a Invocation<'_>) -> &'a str {
+    inv.jvm
+        .iter()
+        .find_map(|o| o.to_str()?.strip_prefix("-Djava.io.tmpdir="))
+        .unwrap_or("/tmp")
+}
+
+/// The first absent entry under an existing directory. A dangling link
+/// in a parent is ambiguous even when looking up the full path gives ENOENT.
+fn first_missing(p: &Path) -> Result<Option<Ident>, String> {
+    let mut absent = None;
+    for step in p.ancestors() {
+        let parent = if step.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            step
+        };
+        match std::fs::symlink_metadata(parent) {
+            Ok(_) => {
+                let Some(name) = absent else {
+                    return Ok(None);
+                };
+                let (dev, ino) = directory_id(parent)?;
+                return Ok(Some(Ident::New(dev, ino, name)));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                absent = Some(
+                    step.file_name()
+                        .and_then(OsStr::to_str)
+                        .ok_or("unknown name")?
+                        .to_owned(),
+                );
+            }
+            Err(e) => return Err(unknown(e)),
+        }
+    }
+    Err("has no existing ancestor".into())
+}
+
 impl Targets {
+    // Known files (including derived outputs and missing companions)
+    // already have an identified parent. An absent record cannot be an
+    // ancestor of those parents. Implicit lookups and temporary directories
+    // can have missing parents: compare the first absent component too.
+    fn check_record(&self, out: &OsStr, cwd: Option<&Path>) -> Result<(), String> {
+        let unknown = "does not name a new file in an identifiable directory";
+        let path = out.to_str().ok_or(unknown)?;
+        if resolve(Path::new(out), cwd).map_err(|_| unknown)?.is_some() {
+            return Err("already exists".into());
+        }
+        let record = identify(path).map_err(|_| unknown)?;
+        let Ident::New(dev, ino, _) = &record else {
+            return Err("already exists".into());
+        };
+        let dir = (*dev, *ino);
+        if self.absent.contains(&record) {
+            return Err("overlaps a tool file".into());
+        }
+        if self.made.iter().any(|(id, _)| *id == dir) {
+            return Err("is in a directory of generated files".into());
+        }
+        for p in &self.lookups {
+            if first_missing(p).map_err(|_| unknown)?.as_ref() == Some(&record) {
+                return Err("overlaps a startup lookup".into());
+            }
+        }
+        for p in &self.temporary {
+            match first_missing(p).map_err(|_| unknown)? {
+                Some(first) if first == record => return Err("overlaps a temporary path".into()),
+                None if directory_id(p).map_err(|_| unknown)? == dir => {
+                    return Err("is in a temporary directory".into());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// CommandLineProgram.parseArgs (345-365) calls mkdirs if needed, then
     /// setReadable and setWritable on the final path, following links. Never
     /// assume that any of those calls will fail, even on a read-only file.
@@ -1180,16 +1280,50 @@ impl Targets {
     }
 }
 
+/// Linux /proc/pid/limits. Require exactly one complete descriptor row.
+/// Only the soft limit applies to this start, even when the hard one is high.
+fn enough_descriptors() -> bool {
+    let Ok(limits) = std::fs::read_to_string("/proc/self/limits") else {
+        return false;
+    };
+    let mut rows = limits
+        .lines()
+        .filter_map(|line| line.strip_prefix("Max open files "));
+    let (Some(row), None) = (rows.next(), rows.next()) else {
+        return false;
+    };
+    let mut fields = row.split_ascii_whitespace();
+    let valid = |s: &str| {
+        s == "unlimited" || (s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok())
+    };
+    matches!((fields.next(), fields.next(), fields.next(), fields.next()),
+        (Some(soft), Some(hard), Some("files"), None)
+        if valid(soft) && valid(hard) && (soft == "unlimited" || soft.parse::<u64>().is_ok_and(|n| n >= 256)))
+}
+
 /// Check the files, the surroundings and every temporary directory before
 /// handing the invocation to the JVM. Repeated entries need no simulation:
 /// they can only add the same directories or request the same permissions.
-pub fn run(table: &Table, rule: &Rule, args: &[Arg], inv: &Invocation<'_>) -> Result<(), String> {
+pub fn run(
+    table: &Table,
+    rule: &Rule,
+    args: &[Arg],
+    inv: &Invocation<'_>,
+) -> Result<Targets, String> {
     let why = |e: String| format!("preflight of rule {}: {e}", rule.id);
-    let targets = check_files(table, rule, args, inv.cwd).map_err(why)?;
-    let user = surroundings(inv.cwd)?;
+    let mut targets =
+        check_files(table, rule, args, inv.cwd, record_path(inv).is_some()).map_err(why)?;
+    let user = surroundings(inv.cwd, &mut targets)?;
+    if !enough_descriptors() {
+        return Err("open-file soft limit is unknown or below 256".to_string());
+    }
+    // Libraries can extract files under the initial property before Picard
+    // visits even the first explicit TMP_DIR.
+    targets.temporary.push(jvm_tmp(inv).into());
     let mut given = false;
     for arg in args.iter().filter(|a| a.name == "TMP_DIR") {
         given = true;
+        targets.temporary.push(arg.value.clone().into());
         targets
             .check_tmp(&arg.value, inv)
             .map_err(|e| why(format!("TMP_DIR={} {e}", arg.value)))?;
@@ -1199,19 +1333,33 @@ pub fn run(table: &Table, rule: &Rule, args: &[Arg], inv: &Invocation<'_>) -> Re
         targets
             .check_tmp(&temp, inv)
             .map_err(|e| why(format!("default TMP_DIR={temp} {e}")))?;
+        targets.temporary.push(temp.into());
     }
-    Ok(())
+    Ok(targets)
+}
+
+fn record_path<'a>(inv: &'a Invocation<'_>) -> Option<&'a OsStr> {
+    inv.env
+        .iter()
+        .find(|(k, _)| k == crate::provenance::ENV_OUT)
+        .map(|(_, v)| v.as_os_str())
 }
 
 /// The launcher's whole decision on one table: the token rules, then the
 /// preflight of the rule that admits the invocation, including the files
 /// stock finds by itself. Failure ends the search. No later rule is tried.
-pub fn admit(table: &Table, inv: &Invocation<'_>, min_state: State) -> Evaluation {
-    match routing::evaluate(table, inv, min_state) {
-        Evaluation::Matched(rule, args) => match run(table, &rule, &args, inv) {
-            Ok(()) => Evaluation::Matched(rule, args),
-            Err(e) => Evaluation::NoMatch(e),
-        },
-        no => no,
+/// A record conflict is a usage error. Treating it as a miss would write
+/// a refusal to exactly the name we must leave alone.
+pub fn admit(table: &Table, inv: &Invocation<'_>, min_state: State) -> Result<Evaluation, String> {
+    let evaluation = routing::evaluate(table, inv, min_state);
+    if let Evaluation::Matched(rule, args) = &evaluation {
+        let targets = match run(table, rule, args, inv) {
+            Ok(targets) => targets,
+            Err(e) => return Ok(Evaluation::NoMatch(e)),
+        };
+        if let Some(out) = record_path(inv) {
+            targets.check_record(out, inv.cwd)?;
+        }
     }
+    Ok(evaluation)
 }
