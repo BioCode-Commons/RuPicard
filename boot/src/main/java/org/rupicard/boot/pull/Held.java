@@ -34,10 +34,12 @@ public interface Held<T> {
     int MOST_OPERATORS = 65_535;
     /** A tag of a decoded record beside its value. */
     int TAG = 24;
+    /** An entry of a list, which has grown by halves and may have that much room left. */
+    int LIST_ENTRY = 6;
     /** A decoded genotype with the fields that have a place of their own in it, beside their arrays. */
-    int GENOTYPE = 64;
+    int GENOTYPE = 80;
     /** Any other field of a decoded genotype: an entry in its map, with a short text. */
-    int FIELD = 88;
+    int FIELD = 90;
     /** The fields that have a place of their own in a genotype, as a number or a text that others share. */
     Set<String> NUMBERS = Set.of("GT", "DP", "GQ", "FT");
     /** Those that have one as an array of numbers. */
@@ -59,9 +61,9 @@ public interface Held<T> {
                     + (tags < 0 ? 1_000L + n : tags + Math.min(10L * tags, 1_000L + 2L * tags));
         }
         final String cigar = cigar(r);
-        long n = 480L + length(r.getReadName()) + length(r.getReferenceName()) + length(r.getMateReferenceName())
+        long n = 480L + text(r.getReadName()) + text(r.getReferenceName()) + text(r.getMateReferenceName())
                 + length(r.getReadBases()) + length(r.getBaseQualities())
-                + length(cigar) + (long) OPERATOR * operators(cigar);
+                + text(cigar) + (long) OPERATOR * operators(cigar);
         for (final SAMRecord.SAMTagAndValue t : r.getAttributes()) {
             n += TAG + value(t.value);
         }
@@ -91,14 +93,14 @@ public interface Held<T> {
 
     /** A variant. Genotypes that nobody has asked for are still one text, or the bytes of a BCF file. */
     static long variant(final VariantContext v) {
-        long n = 700L + length(v.getID());
+        long n = 700L + text(v.getID());
         for (final Allele a : v.getAlleles()) {
-            n += 48L + length(a.getDisplayBases());
+            n += 56L + length(a.getDisplayBases());
         }
         // the codec keeps the names
-        n += 48L * v.getFilters().size();
+        n += 52L * v.getFilters().size();
         for (final Map.Entry<String, Object> a : v.getAttributes().entrySet()) {
-            n += 88L + length(a.getKey()) + value(a.getValue());
+            n += 88L + text(a.getKey()) + value(a.getValue());
         }
         final GenotypesContext g = v.getGenotypes();
         final Object text = g instanceof LazyGenotypesContext
@@ -142,11 +144,21 @@ public interface Held<T> {
                 each += FIELD;
             }
         }
-        return each * samples + (long) letters * text.length();
+        return each * samples + (letters == 1 ? text(text) : 2L * text.length());
     }
 
-    private static long length(final String s) {
-        return s == null ? 0L : s.length();
+    /**
+     * What the letters of a text hold, beside its 48 bytes: one each, or two each as soon as one of them is
+     * outside of Latin-1 (L282). HotSpot finds the loop empty for the texts that have none.
+     */
+    static long text(final String s) {
+        final int n = s == null ? 0 : s.length();
+        for (int i = 0; i < n; i++) {
+            if (s.charAt(i) > 0xFF) {
+                return 2L * n;
+            }
+        }
+        return n;
     }
 
     private static long length(final byte[] a) {
@@ -156,12 +168,12 @@ public interface Held<T> {
     /** A value of a tag or an INFO field beside its entry: a text, an array, a list of values or a number. */
     private static long value(final Object x) {
         if (x instanceof String) {
-            return 48L + ((String) x).length();
+            return 48L + text((String) x);
         }
         if (x instanceof List) {
             long n = 48L;
             for (final Object o : (List<?>) x) {
-                n += 4L + value(o);
+                n += LIST_ENTRY + value(o);
             }
             return n;
         }

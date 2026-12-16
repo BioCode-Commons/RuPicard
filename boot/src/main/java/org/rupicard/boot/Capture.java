@@ -6,6 +6,7 @@ import java.io.PrintStream;
 import java.util.Arrays;
 import java.util.Formatter;
 import java.util.Locale;
+import org.rupicard.boot.pull.Held;
 
 /**
  * The thread-aware standard stream (PLAN-v2 2.2 item 5; docs/BOUNDARY.md, "Captured output").
@@ -61,7 +62,7 @@ public final class Capture extends PrintStream {
             }
             kinds[n] = (byte) (stream << 4 | kind);
             texts[n++] = text;
-            bytes += 8L + (text == null ? 0L : 48L + text.length());
+            bytes += 8L + (text == null ? 0L : 48L + Held.text(text));
         }
 
         private void fail(final String message) {
