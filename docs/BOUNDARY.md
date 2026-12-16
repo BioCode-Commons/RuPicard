@@ -884,22 +884,19 @@ The weak grammar and the global checks already keep these out of every rule:
 | a URI as the reference: a `file:` URI that names a host, has a query or a fragment, or is not hierarchical throws | no path or String argument with a URI is recognised; the reference argument of every tool has a path type |
 | a null value in either syntax (`QUIET=null`, `--VERBOSITY null`) | the value `null`, in any case |
 | values from a file (`--arguments_file`, `OPTIONS_FILE=`, a `.list` or `.args` value of a collection argument) | names no table may declare; the expansion suffixes |
-| `picard.convertCommandLine`, `picard.useLegacyParser` | `-D` properties no table may admit |
+| `-D` properties that set a default or choose the parser: `samjdk.compression_level`, `samjdk.create_index`, `samjdk.create_md5`, `samjdk.reference_fasta` (a line feed in it throws), `picard.convertCommandLine`, `picard.useLegacyParser` | not on the list of properties that a table may admit |
 | options from the environment (`JAVA_TOOL_OPTIONS` and the like) | `STOCK_ENV` |
 
 The rest depends on how a table is written, so every rule of every
 `routing/<Tool>.toml` must meet these requirements:
 
-1. Properties: no literal in `[rule.properties]` contains a line feed. The
-   grammar reads only the arguments, and a property can set a default that is
-   part of the command line (`samjdk.reference_fasta`).
-2. Compression level: only 0 to 9 are valid. `COMPRESSION_LEVEL` and
-   `samjdk.compression_level` list values from `0` to `9` only.
-3. A tool whose `customCommandLineValidation` can throw needs a requirement of
+1. Compression level: only 0 to 9 are valid. `COMPRESSION_LEVEL` lists values
+   from `0` to `9` only.
+2. A tool whose `customCommandLineValidation` can throw needs a requirement of
    its own, from its package.
 
-`rust-tests/s0c/tests/routing.rs` in the verify repository checks 1 and 2 for
-every table, and that the launcher covers the rows above.
+`rust-tests/s0c/tests/routing.rs` in the verify repository checks 1 for every
+table, and that the launcher covers the rows above.
 
 ## Families
 
