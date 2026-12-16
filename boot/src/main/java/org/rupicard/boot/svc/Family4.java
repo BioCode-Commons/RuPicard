@@ -22,6 +22,7 @@ public final class Family4 implements Family {
     /** Loaded by {@link org.rupicard.boot.Boot} through its name. */
     public Family4() {}
 
+    static final int MATH = 0;
     static final int TEXT = 2;
     static final int REGEX = 3;
     static final int HASH = 4;
@@ -32,6 +33,8 @@ public final class Family4 implements Family {
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
         switch (op) {
+            case MATH:
+                return Family4Math.call(in, out);
             case TEXT:
                 return Family4Text.call(in, out);
             case REGEX:

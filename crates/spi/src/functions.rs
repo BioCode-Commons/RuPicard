@@ -18,6 +18,8 @@ use std::borrow::Borrow;
 /// The family number.
 pub const SERVICE: u8 = 4;
 
+/// `Math.exp`, `log`, `log10`, `log1p` and `pow`.
+pub const OP_MATH: u8 = 0;
 /// Helpers on strings and byte arrays.
 pub const OP_TEXT: u8 = 2;
 /// `Pattern` and the methods of `String` that take a regex.
@@ -175,6 +177,10 @@ fn read_bytes(r: &mut Reader<'_>) -> Result<Option<Vec<u8>>, WireError> {
     }
     let n = r.count(1)?;
     Ok(Some(r.bytes(n)?.to_vec()))
+}
+
+fn put_f64(w: &mut Writer, d: f64) {
+    w.i64(d.to_bits() as i64);
 }
 
 fn read_f64(r: &mut Reader<'_>) -> Result<f64, WireError> {
@@ -836,6 +842,104 @@ pub fn hashes<T: Transport, L: AsRef<[Value]>>(
                 .try_for_each(|l| Value::write_all(l.as_ref(), w))
         },
         |r| r.i32(),
+    )?
+    .all()
+}
+
+/// A function of `Math` with one argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Function {
+    /// `Math.exp`.
+    Exp = 0,
+    /// `Math.log`.
+    Log = 1,
+    /// `Math.log10`.
+    Log10 = 2,
+    /// `Math.log1p`.
+    Log1p = 3,
+}
+
+const POW: u8 = 4;
+const TWO_COLUMNS: u8 = 0;
+const CONSTANT_BASE: u8 = 1;
+const CONSTANT_EXPONENT: u8 = 2;
+
+/// `function(x)` for each x.
+pub fn math<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    function: Function,
+    x: &[f64],
+) -> Result<Vec<f64>, Fault> {
+    math_list(ch, caps, x, |w| {
+        w.u8(function as u8);
+    })
+}
+
+/// `Math.pow(base, x)` for each x.
+pub fn pow_of<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    base: f64,
+    x: &[f64],
+) -> Result<Vec<f64>, Fault> {
+    math_list(ch, caps, x, |w| put_f64(w.u8(POW).u8(CONSTANT_BASE), base))
+}
+
+/// `Math.pow(x, exponent)` for each x.
+pub fn pow_to<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    x: &[f64],
+    exponent: f64,
+) -> Result<Vec<f64>, Fault> {
+    math_list(ch, caps, x, |w| {
+        put_f64(w.u8(POW).u8(CONSTANT_EXPONENT), exponent);
+    })
+}
+
+fn math_list<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    x: &[f64],
+    head: impl Fn(&mut Writer),
+) -> Result<Vec<f64>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_MATH,
+        x,
+        |_| 8,
+        |w, part| {
+            head(w);
+            w.count(part.len())?;
+            part.iter().for_each(|v| put_f64(w, *v));
+            Ok(())
+        },
+        read_f64,
+    )?
+    .all()
+}
+
+/// `Math.pow(x, y)` for each pair.
+pub fn pow<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    pairs: &[(f64, f64)],
+) -> Result<Vec<f64>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_MATH,
+        pairs,
+        |_| 16,
+        |w, part| {
+            w.u8(POW).u8(TWO_COLUMNS).count(part.len())?;
+            part.iter().for_each(|(x, _)| put_f64(w, *x));
+            part.iter().for_each(|(_, y)| put_f64(w, *y));
+            Ok(())
+        },
+        read_f64,
     )?
     .all()
 }
