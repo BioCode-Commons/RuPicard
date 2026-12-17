@@ -75,6 +75,22 @@ impl Side {
     }
 }
 
+// A single-sample VCF whose alternate alleles are all called already
+// contains the requested subset. Resolve the same lazy sample after the
+// iterator's lookahead, even if the site will be excluded by a threshold.
+fn subset(vc: VariantContext, sample: &str) -> Result<VariantContext, Fault> {
+    if vc.getNSamples() == 1
+        && let Some(gt) = vc.getGenotype(sample).map_err(unmapped)?
+        && vc
+            .getAlternateAlleles()
+            .iter()
+            .all(|a| gt.getAlleles().contains(a))
+    {
+        return Ok(vc);
+    }
+    vc.subContextFromSample(sample).map_err(unmapped)
+}
+
 fn info<T: Transport>(ch: &mut Channel<T>, msg: &str) -> Result<(), Fault> {
     runtime::log(
         ch,
@@ -185,8 +201,7 @@ impl<T: Transport> Program<T> for GenotypeConcordance {
              -> Result<Option<VariantContext>, Fault> {
                 let v = slot.take();
                 *slot = it.next().transpose().map_err(|e| read_error(ch, path, e))?;
-                v.map(|vc| vc.subContextFromSample(sample).map_err(unmapped))
-                    .transpose()
+                v.map(|vc| subset(vc, sample)).transpose()
             };
             let t = if ordering <= 0 {
                 take(&mut a, &mut left, &truth.path, &ts)?

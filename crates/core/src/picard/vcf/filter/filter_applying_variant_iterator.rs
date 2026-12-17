@@ -70,9 +70,11 @@ impl Filters {
         if qd >= 0. && qd < self.min_qd {
             sites.push("LowQD");
         }
+        let genotypes = v.getGenotypes().iterator().map_err(unmapped)?;
+        let single = genotypes.len() == 1;
         let mut calls = Vec::new();
         let (mut variant, mut passed) = (false, false);
-        for gt in v.getGenotypes().iterator().map_err(unmapped)? {
+        for gt in genotypes {
             let mut labels = Vec::new();
             if gt.getGQ() < self.min_gq {
                 labels.push("LowGQ");
@@ -83,6 +85,18 @@ impl Filters {
             if gt.isCalled() && !gt.isHomRef() {
                 variant = true;
                 passed |= labels.is_empty();
+            }
+            // A decoded VCF call already refers to alleles in this record.
+            // PASS clears genotype filters. For a sole call with none set,
+            // both the site and the genotype are then unchanged.
+            if single
+                && labels.is_empty()
+                && gt.getFilters().is_none()
+                && sites.is_empty()
+                && v.filtersWereApplied()
+                && !v.isFiltered()
+            {
+                return Ok(v);
             }
             let mut builder = GenotypeBuilder::fromGenotype(gt);
             if labels.is_empty() {
@@ -108,8 +122,7 @@ impl Filters {
         }
         builder
             .noGenotypes()
-            .genotypes(GenotypesContext::fromGenotypes(calls))
-            .make()
-            .map_err(unmapped)
+            .genotypes(GenotypesContext::fromGenotypes(calls));
+        builder.makeOwned().map_err(unmapped)
     }
 }

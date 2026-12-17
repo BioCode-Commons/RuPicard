@@ -77,11 +77,8 @@ impl<T: Transport> Program<T> for MakeSitesOnlyVcf {
                         .getGenotypes()
                         .subsetToSamples(samples.iter())
                         .map_err(unmapped)?;
-                    builder
-                        .alleles(vc.getAlleles().to_vec())
-                        .genotypes(kept)
-                        .make()
-                        .map_err(unmapped)
+                    builder.alleles(vc.getAlleles().to_vec()).genotypes(kept);
+                    builder.makeOwned().map_err(unmapped)
                 },
             )?;
             it.close();
