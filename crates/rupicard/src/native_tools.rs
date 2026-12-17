@@ -11,6 +11,10 @@ use rupicard_core::picard::cmdline::command_line_program::Program;
 pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
     match tool {
         "CalculateReadGroupChecksum" => Some(Box::new(rupicard_core::picard::sam::calculate_read_group_checksum::CalculateReadGroupChecksum::default())),
+        "CollectBaseDistributionByCycle" => Some(Box::new(rupicard_core::picard::analysis::collect_base_distribution_by_cycle::CollectBaseDistributionByCycle::default())),
+        "CollectQualityYieldMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_quality_yield_metrics::CollectQualityYieldMetrics::default())),
+        "MeanQualityByCycle" => Some(Box::new(rupicard_core::picard::analysis::mean_quality_by_cycle::MeanQualityByCycle::default())),
+        "QualityScoreDistribution" => Some(Box::new(rupicard_core::picard::analysis::quality_score_distribution::QualityScoreDistribution::default())),
         _ => None,
     }
 }

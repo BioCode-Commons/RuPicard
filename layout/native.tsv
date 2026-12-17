@@ -4,3 +4,7 @@
 # A row makes the tool Route::Native in the registry and adds it to the generated dispatcher. It
 # does not make any invocation run natively: the backend, routing/<Tool>.toml and the approvals do.
 native	CalculateReadGroupChecksum	S0B
+native	MeanQualityByCycle	T10
+native	QualityScoreDistribution	T10
+native	CollectQualityYieldMetrics	T10
+native	CollectBaseDistributionByCycle	T10
