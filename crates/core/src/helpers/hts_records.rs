@@ -556,7 +556,13 @@ impl Progress {
         verb: &str,
         rec: &SAMRecord,
     ) -> Result<(), Fault> {
-        const N: i64 = 1_000_000;
+        let name = self.observe(rec);
+        self.advance(ch, class, verb, name)
+    }
+
+    /// Keep just the progress fields when the sorter takes ownership.
+    /// Call advance only after a successful add, in the original log order.
+    pub(crate) fn observe(&mut self, rec: &SAMRecord) -> Option<String> {
         let chrom = rec.getReferenceName();
         let pos = rec.getAlignmentStart();
         if chrom != self.chrom {
@@ -566,12 +572,22 @@ impl Progress {
             self.backwards += 1;
         }
         self.pos = pos;
-        let report = self.count % N == N - 1;
-        let name = if report && self.backwards > 1000 {
+        if self.count % 1_000_000 == 999_999 && self.backwards > 1000 {
             rec.getReadName().map(str::to_owned)
         } else {
             None
-        };
+        }
+    }
+
+    pub(crate) fn advance<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        class: &str,
+        verb: &str,
+        name: Option<String>,
+    ) -> Result<(), Fault> {
+        const N: i64 = 1_000_000;
+        let report = self.count % N == N - 1;
         if self.last.is_none() {
             self.last = Some(runtime::now(ch)?.0);
         }

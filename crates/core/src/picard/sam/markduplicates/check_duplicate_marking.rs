@@ -163,10 +163,11 @@ impl Check {
             .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
             for item in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
                 let rec = item.map_err(|e| hts::read_error(ch, e))?;
-                let result = sorter.add(rec.clone());
+                let name = progress.observe(&rec);
+                let result = sorter.add(rec);
                 check(ch)?;
                 result.map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
-                progress.record(ch, CLASS, "Read into sorter", &rec)?;
+                progress.advance(ch, CLASS, "Read into sorter", name)?;
             }
             // Complete the sort before opening even a pre-existing OUTPUT.
             let it = sorter.iterator();

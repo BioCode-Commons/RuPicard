@@ -11,7 +11,8 @@ use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::{picard_exception, picard_exception_from};
 use crate::picard::sam::markduplicates::util::optical_duplicate_finder::Progress;
 use ruhtsjdk::htsjdk::samtools::{
-    DuplicateSet, QueryInterval, SAMRecord, SAMUtils, SamReader, util::SequenceUtil,
+    DuplicateSet, QueryInterval, SAMRecord, SAMUtils, SamReader, SamReaderFactory,
+    SamReaderFactoryOption, util::SequenceUtil,
 };
 use ruhtsjdk::htsjdk::variant::{
     variantcontext::Allele,
@@ -415,6 +416,12 @@ impl<T: Transport> Program<T> for CollectIndependentReplicateMetrics {
         let ch = &mut *clp.ch;
         // Both files must pass the launcher's readability preflight.
         let mut reader = hts::open(ch, &input, &common.validation_stringency)?;
+        // Thousands of point queries on the same reference. Use the reader's
+        // BAI cache, retaining the original query intervals and filtering.
+        SamReaderFactory::makeDefault()
+            .enable([SamReaderFactoryOption::CACHE_FILE_BASED_INDEXES])
+            .reapplyOptions(&mut reader)
+            .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
         if !reader.hasIndex() {
             return Err(picard_exception(
                 ch,
