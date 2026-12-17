@@ -959,7 +959,9 @@ fn scan_tree(tool: &str, args: &[Arg], cwd: Option<&Path>) -> Result<Tree, Strin
         Path::new(get("RUN_DIRECTORY").ok_or("missing RUN_DIRECTORY")?)
     } else {
         let name = if check { "LANES" } else { "LANE" };
-        if get(name) != Some("1") || args.iter().filter(|a| a.name == name).count() != 1 {
+        if !get(name).is_some_and(|s| s.trim_start_matches('0') == "1")
+            || args.iter().filter(|a| a.name == name).count() != 1
+        {
             return Err("expected lane 1 only".into());
         }
         let base = get("BASECALLS_DIR").ok_or("missing BASECALLS_DIR")?;
@@ -1164,9 +1166,6 @@ fn check_files(
         // A single reader is never compared, even when re-sorting.
         targets.header_check = Some(Check::MergeOrderSorted);
     }
-    if targets.header_check.is_some() && count > precheck::MAX_INPUTS {
-        return Err("too many inputs for header check".into());
-    }
     let used = |io: &IoUse| (io.input || io.output) && io.form != Form::Tmp;
     // SplitSamByLibrary initializes OUTPUT to new File(".").getAbsoluteFile().
     // Supply that directory only to the file checks. Keep argv and Barclay intact.
@@ -1194,6 +1193,23 @@ fn check_files(
     };
     for (n, io) in &table.defaults {
         if used(io) && !args.iter().any(|a| &a.name == n) {
+            // SplitSamByNumberOfReads.java initializes OUT_PREFIX to
+            // "shard", a single safe component. Form::Dir below checks
+            // *every* entry against inputs, independent of the prefix.
+            if table.tool == "SplitSamByNumberOfReads"
+                && n == "OUT_PREFIX"
+                && io.output
+                && io.form == Form::Name
+                && args.iter().any(|a| a.name == "OUTPUT")
+                && table.names.iter().any(|d| {
+                    d.canonical == "OUTPUT"
+                        && d.io
+                            .as_ref()
+                            .is_some_and(|o| o.output && o.form == Form::Dir)
+                })
+            {
+                continue;
+            }
             return Err(format!("{n} is not given and has a default"));
         }
     }
@@ -1230,16 +1246,21 @@ fn check_files(
     let expanded = expand_files(table, args, cwd)?;
     if asked(Check::VariantMetrics) {
         use rupicard_core::picard::vcf::accumulate_variant_calling_metrics as variant;
-        if table.tool != "AccumulateVariantCallingMetrics" || !(1..=8).contains(&count) {
-            return Err("variant-metrics requires one to eight variant prefixes".into());
+        if table.tool != "AccumulateVariantCallingMetrics" || count == 0 {
+            return Err("variant-metrics requires at least one variant prefix".into());
         }
         let inputs: Vec<_> = expanded.iter().filter(|(_, io)| io.input).collect();
         if inputs.len() != count * 2 {
             return Err("missing variant metrics pair".into());
         }
+        // Keep the former total budget (eight pairs of 1 MiB files)
+        // while allowing more shards of smaller reports.
+        let mut remaining = 16 << 20;
         for (i, (a, _)) in inputs.into_iter().enumerate() {
             let detail = i % 2 == 0;
-            let data = read_small(Path::new(&a.value), 1 << 20, cwd).map_err(|e| why(a, e))?;
+            let data = read_small(Path::new(&a.value), remaining.min(1 << 20), cwd)
+                .map_err(|e| why(a, e))?;
+            remaining -= data.len();
             if !a.value.ends_with(variant::suffix(detail)) || !variant::supports(&data, detail) {
                 return Err(why(a, "unsupported variant metrics".into()));
             }

@@ -339,9 +339,6 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
         else {
             return Err(Fault::Internal("unexpected ELC arguments".into()));
         };
-        let [Value::File(path)] = input.as_slice() else {
-            return Err(Fault::Internal("expected one ELC input".into()));
-        };
         let limit = common
             .max_records_in_ram
             .ok_or_else(|| Fault::Internal("missing pair limit".into()))?;
@@ -366,109 +363,112 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
         )
         .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
         let mut progress = hts::Progress::new(ch)?;
-        let mut reader = hts::open(ch, &path.to_string_lossy(), &common.validation_stringency)?;
-        let header = reader
-            .getSharedFileHeader()
-            .ok_or_else(|| Fault::Internal("missing header".into()))?;
-        let groups = header.getReadGroups();
-        let mut pending = BTreeMap::new();
-        let mut batch = Vec::new();
-        let mut byte_count = 0;
+        let mut groups = Vec::new();
         let mut warned = false;
-        for row in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
-            let r = row.map_err(|e| hts::read_error(ch, e))?;
-            if !r.getReadPairedFlag() {
-                continue;
-            }
-            let first = r.getFirstOfPairFlag().map_err(|e| record_error(ch, e))?;
-            if (!first && !r.getSecondOfPairFlag().map_err(|e| record_error(ch, e))?)
-                || r.isSecondaryOrSupplementary()
-            {
-                continue;
-            }
-            let name = r.getReadName().unwrap_or("null");
-            let old = pending.remove(name);
-            let new = old.is_none();
-            let mut p = if let Some(old) = old {
-                old
-            } else {
-                let mut end = location();
-                locate(ch, &mut end, name, -1, &mut warned)?;
-                if end.tile != -1
-                    && let Some(rg) = r.getReadGroup().map_err(|e| record_error(ch, e))?
+        for item in input {
+            let Value::File(path) = item else {
+                return Err(Fault::Internal("expected ELC input file".into()));
+            };
+            let mut reader = hts::open(ch, &path.to_string_lossy(), &common.validation_stringency)?;
+            let header = reader
+                .getSharedFileHeader()
+                .ok_or_else(|| Fault::Internal("missing header".into()))?;
+            groups.extend_from_slice(header.getReadGroups());
+            let mut pending = BTreeMap::new();
+            let mut batch = Vec::new();
+            let mut byte_count = 0;
+            for row in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
+                let r = row.map_err(|e| hts::read_error(ch, e))?;
+                if !r.getReadPairedFlag() {
+                    continue;
+                }
+                let first = r.getFirstOfPairFlag().map_err(|e| record_error(ch, e))?;
+                if (!first && !r.getSecondOfPairFlag().map_err(|e| record_error(ch, e))?)
+                    || r.isSecondaryOrSupplementary()
                 {
-                    end.rg = groups
+                    continue;
+                }
+                let name = r.getReadName().unwrap_or("null");
+                let old = pending.remove(name);
+                let new = old.is_none();
+                let mut p = if let Some(old) = old {
+                    old
+                } else {
+                    let mut end = location();
+                    locate(ch, &mut end, name, -1, &mut warned)?;
+                    if end.tile != -1
+                        && let Some(rg) = r.getReadGroup().map_err(|e| record_error(ch, e))?
+                    {
+                        end.rg = groups.iter().position(|g| g == rg).map_or(-1, |i| i as i16);
+                    }
+                    Pending {
+                        pair: Pair {
+                            end,
+                            bases: Default::default(),
+                        },
+                        first,
+                        tag: None,
+                        good: true,
+                    }
+                };
+                let mut bases = r.getReadBases().unwrap_or_default().to_vec();
+                let quals = r.getBaseQualities().unwrap_or_default();
+                let passed = if bases.len() < search.prefix
+                    || bases[..search.prefix]
                         .iter()
-                        .position(|g| g.getReadGroupId() == rg.getReadGroupId())
-                        .map_or(-1, |i| i as i16);
-                }
-                Pending {
-                    pair: Pair {
-                        end,
-                        bases: Default::default(),
-                    },
-                    first,
-                    tag: None,
-                    good: true,
-                }
-            };
-            let mut bases = r.getReadBases().unwrap_or_default().to_vec();
-            let quals = r.getBaseQualities().unwrap_or_default();
-            let passed = if bases.len() < search.prefix
-                || bases[..search.prefix]
-                    .iter()
-                    .copied()
-                    .any(SequenceUtil::isNoCall)
-            {
-                false
-            } else {
-                if quals.len() < bases.len() {
-                    return Err(hts::exception(
-                        ch,
-                        "java.lang.ArrayIndexOutOfBoundsException",
-                        Some(format!(
-                            "Index {} out of bounds for length {}",
-                            quals.len(),
-                            quals.len()
-                        )),
-                    ));
-                }
-                let sum = quals[..bases.len()]
-                    .iter()
-                    .fold(0i32, |s, &q| s.wrapping_add(i32::from(q as i8)));
-                sum / bases.len() as i32 >= quality
-            };
-            p.good &= passed;
-            if r.getReadNegativeStrandFlag() {
-                SequenceUtil::reverseComplementInPlace(&mut bases);
-            }
-            p.pair.bases[usize::from(!first)] = bases;
-            if first {
-                p.tag = r
-                    .getStringAttribute(&tag)
-                    .map_err(|e| record_error(ch, e.into()))?
-                    .map(JavaString::of);
-            }
-            if new {
-                pending.insert(name.to_owned(), p);
-            } else if p.first != first && p.good {
-                byte_count += p.pair.bases[0].len()
-                    + p.pair.bases[1].len()
-                    + p.tag.as_ref().map_or(0, |s| 2 * s.0.len())
-                    + 64;
-                batch.push(p);
-                if batch.len() >= caps.records.min(4096) as usize
-                    || byte_count >= caps.bytes.min(1024 * 1024) as usize
+                        .copied()
+                        .any(SequenceUtil::isNoCall)
                 {
-                    submit(ch, &mut batch, &mut sort)?;
-                    byte_count = 0;
+                    false
+                } else {
+                    if quals.len() < bases.len() {
+                        return Err(hts::exception(
+                            ch,
+                            "java.lang.ArrayIndexOutOfBoundsException",
+                            Some(format!(
+                                "Index {} out of bounds for length {}",
+                                quals.len(),
+                                quals.len()
+                            )),
+                        ));
+                    }
+                    let sum = quals[..bases.len()]
+                        .iter()
+                        .fold(0i32, |s, &q| s.wrapping_add(i32::from(q as i8)));
+                    sum / bases.len() as i32 >= quality
+                };
+                p.good &= passed;
+                if r.getReadNegativeStrandFlag() {
+                    SequenceUtil::reverseComplementInPlace(&mut bases);
                 }
+                p.pair.bases[usize::from(!first)] = bases;
+                if first {
+                    p.tag = r
+                        .getStringAttribute(&tag)
+                        .map_err(|e| record_error(ch, e.into()))?
+                        .map(JavaString::of);
+                }
+                if new {
+                    pending.insert(name.to_owned(), p);
+                } else if p.first != first && p.good {
+                    byte_count += p.pair.bases[0].len()
+                        + p.pair.bases[1].len()
+                        + p.tag.as_ref().map_or(0, |s| 2 * s.0.len())
+                        + 64;
+                    batch.push(p);
+                    if batch.len() >= caps.records.min(4096) as usize
+                        || byte_count >= caps.bytes.min(1024 * 1024) as usize
+                    {
+                        submit(ch, &mut batch, &mut sort)?;
+                        byte_count = 0;
+                    }
+                }
+                progress.record(ch, CLASS, "Read", &r)?;
             }
-            progress.record(ch, CLASS, "Read", &r)?;
+            submit(ch, &mut batch, &mut sort)?;
+            drop(pending);
+            reader.close().map_err(|e| hts::read_error(ch, e))?;
         }
-        submit(ch, &mut batch, &mut sort)?;
-        drop(pending);
-        reader.close().map_err(|e| hts::read_error(ch, e))?;
         let line = runtime::format(
             ch,
             "Finished reading - read %d records - moving on to scanning for duplicates.",
@@ -517,7 +517,7 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
                 )?;
                 ch.flush()?;
             } else {
-                libraries.process(ch, &caps, &search, group, groups)?;
+                libraries.process(ch, &caps, &search, group, &groups)?;
                 processed = processed.wrapping_add(1);
                 if last < runtime::now(ch)?.0 - 60000 {
                     info(ch, CLASS, &format!("Processed {processed} groups."))?;

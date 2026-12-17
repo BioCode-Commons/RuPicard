@@ -79,26 +79,53 @@ fn integer<T: Transport>(clp: &mut Clp<'_, T>, key: &str) -> Result<i32, Fault> 
     }
 }
 
-fn list_file<T: Transport>(
+fn list_files<T: Transport>(
     clp: &mut Clp<'_, T>,
     class: &str,
     key: &str,
-) -> Result<JavaString, Fault> {
-    if let Value::List(items) = field(clp, class, key)?
-        && let [Value::File(path)] = items.as_slice()
-    {
-        return Ok(path.clone());
+) -> Result<Vec<JavaString>, Fault> {
+    let Value::List(items) = field(clp, class, key)? else {
+        return Err(Fault::Internal(format!("expected paths for {key}")));
+    };
+    items
+        .into_iter()
+        .map(|item| match item {
+            Value::File(path) => Ok(path),
+            _ => Err(Fault::Internal(format!("expected a file for {key}"))),
+        })
+        .collect()
+}
+
+fn intervals<T: Transport>(
+    ch: &mut Channel<T>,
+    paths: &[JavaString],
+    from_files: bool,
+) -> Result<IntervalList, Fault> {
+    if !from_files {
+        return read_intervals(ch, &paths[0]);
     }
-    Err(Fault::Internal(format!("expected a single path for {key}")))
+    // IntervalList.fromFiles reads every file before comparing the
+    // dictionaries in addOther. Preserve the typed SequenceUtil failure.
+    let lists = paths
+        .iter()
+        .map(|path| read_intervals(ch, path))
+        .collect::<Result<Vec<_>, _>>()?;
+    for item in lists.iter().skip(1) {
+        SequenceUtil::assertSequenceDictionariesEqual(
+            lists[0].getHeader().getSequenceDictionary(),
+            item.getHeader().getSequenceDictionary(),
+        )
+        .map_err(|e| exception(ch, e.className(), Some(e.getMessage())))?;
+    }
+    IntervalList::concatenateAll(&lists).map_err(Fault::Internal)
 }
 
 /// Use the component codecs of IntervalList.fromFiles. Its convenience
 /// reader writes unknown-contig warnings directly to stderr and erases
 /// the exception type. Picard logs the warnings at the current verbosity.
-fn intervals<T: Transport>(
+fn read_intervals<T: Transport>(
     ch: &mut Channel<T>,
     path: &JavaString,
-    from_files: bool,
 ) -> Result<IntervalList, Fault> {
     use ruhtsjdk::htsjdk::samtools::{SAMTextHeaderCodec, util::BufferedLineReader};
     use ruhtsjdk::htsjdk::tribble::{IntervalList::IntervalListCodec, TribbleException};
@@ -178,11 +205,7 @@ fn intervals<T: Transport>(
             }
         }
     }
-    if from_files {
-        IntervalList::concatenateAll([&list]).map_err(Fault::Internal)
-    } else {
-        Ok(list)
-    }
+    Ok(list)
 }
 
 fn check_dictionary<T: Transport>(
@@ -212,7 +235,7 @@ fn check_dictionary<T: Transport>(
 }
 
 pub(super) fn run<P: Panel, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-    let target_file = list_file(clp, CLASS, "TARGET_INTERVALS")?;
+    let target_files = list_files(clp, CLASS, "TARGET_INTERVALS")?;
     let input = file(clp, CLASS, "INPUT")?;
     let output = JavaString::of(&file(clp, CLASS, "OUTPUT")?);
     bytes::assert_file_is_writable(clp.ch, &output)?;
@@ -222,7 +245,7 @@ pub(super) fn run<P: Panel, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, F
     }
     let policy = common(clp)?.validation_stringency;
     let mut reader = open(clp.ch, &input, &policy)?;
-    let targets = intervals(clp.ch, &target_file, true)?;
+    let targets = intervals(clp.ch, &target_files, true)?;
     let dict = reader
         .getFileHeader()
         .ok_or_else(|| Fault::Internal("missing header".into()))?
@@ -235,12 +258,12 @@ pub(super) fn run<P: Panel, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, F
         Some(targets.getHeader().getSequenceDictionary()),
         "target intervals",
     )?;
-    let probe_file = if P::PROBE_LIST {
-        list_file(clp, P::COMMAND, P::INTERVALS)?
+    let probe_files = if P::PROBE_LIST {
+        list_files(clp, P::COMMAND, P::INTERVALS)?
     } else {
-        JavaString::of(&file(clp, P::COMMAND, P::INTERVALS)?)
+        vec![JavaString::of(&file(clp, P::COMMAND, P::INTERVALS)?)]
     };
-    let checked_probes = intervals(clp.ch, &probe_file, P::PROBE_LIST)?;
+    let checked_probes = intervals(clp.ch, &probe_files, P::PROBE_LIST)?;
     check_dictionary(
         clp.ch,
         dict,
@@ -267,12 +290,27 @@ pub(super) fn run<P: Panel, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, F
     };
 
     // Picard loads the probe list again when constructing the collector.
-    let probes = intervals(clp.ch, &probe_file, P::PROBE_LIST)?;
+    let probes = intervals(clp.ch, &probe_files, P::PROBE_LIST)?;
     let name = match field(clp, P::COMMAND, P::NAME)? {
         Value::Str(s) => s,
         Value::Null => {
-            let base = bytes::file_name(clp.ch, &probe_file)?.to_string_lossy();
-            JavaString::of(base.split_once('.').map_or(&base, |(s, _)| s))
+            let mut names = Vec::new();
+            for path in &probe_files {
+                let base = bytes::file_name(clp.ch, path)?.to_string_lossy();
+                names.push(JavaString::of(
+                    base.split_once('.').map_or(&base, |(s, _)| s),
+                ));
+            }
+            if P::PROBE_LIST {
+                names = rupicard_spi::functions::sorted_strings(clp.ch, &names)?;
+            }
+            JavaString::of(
+                &names
+                    .iter()
+                    .map(JavaString::to_string_lossy)
+                    .collect::<Vec<_>>()
+                    .join("."),
+            )
         }
         _ => return Err(Fault::Internal("expected probe set name".into())),
     };

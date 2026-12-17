@@ -314,6 +314,15 @@ public final class Family1 implements Family {
                         member(d.getClass(), "hasBeenSet").getBoolean(d),
                         f.get(member(d.getClass(), "parent").get(d))));
             }
+            // Barclay 5.0.0 stores positionalArguments separately from
+            // optionDefinitions. Include the same reviewed pair as modern().
+            final Field pair = (Field) member(LegacyCommandLineArgumentParser.class, "positionalArguments").get(p);
+            if (pair != null && pair.getDeclaringClass().getName().equals("picard.sam.CompareSAMs")
+                    && pair.getName().equals("SAM_FILES")) {
+                pair.setAccessible(true);
+                final Object files = pair.get(member(LegacyCommandLineArgumentParser.class, "callerOptions").get(p));
+                all.add(new Held("SAM_FILES", files instanceof List<?> list && !list.isEmpty(), files));
+            }
         } catch (final ReflectiveOperationException e) {
             throw new ProtocolError("PARSED: the legacy parser cannot be read: " + e);
         }
