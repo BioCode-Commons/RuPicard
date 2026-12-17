@@ -7,3 +7,7 @@ native	CalculateReadGroupChecksum	S0B
 native	CheckTerminatorBlock	T01
 native	BamIndexStats	T01
 native	BuildBamIndex	T01
+native	MeanQualityByCycle	T10
+native	QualityScoreDistribution	T10
+native	CollectQualityYieldMetrics	T10
+native	CollectBaseDistributionByCycle	T10

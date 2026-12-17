@@ -19,7 +19,7 @@ CleanSam	sam/CleanSam.java	Read Data Manipulation	T02	stock
 ClusterCrosscheckMetrics	fingerprint/ClusterCrosscheckMetrics.java	Diagnostics and Quality Control	T07	stock
 CollectAlignmentSummaryMetrics	analysis/CollectAlignmentSummaryMetrics.java	Diagnostics and Quality Control	T11	stock
 CollectArraysVariantCallingMetrics	arrays/CollectArraysVariantCallingMetrics.java	Diagnostics and Quality Control	T32B	stock
-CollectBaseDistributionByCycle	analysis/CollectBaseDistributionByCycle.java	Diagnostics and Quality Control	T10	stock
+CollectBaseDistributionByCycle	analysis/CollectBaseDistributionByCycle.java	Diagnostics and Quality Control	T10	native
 CollectDuplicateMetrics	sam/markduplicates/CollectDuplicateMetrics.java	Read Data Manipulation	T15	stock
 CollectGcBiasMetrics	analysis/CollectGcBiasMetrics.java	Diagnostics and Quality Control	T12	stock
 CollectHiSeqXPfFailMetrics	illumina/quality/CollectHiSeqXPfFailMetrics.java	Diagnostics and Quality Control	T33B	stock
@@ -31,7 +31,7 @@ CollectInsertSizeMetrics	analysis/CollectInsertSizeMetrics.java	Diagnostics and 
 CollectJumpingLibraryMetrics	analysis/CollectJumpingLibraryMetrics.java	Diagnostics and Quality Control	T30	stock
 CollectMultipleMetrics	analysis/CollectMultipleMetrics.java	Diagnostics and Quality Control	T14	stock
 CollectOxoGMetrics	analysis/CollectOxoGMetrics.java	Diagnostics and Quality Control	T13	stock
-CollectQualityYieldMetrics	analysis/CollectQualityYieldMetrics.java	Diagnostics and Quality Control	T10	stock
+CollectQualityYieldMetrics	analysis/CollectQualityYieldMetrics.java	Diagnostics and Quality Control	T10	native
 CollectQualityYieldMetricsFlow	analysis/CollectQualityYieldMetricsFlow.java	Diagnostics and Quality Control	T30	stock
 CollectQualityYieldMetricsSNVQ	analysis/CollectQualityYieldMetricsSNVQ.java	Diagnostics and Quality Control	T30	stock
 CollectRawWgsMetrics	analysis/CollectRawWgsMetrics.java	Diagnostics and Quality Control	T19	stock
@@ -85,7 +85,7 @@ MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	stoc
 MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15	stock
 MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock
 MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04	stock
-MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Control	T10	stock
+MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Control	T10	native
 MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20	stock
 MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B	stock
 MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02	stock
@@ -93,7 +93,7 @@ MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	stock
 NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	stock
 NormalizeFasta	reference/NormalizeFasta.java	Reference	T06	stock
 PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03	stock
-QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10	stock
+QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10	native
 RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05	stock
 ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02	stock
 ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01	stock

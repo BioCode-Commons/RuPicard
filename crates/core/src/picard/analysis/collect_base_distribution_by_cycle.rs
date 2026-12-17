@@ -1,1 +1,118 @@
 //! Port of `picard/analysis/CollectBaseDistributionByCycle.java` (owner: T10).
+
+use ruhtsjdk::htsjdk::samtools::SAMRecord;
+use rupicard_boundary::channel::{Fault, Transport};
+use rupicard_boundary::value::Value;
+use rupicard_boundary::wire::JavaString;
+use rupicard_spi::runtime::{self, Level};
+
+use super::base_distribution_by_cycle_metrics::{self as bean, BaseDistributionByCycleMetrics};
+use super::single_pass_sam_program::{Collector, Filters, Metrics, ReadError, run};
+use crate::picard::cmdline::command_line_program::{Clp, Program};
+
+const CLASS: &str = "picard.analysis.CollectBaseDistributionByCycle";
+
+#[derive(Default)]
+pub struct CollectBaseDistributionByCycle;
+
+impl<T: Transport> Program<T> for CollectBaseDistributionByCycle {
+    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
+        run::<BaseCounts, _>(clp)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Cycle {
+    bases: [i64; 5],
+    count: i64,
+}
+
+struct BaseCounts {
+    filters: Filters,
+    ends: [Vec<Cycle>; 2],
+    seen: bool,
+}
+
+impl Collector for BaseCounts {
+    fn setup<T: Transport>(clp: &mut Clp<'_, T>, _output: &JavaString) -> Result<Self, Fault> {
+        Ok(Self {
+            filters: Filters::new(clp, CLASS)?,
+            ends: Default::default(),
+            seen: false,
+        })
+    }
+
+    fn accept(&mut self, rec: &SAMRecord) -> Result<(), ReadError> {
+        if self.filters.skip(rec) {
+            return Ok(());
+        }
+        let Some(bases) = rec.getReadBases() else {
+            return Ok(());
+        };
+        // Picard grows its one-based arrays to length + 1, so even a
+        // zero-length read makes isEmpty() false.
+        self.seen = true;
+        let second = rec.getReadPairedFlag() && rec.getSecondOfPairFlag()?;
+        let end = &mut self.ends[usize::from(second)];
+        if end.len() < bases.len() {
+            end.resize(bases.len(), Cycle::default());
+        }
+        for (i, &base) in bases.iter().enumerate() {
+            let pos = if rec.getReadNegativeStrandFlag() {
+                bases.len() - 1 - i
+            } else {
+                i
+            };
+            let cycle = &mut end[pos];
+            let index = match base {
+                b'A' | b'a' => 0,
+                b'C' | b'c' => 1,
+                b'G' | b'g' => 2,
+                b'T' | b't' => 3,
+                _ => 4,
+            };
+            cycle.bases[index] = cycle.bases[index].wrapping_add(1);
+            cycle.count = cycle.count.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn finish<T: Transport>(self, clp: &mut Clp<'_, T>, output: &JavaString) -> Result<(), Fault> {
+        let mut metrics = Metrics::open(clp, output)?;
+        let mut offset = 0_i32;
+        let mut has_rows = false;
+        for (end, cycles) in self.ends.iter().enumerate() {
+            for (i, counts) in cycles.iter().enumerate() {
+                if counts.count == 0 {
+                    continue;
+                }
+                if !has_rows {
+                    metrics.bean(bean::CLASS, bean::COLUMNS)?;
+                    has_rows = true;
+                }
+                let cycle = offset.wrapping_add(i as i32).wrapping_add(1);
+                let row = BaseDistributionByCycleMetrics {
+                    read_end: (end + 1) as i32,
+                    cycle,
+                    percentages: counts.bases.map(|n| 100.0 * n as f64 / counts.count as f64),
+                };
+                metrics.row(row.values())?;
+            }
+            // Each included read contributes every cycle through its length.
+            offset = cycles.len() as i32;
+        }
+        metrics.finish_bean()?;
+        if !self.seen {
+            runtime::log(
+                clp.ch,
+                CLASS,
+                Level::Warning,
+                None,
+                &[Value::str(
+                    "No valid bases found in input file. No plot will be produced.",
+                )],
+            )?;
+        }
+        Ok(())
+    }
+}
