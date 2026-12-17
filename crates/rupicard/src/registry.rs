@@ -91,7 +91,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "LiftoverVcf", java_path: "vcf/LiftoverVcf.java", group: "Variant Manipulation", package: "T23", route: Route::Stock },
     Tool { name: "MakeSitesOnlyVcf", java_path: "vcf/MakeSitesOnlyVcf.java", group: "Variant Manipulation", package: "T05", route: Route::Native },
     Tool { name: "MakeVcfSampleNameMap", java_path: "vcf/MakeVcfSampleNameMap.java", group: "Variant Manipulation", package: "T05", route: Route::Native },
-    Tool { name: "MarkDuplicates", java_path: "sam/markduplicates/MarkDuplicates.java", group: "Read Data Manipulation", package: "T15", route: Route::Stock },
+    Tool { name: "MarkDuplicates", java_path: "sam/markduplicates/MarkDuplicates.java", group: "Read Data Manipulation", package: "T15", route: Route::Native },
     Tool { name: "MarkDuplicatesWithMateCigar", java_path: "sam/markduplicates/MarkDuplicatesWithMateCigar.java", group: "Read Data Manipulation", package: "T17", route: Route::Stock },
     Tool { name: "MarkIlluminaAdapters", java_path: "illumina/MarkIlluminaAdapters.java", group: "Base Calling", package: "T04", route: Route::Native },
     Tool { name: "MeanQualityByCycle", java_path: "analysis/MeanQualityByCycle.java", group: "Diagnostics and Quality Control", package: "T10", route: Route::Native },

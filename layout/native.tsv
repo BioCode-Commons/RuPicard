@@ -39,3 +39,4 @@ native	GatherBamFiles	T01
 native	ReorderSam	T02
 native	SortSam	T01
 native	MergeSamFiles	T02
+native	MarkDuplicates	T15

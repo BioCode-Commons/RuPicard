@@ -28,6 +28,7 @@ pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
         "GatherVcfs" => Some(Box::new(rupicard_core::picard::vcf::gather_vcfs::GatherVcfs::default())),
         "MakeSitesOnlyVcf" => Some(Box::new(rupicard_core::picard::vcf::make_sites_only_vcf::MakeSitesOnlyVcf::default())),
         "MakeVcfSampleNameMap" => Some(Box::new(rupicard_core::picard::vcf::make_vcf_sample_name_map::MakeVcfSampleNameMap::default())),
+        "MarkDuplicates" => Some(Box::new(rupicard_core::picard::sam::markduplicates::mark_duplicates::MarkDuplicates::default())),
         "MarkIlluminaAdapters" => Some(Box::new(rupicard_core::picard::illumina::mark_illumina_adapters::MarkIlluminaAdapters::default())),
         "MeanQualityByCycle" => Some(Box::new(rupicard_core::picard::analysis::mean_quality_by_cycle::MeanQualityByCycle::default())),
         "MergeSamFiles" => Some(Box::new(rupicard_core::picard::sam::merge_sam_files::MergeSamFiles::default())),
