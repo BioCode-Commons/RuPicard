@@ -3,6 +3,7 @@ pub mod h_barcode;
 pub mod h_discover;
 pub mod h_fpreads;
 pub mod h_tile;
+pub mod hts_arrays;
 pub mod hts_fastq;
 pub mod hts_metrics2;
 pub mod hts_records;

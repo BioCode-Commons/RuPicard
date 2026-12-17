@@ -1096,6 +1096,12 @@ pub enum Function {
     Log10 = 2,
     /// `Math.log1p`.
     Log1p = 3,
+    /// Math.sin.
+    Sin = 5,
+    /// Math.cos.
+    Cos = 6,
+    /// Math.atan.
+    Atan = 7,
 }
 
 const POW: u8 = 4;

@@ -49,3 +49,8 @@ native	CollectDuplicateMetrics	T15
 native	CreateBafRegressMetricsFile	T07
 native	SetNmMdAndUqTags	T02
 native	SetNmAndUqTags	T02
+native	BpmToNormalizationManifestCsv	T32B
+native	VcfToAdpc	T32B
+native	MergePedIntoVcf	T32B
+native	CombineGenotypingArrayVcfs	T32B
+native	CollectArraysVariantCallingMetrics	T32B

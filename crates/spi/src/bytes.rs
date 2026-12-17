@@ -96,3 +96,37 @@ pub fn write_text<T: Transport>(
     }
     Ok(ch.call_ok(SERVICE, OP_WRITE_TEXT, 0)?.end()?)
 }
+
+/// CHECK: IOUtil.assertFileIsReadable.
+pub fn assert_file_is_readable<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<(), Fault> {
+    ch.req().u8(1).java(path)?;
+    Ok(ch.call_ok(SERVICE, OP_CHECK, 0)?.end()?)
+}
+
+/// Ask for the actual FileInputStream or FileOutputStream exception only
+/// when opening that path in Rust has failed.
+pub fn stream_open_error<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+    output: bool,
+) -> Fault {
+    open_error(ch, path, if output { 3 } else { 2 })
+}
+
+/// Files.newOutputStream exception after a failed native create.
+pub fn nio_output_open_error<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Fault {
+    open_error(ch, path, 4)
+}
+
+fn open_error<T: Transport>(ch: &mut Channel<T>, path: &JavaString, kind: u8) -> Fault {
+    if let Err(e) = ch.req().u8(kind).java(path) {
+        return e.into();
+    }
+    match ch.call_ok(SERVICE, OP_CHECK, 0) {
+        Err(e) => e,
+        Ok(_) => Fault::Internal("stream opened after native open failed".into()),
+    }
+}

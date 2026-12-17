@@ -2,6 +2,8 @@ package org.rupicard.boot.svc;
 
 import htsjdk.samtools.util.IOUtil;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.Writer;
 import java.nio.file.Files;
@@ -28,6 +30,11 @@ public final class Family5 implements Family {
 
     // CHECK kinds
     static final int C_WRITABLE = 0;
+    static final int C_READABLE = 1;
+    // Only after the corresponding native open has failed.
+    static final int C_INPUT_OPEN = 2;
+    static final int C_OUTPUT_OPEN = 3;
+    static final int C_NIO_OUTPUT_OPEN = 4;
 
     // PATH kinds
     static final int P_NAME = 0;
@@ -65,10 +72,25 @@ public final class Family5 implements Family {
         final int kind = in.u8();
         final String path = in.strNonNull();
         in.end();
-        if (kind != C_WRITABLE) {
-            throw new ProtocolError("unknown file check " + kind);
+        switch (kind) {
+            case C_WRITABLE:
+                Stock.run(() -> IOUtil.assertFileIsWritable(new File(path)));
+                break;
+            case C_READABLE:
+                Stock.run(() -> IOUtil.assertFileIsReadable(new File(path)));
+                break;
+            case C_INPUT_OPEN:
+                Stock.run(() -> new FileInputStream(new File(path)).close());
+                break;
+            case C_NIO_OUTPUT_OPEN:
+                Stock.run(() -> Files.newOutputStream(new File(path).toPath()).close());
+                break;
+            case C_OUTPUT_OPEN:
+                Stock.run(() -> new FileOutputStream(new File(path)).close());
+                break;
+            default:
+                throw new ProtocolError("unknown file check " + kind);
         }
-        Stock.run(() -> IOUtil.assertFileIsWritable(new File(path)));
         return Status.OK;
     }
 

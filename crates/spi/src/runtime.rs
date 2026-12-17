@@ -851,3 +851,113 @@ pub fn io_util_path_file<T: Transport>(
         "HTS_PATH",
     )
 }
+
+/// Format one column with a single DecimalFormat instance in the JVM.
+pub fn decimal_batch<T: Transport>(
+    ch: &mut Channel<T>,
+    pattern: &str,
+    values: &[f64],
+) -> Result<Vec<JavaString>, Fault> {
+    let w = ch.req();
+    w.str(pattern)?.count(values.len())?;
+    for x in values {
+        w.i64(x.to_bits() as i64);
+    }
+    let mut r = ch.call_ok(SERVICE, 230, 0)?;
+    let texts = values.iter().map(|_| r.java()).collect::<Result<_, _>>()?;
+    r.end()?;
+    Ok(texts)
+}
+
+/// Public methods with no parameters, in this JVM's reflection order.
+pub fn zero_arg_methods<T: Transport>(
+    ch: &mut Channel<T>,
+    class: &str,
+) -> Result<Vec<String>, Fault> {
+    ch.req().str(class)?;
+    let mut r = ch.call_ok(SERVICE, 231, 0)?;
+    let mut methods = vec![];
+    while r.remaining() != 0 {
+        methods.push(r.str()?);
+    }
+    Ok(methods)
+}
+
+/// BigDecimal.valueOf(double).setScale(places, DOWN), as decimal strings.
+pub fn scale_down<T: Transport>(
+    ch: &mut Channel<T>,
+    places: i32,
+    values: &[f64],
+) -> Result<Vec<JavaString>, Fault> {
+    let w = ch.req();
+    w.i32(places).count(values.len())?;
+    for value in values {
+        w.i64(value.to_bits() as i64);
+    }
+    let mut r = ch.call_ok(SERVICE, 232, 0)?;
+    let texts = values.iter().map(|_| r.java()).collect::<Result<_, _>>()?;
+    r.end()?;
+    Ok(texts)
+}
+
+/// Queue Throwable.printStackTrace() for a caught exception.
+pub fn print_stack_trace<T: Transport>(ch: &mut Channel<T>, token: i64) -> Result<(), Fault> {
+    ch.effect(SERVICE, 230, |w| {
+        w.i64(token);
+        Ok(())
+    })
+}
+
+/// SimpleDateFormat patterns, time zone IDs (empty for default), and texts.
+/// Parse failures are returned in place so the caller can name the field.
+pub fn iso_dates<T: Transport>(
+    ch: &mut Channel<T>,
+    items: &[(&str, &str, &str)],
+) -> Result<Vec<Option<JavaString>>, Fault> {
+    let w = ch.req();
+    w.count(items.len())?;
+    for (pattern, zone, text) in items {
+        w.str(pattern)?.str(zone)?.str(text)?;
+    }
+    let mut r = ch.call_ok(SERVICE, 233, 0)?;
+    let result = items
+        .iter()
+        .map(|_| r.java_opt())
+        .collect::<Result<_, _>>()?;
+    r.end()?;
+    Ok(result)
+}
+
+/// Distinct keys in DefaultingMap.values().stream().collect(groupingBy(...)) order.
+pub fn default_groups<T: Transport>(
+    ch: &mut Channel<T>,
+    keys: &[String],
+) -> Result<Vec<String>, Fault> {
+    let w = ch.req();
+    w.count(keys.len())?;
+    for key in keys {
+        w.str(key)?;
+    }
+    let mut r = ch.call_ok(SERVICE, 234, 0)?;
+    let mut out = vec![];
+    while r.remaining() != 0 {
+        out.push(r.str()?);
+    }
+    Ok(out)
+}
+
+/// Format a batch of nullable values for MetricsFile with HTSJDK FormatUtil.
+pub fn metric_values<T: Transport>(
+    ch: &mut Channel<T>,
+    values: &[Value],
+) -> Result<Vec<JavaString>, Fault> {
+    let w = ch.req();
+    w.count(values.len())?;
+    for v in values {
+        v.write(w)?;
+    }
+    let mut r = ch.call_ok(SERVICE, 235, 0)?;
+    let result = values.iter().map(|_| r.java()).collect::<Result<_, _>>()?;
+    r.end()?;
+    Ok(result)
+}
