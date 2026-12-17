@@ -189,7 +189,7 @@ impl Writer {
             &output.to_string_lossy(),
         )
         .map_err(unmapped)?;
-        body.append(ch, text.as_bytes())?;
+        body.append(ch, &super::hts_vcf::vcf_bytes(&text))?;
         let encoder = VCFEncoder::new(header, false, false);
         Ok(Self {
             body,
@@ -259,7 +259,8 @@ impl Writer {
                     .join(";");
                 columns[7] = &allele;
             }
-            self.body.append(ch, columns.join("\t").as_bytes())?;
+            self.body
+                .append(ch, &super::hts_vcf::vcf_bytes(&columns.join("\t")))?;
             self.body.append(ch, b"\n")?;
         }
         Ok(())

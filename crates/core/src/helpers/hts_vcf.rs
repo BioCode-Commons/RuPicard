@@ -18,8 +18,23 @@ use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::arguments::{self, Target};
 use rupicard_spi::runtime;
+use std::borrow::Cow;
 use std::error::Error;
 use std::io;
+
+/// Match RuHTSJDK VCFWriter's VCFEncoder.VCF_CHARSET (ISO-8859-1)
+/// for final output written outside VCFWriter. Convert before indexing
+/// or BGZF compression. SortingCollection spills still use UTF-8.
+pub(crate) fn vcf_bytes(text: &str) -> Cow<'_, [u8]> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text.as_bytes());
+    }
+    Cow::Owned(
+        text.chars()
+            .map(|c| u8::try_from(c).unwrap_or(b'?'))
+            .collect(),
+    )
+}
 
 pub(crate) fn file<T: Transport>(
     clp: &mut Clp<'_, T>,
