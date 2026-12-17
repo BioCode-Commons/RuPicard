@@ -4,17 +4,17 @@ AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01	stock
 AddOATag	sam/AddOATag.java	Read Data Manipulation	T02	stock
 AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T02	stock
 BaitDesigner	util/BaitDesigner.java	Reference	T06	stock
-BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01	stock
+BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01	native
 BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04	stock
 BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06	stock
 BpmToNormalizationManifestCsv	arrays/illumina/BpmToNormalizationManifestCsv.java	Genotyping Arrays Manipulation	T32B	stock
-BuildBamIndex	sam/BuildBamIndex.java	Read Data Manipulation	T01	stock
+BuildBamIndex	sam/BuildBamIndex.java	Read Data Manipulation	T01	native
 CalculateFingerprintMetrics	fingerprint/CalculateFingerprintMetrics.java	Diagnostics and Quality Control	T25	stock
 CalculateReadGroupChecksum	sam/CalculateReadGroupChecksum.java	Diagnostics and Quality Control	S0B	native
 CheckDuplicateMarking	sam/markduplicates/CheckDuplicateMarking.java	Diagnostics and Quality Control	T17	stock
 CheckFingerprint	fingerprint/CheckFingerprint.java	Diagnostics and Quality Control	T25	stock
 CheckIlluminaDirectory	illumina/CheckIlluminaDirectory.java	Base Calling	T33B	stock
-CheckTerminatorBlock	sam/CheckTerminatorBlock.java	Diagnostics and Quality Control	T01	stock
+CheckTerminatorBlock	sam/CheckTerminatorBlock.java	Diagnostics and Quality Control	T01	native
 CleanSam	sam/CleanSam.java	Read Data Manipulation	T02	stock
 ClusterCrosscheckMetrics	fingerprint/ClusterCrosscheckMetrics.java	Diagnostics and Quality Control	T07	stock
 CollectAlignmentSummaryMetrics	analysis/CollectAlignmentSummaryMetrics.java	Diagnostics and Quality Control	T11	stock

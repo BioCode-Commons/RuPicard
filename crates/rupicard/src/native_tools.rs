@@ -10,7 +10,10 @@ use rupicard_core::picard::cmdline::command_line_program::Program;
 #[rustfmt::skip]
 pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
     match tool {
+        "BamIndexStats" => Some(Box::new(rupicard_core::picard::sam::bam_index_stats::BamIndexStats::default())),
+        "BuildBamIndex" => Some(Box::new(rupicard_core::picard::sam::build_bam_index::BuildBamIndex::default())),
         "CalculateReadGroupChecksum" => Some(Box::new(rupicard_core::picard::sam::calculate_read_group_checksum::CalculateReadGroupChecksum::default())),
+        "CheckTerminatorBlock" => Some(Box::new(rupicard_core::picard::sam::check_terminator_block::CheckTerminatorBlock::default())),
         _ => None,
     }
 }
