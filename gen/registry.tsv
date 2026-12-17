@@ -61,7 +61,7 @@ EstimateLibraryComplexity	sam/markduplicates/EstimateLibraryComplexity.java	Diag
 ExtractFingerprint	fingerprint/ExtractFingerprint.java	Diagnostics and Quality Control	T25	stock
 ExtractIlluminaBarcodes	illumina/ExtractIlluminaBarcodes.java	Base Calling	T33C	stock
 ExtractSequences	reference/ExtractSequences.java	Reference	T06	stock
-FastqToSam	sam/FastqToSam.java	Read Data Manipulation	T04	stock
+FastqToSam	sam/FastqToSam.java	Read Data Manipulation	T04	native
 FifoBuffer	util/FifoBuffer.java	Other	T34	stock
 FilterSamReads	sam/FilterSamReads.java	Read Data Manipulation	T03	stock
 FilterVcf	vcf/filter/FilterVcf.java	Variant Filtering	T28	stock
@@ -84,7 +84,7 @@ MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	native
 MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	native
 MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15	stock
 MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock
-MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04	stock
+MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04	native
 MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Control	T10	native
 MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20	stock
 MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B	stock
@@ -100,8 +100,8 @@ ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01	stock
 RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03	stock
 RevertSam	sam/RevertSam.java	Read Data Manipulation	T21	stock
 SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01	native
-SamToFastq	sam/SamToFastq.java	Read Data Manipulation	T04	stock
-SamToFastqWithTags	sam/SamToFastqWithTags.java	Read Data Manipulation	T04	stock
+SamToFastq	sam/SamToFastq.java	Read Data Manipulation	T04	native
+SamToFastqWithTags	sam/SamToFastqWithTags.java	Read Data Manipulation	T04	native
 ScatterIntervalsByNs	util/ScatterIntervalsByNs.java	Reference	T06	stock
 SetNmAndUqTags	sam/SetNmAndUqTags.java	Read Data Manipulation	T02	stock
 SetNmMdAndUqTags	sam/SetNmMdAndUqTags.java	Read Data Manipulation	T02	stock

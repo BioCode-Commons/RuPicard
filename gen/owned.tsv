@@ -11,6 +11,7 @@ crates/core/src/helpers/h_barcode.rs	helper	T15
 crates/core/src/helpers/h_discover.rs	helper	S0C
 crates/core/src/helpers/h_fpreads.rs	helper	U-FP
 crates/core/src/helpers/h_tile.rs	helper	T33A
+crates/core/src/helpers/hts_fastq.rs	module:helpers	T04
 crates/core/src/helpers/hts_records.rs	module:helpers	T01
 crates/core/src/helpers/hts_vcf.rs	module:helpers	T05
 crates/core/src/helpers/hts_vcf2.rs	module:helpers	T05

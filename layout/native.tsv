@@ -25,3 +25,7 @@ native	MakeVcfSampleNameMap	T05
 native	MergeVcfs	T05
 native	SortVcf	T05
 native	GatherVcfs	T05
+native	SamToFastq	T04
+native	FastqToSam	T04
+native	MarkIlluminaAdapters	T04
+native	SamToFastqWithTags	T04
