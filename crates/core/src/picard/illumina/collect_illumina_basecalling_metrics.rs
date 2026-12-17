@@ -141,29 +141,44 @@ impl<T: Transport> Program<T> for CollectIlluminaBasecallingMetrics {
                 c.pf.incrementBy(tile as i32, f64::from(flag));
             }
         }
-        let mut report = Report::default();
-        let mut lane_counts = Counts::default();
-        for (barcode, c) in &counts {
-            report.rows.push(c.row(clp.ch, barcode, bases)?);
-            lane_counts.all.addHistogram(&c.all);
-            lane_counts.pf.addHistogram(&c.pf);
-        }
-        if !counts.contains_key("") {
-            report.rows.push(lane_counts.row(clp.ch, "", bases)?);
-        }
-        match report.write(
-            clp,
-            &output,
-            "picard.illumina.IlluminaBasecallingMetrics",
-            COLUMNS,
-            "",
-        ) {
-            Err(Fault::Thrown(e)) => Err(picard_exception_from(
-                clp.ch,
-                &JavaString::of(&format!("Error writing output file {output}")),
-                &e,
-            )),
+        // Picard's onComplete catches both row calculation and writing.
+        // A localized percentage can fail Double.valueOf before the open.
+        match on_complete(clp, &output, &counts, bases) {
+            Err(Fault::Thrown(e))
+                if runtime::token_instanceof(clp.ch, e.id, "java.lang.Exception")? =>
+            {
+                Err(picard_exception_from(
+                    clp.ch,
+                    &JavaString::of(&format!("Error writing output file {output}")),
+                    &e,
+                ))
+            }
             result => result.map(|()| 0),
         }
     }
+}
+
+fn on_complete<T: Transport>(
+    clp: &mut Clp<'_, T>,
+    output: &JavaString,
+    counts: &BTreeMap<String, Counts>,
+    bases: i64,
+) -> Result<(), Fault> {
+    let mut report = Report::default();
+    let mut lane_counts = Counts::default();
+    for (barcode, c) in counts {
+        report.rows.push(c.row(clp.ch, barcode, bases)?);
+        lane_counts.all.addHistogram(&c.all);
+        lane_counts.pf.addHistogram(&c.pf);
+    }
+    if !counts.contains_key("") {
+        report.rows.push(lane_counts.row(clp.ch, "", bases)?);
+    }
+    report.write(
+        clp,
+        output,
+        "picard.illumina.IlluminaBasecallingMetrics",
+        COLUMNS,
+        "",
+    )
 }
