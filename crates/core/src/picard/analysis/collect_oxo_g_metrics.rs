@@ -146,10 +146,31 @@ fn context_order<T: Transport>(
         .collect())
 }
 
+// The admitted flanks are 0..=2. Index only the ACGT words generated
+// above. Their *row order* still comes from the two JVM collections.
+fn context_code(bases: &[u8], reverse: bool) -> Option<usize> {
+    let mut code = 0;
+    for &b in bases {
+        let digit = match b.to_ascii_uppercase() {
+            b'A' => 0,
+            b'C' => 1,
+            b'G' => 2,
+            b'T' => 3,
+            _ => return None,
+        };
+        if reverse {
+            code = (code >> 2) | ((3 - digit) << (2 * (bases.len() - 1)));
+        } else {
+            code = (code << 2) | digit;
+        }
+    }
+    Some(code)
+}
+
 struct Calculators {
     rows: Vec<Cpcg>,
-    index: BTreeMap<String, usize>,
-    libraries: BTreeMap<String, usize>,
+    group_library: BTreeMap<String, usize>,
+    seen: Vec<bool>,
     min_q: i32,
     use_oq: bool,
 }
@@ -161,7 +182,9 @@ impl Calculators {
         reference: u8,
         start: usize,
     ) -> Result<(), Fault> {
-        let mut seen = vec![false; self.libraries.len()];
+        use ruhtsjdk::htsjdk::samtools::{SAMRecordError, SAMTag, SAMTagValue};
+
+        self.seen.fill(false);
         for item in locus.getRecordAndOffsets() {
             let rec = item.getRecord();
             let offset = item.getOffset() as usize;
@@ -181,13 +204,21 @@ impl Calculators {
             if i32::from(q) < self.min_q {
                 continue;
             }
-            let group=rec.getReadGroup().map_err(|e|pair_error(ch,e.into()))?.ok_or_else(||null(ch,r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getLibrary()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#))?;
-            let Some(&lib) = self
-                .libraries
-                .get(group.getLibrary().unwrap_or("UnknownLibrary"))
-            else {
-                continue;
+            // Resolve the immutable header's group -> library mapping once.
+            // Keep the checked attribute access after the quality test. Use the
+            // original getter for the cast exception on a non-string RG.
+            let rg = rec
+                .getAttribute(SAMTag::RG)
+                .map_err(|e| pair_error(ch, SAMRecordError::from(e).into()))?;
+            let id = match rg {
+                Some(SAMTagValue::String(s)) => Some(s.as_str()),
+                _ => rec
+                    .getReadGroup()
+                    .map_err(|e| pair_error(ch, e.into()))?
+                    .and_then(|group| group.getId()),
             };
+            let &lib = id.and_then(|key| self.group_library.get(key))
+                .ok_or_else(||null(ch,r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getLibrary()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#))?;
             let base = item.getReadBase().map_err(Fault::Internal)? as u8;
             let alt = base != reference;
             if alt && base != if reference == b'C' { b'A' } else { b'T' } {
@@ -199,9 +230,9 @@ impl Calculators {
                     .map_err(|e| pair_error(ch, e.into()))?;
             let oxo = (reference == b'G') ^ rec.getReadNegativeStrandFlag() ^ second;
             let row = &mut self.rows[start + lib];
-            if !seen[lib] {
+            if !self.seen[lib] {
                 row.sites = row.sites.wrapping_add(1);
-                seen[lib] = true;
+                self.seen[lib] = true;
             }
             for count in [
                 &mut row.alleles[2 * usize::from(alt) + usize::from(oxo)],
@@ -271,20 +302,32 @@ impl<T: Transport> Program<T> for CollectOxoGMetrics {
                 .collect(),
         )?;
         let size = integer(clp, CLASS, "CONTEXT_SIZE")? as usize;
+        let libraries: BTreeMap<_, _> = libs
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.as_str(), i))
+            .collect();
+        let mut group_library = BTreeMap::new();
+        for group in groups {
+            if let Some(id) = group.getId() {
+                group_library.insert(
+                    id.to_owned(),
+                    libraries[group.getLibrary().unwrap_or("UnknownLibrary")],
+                );
+            }
+        }
         let mut calc = Calculators {
             rows: Vec::new(),
-            index: BTreeMap::new(),
-            libraries: libs
-                .iter()
-                .cloned()
-                .enumerate()
-                .map(|(i, s)| (s, i))
-                .collect(),
+            seen: vec![false; libs.len()],
+            group_library,
             min_q: integer(clp, CLASS, "MINIMUM_QUALITY_SCORE")?,
             use_oq: boolean(clp, CLASS, "USE_OQ")?,
         };
+        let mut index = vec![None; 1 << (2 * (2 * size + 1))];
         for context in context_order(clp.ch, &caps, size)? {
-            calc.index.insert(context.clone(), calc.rows.len());
+            let code = context_code(context.as_bytes(), false)
+                .ok_or_else(|| Fault::Internal("non-ACGT generated context".into()))?;
+            index[code] = Some(calc.rows.len());
             for library in &libs {
                 calc.rows.push(Cpcg {
                     context: context.clone(),
@@ -344,12 +387,9 @@ impl<T: Transport> Program<T> for CollectOxoGMetrics {
             if !matches!(base, b'C' | b'G') {
                 continue;
             }
-            let mut context =
-                String::from_utf8_lossy(&bases[pos - 1 - size..pos + size]).to_ascii_uppercase();
-            if base == b'G' {
-                context = SequenceUtil::reverseComplement(&context);
-            }
-            let Some(&start) = calc.index.get(&context) else {
+            let Some(start) = context_code(&bases[pos - 1 - size..pos + size], base == b'G')
+                .and_then(|code| index[code])
+            else {
                 continue;
             };
             calc.accept(clp.ch, &info, base, start)?;

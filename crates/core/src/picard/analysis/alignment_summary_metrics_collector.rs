@@ -183,6 +183,29 @@ impl Settings {
         for block in blocks {
             let start = block.getReadStart().wrapping_sub(1);
             let pos = block.getReferenceStart().wrapping_sub(1);
+            // Without a reference there can be no mismatch or conversion.
+            // For a complete block, count quality and no-call cycles in
+            // separate contiguous scans. On a short array keep the original
+            // interleaved access order so the first bounds error wins.
+            let n = block.getLength() as usize;
+            if reference.is_none()
+                && let Some(seq) = bases.get(start as usize..).and_then(|s| s.get(..n))
+                && let Some(scores) = if d.hq {
+                    quals.get(start as usize..).and_then(|s| s.get(..n))
+                } else {
+                    Some(&[][..])
+                }
+            {
+                d.bases += n as i64;
+                d.non_bisulfite += n as i64;
+                d.q20 += scores.iter().filter(|&&q| q as i8 >= 20).count() as i64;
+                for (i, &b) in seq.iter().enumerate() {
+                    if Seq::isNoCall(b) {
+                        d.bad.push(cycle(i as i32));
+                    }
+                }
+                continue;
+            }
             for i in 0..block.getLength() {
                 let k = start.wrapping_add(i);
                 let j = pos.wrapping_add(i);

@@ -7,7 +7,7 @@ use crate::helpers::hts_records::{exception, field};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception;
 use ruhtsjdk::htsjdk::samtools::util::Histogram;
-use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, SAMUtils};
+use ruhtsjdk::htsjdk::samtools::{SAMAttributeKey, SAMFileHeader, SAMRecord, SAMUtils};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
@@ -29,6 +29,7 @@ struct Collector {
     supplemental: bool,
     histogram: bool,
     alternate: Option<String>,
+    alternate_scores: Vec<u8>,
     reads: [i64; 2],
     base: Scores,
     snv: Scores,
@@ -38,27 +39,40 @@ struct Collector {
 #[derive(Default)]
 struct Scores {
     counts: [[i64; 2]; 4],
-    bins: Histogram<i32>,
+    bins: Vec<f64>,
     cycles: Vec<(f64, i32)>,
 }
 
 impl Scores {
+    #[inline]
     fn add(&mut self, q: i32, i: usize, pf: bool, hist: bool) {
-        for (k, threshold) in [i32::MIN, 20, 30, 40].into_iter().enumerate() {
-            if q < threshold {
-                break;
-            }
-            self.counts[k][0] = self.counts[k][0].wrapping_add(1);
-            self.counts[k][1] = self.counts[k][1].wrapping_add(i64::from(pf));
-        }
+        // Update just the containing interval. Recover cumulative counts
+        // once at the end using the same wrapping integer arithmetic.
+        let bucket = usize::from(q >= 20) + usize::from(q >= 30) + usize::from(q >= 40);
+        let count = &mut self.counts[bucket];
+        count[0] = count[0].wrapping_add(1);
+        count[1] = count[1].wrapping_add(i64::from(pf));
         if hist {
-            self.bins.increment(q);
+            // Both the signed BAM qualities and decoded FASTQ scores fit
+            // in one byte. Update each double in the original order.
+            if self.bins.is_empty() {
+                self.bins.resize(256, 0.);
+            }
+            self.bins[(q + 128) as usize] += 1.;
             if i == self.cycles.len() {
                 self.cycles.push((0., 0));
             }
             let (sum, n) = &mut self.cycles[i];
             *sum += f64::from(q);
             *n = n.wrapping_add(1);
+        }
+    }
+
+    fn accumulate_thresholds(&mut self) {
+        for i in (1..self.counts.len()).rev() {
+            for k in 0..2 {
+                self.counts[i - 1][k] = self.counts[i - 1][k].wrapping_add(self.counts[i][k]);
+            }
         }
     }
 
@@ -85,6 +99,16 @@ impl Scores {
         }
     }
 
+    fn histogram(&self) -> Histogram<i32> {
+        let mut h = Histogram::new();
+        for (i, &count) in self.bins.iter().enumerate() {
+            if count != 0. {
+                h.incrementBy(i as i32 - 128, count);
+            }
+        }
+        h
+    }
+
     fn means(&self) -> Histogram<i32> {
         let mut h = Histogram::new();
         for (i, &(sum, n)) in self.cycles.iter().enumerate() {
@@ -97,7 +121,7 @@ impl Scores {
 fn tag<'a, T: Transport>(
     ch: &mut Channel<T>,
     rec: &'a SAMRecord,
-    key: &str,
+    key: impl SAMAttributeKey,
 ) -> Result<&'a [u8], Fault> {
     rec.getStringAttribute(key).map_err(|e|exception(ch,e.className(),e.getMessageOrNull().map(str::to_owned)))?
         .map(str::as_bytes)
@@ -121,6 +145,7 @@ impl Pass for Collector {
                 Value::Str(s) => Some(s.to_string_lossy()),
                 _ => return Err(Fault::Internal("bad alternate tag".into())),
             },
+            alternate_scores: Vec::new(),
             reads: [0; 2],
             base: Scores::default(),
             snv: Scores::default(),
@@ -140,10 +165,11 @@ impl Pass for Collector {
         let pf = !rec.getReadFailsVendorQualityCheckFlag();
         self.reads[0] = self.reads[0].wrapping_add(1);
         self.reads[1] = self.reads[1].wrapping_add(i64::from(pf));
-        let mut alt;
         let quals = if let Some(key) = &self.alternate {
-            alt = tag(ch, rec, key)?.to_vec();
-            SAMUtils::fastqToPhredInPlace(&mut alt)
+            let alt = &mut self.alternate_scores;
+            alt.clear();
+            alt.extend_from_slice(tag(ch, rec, key)?);
+            SAMUtils::fastqToPhredInPlace(alt)
                 .map_err(|e| exception(ch, e.className(), Some(e.getMessage())))?;
             &alt[..]
         } else {
@@ -156,30 +182,41 @@ impl Pass for Collector {
                 &JavaString::of("quality string length does not match bases string"),
             ));
         }
+        // The four fixed BAM tag keys have the first character in the low byte.
         let tags = [
-            tag(ch, rec, "qa")?,
-            tag(ch, rec, "qc")?,
-            tag(ch, rec, "qg")?,
-            tag(ch, rec, "qt")?,
+            tag(ch, rec, i16::from_le_bytes(*b"qa"))?,
+            tag(ch, rec, i16::from_le_bytes(*b"qc"))?,
+            tag(ch, rec, i16::from_le_bytes(*b"qg"))?,
+            tag(ch, rec, i16::from_le_bytes(*b"qt"))?,
         ];
         for (i, &q) in quals.iter().enumerate() {
             self.base.add(i32::from(q as i8), i, pf, self.histogram);
             for (&base, values) in b"ACGT".iter().zip(tags) {
                 if bases[i] != base {
                     let &byte = values.get(i).ok_or_else(|| bounds(ch, i, values.len()))?;
-                    // Picard casts the signed byte directly to char here. The
-                    // alternate-quality array conversion above masks it first.
-                    let symbol = char::from_u32(u32::from(byte as i8 as u16))
-                        .expect("sign-extended bytes cannot be surrogates");
-                    let score = SAMUtils::fastqToPhredChar(symbol)
-                        .map_err(|e| exception(ch, e.className(), Some(e.getMessage())))?;
+                    // Printable Phred+33. Delegate invalid characters to
+                    // SAMUtils with Picard's signed byte to char conversion.
+                    let score = if (b'!'..=b'~').contains(&byte) {
+                        i32::from(byte - b'!')
+                    } else {
+                        let symbol = char::from_u32(u32::from(byte as i8 as u16))
+                            .expect("sign-extended bytes cannot be surrogates");
+                        SAMUtils::fastqToPhredChar(symbol)
+                            .map_err(|e| exception(ch, e.className(), Some(e.getMessage())))?
+                    };
                     self.snv.add(score, i, pf, self.histogram);
                 }
             }
         }
         Ok(())
     }
-    fn finish<T: Transport>(self, clp: &mut Clp<'_, T>, output: &JavaString) -> Result<(), Fault> {
+    fn finish<T: Transport>(
+        mut self,
+        clp: &mut Clp<'_, T>,
+        output: &JavaString,
+    ) -> Result<(), Fault> {
+        self.base.accumulate_thresholds();
+        self.snv.accumulate_thresholds();
         let mut report = Report::default();
         let mut columns = String::from("TOTAL_READS\tPF_READS\tREAD_LENGTH");
         let mut row = self.reads.map(Value::Long).to_vec();
@@ -195,8 +232,8 @@ impl Pass for Collector {
             let bq = self.base.means();
             let snvq = self.snv.means();
             report.histograms = vec![
-                ("BQ_COUNT".into(), self.base.bins),
-                ("SNVQ_COUNT".into(), self.snv.bins),
+                ("BQ_COUNT".into(), self.base.histogram()),
+                ("SNVQ_COUNT".into(), self.snv.histogram()),
                 ("READ_INDEX_MEAN_BQ".into(), bq),
                 ("READ_INDEX_MEAN_SNVQ".into(), snvq),
             ];

@@ -1,12 +1,13 @@
 //! Port of `picard/analysis/CollectJumpingLibraryMetrics.java` (owner: T30).
 
+use super::directed::insert_size_metrics_collector::Sizes;
 use crate::helpers::hts_metrics2::{Report, pair_error};
 use crate::helpers::hts_records as hts;
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception;
 use crate::picard::sam::markduplicates::util::abstract_mark_duplicates_command_line_program::caps;
 use ruhtsjdk::htsjdk::samtools::{
-    PairOrientation, SAMRecord, SamPairError, SamPairUtil, SamReader, SortOrder, util::Histogram,
+    PairOrientation, SAMRecord, SamPairError, SamPairUtil, SamReader, SortOrder,
 };
 use rupicard_boundary::batch::Caps;
 use rupicard_boundary::channel::{Channel, Fault, Transport};
@@ -32,7 +33,7 @@ pub struct CollectJumpingLibraryMetrics;
 struct Pairs {
     pairs: i32,
     duplicates: i32,
-    sizes: Histogram<i32>,
+    sizes: Sizes,
 }
 
 #[derive(Default)]
@@ -69,13 +70,14 @@ impl Pairs {
         } else {
             0
         };
-        self.sizes.trimByTailLimit(tail).map_err(Fault::Internal)?;
-        let mean = self.sizes.getMean().map_err(Fault::Internal)?;
-        let diffs: Vec<_> = self.sizes.keySet().map(|&k| f64::from(k) - mean).collect();
+        let mut sizes = self.sizes.histogram();
+        sizes.trimByTailLimit(tail).map_err(Fault::Internal)?;
+        let mean = sizes.getMean().map_err(Fault::Internal)?;
+        let diffs: Vec<_> = sizes.keySet().map(|&k| f64::from(k) - mean).collect();
         let squares = functions::pow_to(ch, caps, &diffs, 2.)?;
         let mut count = 0.;
         let mut total = 0.;
-        for (b, sq) in self.sizes.values().zip(squares) {
+        for (b, sq) in sizes.values().zip(squares) {
             count += b.getValue();
             total += b.getValue() * sq;
         }
@@ -240,10 +242,11 @@ impl<T: Transport> Program<T> for CollectJumpingLibraryMetrics {
                 let _ = reader.close();
             }
             if pass == 0 {
-                let mode = if data.out.sizes.isEmpty() {
+                let sizes = data.out.sizes.histogram();
+                let mode = if sizes.isEmpty() {
                     0.
                 } else {
-                    data.out.sizes.getMode().map_err(Fault::Internal)?
+                    sizes.getMode().map_err(Fault::Internal)?
                 };
                 cutoff = Some(mode.max(f64::from(chimera)));
                 data = Library::default();
