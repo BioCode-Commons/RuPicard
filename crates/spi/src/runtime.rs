@@ -364,6 +364,8 @@ pub enum Arguments<'a> {
     MessageAndCause(Option<&'a JavaString>, i64),
     /// `(Throwable)`.
     Cause(i64),
+    /// `(List<Throwable>)` with a single child token.
+    SingleChild(i64),
 }
 
 /// NEW_THROWABLE: `new <class>(arguments)`; answers the new token. A constructor
@@ -379,6 +381,7 @@ pub fn new_throwable<T: Transport>(
         Arguments::Message(m) => w.u8(0).java_opt(m)?,
         Arguments::MessageAndCause(m, cause) => w.u8(1).java_opt(m)?.i64(cause),
         Arguments::Cause(cause) => w.u8(2).i64(cause),
+        Arguments::SingleChild(child) => w.u8(3).i64(child),
     };
     let mut r = ch.call_ok(SERVICE, OP_NEW_THROWABLE, 0)?;
     Ok(Token::read(&mut r)?)

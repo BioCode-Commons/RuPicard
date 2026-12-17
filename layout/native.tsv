@@ -62,3 +62,9 @@ native	ViewSam	T01
 native	DownsampleSam	T03
 native	PositionBasedDownsampleSam	T03
 native	RevertOriginalBaseQualitiesAndAddMateCigar	T03
+native	FindMendelianViolations	T28
+native	CollectVariantCallingMetrics	T27
+native	GenotypeConcordance	T26
+native	FilterVcf	T28
+native	LiftoverVcf	T23
+native	SortGff	T34

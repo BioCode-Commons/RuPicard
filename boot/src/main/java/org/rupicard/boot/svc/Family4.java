@@ -35,6 +35,8 @@ public final class Family4 implements Family {
     static final int DIGEST = 10;
     static final int ORDERS = 11;
     static final int GAUSSIAN = 12;
+    static final int METRIC_RATIOS = 13;
+    static final int PERCENT_RATIOS = 14;
 
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
@@ -61,6 +63,29 @@ public final class Family4 implements Family {
                 return Family4Digest.call(handle, in, out);
             case ORDERS:
                 return Family4Orders.call(in, out);
+            case PERCENT_RATIOS: {
+                final int n = items(in, 16);
+                final var format = new java.text.DecimalFormat("0.0000%");
+                for (int i = 0; i < n; ++i) {
+                    final long a = in.i64();
+                    final long b = in.i64();
+                    out.str(format.format((double) a / (double) b));
+                }
+                in.end();
+                return org.rupicard.boot.Status.OK;
+            }
+            case METRIC_RATIOS: {
+                final int n = items(in, 17);
+                final var format = new htsjdk.samtools.util.FormatUtil();
+                for (int i = 0; i < n; ++i) {
+                    final boolean single = in.u8() != 0;
+                    final double a = f64(in);
+                    final double b = f64(in);
+                    out.str(single ? format.format((float) a / (float) b) : format.format(a / b));
+                }
+                in.end();
+                return org.rupicard.boot.Status.OK;
+            }
             case GAUSSIAN:
                 return Family4Gaussian.next(handle, in, out);
             default:

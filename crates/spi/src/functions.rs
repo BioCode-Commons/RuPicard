@@ -42,6 +42,10 @@ pub const OP_DIGEST: u8 = 10;
 pub const OP_ORDERS: u8 = 11;
 /// `Random.nextGaussian`.
 pub const OP_GAUSSIAN: u8 = 12;
+/// Batched float and double quotients for HTSJDK numeric metrics.
+pub const OP_METRIC_RATIOS: u8 = 13;
+/// Batched percentages of integer counts.
+pub const OP_PERCENT_RATIOS: u8 = 14;
 
 /// What stock's code gave for a list of items.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -900,6 +904,16 @@ impl History {
         self.step(3).list(list).slot()
     }
 
+    /// HTSJDK DefaultingMap, injecting a value for each missing key.
+    pub fn defaulting_map(&mut self, list: &[Place]) -> Slot {
+        self.step(9).list(list).slot()
+    }
+
+    /// Order of the keys after `list.stream().collect(Collectors.groupingBy(k -> k))`.
+    pub fn grouping_by(&mut self, list: &[Place]) -> Slot {
+        self.step(8).list(list).slot()
+    }
+
     /// `put` or `add`, also of a key that is there.
     pub fn put(&mut self, to: Slot, key: Place) {
         self.step(4).int(to.0).int(key);
@@ -1510,4 +1524,54 @@ impl Digest {
     pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
         release(ch, self.handle)
     }
+}
+
+/// FormatUtil.format(a / b). The flag selects single precision division.
+pub fn metric_ratios<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    ratios: &[(bool, f64, f64)],
+) -> Result<Vec<JavaString>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_METRIC_RATIOS,
+        ratios,
+        |_| 17,
+        |w, part| {
+            w.count(part.len())?;
+            for &(single, a, b) in part {
+                w.u8(u8::from(single));
+                put_f64(w, a);
+                put_f64(w, b);
+            }
+            Ok(())
+        },
+        |r| r.java(),
+    )?
+    .all()
+}
+
+/// DecimalFormat("0.0000%") on the double quotients, including 0/0.
+pub fn percent_ratios<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    ratios: &[(i64, i64)],
+) -> Result<Vec<JavaString>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_PERCENT_RATIOS,
+        ratios,
+        |_| 16,
+        |w, part| {
+            w.count(part.len())?;
+            for &(a, b) in part {
+                w.i64(a).i64(b);
+            }
+            Ok(())
+        },
+        |r| r.java(),
+    )?
+    .all()
 }

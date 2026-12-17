@@ -13,5 +13,6 @@ pub mod hts_sort;
 pub mod hts_svc;
 pub mod hts_vcf;
 pub mod hts_vcf2;
+pub mod hts_vcf3;
 pub mod hts_wgs;
 pub mod u_alnfix;

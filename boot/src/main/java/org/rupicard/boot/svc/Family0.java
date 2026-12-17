@@ -94,6 +94,7 @@ public final class Family0 implements Family {
     static final int A_MESSAGE = 0;
     static final int A_MESSAGE_AND_CAUSE = 1;
     static final int A_CAUSE = 2;
+    static final int A_SINGLE_CHILD = 3;
 
     // effects
     static final int E_PRINT = 0;
@@ -418,16 +419,16 @@ public final class Family0 implements Family {
 
     /**
      * NEW_THROWABLE: str class, u8 the constructor's arguments (A_MESSAGE, A_MESSAGE_AND_CAUSE,
-     * A_CAUSE), then those: str message (nullable), i64 token of the cause. Answers OK with the new
+     * A_CAUSE, A_SINGLE_CHILD), then those: str message (nullable), i64 token of the cause. Answers OK with the new
      * token as an EXCEPTION carries it, or EXCEPTION when the constructor itself throws.
      */
     private static int newThrowable(final In in, final Out out) throws Stock.Raised {
         final String cls = in.strNonNull();
         final int kind = in.u8();
-        if (kind > A_CAUSE) {
+        if (kind > A_SINGLE_CHILD) {
             throw new ProtocolError("unknown constructor arguments " + kind);
         }
-        final String message = kind == A_CAUSE ? null : in.str();
+        final String message = kind >= A_CAUSE ? null : in.str();
         final Throwable cause = kind == A_MESSAGE ? null : Tokens.get(in.i64());
         in.end();
         final ClassLoader loader = Boot.class.getClassLoader();
@@ -446,6 +447,11 @@ public final class Family0 implements Family {
                 switch (kind) {
                     case A_MESSAGE:
                         return (Throwable) c.getConstructor(String.class).newInstance(message);
+                    case A_SINGLE_CHILD:
+                        // Picard's worker exception is a package-private nested class.
+                        final var constructor = c.getConstructor(java.util.List.class);
+                        constructor.setAccessible(true);
+                        return (Throwable) constructor.newInstance(java.util.List.of(cause));
                     case A_MESSAGE_AND_CAUSE:
                         return (Throwable) c.getConstructor(String.class, Throwable.class).newInstance(message, cause);
                     default:
