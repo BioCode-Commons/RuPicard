@@ -13,8 +13,7 @@ use ruhtsjdk::htsjdk::samtools::util::{
     SolexaQualityConverter, StringUtil,
 };
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMFileWriterFactory, SAMReadGroupRecord, SAMRecord, SAMTag, SAMTagValue,
-    SAMUtils, SAMWriterError, SortOrder,
+    SAMFileHeader, SAMReadGroupRecord, SAMRecord, SAMTag, SAMTagValue, SAMUtils, SortOrder,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -26,7 +25,7 @@ use rupicard_spi::{
 
 use crate::helpers::{hts_fastq as fq, hts_records as hts};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::picard_exception::{picard_exception, throwable};
+use crate::picard::picard_exception::picard_exception;
 
 const CLASS: &str = "picard.sam.FastqToSam";
 
@@ -273,38 +272,6 @@ fn paired_name<T: Transport>(ch: &mut Channel<T>, a: &str, b: &str) -> Result<()
     Ok(())
 }
 
-// The sorted writer emits records during close. Preserve the cause seen on
-// FastqToSam/file-limit when BinaryCodec hits the file size limit there.
-fn close_error<T: Transport>(ch: &mut Channel<T>, e: SAMWriterError, output: &str) -> Fault {
-    let mut cause: &dyn std::error::Error = &e;
-    while let Some(inner) = cause.source() {
-        if let Some(io) = inner.downcast_ref::<io::Error>()
-            && io.kind() == io::ErrorKind::FileTooLarge
-        {
-            let token = match runtime::new_throwable(
-                ch,
-                "java.io.IOException",
-                runtime::Arguments::Message(Some(&JavaString::of("File too large"))),
-            ) {
-                Ok(t) => t,
-                Err(f) => return f,
-            };
-            let msg = JavaString::of(
-                "Write error; BinaryCodec in writemode; streamed file (filename not available)",
-            );
-            let fault = throwable(
-                ch,
-                "htsjdk.samtools.util.RuntimeIOException",
-                Some(&msg),
-                Some(&token),
-            );
-            return runtime::token_release(ch, token.id).err().unwrap_or(fault);
-        }
-        cause = inner;
-    }
-    hts::write_error(ch, e, output)
-}
-
 impl<T: Transport> Program<T> for FastqToSam {
     fn custom_command_line_validation(
         &mut self,
@@ -326,27 +293,18 @@ impl<T: Transport> Program<T> for FastqToSam {
         let output = hts::file(clp, CLASS, "OUTPUT")?;
         bytes::assert_file_is_writable(clp.ch, &JavaString::of(&output))?;
         let header = Arc::new(convert.header(clp)?);
-        let mut factory = SAMFileWriterFactory::new();
         let tmp = clp.tmp_dir.last().map(ToString::to_string);
-        factory
-            .setCreateIndex(opts.create_index)
-            .setCreateMd5File(opts.create_md5_file)
-            .setCompressionLevel(opts.compression_level)
-            .setTempDirectory(tmp.as_deref().map(Path::new));
         let ch = &mut *clp.ch;
-        let mut writer = factory
-            .makeBAMWriter(header.clone(), false, &output)
-            .map_err(|e| {
-                if e.getMessage()
-                    .is_some_and(|m| m.starts_with("Error opening file: "))
-                {
-                    hts::open_error(ch, &output)
-                } else {
-                    hts::write_error(ch, e, &output)
-                }
-            })?;
+        let mut writer = hts::configured_writer(
+            ch,
+            header.clone(),
+            &output,
+            &opts,
+            false,
+            true,
+            tmp.as_deref().map(Path::new),
+        )?;
         let result = (|| {
-            hts::log_deflater(ch)?;
             convert.detect(ch)?;
             let mut left = open(ch, &convert.path, convert.skip)?;
             let mut right = convert
@@ -370,10 +328,7 @@ impl<T: Transport> Program<T> for FastqToSam {
                 }
                 for (idx, read) in std::iter::once(&a).chain(b.as_ref()).enumerate() {
                     let rec = convert.record(ch, &header, base, read, idx == 0)?;
-                    writer
-                        .addAlignment(rec.clone())
-                        .map_err(|e| hts::write_error(ch, e, &output))?;
-                    progress.record(ch, CLASS, "Processed", &rec)?;
+                    progress.add(ch, CLASS, &mut writer, &output, rec)?;
                 }
                 count = count.wrapping_add(1);
             }
@@ -389,10 +344,10 @@ impl<T: Transport> Program<T> for FastqToSam {
             if let Some(mate) = &mut right {
                 mate.close();
             }
-            writer.close().map_err(|e| close_error(ch, e, &output))
+            writer.close(ch, &output)
         })();
         if let Err(e) = result {
-            std::mem::forget(writer);
+            writer.abandon(ch)?;
             return Err(e);
         }
         Ok(0)

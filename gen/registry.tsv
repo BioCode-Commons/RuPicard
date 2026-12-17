@@ -46,7 +46,7 @@ CollectWgsMetrics	analysis/CollectWgsMetrics.java	Diagnostics and Quality Contro
 CollectWgsMetricsWithNonZeroCoverage	analysis/CollectWgsMetricsWithNonZeroCoverage.java	Diagnostics and Quality Control	T19	native
 CombineGenotypingArrayVcfs	arrays/CombineGenotypingArrayVcfs.java	Genotyping Arrays Manipulation	T32B	stock
 CompareGtcFiles	arrays/illumina/CompareGtcFiles.java	Genotyping Arrays Manipulation	T32B	stock
-CompareMetrics	analysis/CompareMetrics.java	Diagnostics and Quality Control	T07	stock
+CompareMetrics	analysis/CompareMetrics.java	Diagnostics and Quality Control	T07	native
 CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22	stock
 ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Diagnostics and Quality Control	T25	stock
 ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13	stock
@@ -109,7 +109,7 @@ SimpleMarkDuplicatesWithMateCigar	sam/markduplicates/SimpleMarkDuplicatesWithMat
 SortGff	annotation/SortGff.java	Other	T34	stock
 SortSam	sam/SortSam.java	Read Data Manipulation	T01	native
 SortVcf	vcf/SortVcf.java	Variant Manipulation	T05	native
-SplitSamByLibrary	sam/SplitSamByLibrary.java	Read Data Manipulation	T02	stock
+SplitSamByLibrary	sam/SplitSamByLibrary.java	Read Data Manipulation	T02	native
 SplitSamByNumberOfReads	sam/SplitSamByNumberOfReads.java	Read Data Manipulation	T02	native
 SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05	native
 UmiAwareMarkDuplicatesWithMateCigar	sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock

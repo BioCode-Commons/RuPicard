@@ -332,7 +332,7 @@ pub(crate) struct Report {
 
 impl Report {
     pub(crate) fn write<T: Transport>(
-        self,
+        &self,
         clp: &mut Clp<'_, T>,
         output: &JavaString,
         bean: &str,
@@ -348,8 +348,8 @@ impl Report {
         let mut decimals = BTreeMap::new();
         if !self.rows.is_empty() {
             text.push_str(&format!("## METRICS CLASS\t{bean}\n{columns}\n"));
-            for row in self.rows {
-                format_row(clp.ch, &mut text, &mut decimals, row)?;
+            for row in &self.rows {
+                format_row(clp.ch, &mut text, &mut decimals, row.clone())?;
             }
         }
         text.push('\n');
@@ -426,4 +426,72 @@ fn format_row<T: Transport>(
     fmt.push('\n');
     text.push_str(&runtime::format(ch, &fmt, &row)?.to_string_lossy());
     Ok(())
+}
+
+/// Both multilevel collectors pass the input basename and absolute output
+/// names to the jar's R resource. Check writability during setup, then
+/// invoke the script only after the metrics file has been closed.
+pub(crate) struct Plot {
+    input: JavaString,
+    path: JavaString,
+}
+
+impl Plot {
+    pub(crate) fn path<T: Transport>(
+        clp: &mut Clp<'_, T>,
+        class: &str,
+        name: &str,
+    ) -> Result<Option<JavaString>, Fault> {
+        match field(clp, class, name)? {
+            Value::File(path) => Ok(Some(path)),
+            Value::Null => Ok(None),
+            _ => Err(Fault::Internal(format!("invalid {name}"))),
+        }
+    }
+
+    pub(crate) fn setup<T: Transport>(
+        clp: &mut Clp<'_, T>,
+        class: &str,
+        name: &str,
+        input: &JavaString,
+    ) -> Result<Option<Self>, Fault> {
+        let Some(path) = Self::path(clp, class, name)? else {
+            return Ok(None);
+        };
+        bytes::assert_file_is_writable(clp.ch, &path)?;
+        Ok(Some(Self {
+            input: input.clone(),
+            path,
+        }))
+    }
+
+    pub(crate) fn draw<T: Transport>(
+        &self,
+        ch: &mut Channel<T>,
+        script: &str,
+        output: &JavaString,
+        width: Option<i32>,
+    ) -> Result<(), Fault> {
+        use crate::picard::util::r_executor::{Process, execute_from_classpath};
+        let metrics = runtime::file_absolute_path(ch, output)?;
+        let path = runtime::file_absolute_path(ch, &self.path)?
+            .to_string_exact()
+            .ok_or_else(|| Fault::Internal("invalid histogram path".into()))?;
+        let mut args = vec![
+            metrics,
+            JavaString::of(&path.replace('%', "%%")),
+            bytes::file_name(ch, &self.input)?,
+        ];
+        if let Some(n) = width {
+            args.push(runtime::to_string(ch, &Value::Int(n))?);
+        }
+        let code = execute_from_classpath(ch, &mut Process, script, &args)?;
+        if code != 0 {
+            return Err(picard_exception(
+                ch,
+                &JavaString::of(&format!("R script {script} failed with return code {code}")),
+            ));
+        }
+        Ok(())
+    }
 }

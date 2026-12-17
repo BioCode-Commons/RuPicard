@@ -1,9 +1,6 @@
 //! Port of `picard/vcf/MakeSitesOnlyVcf.java` (owner: T05).
 
-use ruhtsjdk::htsjdk::variant::{
-    variantcontext::VariantContextBuilder,
-    vcf::{VCFFileReader, VCFHeader, VCFReader},
-};
+use ruhtsjdk::htsjdk::variant::{variantcontext::VariantContextBuilder, vcf::VCFHeader};
 use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_spi::arguments::{self, Target};
@@ -22,9 +19,13 @@ impl<T: Transport> Program<T> for MakeSitesOnlyVcf {
         let input = file(clp, CLASS, "INPUT")?;
         let output = file(clp, CLASS, "OUTPUT")?;
         bytes::assert_file_is_writable(clp.ch, &output)?;
-        let mut reader = VCFFileReader::withRequirement(input.to_string_lossy(), false)
-            .map_err(|e| read_error(clp.ch, &input, e))?;
-        let metadata = VCFHeader::fromMetaData(reader.getFileHeader().getMetaDataInInputOrder());
+        let mut reader = hts_vcf::input(clp, &input, false, true)?;
+        let metadata = VCFHeader::fromMetaData(
+            reader
+                .getHeader()
+                .ok_or_else(|| Fault::Internal("missing VCF header".into()))?
+                .getMetaDataInInputOrder(),
+        );
         // The route requires CREATE_INDEX=false (VCF-INDEX).
         metadata.getSequenceDictionary().map_err(unmapped)?;
         let progress = Progress::new(clp.ch, CLASS, 10_000)?;
@@ -51,7 +52,7 @@ impl<T: Transport> Program<T> for MakeSitesOnlyVcf {
             let mut it = reader
                 .iterator()
                 .map_err(|e| read_error(clp.ch, &input, e))?;
-            hts_vcf::records(
+            hts_vcf::ordered_records(
                 clp.ch,
                 &input,
                 &mut it,

@@ -3,15 +3,18 @@
 use super::directed::insert_size_metrics_collector::{Settings, Unit};
 use super::insert_size_metrics::COLUMNS;
 use super::single_pass_sam_program::boolean;
-use crate::helpers::hts_metrics2::{Groups, Pass, Report, pair_error, run};
-use crate::helpers::hts_records::field;
-use crate::picard::cmdline::command_line_program::{Clp, Program};
+use crate::helpers::hts_metrics2::{Groups, Pass, Plot, Report, pair_error, run};
+use crate::helpers::hts_records::{exception, field};
+use crate::picard::cmdline::command_line_program::{Clp, Program, check_r_installation};
+use crate::picard::util::r_executor::{self, Process};
 use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::{bytes, runtime};
 
+const HISTOGRAM: &str = "Histogram_FILE";
+const SCRIPT: &str = "picard/analysis/insertSizeHistogram.R";
 const CLASS: &str = "picard.analysis.CollectInsertSizeMetrics";
 #[derive(Default)]
 pub struct CollectInsertSizeMetrics;
@@ -27,21 +30,33 @@ impl<T: Transport> Program<T> for CollectInsertSizeMetrics {
         &mut self,
         clp: &mut Clp<'_, T>,
     ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
+        let mut errors = Vec::new();
         let min = minimum(clp)?;
         if !(0.0..=0.5).contains(&min) {
             let value = runtime::to_string(clp.ch, &Value::Float(min.to_bits()))?;
             let message = format!(
                 "MINIMUM_PCT was set to {value}. It must be between 0 and 0.5 so all data categories don't get discarded."
             );
-            return Ok(Some(vec![Some(JavaString::of(&message))]));
+            errors.push(Some(JavaString::of(&message)));
         }
-        Ok(None)
+        if Plot::path(clp, CLASS, HISTOGRAM)?.is_some() {
+            if r_executor::running_in_gatk_lite_docker(clp.ch)? {
+                errors.push(Some(JavaString::of("The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image.")));
+            }
+            if !check_r_installation(clp.ch, &mut Process, true)? {
+                errors.push(Some(JavaString::of(
+                    "R is not installed on this machine. It is required for creating the chart.",
+                )));
+            }
+        }
+        Ok((!errors.is_empty()).then_some(errors))
     }
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
         run::<Collector, _>(clp)
     }
 }
 struct Collector {
+    plot: Option<Plot>,
     settings: Settings,
     groups: Groups<Unit>,
 }
@@ -50,10 +65,11 @@ impl Pass for Collector {
     fn setup<T: Transport>(
         clp: &mut Clp<'_, T>,
         header: &SAMFileHeader,
-        _input: &JavaString,
+        input: &JavaString,
         output: &JavaString,
     ) -> Result<Self, Fault> {
         bytes::assert_file_is_writable(clp.ch, output)?;
+        let plot = Plot::setup(clp, CLASS, HISTOGRAM, input)?;
         let mut width = |name| match field(clp, CLASS, name)? {
             Value::Int(i) => Ok(Some(i)),
             Value::Null => Ok(None),
@@ -72,6 +88,7 @@ impl Pass for Collector {
             duplicates: boolean(clp, CLASS, "INCLUDE_DUPLICATES")?,
         };
         Ok(Self {
+            plot,
             settings,
             groups: Groups::new(clp, CLASS, header)?,
         })
@@ -127,6 +144,22 @@ impl Pass for Collector {
             "picard.analysis.InsertSizeMetrics",
             COLUMNS,
             "insert_size",
-        )
+        )?;
+        if let Some(plot) = self.plot {
+            let mut width = self.settings.width;
+            if width.is_none()
+                && let Some(mut upper) = self.settings.min_width
+            {
+                for (_, h) in &report.histograms {
+                    let max = h.getMax().map_err(|e| {
+                        exception(clp.ch, "java.lang.NullPointerException", Some(e))
+                    })?;
+                    upper = upper.max(max as i32);
+                }
+                width = Some(upper);
+            }
+            plot.draw(clp.ch, SCRIPT, output, width)?;
+        }
+        Ok(())
     }
 }

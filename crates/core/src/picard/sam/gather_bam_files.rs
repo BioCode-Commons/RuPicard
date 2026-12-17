@@ -2,7 +2,10 @@
 
 use ruhtsjdk::htsjdk::samtools::{
     BamFileIoUtils, SamReader, SamReaderFactory, ValidationStringency,
-    util::{BlockCompressedStreamConstants, Md5CalculatingOutputStream},
+    util::{
+        BlockCompressedInputStream, BlockCompressedStreamConstants, FileTermination,
+        Md5CalculatingOutputStream,
+    },
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -10,11 +13,11 @@ use rupicard_boundary::wire::JavaString;
 use rupicard_spi::{bytes, runtime};
 use std::{
     fs::File,
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
-use crate::helpers::{hts_records as hts, hts_records2 as bam};
+use crate::helpers::{hts_records as hts, hts_records2 as bam, hts_svc};
 use crate::picard::cmdline::command_line_program::{Clp, CommonArguments, Program};
 use crate::picard::picard_exception::throwable_from;
 
@@ -52,10 +55,63 @@ fn wrapped_io<T: Transport>(ch: &mut Channel<T>, cause: Fault) -> Fault {
     }
 }
 
+fn transfer_error<T: Transport>(ch: &mut Channel<T>, e: io::Error) -> Fault {
+    if e.kind() == io::ErrorKind::FileTooLarge {
+        let cause = hts::exception(ch, "java.io.IOException", Some("File too large".into()));
+        return wrapped_io(ch, cause);
+    }
+    hts::exception(
+        ch,
+        "htsjdk.samtools.util.RuntimeIOException",
+        Some(e.to_string()),
+    )
+}
+
+// Keep the first BAM intact. Each later BAM contributes one recompressed
+// partial block and then all complete members except a terminal empty block.
+fn append<T: Transport>(
+    ch: &mut Channel<T>,
+    input: &str,
+    level: i32,
+    stream: &mut dyn Write,
+) -> Result<(), Fault> {
+    let mut file = File::open(input).map_err(|e| hts::read_error(ch, e.into()))?;
+    let term = BlockCompressedInputStream::checkTerminationChannel(&mut file)
+        .map_err(|e| hts::read_error(ch, e.into()))?;
+    let skip = match term {
+        FileTermination::DEFECTIVE => {
+            let uri = runtime::hts_path_uri_string(ch, &JavaString::of(input))?
+                .ok_or_else(|| Fault::Internal("missing input URI".into()))?;
+            return Err(hts::exception(
+                ch,
+                "htsjdk.samtools.SAMException",
+                Some(format!(
+                    "{uri} does not have a valid GZIP block at the end of the file."
+                )),
+            ));
+        }
+        FileTermination::HAS_TERMINATOR_BLOCK => {
+            BlockCompressedStreamConstants::EMPTY_GZIP_BLOCK.len() as u64
+        }
+        FileTermination::HAS_HEALTHY_LAST_BLOCK => 0,
+    };
+    let (tail, pos) = hts_svc::header_tail(ch, input)?;
+    hts_svc::compress(ch, level, stream, &tail, transfer_error)?;
+    file.seek(SeekFrom::Start(pos))
+        .map_err(|e| hts::read_error(ch, e.into()))?;
+    let len = file
+        .metadata()
+        .map_err(|e| hts::read_error(ch, e.into()))?
+        .len();
+    let count = len.saturating_sub(skip).saturating_sub(pos);
+    io::copy(&mut file.take(count), stream).map_err(|e| transfer_error(ch, e))?;
+    Ok(())
+}
+
 fn block_stream<T: Transport>(
     ch: &mut Channel<T>,
     inputs: &[String],
-    level: i32,
+    opts: &CommonArguments,
     mut stream: impl Write,
 ) -> Result<(), Fault> {
     for (i, input) in inputs.iter().enumerate() {
@@ -67,8 +123,12 @@ fn block_stream<T: Transport>(
         )?;
         // Copy all members of the first input. Subsequent inputs recompress
         // only the tail of the member containing the end of their header.
+        if i != 0 && !opts.use_jdk_deflater {
+            append(ch, input, opts.compression_level, &mut stream)?;
+            continue;
+        }
         let mut too_large = false;
-        let copy = bam::block_copy(ch, level, || {
+        let copy = bam::block_copy(ch, opts.compression_level, || {
             let result = BamFileIoUtils::blockCopyBamFile(input, &mut stream, i != 0, true);
             if result
                 .as_ref()
@@ -117,7 +177,7 @@ fn blocks<T: Transport>(
     if opts.create_md5_file {
         let mut md5 =
             Md5CalculatingOutputStream::new(file, Some(Path::new(&format!("{output}.md5"))));
-        block_stream(ch, inputs, opts.compression_level, &mut md5)?;
+        block_stream(ch, inputs, opts, &mut md5)?;
         md5.close().map_err(|e| {
             hts::exception(
                 ch,
@@ -126,7 +186,7 @@ fn blocks<T: Transport>(
             )
         })
     } else {
-        block_stream(ch, inputs, opts.compression_level, file)
+        block_stream(ch, inputs, opts, file)
     }
 }
 
@@ -142,26 +202,24 @@ fn records<T: Transport>(
         .setValidationStringency(policy)
         .getFileHeader(&inputs[0])
         .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
-    let mut writer = bam::writer(ch, header.into(), output, opts, true, true)?;
+    let mut writer = hts::writer_with_header(ch, header.into(), output, opts)?;
     let copy = (|| {
         for input in inputs {
             log(ch, CLASS, input, "Gathering %s")?;
             let mut reader = hts::open(ch, input, &opts.validation_stringency)?;
             for record in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
-                let record = record.map_err(|e| hts::read_error(ch, e))?;
-                writer
-                    .addAlignment(record)
-                    .map_err(|e| hts::write_error(ch, e, output))?;
+                let mut record = record.map_err(|e| hts::read_error(ch, e))?;
+                writer.add(ch, &mut record, output)?;
             }
             let _ = reader.close();
         }
         Ok(())
     })();
     if let Err(f) = copy {
-        std::mem::forget(writer);
+        writer.abandon(ch)?;
         return Err(f);
     }
-    writer.close().map_err(|e| hts::write_error(ch, e, output))
+    writer.close(ch, output)
 }
 
 impl<T: Transport> Program<T> for GatherBamFiles {

@@ -29,6 +29,10 @@ impl<T: Transport> Program<T> for ReplaceSamHeader {
             .getFileHeader(source)
             .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
         if BamFileIoUtils::isBamFile(Some(Path::new(&input))) {
+            if !opts.use_jdk_deflater {
+                crate::helpers::hts_svc::reheader(ch, &header, &input, &output, &opts)?;
+                return Ok(0);
+            }
             bam::block_copy(ch, opts.compression_level, || {
                 BamFileIoUtils::reheaderBamFileWithOptions(
                     &header,
@@ -58,23 +62,21 @@ impl<T: Transport> Program<T> for ReplaceSamHeader {
             ));
         }
         let header = Arc::new(header);
-        let mut writer = bam::writer(ch, header.clone(), &output, &opts, true, true)?;
+        let mut writer = hts::writer_with_header(ch, header.clone(), &output, &opts)?;
         let copy = (|| {
             let mut progress = hts::Progress::new(ch)?;
             for record in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
                 let mut rec = record.map_err(|e| hts::read_error(ch, e))?;
                 rec.setHeader(header.clone())
                     .map_err(|e| bam::record_error(ch, e))?;
-                writer
-                    .addAlignment(rec.clone())
-                    .map_err(|e| hts::write_error(ch, e, &output))?;
+                writer.add(ch, &mut rec, &output)?;
                 progress.record(ch, CLASS, "Processed", &rec)?;
             }
-            writer.close().map_err(|e| hts::write_error(ch, e, &output))
+            writer.close(ch, &output)
         })();
         if let Err(e) = copy {
             // No finally in standardReheader. Keep pending buffers off disk.
-            std::mem::forget(writer);
+            writer.abandon(ch)?;
             return Err(e);
         }
         let _ = reader.close();

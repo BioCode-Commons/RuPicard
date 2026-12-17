@@ -1,4 +1,4 @@
-# Use the level-5 sorting writer (verify/ruhtsjdk-write). Direct dictionary or plain FASTA.
+# Explicit libdeflate sorting is limited to level 5. Direct dictionary or plain FASTA.
 schema = "rupicard-routing/1"
 tool = "ReorderSam"
 
@@ -62,6 +62,59 @@ COMPRESSION_LEVEL = ["5"]
 CREATE_INDEX = ["true", "false"]
 CREATE_MD5_FILE = ["true", "false"]
 USE_JDK_DEFLATER = ["true"]
+USE_JDK_INFLATER = ["false"]
+ALLOW_INCOMPLETE_DICT_CONCORDANCE = ["true", "false"]
+ALLOW_CONTIG_LENGTH_DISCORDANCE = ["true", "false"]
+[rule.paths]
+INPUT = ["suffix:.sam", "suffix:.bam"]
+OUTPUT = ["suffix:.bam"]
+TMP_DIR = ["plain"]
+SEQUENCE_DICTIONARY = ["suffix:.dict", "suffix:.fa", "suffix:.fasta"]
+
+# Intel levels 1 and 2 vary between stock runs.
+[[rule]]
+id = "factory-modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-cram", "output-regular"]
+require = ["INPUT", "OUTPUT", "SEQUENCE_DICTIONARY"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["false"]
+USE_JDK_INFLATER = ["false"]
+ALLOW_INCOMPLETE_DICT_CONCORDANCE = ["true", "false"]
+ALLOW_CONTIG_LENGTH_DISCORDANCE = ["true", "false"]
+[rule.paths]
+INPUT = ["suffix:.sam", "suffix:.bam"]
+OUTPUT = ["suffix:.bam"]
+TMP_DIR = ["plain"]
+SEQUENCE_DICTIONARY = ["suffix:.dict", "suffix:.fa", "suffix:.fasta"]
+
+[[rule]]
+id = "factory-legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-cram", "output-regular"]
+require = ["INPUT", "OUTPUT", "SEQUENCE_DICTIONARY"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["false"]
 USE_JDK_INFLATER = ["false"]
 ALLOW_INCOMPLETE_DICT_CONCORDANCE = ["true", "false"]
 ALLOW_CONTIG_LENGTH_DISCORDANCE = ["true", "false"]

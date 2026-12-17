@@ -1,4 +1,4 @@
-# Plain single/pair FASTQ only. Sorting BAM writer with libdeflate. No sequential discovery.
+# Plain single/pair FASTQ only. Sorting BAM writer. No sequential discovery.
 schema = "rupicard-routing/1"
 tool = "FastqToSam"
 
@@ -82,6 +82,67 @@ COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
 CREATE_INDEX = ["true", "false"]
 CREATE_MD5_FILE = ["true", "false"]
 USE_JDK_DEFLATER = ["true"]
+USE_JDK_INFLATER = ["false"]
+SORT_ORDER = ["queryname", "coordinate", "unsorted"]
+QUALITY_FORMAT = ["Standard", "Illumina", "Solexa"]
+ALLOW_EMPTY_FASTQ = ["true", "false"]
+ALLOW_AND_IGNORE_EMPTY_LINES = ["true", "false"]
+USE_SEQUENTIAL_FASTQS = ["false"]
+[rule.paths]
+FASTQ = ["suffix:.fq", "suffix:.fastq"]
+FASTQ2 = ["suffix:.fq", "suffix:.fastq"]
+OUTPUT = ["suffix:.bam"]
+TMP_DIR = ["plain"]
+
+# Intel levels 1 and 2 vary between stock runs.
+[[rule]]
+id = "factory-modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-regular", "output-regular"]
+require = ["FASTQ", "OUTPUT", "SAMPLE_NAME"]
+allow = ["READ_GROUP_NAME", "LIBRARY_NAME", "PLATFORM_UNIT", "PLATFORM", "SEQUENCING_CENTER", "PREDICTED_INSERT_SIZE", "PROGRAM_GROUP", "PLATFORM_MODEL", "COMMENT", "DESCRIPTION", "MIN_Q", "MAX_Q"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["false"]
+USE_JDK_INFLATER = ["false"]
+SORT_ORDER = ["queryname", "coordinate", "unsorted"]
+QUALITY_FORMAT = ["Standard", "Illumina", "Solexa"]
+ALLOW_EMPTY_FASTQ = ["true", "false"]
+ALLOW_AND_IGNORE_EMPTY_LINES = ["true", "false"]
+USE_SEQUENTIAL_FASTQS = ["false"]
+[rule.paths]
+FASTQ = ["suffix:.fq", "suffix:.fastq"]
+FASTQ2 = ["suffix:.fq", "suffix:.fastq"]
+OUTPUT = ["suffix:.bam"]
+TMP_DIR = ["plain"]
+
+[[rule]]
+id = "factory-legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-regular", "output-regular"]
+require = ["FASTQ", "OUTPUT", "SAMPLE_NAME"]
+allow = ["READ_GROUP_NAME", "LIBRARY_NAME", "PLATFORM_UNIT", "PLATFORM", "SEQUENCING_CENTER", "PREDICTED_INSERT_SIZE", "PROGRAM_GROUP", "PLATFORM_MODEL", "COMMENT", "DESCRIPTION", "MIN_Q", "MAX_Q"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["false"]
 USE_JDK_INFLATER = ["false"]
 SORT_ORDER = ["queryname", "coordinate", "unsorted"]
 QUALITY_FORMAT = ["Standard", "Illumina", "Solexa"]

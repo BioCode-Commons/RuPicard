@@ -102,28 +102,24 @@ impl<T: Transport> Program<T> for AddOrReplaceReadGroups {
         }
         let presorted = header.getSortOrder() == original.getSortOrder();
         let ch = &mut *clp.ch;
-        let mut writer = bam::writer(ch, header.into(), &output, &opts, presorted, true)?;
+        let mut writer =
+            hts::configured_writer(ch, header.into(), &output, &opts, presorted, true, None)?;
         let copy = (|| {
             let mut progress = hts::Progress::new(ch)?;
             for record in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
                 let mut read = record.map_err(|e| hts::read_error(ch, e))?;
                 read.setAttribute(SAMTag::RG, SAMTagValue::String(id.clone()))
                     .map_err(|e| bam::record_error(ch, e.into()))?;
-                writer
-                    .addAlignment(read.clone())
-                    .map_err(|e| hts::write_error(ch, e, &output))?;
-                progress.record(ch, CLASS, "Processed", &read)?;
+                progress.add(ch, CLASS, &mut writer, &output, read)?;
             }
             Ok(())
         })();
         if let Err(e) = copy {
-            std::mem::forget(writer);
+            writer.abandon(ch)?;
             return Err(e);
         }
         let _ = reader.close();
-        writer
-            .close()
-            .map_err(|e| hts::write_error(ch, e, &output))?;
+        writer.close(ch, &output)?;
         Ok(0)
     }
 }

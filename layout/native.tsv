@@ -49,3 +49,5 @@ native	CollectDuplicateMetrics	T15
 native	CreateBafRegressMetricsFile	T07
 native	SetNmMdAndUqTags	T02
 native	SetNmAndUqTags	T02
+native	CompareMetrics	T07
+native	SplitSamByLibrary	T02

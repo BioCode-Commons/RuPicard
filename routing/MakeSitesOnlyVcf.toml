@@ -1,6 +1,5 @@
 # T05. Plain files only (BCF-INPUT, VCF-NAME, VCF-STREAM, gzip damage).
-# Require no index (VCF-INDEX). STRICT needs JVM iteration order to report
-# the first undeclared INFO/FILTER key. Non-strict skips those checks.
+# No output index (VCF-INDEX). STRICT uses JVM order on the raw codec keys.
 schema = "rupicard-routing/1"
 tool = "MakeSitesOnlyVcf"
 
@@ -27,12 +26,12 @@ jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
 timezone = ["UTC", "America/New_York"]
 preflight = ["input-regular", "output-regular"]
-require = ["INPUT", "OUTPUT", "CREATE_INDEX", "VALIDATION_STRINGENCY"]
+require = ["INPUT", "OUTPUT", "CREATE_INDEX"]
 allow = ["SAMPLE"]
 [rule.values]
 VERBOSITY = ["ERROR", "WARNING", "INFO", "DEBUG"]
 QUIET = ["true", "false"]
-VALIDATION_STRINGENCY = ["LENIENT", "SILENT"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
 COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
 CREATE_INDEX = ["false"]
 CREATE_MD5_FILE = ["true", "false"]
@@ -52,12 +51,12 @@ jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
 timezone = ["UTC", "America/New_York"]
 preflight = ["input-regular", "output-regular"]
-require = ["INPUT", "OUTPUT", "CREATE_INDEX", "VALIDATION_STRINGENCY"]
+require = ["INPUT", "OUTPUT", "CREATE_INDEX"]
 allow = ["SAMPLE"]
 [rule.values]
 VERBOSITY = ["ERROR", "WARNING", "INFO", "DEBUG"]
 QUIET = ["true", "false"]
-VALIDATION_STRINGENCY = ["LENIENT", "SILENT"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
 COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
 CREATE_INDEX = ["false"]
 CREATE_MD5_FILE = ["true", "false"]
