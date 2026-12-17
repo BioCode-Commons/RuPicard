@@ -92,6 +92,25 @@ pub(crate) fn read_error<T: Transport>(ch: &mut Channel<T>, e: SamReaderError) -
                 Some(io.to_string()),
             );
         }
+        // BAMFileReader.advance wraps a failed BAI seek with the
+        // IOException as its cause (replicate metrics, chunk past EOF).
+        if let Some(io) = inner.downcast_ref::<io::Error>()
+            && io.kind() == io::ErrorKind::InvalidInput
+            && e.className() == "htsjdk.samtools.util.RuntimeIOException"
+            && io.to_string().starts_with("Invalid file pointer: ")
+        {
+            let message = JavaString::of(&io.to_string());
+            let token = match runtime::new_throwable(
+                ch,
+                "java.io.IOException",
+                runtime::Arguments::Message(Some(&message)),
+            ) {
+                Ok(t) => t,
+                Err(f) => return f,
+            };
+            let fault = throwable(ch, e.className(), Some(&message), Some(&token));
+            return runtime::token_release(ch, token.id).err().unwrap_or(fault);
+        }
         cause = inner;
     }
     exception(ch, e.className(), e.getMessage())

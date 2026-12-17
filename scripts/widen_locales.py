@@ -21,19 +21,26 @@ ROOT = Path(__file__).resolve().parents[1]
 C_OK = set("""
 CalculateReadGroupChecksum CheckTerminatorBlock BamIndexStats BuildBamIndex
 MeanQualityByCycle QualityScoreDistribution CollectQualityYieldMetrics
-CollectBaseDistributionByCycle CollectQualityYieldMetricsFlow CollectQualityYieldMetricsSNVQ
-AccumulateQualityYieldMetrics ViewSam CollectUmiPrevalenceMetrics
-SamFormatConverter CleanSam AddCommentsToBam SplitSamByNumberOfReads
-ReplaceSamHeader AddOrReplaceReadGroups GatherBamFiles ReorderSam SortSam MergeSamFiles
-MarkIlluminaAdapters DownsampleSam PositionBasedDownsampleSam
-RevertOriginalBaseQualitiesAndAddMateCigar FixMateInformation
+CollectBaseDistributionByCycle CollectQualityYieldMetricsFlow
+AccumulateQualityYieldMetrics CollectUmiPrevalenceMetrics
 ExtractIlluminaBarcodes CollectIlluminaBasecallingMetrics CollectHiSeqXPfFailMetrics
 IlluminaBasecallsToSam IlluminaBasecallsToFastq CollectIlluminaLaneMetrics
 CheckIlluminaDirectory AccumulateVariantCallingMetrics
 """.split())
+# CMD-49. BAMFileReader.readHeader calls BufferedLineReader.fromString,
+# which uses the default charset for String.getBytes(). Even an ASCII
+# command line can give different headers, log text or records under C.
+BAM_HEADER_UTF8 = set("""
+AddCommentsToBam AddOrReplaceReadGroups CleanSam DownsampleSam FixMateInformation
+GatherBamFiles MarkIlluminaAdapters MergeSamFiles PositionBasedDownsampleSam ReorderSam
+ReplaceSamHeader RevertOriginalBaseQualitiesAndAddMateCigar SamFormatConverter SortSam
+SplitSamByNumberOfReads ViewSam
+""".split())
+# The quality collector calls getBytes() on the qa/qc/qg/qt tag values.
+REMOVED_FROM_C = BAM_HEADER_UTF8 | {"CollectQualityYieldMetricsSNVQ"}
 # The seven CMD-46 VCF readers and RenameSampleInVcf below depend on the default input charset
 # in stock, including sample validation before GatherVcfs copies blocks.
-UTF8_ONLY = set("""
+UTF8_ONLY = REMOVED_FROM_C | set("""
 SortVcf MergeVcfs GatherVcfs SplitVcfs MakeSitesOnlyVcf VcfFormatConverter FilterVcf
 RenameSampleInVcf
 VcfToIntervalList UpdateVcfSequenceDictionary MakeVcfSampleNameMap
@@ -84,7 +91,9 @@ def rewrite(text, tool):
         block = re.sub(r"(?m)^timezone(?:_unset|_any)?\s*=.*\n", "", block)
         settings = "timezone_any = true\ntimezone_unset = true\n"
         if reviewed:
-            if not set(rule["locale"]) <= set(LOCALES + (["C", "POSIX"] if tool in C_OK else [])):
+            # Accept the former C/POSIX entries only for reviewed removals.
+            previous = LOCALES + (["C", "POSIX"] if tool in C_OK | REMOVED_FROM_C else [])
+            if not set(rule["locale"]) <= set(previous):
                 raise ValueError(f"{tool}: unreviewed locale list")
             props = rule.get("properties", {})
             if any(k not in PROPS or not set(v) <= set(PROPS[k]) for k, v in props.items()):

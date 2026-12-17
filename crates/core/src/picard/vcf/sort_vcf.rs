@@ -102,11 +102,7 @@ fn prepare<T: Transport>(
         .filter(|v| v.hasLog10PError())
         .map(|v| Value::Double(v.getPhredScaledQual().to_bits()))
         .collect();
-    let formatted = if args.is_empty() {
-        String::new()
-    } else {
-        runtime::format_us(ch, &"%.2f\t".repeat(args.len()), &args)?.to_string_lossy()
-    };
+    let formatted = hts_vcf::qualities(ch, &args, &mut None)?;
     let mut fields = formatted.split_terminator('\t');
     batch
         .into_iter()

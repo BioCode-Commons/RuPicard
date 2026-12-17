@@ -14,7 +14,7 @@ use crate::picard::{
 use ruhtsjdk::htsjdk::samtools::{
     SAMSequenceDictionaryCodec, SAMSequenceRecord,
     reference::ReferenceSequenceFileFactory,
-    util::{Md5CalculatingOutputStream, StringUtil},
+    util::{IOUtil, Md5CalculatingOutputStream, StringUtil},
 };
 use rupicard_boundary::{
     batch::{self, Caps},
@@ -31,7 +31,7 @@ use rupicard_spi::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::{BufRead, BufReader, BufWriter, Write},
+    io::{BufWriter, Write},
     path::Path,
 };
 
@@ -80,8 +80,7 @@ fn aliases<T: Transport>(
     let mut raw: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut used = BTreeSet::new();
     let input = File::open(path.to_string_lossy()).map_err(unmapped)?;
-    for line in BufReader::new(input).lines() {
-        let line = line.map_err(unmapped)?;
+    for line in IOUtil::slurpLines(input).map_err(unmapped)? {
         if StringUtil::isBlank(Some(&line)) {
             continue;
         }
@@ -191,8 +190,10 @@ impl Options {
         input: &str,
         out: &mut impl Write,
     ) -> Result<(), Fault> {
-        let mut codec = SAMSequenceDictionaryCodec::new(out);
-        codec.encodeHeaderLine(false).map_err(unmapped)?;
+        SAMSequenceDictionaryCodec::new(&mut *out)
+            .encodeHeaderLine(false)
+            .map_err(unmapped)?;
+        let mut line = Vec::new();
         let mut reference =
             ReferenceSequenceFileFactory::getReferenceSequenceFileTruncated(input, self.truncate)
                 .map_err(|e| sam_error(ch, &e))?;
@@ -245,7 +246,19 @@ impl Options {
                     if let Some(alt) = rec.getSequenceName().and_then(|s| self.aliases.get(s)) {
                         rec.setAttribute("AN", Some(alt));
                     }
-                    codec.encodeSequenceRecord(&rec).map_err(unmapped)?;
+                    // makeWriter uses HTSJDK AsciiWriter. Apply its low-byte
+                    // conversion to complete records before computing the MD5.
+                    line.clear();
+                    SAMSequenceDictionaryCodec::new(&mut line)
+                        .encodeSequenceRecord(&rec)
+                        .map_err(unmapped)?;
+                    if line.is_ascii() {
+                        out.write_all(&line).map_err(unmapped)?;
+                    } else {
+                        let text = std::str::from_utf8(&line).map_err(unmapped)?;
+                        out.write_all(&StringUtil::stringToBytes(text))
+                            .map_err(unmapped)?;
+                    }
                 }
                 if let Some(f) = failure {
                     return Err(f);

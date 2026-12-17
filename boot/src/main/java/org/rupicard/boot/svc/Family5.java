@@ -5,7 +5,11 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileWriter;
+import java.io.UncheckedIOException;
 import java.io.Writer;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import org.rupicard.boot.Effects;
@@ -27,6 +31,7 @@ public final class Family5 implements Family {
     static final int CHECK = 0;
     static final int PATH = 1;
     static final int WRITE_TEXT = 2;
+    static final int UTF8_LINES_ERROR = 3;
 
     // CHECK kinds
     static final int C_WRITABLE = 0;
@@ -62,6 +67,20 @@ public final class Family5 implements Family {
                 return path(in, out);
             case WRITE_TEXT:
                 return writeText(in);
+            case UTF8_LINES_ERROR:
+                // Failed strict decoding in a Files.lines stream. No file reopen.
+                final byte[] data = in.rest();
+                if (data.length == 0 || data.length > 4) {
+                    throw new ProtocolError("expected one failing UTF-8 sequence");
+                }
+                Stock.run(() -> {
+                    try {
+                        StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data));
+                    } catch (CharacterCodingException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                });
+                return Status.OK;
             default:
                 throw new ProtocolError("service 5 has no operation " + op);
         }
