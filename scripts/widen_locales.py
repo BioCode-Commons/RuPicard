@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # These commands have binary, explicitly coded or numeric-only I/O, or
 # leave charset-sensitive operations to Java. Never infer this from a name.
+# The run-folder preflight checks ASCII names, sheet labels, assignments
+# and XML. Converter names are restricted by their argument tables. The
+# variant-metrics preflight checks all input text, including sample aliases.
 C_OK = set("""
 CalculateReadGroupChecksum CheckTerminatorBlock BamIndexStats BuildBamIndex
 MeanQualityByCycle QualityScoreDistribution CollectQualityYieldMetrics
@@ -25,6 +28,9 @@ ReplaceSamHeader AddOrReplaceReadGroups GatherBamFiles ReorderSam SortSam MergeS
 MarkIlluminaAdapters DownsampleSam PositionBasedDownsampleSam
 RevertOriginalBaseQualitiesAndAddMateCigar FixMateInformation
 MakeSitesOnlyVcf VcfFormatConverter RenameSampleInVcf SplitVcfs MergeVcfs SortVcf GatherVcfs FilterVcf
+ExtractIlluminaBarcodes CollectIlluminaBasecallingMetrics CollectHiSeqXPfFailMetrics
+IlluminaBasecallsToSam IlluminaBasecallsToFastq CollectIlluminaLaneMetrics
+CheckIlluminaDirectory AccumulateVariantCallingMetrics
 """.split())
 UTF8_ONLY = set("""
 VcfToIntervalList UpdateVcfSequenceDictionary MakeVcfSampleNameMap
