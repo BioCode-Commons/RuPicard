@@ -228,12 +228,10 @@ impl<R: Read> Bam<R> {
     }
 }
 
-/// The request already reflects Picard's arguments and defaults. An
-/// assumption overrides SO, but never turns an unreadable header into a hit.
-pub fn inspect(input: impl Read, request: &str) -> Result<u8> {
+fn read_header(input: impl Read, require_bam: bool) -> Result<SAMFileHeader> {
     let mut reader = BufReader::new(input.take(RAW as u64));
-    let header = match reader.fill_buf().map_err(|_| Invalid)?.first() {
-        Some(b'@') => sam(reader)?,
+    match reader.fill_buf().map_err(|_| Invalid)?.first() {
+        Some(b'@') if !require_bam => sam(reader),
         Some(0x1f) => Bam {
             source: reader,
             inflater: BlockGunzipper::new(),
@@ -243,9 +241,33 @@ pub fn inspect(input: impl Read, request: &str) -> Result<u8> {
             raw: 0,
             blocks: 0,
         }
-        .header()?,
-        _ => return Err(Invalid),
-    };
+        .header(),
+        _ => Err(Invalid),
+    }
+}
+
+/// A block-copy index refers to numeric sequence IDs. Require the same
+/// ordered names and lengths, including in a replacement header. The child
+/// sends only a digest to its parent.
+pub fn index_dictionary(input: impl Read, require_bam: bool) -> Result<Vec<u8>> {
+    let header = read_header(input, require_bam)?;
+    if header.getSortOrder() != SortOrder::coordinate {
+        return Err(Order);
+    }
+    let mut data = Vec::new();
+    for seq in header.getSequenceDictionary().getSequences() {
+        let name = seq.getSequenceName().ok_or(Invalid)?.as_bytes();
+        data.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        data.extend_from_slice(name);
+        data.extend_from_slice(&seq.getSequenceLength().to_le_bytes());
+    }
+    Ok(data)
+}
+
+/// The request already reflects Picard's arguments and defaults. An
+/// assumption overrides SO, but never turns an unreadable header into a hit.
+pub fn inspect(input: impl Read, request: &str) -> Result<u8> {
+    let header = read_header(input, false)?;
     if request == "one-library" {
         let mut names = header.getReadGroups().iter().filter_map(|g| g.getLibrary());
         let name = names.next().ok_or(Library)?;

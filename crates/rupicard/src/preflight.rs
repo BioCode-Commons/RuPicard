@@ -135,6 +135,8 @@ pub enum Check {
     MergeOrderSorted,
     /// One named library, distinct from the lazy unknown shard.
     OneLibrary,
+    /// Require fresh sidecars and compatible headers for indexed BAM copies.
+    IndexedBamOutput,
     /// Bounded Picard variant-calling detail and summary files.
     VariantMetrics,
 }
@@ -149,6 +151,7 @@ impl Check {
             Check::OutputRegular => "output-regular",
             Check::MergeOrderSorted => "merge-order-sorted",
             Check::OneLibrary => "one-library",
+            Check::IndexedBamOutput => "indexed-bam-output",
             Check::VariantMetrics => "variant-metrics",
         }
     }
@@ -164,10 +167,11 @@ impl Check {
                 "output-regular" => Check::OutputRegular,
                 "merge-order-sorted" => Check::MergeOrderSorted,
                 "one-library" => Check::OneLibrary,
+                "indexed-bam-output" => Check::IndexedBamOutput,
                 "variant-metrics" => Check::VariantMetrics,
                 _ => {
                     return Err(format!(
-                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library, variant-metrics)"
+                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library, indexed-bam-output, variant-metrics)"
                     ));
                 }
             };
@@ -1158,7 +1162,22 @@ fn check_files(
     {
         return Err("conflicting sort assumptions".into());
     }
-    if asked(Check::OneLibrary) {
+    let flag = |name: &str| args.iter().any(|a| a.name == name && a.value == "true");
+    let bam_index = asked(Check::IndexedBamOutput) && flag("CREATE_INDEX");
+    let block_copy = bam_index
+        && matches!(table.tool.as_str(), "GatherBamFiles" | "ReplaceSamHeader")
+        && args
+            .iter()
+            .filter(|a| a.name == "INPUT")
+            .all(|a| a.value.ends_with(".bam"));
+    if block_copy {
+        // Coordinate headers alone do not establish order between BAMs.
+        // A failed Java worker can still leave a successful main thread.
+        if count != 1 {
+            return Err("indexed block copy requires a single BAM".into());
+        }
+        targets.header_check = Some(Check::IndexedBamOutput);
+    } else if asked(Check::OneLibrary) {
         targets.header_check = Some(Check::OneLibrary);
     } else if asked(Check::MergeOrderSorted) && count != 1 {
         // A single reader is never compared, even when re-sorting.
@@ -1298,7 +1317,10 @@ fn check_files(
                 return Err(why(a, "does not end in .fa or .fasta".into()));
             }
             inspect_input(p, cwd, Input::Fasta).map_err(|e| why(a, e))?;
-        } else if io.input && a.name == "INPUT" && targets.header_check.is_some() {
+        } else if io.input
+            && targets.header_check.is_some()
+            && (a.name == "INPUT" || (block_copy && a.name == "HEADER"))
+        {
             let file = inspect_input(p, cwd, Input::Header).map_err(|e| why(a, e))?;
             targets.headers.push(precheck::Header::new(&a.value, file)?);
         } else if io.input && (cram || asked(Check::InputRegular)) {
@@ -1358,6 +1380,34 @@ fn check_files(
             .writers
             .insert(directory_id(parent).map_err(|e| why(a, e))?);
         let dir = &a.value[..a.value.len() - name.len()];
+        // The JVM can report a failed index open on a separate thread,
+        // sometimes racing the copy and the digest close. Only admit fresh
+        // sidecars in a directory the caller owns and can write.
+        if bam_index && a.name == "OUTPUT" {
+            let status = std::fs::read_to_string("/proc/self/status").map_err(unknown)?;
+            let meta = std::fs::metadata(parent).map_err(unknown)?;
+            if meta.mode() & 0o300 != 0o300
+                || user_id(&status).and_then(|s| s.parse::<u32>().ok()) != Some(meta.uid())
+            {
+                return Err(why(a, "requires an owned, writable index directory".into()));
+            }
+            if name == ".bam" {
+                return Err(why(a, "missing BAM basename".into()));
+            }
+            let index = if block_copy && table.tool == "ReplaceSamHeader" {
+                PathBuf::from(format!("{}.bai", a.value))
+            } else {
+                Path::new(&a.value).with_extension("bai")
+            };
+            absent(&index, "existing BAM index").map_err(|e| why(a, e))?;
+            if flag("CREATE_MD5_FILE") {
+                absent(
+                    Path::new(&format!("{}.md5", a.value)),
+                    "existing BAM digest",
+                )
+                .map_err(|e| why(a, e))?;
+            }
+        }
         for n in written_beside(&table.tool, name) {
             let path = format!("{dir}{n}");
             if asked(Check::OutputRegular) {

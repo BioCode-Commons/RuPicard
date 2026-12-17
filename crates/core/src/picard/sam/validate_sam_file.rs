@@ -2,26 +2,31 @@
 
 use crate::helpers::{
     hts_fastq::{flag, number},
-    hts_records::field,
+    hts_records::{field, order_caps},
+    hts_records3::Progress,
 };
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
 use ruhtsjdk::htsjdk::samtools::{
-    SAMValidationErrorType, SamFileValidator, SamReader, SamReaderFactory, SamReaderFactoryOption,
-    SamReaderType, ValidationStringency,
+    PairInfoOrder, SAMFileHeader, SAMRecord, SAMTagValue, SAMValidationErrorType, SamFileValidator,
+    SamReader, SamReaderFactory, SamReaderFactoryOption, SamReaderType, SamValidationHooks,
+    ValidationStringency,
     reference::{ReferenceSequenceFile, ReferenceSequenceFileFactory},
     util::IOUtil,
 };
 use rupicard_boundary::{
-    channel::{Fault, Transport},
+    batch::Caps,
+    channel::{Channel, Fault, Transport},
     value::Value,
     wire::JavaString,
 };
 use rupicard_spi::{
     bytes,
+    functions::{Container, Key, MapKeys, Order, Step},
     runtime::{self, Level},
 };
 use std::{
+    cell::RefCell,
     fs::File,
     io::{self, Write},
     path::Path,
@@ -189,8 +194,14 @@ fn validate<T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, Failed> {
 
     let mut buffer = Vec::new();
     let sink: &mut dyn Write = if summary { &mut buffer } else { &mut out };
-    // Replace this constructor with the progress attachment when the pin moves.
-    let mut validator = SamFileValidator::new(sink, max_files);
+    let services = RefCell::new(Services {
+        caps: order_caps(clp.ch)?,
+        ch: clp.ch,
+        failure: None,
+        progress: None,
+        maps: Vec::new(),
+    });
+    let mut validator = SamFileValidator::newWithHooks(sink, max_files, Hooks(&services));
     validator.setErrorsToIgnore(ignored);
     validator.setSkipMateValidation(skip);
     validator.setBisulfiteSequenced(bisulfite);
@@ -212,6 +223,7 @@ fn validate<T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, Failed> {
     let errors = validator.getNumErrors();
     let warnings = validator.getNumWarnings();
     drop(validator);
+    services.into_inner().finish()?;
     if summary {
         // Only the bounded histogram goes through the JVM. On failure HTSJDK
         // can instead have flushed a SAMFormatException line.
@@ -240,5 +252,153 @@ fn validate<T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, Failed> {
         (false, true, false) => Err(Failed::Message(Some(
             "SAM file validation fails without warnings or errors.".into(),
         ))),
+    }
+}
+
+// Validation owns its record stream. The disk map, pending map and diagnostic
+// sink take turns borrowing this one channel. Stop on the first boundary
+// failure, preserving the actual token across the library's io::Result.
+struct Services<'a, T: Transport> {
+    ch: &'a mut Channel<T>,
+    caps: Caps,
+    failure: Option<Fault>,
+    progress: Option<Progress>,
+    maps: Vec<MapKeys>,
+}
+
+impl<T: Transport> Services<'_, T> {
+    fn call<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, Fault>) -> io::Result<R> {
+        f(self).map_err(|e| {
+            self.failure = Some(e);
+            io::Error::other("validator service failed")
+        })
+    }
+
+    fn finish(self) -> Result<(), Fault> {
+        let mut result = self.failure.map_or(Ok(()), Err);
+        for map in self.maps {
+            result = result.and(map.release(self.ch));
+        }
+        result
+    }
+}
+
+struct Mates<'a, 'b, T: Transport> {
+    shared: &'a RefCell<Services<'b, T>>,
+    names: usize,
+    refs: usize,
+}
+
+impl<T: Transport> PairInfoOrder<String> for Mates<'_, '_, T> {
+    fn update(&mut self, name: &String, put: bool) -> io::Result<()> {
+        self.shared
+            .borrow_mut()
+            .call(|s| s.maps[self.names].update(s.ch, &s.caps, Value::str(name), put))
+    }
+
+    fn keys(&mut self, clear: bool) -> io::Result<Option<Vec<String>>> {
+        self.shared.borrow_mut().call(|s| {
+            s.maps[self.names]
+                .keys(s.ch, &s.caps, clear)?
+                .into_iter()
+                .map(|v| match v {
+                    Value::Str(name) => Ok(name.to_string_lossy()),
+                    _ => Err(Fault::Internal("expected mate name".into())),
+                })
+                .collect::<Result<_, _>>()
+                .map(Some)
+        })
+    }
+
+    fn updateReference(&mut self, index: i32, put: bool) -> io::Result<()> {
+        self.shared
+            .borrow_mut()
+            .call(|s| s.maps[self.refs].update(s.ch, &s.caps, Value::Int(index), put))
+    }
+
+    fn references(&mut self, active: Option<i32>) -> io::Result<Option<Vec<i32>>> {
+        self.shared.borrow_mut().call(|s| {
+            s.maps[self.refs]
+                .copied_set(s.ch, &s.caps, active.map(Value::Int))?
+                .into_iter()
+                .map(|v| match v {
+                    Value::Int(index) => Ok(index),
+                    _ => Err(Fault::Internal("expected mate reference".into())),
+                })
+                .collect::<Result<_, _>>()
+                .map(Some)
+        })
+    }
+}
+
+struct Hooks<'a, 'b, T: Transport>(&'a RefCell<Services<'b, T>>);
+
+impl<'a, 'b, T: Transport> SamValidationHooks for Hooks<'a, 'b, T> {
+    type Order = Mates<'a, 'b, T>;
+
+    fn pairOrder(&mut self) -> Self::Order {
+        let mut s = self.0.borrow_mut();
+        let names = s.maps.len();
+        s.maps.extend([MapKeys::default(), MapKeys::default()]);
+        Mates {
+            shared: self.0,
+            names,
+            refs: names + 1,
+        }
+    }
+
+    fn startRecords(&mut self) -> io::Result<()> {
+        self.0.borrow_mut().call(|s| {
+            s.progress = Some(Progress::new(
+                s.ch,
+                "htsjdk.samtools.SamFileValidator",
+                "Validated Read",
+            )?);
+            Ok(())
+        })
+    }
+
+    fn progress(&mut self, record: &SAMRecord) -> io::Result<()> {
+        self.0.borrow_mut().call(|s| {
+            s.progress
+                .as_mut()
+                .ok_or_else(|| Fault::Internal("missing progress counter".into()))?
+                .record(s.ch, record)
+        })
+    }
+
+    fn versionList(&mut self) -> io::Result<String> {
+        // SAMFileHeader.ACCEPTABLE_VERSIONS is CollectionUtil.makeSet of
+        // these strings, in this insertion order.
+        self.0.borrow_mut().call(|s| {
+            let versions = SAMFileHeader::ACCEPTABLE_VERSIONS;
+            let steps = versions
+                .iter()
+                .map(|v| Step::Put(Key::Value(Value::str(v))))
+                .collect::<Vec<_>>();
+            let mut set = Order::new(Container::HashSet(None));
+            let indices = set.after(s.ch, &s.caps, &steps);
+            set.release(s.ch)?;
+            Ok(indices?
+                .into_iter()
+                .map(|i| versions[i as usize])
+                .collect::<Vec<_>>()
+                .join(", "))
+        })
+    }
+
+    fn attributeText(&mut self, value: &SAMTagValue) -> io::Result<Option<String>> {
+        // Only a visible diagnostic reaches this sink. No reader or record
+        // crosses the boundary. Keep the route pending while visible CG arrays
+        // require the identity of a Java object that the native reader never creates.
+        self.0.borrow_mut().call(|s| match value {
+            SAMTagValue::Float(f) => Ok(Some(
+                runtime::to_string(s.ch, &Value::Float(f.to_bits()))?.to_string_lossy(),
+            )),
+            v if v.className().starts_with('[') => Err(Fault::Internal(
+                "CG array diagnostic requires JVM identity".into(),
+            )),
+            _ => Ok(None),
+        })
     }
 }

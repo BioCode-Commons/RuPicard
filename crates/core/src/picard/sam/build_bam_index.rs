@@ -1,13 +1,12 @@
 //! Port of `picard/sam/BuildBamIndex.java` (owner: T01).
 
 use std::error::Error;
-use std::fs::File;
-use std::io::{self, BufWriter};
+use std::io;
 use std::path::Path;
 
 use ruhtsjdk::htsjdk::samtools::util::{BlockCompressedInputStream, FileExtensions};
 use ruhtsjdk::htsjdk::samtools::{
-    BAMIndexer, Defaults, SamInputResource, SamReader, SamReaderError, SamReaderFactory,
+    BAMIndexer, SamInputResource, SamReader, SamReaderError, SamReaderFactory,
     SamReaderFactoryOption, SamReaderType, SortOrder, ValidationStringency,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
@@ -125,11 +124,9 @@ fn create_index<T: Transport>(
     }
 
     let path = path_text(output)?;
-    let file = File::create(&path)
-        .map_err(|e| Fault::Internal(format!("checked BAI could not be opened: {e}")))?;
-    let mut buffer = BufWriter::with_capacity(Defaults::BUFFER_SIZE as usize, file);
-    // BAMIndexer.createIndex(reader, file) passes a null progress logger.
-    let result = BAMIndexer::new(&mut buffer, header)
+    // The file writer flushes completed references and discards its pending
+    // buffer on early exit. The File overload has no progress logger.
+    let result = BAMIndexer::fromFile(&path, header)
         .map_err(SamReaderError::from)
         .and_then(|mut indexer| {
             for record in bam.iterator()? {
@@ -137,12 +134,9 @@ fn create_index<T: Transport>(
             }
             Ok(indexer.finish()?)
         });
-    // finish() flushed on success. HTSJDK does not close the writer on a
-    // failed iteration. Discard only its pending bytes, never a flushed reference.
-    drop(buffer.into_parts());
     let Err(error) = result else { return Ok(()) };
-    // BinaryCodec's stream constructor has no file name. Restore the File
-    // constructor's diagnostic and cause for the observed file-size failure.
+    // The reference flush can return a bare EFBIG. Stock file-limit
+    // includes BinaryCodec between the SAMException and the IOException.
     if let SamReaderError::Indexing(e) = &error
         && std::iter::successors(e.getCause(), |&cause| cause.source()).any(|cause| {
             cause
@@ -162,12 +156,15 @@ fn create_index<T: Transport>(
             "htsjdk.samtools.util.RuntimeIOException",
             Arguments::MessageAndCause(Some(&detail), io.id),
         )?;
-        return Err(throwable(
+        runtime::token_release(ch, io.id)?;
+        let fault = throwable(
             ch,
             SAM_EXCEPTION,
             e.getMessage().map(JavaString::of).as_ref(),
             Some(&codec),
-        ));
+        );
+        runtime::token_release(ch, codec.id)?;
+        return Err(fault);
     }
     Err(reader_fault(ch, &error))
 }

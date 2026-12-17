@@ -1,8 +1,9 @@
 //! Private child. Stdin is a checked regular file, never an argument path.
 #![forbid(unsafe_code)]
 
-use rupicard_core::helpers::hts_precheck::{Miss, inspect};
+use rupicard_core::helpers::hts_precheck::{HOLDS, Miss, index_dictionary, inspect};
 use std::fs::OpenOptions;
+use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::ExitCode;
 
@@ -19,6 +20,13 @@ fn check() -> Result<u8, Miss> {
         .custom_flags(0o1_000_000)
         .open(path)
         .map_err(|_| Miss::Invalid)?;
+    if matches!(request.as_str(), "indexed-bam" | "indexed-header") {
+        let dict = index_dictionary(input, request == "indexed-bam")?;
+        std::io::stdout()
+            .write_all(rupicard::sha256::hex_of(&dict).as_bytes())
+            .map_err(|_| Miss::Invalid)?;
+        return Ok(HOLDS);
+    }
     inspect(input, &request)
 }
 

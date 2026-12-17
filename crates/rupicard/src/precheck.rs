@@ -5,6 +5,7 @@ use crate::preflight::Check;
 use crate::routing::Arg;
 use rupicard_core::helpers::hts_precheck::{COORDINATE, HOLDS, QUERYNAME, reason};
 use std::fs::{File, Metadata};
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -44,23 +45,45 @@ impl Header {
         std::fs::metadata(&self.name).is_ok_and(|m| stamp(&m) == stamp(&self.before))
     }
 
-    fn ask(&self, helper: &Path, request: &str, end: Instant) -> Result<u8, String> {
+    fn ask(
+        &self,
+        helper: &Path,
+        request: &str,
+        end: Instant,
+    ) -> Result<(u8, Option<[u8; 64]>), String> {
+        let indexed = matches!(request, "indexed-header" | "indexed-bam");
         let error = |e| format!("cannot run header helper: {e}");
         let mut child = Command::new(helper)
             .arg(request)
             .env_clear()
             .stdin(self.file.try_clone().map_err(error)?)
-            .stdout(Stdio::null())
+            .stdout(if indexed {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::null())
             .spawn()
             .map_err(error)?;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if Instant::now() < end => {
-                    return status
+                    let code = status
                         .code()
-                        .map(|n| n as u8)
-                        .ok_or_else(|| format!("header helper failed ({status})"));
+                        .ok_or_else(|| format!("header helper failed ({status})"))?
+                        as u8;
+                    if indexed && code == HOLDS {
+                        let mut digest = [0; 64];
+                        let mut pipe = child.stdout.take().ok_or("missing dictionary pipe")?;
+                        pipe.read_exact(&mut digest).map_err(error)?;
+                        if !digest.iter().all(u8::is_ascii_hexdigit)
+                            || pipe.read(&mut [0]).map_err(error)? != 0
+                        {
+                            return Err("invalid dictionary digest".into());
+                        }
+                        return Ok((code, Some(digest)));
+                    }
+                    return Ok((code, None));
                 }
                 Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_micros(100)),
                 other => {
@@ -79,7 +102,9 @@ impl Header {
 
 pub(crate) fn run(check: Check, tool: &str, args: &[Arg], inputs: &[Header]) -> Result<(), String> {
     let count = args.iter().filter(|a| a.name == "INPUT").count();
-    if count != inputs.len() || count == 0 {
+    let indexed = check == Check::IndexedBamOutput;
+    let replacement = indexed && tool == "ReplaceSamHeader";
+    if count + usize::from(replacement) != inputs.len() || count == 0 {
         return Err("missing checked INPUT".into());
     }
     let value = |name: &str| {
@@ -91,6 +116,9 @@ pub(crate) fn run(check: Check, tool: &str, args: &[Arg], inputs: &[Header]) -> 
     // With intervals, iteration starts in a HashMap's order. Never admit it.
     // openInputs uses the first header unless an assumption replaces it.
     let mut request = match check {
+        Check::IndexedBamOutput if (tool == "GatherBamFiles" || replacement) && count == 1 => {
+            "indexed-bam"
+        }
         Check::OneLibrary if count == 1 => "one-library",
         Check::MergeOrderSorted if value("INTERVALS").is_none() => {
             let assume = match value("ASSUME_SORTED") {
@@ -118,8 +146,20 @@ pub(crate) fn run(check: Check, tool: &str, args: &[Arg], inputs: &[Header]) -> 
     let helper = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name("rupicard-precheck");
+    let mut dictionary = None;
     for input in inputs {
-        match (request, input.ask(&helper, request, end)?) {
+        let operation = if replacement && value("HEADER") == Some(input.name.as_str()) {
+            "indexed-header"
+        } else {
+            request
+        };
+        let (code, digest) = input.ask(&helper, operation, end)?;
+        if let Some(digest) = digest
+            && dictionary.get_or_insert(digest) != &digest
+        {
+            return Err("incompatible sequence dictionaries for indexed block copy".into());
+        }
+        match (request, code) {
             ("first", COORDINATE) => request = "coordinate",
             ("first", QUERYNAME) => request = "queryname",
             (_, HOLDS) if request != "first" => (),

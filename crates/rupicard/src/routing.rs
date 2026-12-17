@@ -649,8 +649,15 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
     let mut rules: Vec<Rule> = Vec::new();
     for (i, t) in rules_v.iter().enumerate() {
         let r = parse_rule(t, &names, needs).map_err(|e| format!("rule {}: {e}", i + 1))?;
-        if r.preflight.contains(&Check::OneLibrary)
-            && r.preflight.contains(&Check::MergeOrderSorted)
+        if [
+            Check::OneLibrary,
+            Check::MergeOrderSorted,
+            Check::IndexedBamOutput,
+        ]
+        .iter()
+        .filter(|c| r.preflight.contains(c))
+        .count()
+            > 1
         {
             return Err(format!("rule {}: conflicting header checks", i + 1));
         }
@@ -666,6 +673,23 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
                 "rule {}: multiple inputs need merge-order-sorted",
                 i + 1
             ));
+        }
+        let sam_reheader = tool == "ReplaceSamHeader"
+            && r.paths.iter().any(|(n, p)| {
+                n == "INPUT" && matches!(p.as_slice(), [PathPattern::Suffix(ext)] if ext == ".sam")
+            });
+        if matches!(
+            tool,
+            "GatherBamFiles" | "ReplaceSamHeader" | "AddOrReplaceReadGroups"
+        ) && !sam_reheader
+            && r.admits("CREATE_INDEX")
+            && !r
+                .values
+                .iter()
+                .any(|(n, v)| n == "CREATE_INDEX" && v == &["false"])
+            && !r.preflight.contains(&Check::IndexedBamOutput)
+        {
+            return Err(format!("rule {}: {tool} needs indexed-bam-output", i + 1));
         }
         // Both tag bodies bind an indexed, uncompressed local reference.
         if matches!(tool, "SetNmMdAndUqTags" | "SetNmAndUqTags")

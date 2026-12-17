@@ -18,7 +18,6 @@ use rupicard_spi::{bytes, runtime};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
-use std::{cell::Cell, rc::Rc};
 
 use crate::picard::cmdline::command_line_program::{Clp, CommonArguments};
 use crate::picard::picard_exception::throwable;
@@ -125,8 +124,9 @@ pub(crate) fn write_error<T: Transport>(
     exception(ch, e.className(), message)
 }
 
-// The sorted writer emits records during close. Preserve the cause seen on
-// FastqToSam/file-limit when BinaryCodec hits the file size limit there.
+// Both addAlignment and a sorting writer's close can fail in BinaryCodec.
+// RuHTSJDK now retains the original I/O error under an indexed write and
+// discards the unflushed index buffer. Recreate only the JVM throwable chain.
 pub(super) fn binary_error<T: Transport>(
     ch: &mut Channel<T>,
     e: SAMWriterError,
@@ -154,11 +154,37 @@ pub(super) fn binary_error<T: Transport>(
                 Some(&msg),
                 Some(&token),
             );
-            return runtime::token_release(ch, token.id).err().unwrap_or(fault);
+            if let Err(f) = runtime::token_release(ch, token.id) {
+                return f;
+            }
+            if e.className() == "htsjdk.samtools.SAMException"
+                && let Some(msg) = e.getMessage()
+                && msg.starts_with("Exception when processing alignment for BAM index ")
+            {
+                return index_failure(ch, &msg, fault);
+            }
+            return fault;
         }
         cause = inner;
     }
     write_error(ch, e, output)
+}
+
+pub(super) fn index_failure<T: Transport>(
+    ch: &mut Channel<T>,
+    message: &str,
+    cause: Fault,
+) -> Fault {
+    let Fault::Thrown(token) = cause else {
+        return cause;
+    };
+    let fault = throwable(
+        ch,
+        "htsjdk.samtools.SAMException",
+        Some(&JavaString::of(message)),
+        Some(&token),
+    );
+    runtime::token_release(ch, token.id).err().unwrap_or(fault)
 }
 
 pub(crate) fn open<T: Transport>(
@@ -192,13 +218,12 @@ pub(crate) fn log_deflater<T: Transport>(ch: &mut Channel<T>) -> Result<(), Faul
 // of HTSJDK BlockCompressedOutputStream.writeGzipBlock into the buffer:
 // after a late exception the header can be on disk without its payload.
 pub(super) struct Blocks {
-    phase: Rc<Cell<Phase>>,
     out: BufWriter<File>,
     digest: Option<Md5CalculatingOutputStream<io::Sink>>,
 }
 
-impl Blocks {
-    fn write_block(&mut self, block: &[u8]) -> io::Result<usize> {
+impl Write for Blocks {
+    fn write(&mut self, block: &[u8]) -> io::Result<usize> {
         if block.len() < Bgzf::BLOCK_HEADER_LENGTH + Bgzf::BLOCK_FOOTER_LENGTH {
             return Err(io::Error::other("incomplete BGZF member"));
         }
@@ -238,34 +263,7 @@ impl Blocks {
         }
         Ok(block.len())
     }
-}
 
-#[derive(Clone, Copy, PartialEq)]
-enum Phase {
-    Direct,
-    IndexedRecord,
-    FileLimit,
-}
-
-impl Write for Blocks {
-    fn write(&mut self, block: &[u8]) -> io::Result<usize> {
-        // Defer EFBIG to the end of *this* addAlignment, before progress
-        // or another record. Returning it through RuHTSJDK would drop the
-        // index, flushing its buffered header, and lose the original cause.
-        if self.phase.get() == Phase::FileLimit {
-            return Ok(block.len());
-        }
-        match self.write_block(block) {
-            Err(e)
-                if e.kind() == io::ErrorKind::FileTooLarge
-                    && self.phase.get() == Phase::IndexedRecord =>
-            {
-                self.phase.set(Phase::FileLimit);
-                Ok(block.len())
-            }
-            r => r,
-        }
-    }
     fn flush(&mut self) -> io::Result<()> {
         self.out.flush()
     }
@@ -279,8 +277,6 @@ enum Backend {
 pub(crate) struct Writer {
     bam: Backend,
     pub(crate) order: SortOrder,
-    indexed: bool,
-    phase: Rc<Cell<Phase>>,
 }
 
 impl Writer {
@@ -335,49 +331,12 @@ impl Writer {
         rec: &mut SAMRecord,
         output: &str,
     ) -> Result<(), Fault> {
-        if self.indexed {
-            self.phase.set(Phase::IndexedRecord);
-        }
-        let result = match &mut self.bam {
+        match &mut self.bam {
             Backend::Libdeflate(bam) => bam
                 .addAlignmentMut(rec)
-                .map_err(|e| write_error(ch, e, output)),
+                .map_err(|e| binary_error(ch, e, output)),
             Backend::Factory(bam) => bam.add(ch, rec, output),
-        };
-        if self.phase.replace(Phase::Direct) == Phase::FileLimit {
-            // Observed with SamFormatConverter/file-limit and libdeflate.
-            let io = runtime::new_throwable(
-                ch,
-                "java.io.IOException",
-                runtime::Arguments::Message(Some(&JavaString::of("File too large"))),
-            )?;
-            let codec = runtime::new_throwable(
-                ch,
-                "htsjdk.samtools.util.RuntimeIOException",
-                runtime::Arguments::MessageAndCause(
-                    Some(&JavaString::of(
-                        "Write error; BinaryCodec in writemode; streamed file (filename not available)",
-                    )),
-                    io.id,
-                ),
-            )?;
-            runtime::token_release(ch, io.id)?;
-            let text = rec.toString().map_err(|e| {
-                exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
-            })?;
-            let message = JavaString::of(&format!(
-                "Exception when processing alignment for BAM index {text}"
-            ));
-            let fault = throwable(
-                ch,
-                "htsjdk.samtools.SAMException",
-                Some(&message),
-                Some(&codec),
-            );
-            runtime::token_release(ch, codec.id)?;
-            return Err(fault);
         }
-        result
     }
 }
 
@@ -449,21 +408,13 @@ pub(crate) fn configured_writer<T: Transport>(
     let digest = opts.create_md5_file.then(|| {
         Md5CalculatingOutputStream::new(io::sink(), Some(Path::new(&format!("{output}.md5"))))
     });
-    let phase = Rc::new(Cell::new(Phase::Direct));
     let order = header.getSortOrder();
-    let indexed = opts.create_index && order == SortOrder::coordinate;
-    let blocks = Blocks {
-        out,
-        digest,
-        phase: phase.clone(),
-    };
+    let blocks = Blocks { out, digest };
     if !opts.use_jdk_deflater {
         let bam =
             super::hts_svc::Bam::open(ch, header, output, opts, blocks, presorted, directory)?;
         return Ok(Writer {
             bam: Backend::Factory(Box::new(bam)),
-            phase,
-            indexed,
             order,
         });
     }
@@ -496,8 +447,6 @@ pub(crate) fn configured_writer<T: Transport>(
     Ok(Writer {
         bam: Backend::Libdeflate(Box::new(writer)),
         order,
-        phase,
-        indexed,
     })
 }
 

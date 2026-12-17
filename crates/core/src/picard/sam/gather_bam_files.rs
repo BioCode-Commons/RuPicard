@@ -1,7 +1,8 @@
 //! Port of `picard/sam/GatherBamFiles.java` (owner: T01).
 
 use ruhtsjdk::htsjdk::samtools::{
-    BamFileIoUtils, SamReader, SamReaderFactory, ValidationStringency,
+    BamFileIoUtils, SamReader, SamReaderFactory, StreamInflatingIndexingOutputStream,
+    ValidationStringency,
     util::{
         BlockCompressedInputStream, BlockCompressedStreamConstants, FileTermination,
         Md5CalculatingOutputStream,
@@ -168,16 +169,29 @@ fn blocks<T: Transport>(
 ) -> Result<(), Fault> {
     // The block path uses FileOutputStream. FileWriter requests that open
     // through the existing service only if the native create itself failed.
-    let file = File::create(output).map_err(|_| {
+    let mut file = File::create(output).map_err(|_| {
         match bytes::write_text(ch, bytes::Write::FileWriter, &JavaString::of(output), &[]) {
             Err(f) => wrapped_io(ch, f),
             Ok(()) => Fault::Internal("failed output open succeeded on retry".into()),
         }
     })?;
+    // Keep the per-input JVM log and compressor choice in block_stream.
+    // Index the exact bytes delivered to the output, including header tails.
+    let copy = |ch: &mut Channel<T>, dest: &mut dyn Write| {
+        if opts.create_index {
+            let path = Path::new(output).with_extension("bai");
+            let mut index = StreamInflatingIndexingOutputStream::new(dest, path)
+                .map_err(|e| transfer_error(ch, e))?;
+            block_stream(ch, inputs, opts, &mut index)?;
+            index.close().map_err(|e| transfer_error(ch, e))
+        } else {
+            block_stream(ch, inputs, opts, dest)
+        }
+    };
     if opts.create_md5_file {
         let mut md5 =
             Md5CalculatingOutputStream::new(file, Some(Path::new(&format!("{output}.md5"))));
-        block_stream(ch, inputs, opts, &mut md5)?;
+        copy(ch, &mut md5)?;
         md5.close().map_err(|e| {
             hts::exception(
                 ch,
@@ -186,7 +200,7 @@ fn blocks<T: Transport>(
             )
         })
     } else {
-        block_stream(ch, inputs, opts, file)
+        copy(ch, &mut file)
     }
 }
 

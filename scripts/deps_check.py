@@ -10,7 +10,7 @@ It runs, offline and without touching the lock file,
   cargo metadata --locked --offline --all-features --format-version 1
   cargo tree --locked --offline --all-features -e all --target all
                                                       (and per-kind views)
-and fails when:
+and fails when (the sole exception is the exact private L468 graph below):
   - any crate name, dependency name or alias, library name or `links` value
     contains a denylisted token (absolute: the allowlist cannot override it);
   - a workspace member or path package is not one of the approved members in
@@ -808,6 +808,287 @@ def target_errors(p, member_dir, real_root, scripts_allow, layout_rows, seen_scr
 
 # ----------------------------------------------------------------------------- check
 
+# L468. This is a closed subgraph, not another registry allowlist. Keep all
+# identities in the pinned checker, including the build-only dependencies.
+RU_REV = "ea2a041f5e31bb852cc868a6c90839e7daca3d16"
+RU_GIT = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=" + RU_REV
+RU_SOURCE = RU_GIT + "#" + RU_REV
+RU_CRATES = {
+    ("aligned-vec", "0.6.4"): "dc890384c8602f339876ded803c97ad529f3842aba97f6392b3dba0dd171769b",
+    ("allocator-api2", "0.2.22"): "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014",
+    ("arrayvec", "0.7.9"): "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d",
+    ("async-channel", "2.5.0"): "924ed96dd52d1b75e9c1a3e6275715fd320f5f9439fb5a4a11fa51f4221158d2",
+    ("autocfg", "1.5.2"): "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c",
+    ("base64", "0.22.1"): "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6",
+    ("base64", "0.23.1"): "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5",
+    ("bitflags", "2.13.2"): "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06",
+    ("block-buffer", "0.10.4"): "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71",
+    ("boa_ast", "0.22.0"): "9221b0a090572b4a118b46c5874c0781fe4bc9546b85f0a615b8bfb609ca4ed7",
+    ("boa_engine", "0.22.0"): "5d6aaf7fdc4299df68adb67e1a5440a51d34630a1f5271b9698fd74bc97b60d9",
+    ("boa_gc", "0.22.0"): "af82119558ab1002d1978c8459b53a3ebb506177d29a3aca37c07c1777b1d966",
+    ("boa_interner", "0.22.0"): "317c631e791f5cb7d0017e43c0a758b0eaffd40c34c4c360e2a6be7752b78cd1",
+    ("boa_macros", "0.22.0"): "b882fd440dc0f4b7441367cf89567bb077920356750c9a76a16c002d8ec2fa5c",
+    ("boa_parser", "0.22.0"): "641e81b3c8cbb7a2140547fb3ea534e9edf210b4e8c920b5fa864a919e11fbcf",
+    ("boa_string", "0.22.0"): "30bf86c2bcff5bf2547acbfc516c5d3108ca527cb131511d749bf6fbef762c0e",
+    ("bumpalo", "3.20.4"): "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db",
+    ("bytemuck", "1.25.2"): "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797",
+    ("bytemuck_derive", "1.12.1"): "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c",
+    ("bytes", "1.12.2"): "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c",
+    ("bzip2", "0.6.1"): "f3a53fac24f34a81bc9954b5d6cfce0c21e18ec6959f44f56e8e90e4bb7c346c",
+    ("cc", "1.14.0"): "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9",
+    ("cfg-if", "1.0.5"): "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
+    ("cfg_aliases", "0.2.2"): "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527",
+    ("chacha20", "0.10.2"): "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06",
+    ("concurrent-queue", "2.5.0"): "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973",
+    ("constant_time_eq", "0.6.2"): "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7",
+    ("cow-utils", "0.1.3"): "417bef24afe1460300965a25ff4a24b8b45ad011948302ec221e8a0a81eb2c79",
+    ("cpufeatures", "0.2.17"): "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280",
+    ("cpufeatures", "0.3.2"): "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f",
+    ("crc32fast", "1.5.6"): "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945",
+    ("crossbeam-utils", "0.8.23"): "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6",
+    ("crypto-common", "0.1.7"): "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a",
+    ("dashmap", "6.2.1"): "e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c",
+    ("deranged", "0.5.9"): "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e",
+    ("digest", "0.10.7"): "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292",
+    ("displaydoc", "0.2.7"): "c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8",
+    ("dynify", "0.1.2"): "81acb15628a3e22358bf73de5e7e62360b8a777dbcb5fc9ac7dfa9ae73723747",
+    ("dynify-macros", "0.1.2"): "1ec431cd708430d5029356535259c5d645d60edd3d39c54e5eea9782d46caa7d",
+    ("either", "1.19.0"): "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be",
+    ("equator", "0.4.2"): "4711b213838dfee0117e3be6ac926007d7f433d7bbe33595975d4190cb07e6fc",
+    ("equator-macro", "0.4.2"): "44f23cf4b44bfce11a86ace86f8a73ffdec849c9fd00a386a53d278bd9e81fb3",
+    ("equivalent", "1.0.3"): "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826",
+    ("errno", "0.3.15"): "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776",
+    ("event-listener", "5.4.2"): "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2",
+    ("event-listener-strategy", "0.5.4"): "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93",
+    ("fast-float2", "0.2.4"): "c6e8948ce679d00a02a94739ea185595dca7118ed04feb991127e443bd3d761f",
+    ("fastrand", "2.5.0"): "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223",
+    ("find-msvc-tools", "0.1.18"): "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1",
+    ("fixedbitset", "0.5.9"): "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175",
+    ("flate2", "1.1.11"): "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4",
+    ("foldhash", "0.2.0"): "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb",
+    ("form_urlencoded", "1.2.3"): "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e",
+    ("futures-concurrency", "7.7.1"): "175cd8cca9e1d45b87f18ffa75088f2099e3c4fe5e2f83e42de112560bea8ea6",
+    ("futures-core", "0.3.34"): "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e",
+    ("futures-io", "0.3.34"): "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed",
+    ("futures-lite", "2.7.0"): "28aadd44bf60a243dd4f49b467a5ff30fee9e4dbaed326795d433ffa8a561730",
+    ("generic-array", "0.14.7"): "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a",
+    ("getrandom", "0.2.17"): "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0",
+    ("getrandom", "0.4.4"): "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f",
+    ("hashbrown", "0.14.5"): "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1",
+    ("hashbrown", "0.17.2"): "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc",
+    ("heck", "0.5.0"): "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea",
+    ("http", "1.6.0"): "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05",
+    ("httparse", "1.10.1"): "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87",
+    ("icu_collections", "2.3.0"): "fa68d21081c4a05d5a901a1c62add574c77048b6a1c67be3b50ce0b60d4ca513",
+    ("icu_locale_core", "2.4.0"): "25d29b57c17c6528d0dc4c2141cfa2d08200465acb537a3909c8b9b8a4a984c0",
+    ("icu_normalizer", "2.3.0"): "12f9cf5f235641ed274641dd81c3f28d870e276763d0797aeeab72317b1c646f",
+    ("icu_normalizer_data", "2.3.0"): "1563da1ed3e0b3bf3d74c9b85917ac9c56464d2f57242270c09c9e752f8021a0",
+    ("icu_properties", "2.3.0"): "7e7ca276ad3145661a65914e6daf131ca5120cd3dcee8f8f3214b8875184a148",
+    ("icu_properties_data", "2.3.0"): "e590f038c1464a96894fd6d10127e90a8be4509f56ff7ecef851b15cee0b7caa",
+    ("icu_provider", "2.4.0"): "413099315636c588ee8f011190b329b971a09a8fae9d157e01dcae8379468514",
+    ("idna", "1.1.0"): "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de",
+    ("idna_adapter", "1.2.2"): "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714",
+    ("indexmap", "2.15.0"): "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78",
+    ("intrusive-collections", "0.10.3"): "4275b20e6057cd7733fd8df8a5a31701e4fe44497dad0f3fa0e1c4fb971506be",
+    ("itertools", "0.15.0"): "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc",
+    ("itoa", "1.0.19"): "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4",
+    ("js-sys", "0.3.107"): "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a",
+    ("libbz2-rs-sys", "0.2.8"): "1d7ec35daa100c021d93d843dffb47767f7a042751403fccb254424fb4ba9252",
+    ("libc", "0.2.191"): "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
+    ("libdeflate-sys", "1.27.1"): "1be553e65dd566bc924b53a099b6ada959e724965b3599d4414f8e472ef393a0",
+    ("libdeflater", "1.27.1"): "5820a4ffd7233da18345b0e2e3566baaf126e05ca6a373036dd21299427ef6c9",
+    ("linux-raw-sys", "0.12.1"): "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53",
+    ("litemap", "0.8.3"): "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae",
+    ("lock_api", "0.4.14"): "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965",
+    ("log", "0.4.35"): "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c",
+    ("lzma-rust2", "0.15.8"): "e20f57f9918e5bd7bc58c22cdd70a6afc7375d4dd9683af5f2b34bd3d2bba619",
+    ("md-5", "0.10.6"): "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf",
+    ("memchr", "2.8.4"): "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36",
+    ("nix", "0.32.0"): "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc",
+    ("num-bigint", "0.5.1"): "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0",
+    ("num-conv", "0.2.2"): "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441",
+    ("num-integer", "0.1.47"): "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b",
+    ("num-traits", "0.2.19"): "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841",
+    ("num_enum", "0.7.6"): "5d0bca838442ec211fa11de3a8b0e0e8f3a4522575b5c4c06ed722e005036f26",
+    ("num_enum_derive", "0.7.6"): "680998035259dcfcafe653688bf2aa6d3e2dc05e98be6ab46afb089dc84f1df8",
+    ("num_threads", "0.1.8"): "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4",
+    ("once_cell", "1.21.4"): "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
+    ("oneshot", "0.2.1"): "cfe21416a02c693fb9f980befcb230ecc70b0b3d1cc4abf88b9675c4c1457f0c",
+    ("parking", "2.2.1"): "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba",
+    ("parking_lot_core", "0.9.12"): "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1",
+    ("pastey", "0.2.3"): "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4",
+    ("percent-encoding", "2.3.2"): "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220",
+    ("phf", "0.14.0"): "010378780309880b08997fae13be7834dba947d36393bd372f2b1556deb2a2f6",
+    ("phf_generator", "0.14.0"): "aeb62e0959d5a1bebc965f4d15d9e2b7cea002b6b0f5ba8cde6cc26738467100",
+    ("phf_macros", "0.14.0"): "5fa8d0ca26d424d27630da600c6624696e7dec8bf7b3b492b383c5dc49e5e085",
+    ("phf_shared", "0.14.0"): "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89",
+    ("pin-project", "1.2.0"): "a6c2123f4708bbd422630a6dae7c03f678b1ce1f1c99e4c4b3beac69c8174cc9",
+    ("pin-project-internal", "1.2.0"): "358938fd6df944c1e44bb328b60fb275f13c804aac47ba26a1165d45a3f87756",
+    ("pin-project-lite", "0.2.19"): "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
+    ("portable-atomic", "1.15.0"): "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85",
+    ("potential_utf", "0.1.6"): "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661",
+    ("powerfmt", "0.2.1"): "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958",
+    ("proc-macro-crate", "3.5.0"): "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f",
+    ("proc-macro2", "1.0.107"): "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9",
+    ("pxfm", "0.1.30"): "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea",
+    ("quote", "1.0.47"): "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001",
+    ("r-efi", "7.2.0"): "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4",
+    ("rand", "0.10.5"): "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7",
+    ("rand_core", "0.10.1"): "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69",
+    ("redox_syscall", "0.5.18"): "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d",
+    ("regress", "0.12.0"): "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1",
+    ("ring", "0.17.14"): "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7",
+    ("rustc-hash", "2.1.5"): "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf",
+    ("rustix", "1.1.6"): "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa",
+    ("rustls", "0.23.49"): "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f",
+    ("rustls-pki-types", "1.16.0"): "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb",
+    ("rustls-webpki", "0.103.17"): "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5",
+    ("rustversion", "1.0.23"): "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f",
+    ("ryu-js", "1.0.4"): "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9",
+    ("scopeguard", "1.2.0"): "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49",
+    ("serde", "1.0.230"): "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9",
+    ("serde_core", "1.0.230"): "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28",
+    ("serde_derive", "1.0.230"): "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e",
+    ("serde_json", "1.0.157"): "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+    ("sha1", "0.10.7"): "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8",
+    ("sha2", "0.10.9"): "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283",
+    ("shlex", "2.0.1"): "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba",
+    ("siphasher", "1.0.5"): "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e",
+    ("small_btree", "0.1.0"): "0ba60d2df92ba73864714808ca68c059734853e6ab722b40e1cf543ebb3a057a",
+    ("smallvec", "1.16.6"): "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59",
+    ("snap", "1.1.2"): "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886",
+    ("stable_deref_trait", "1.2.1"): "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596",
+    ("static_assertions", "1.1.0"): "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f",
+    ("strum", "0.28.0"): "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd",
+    ("strum_macros", "0.28.0"): "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664",
+    ("subtle", "2.6.1"): "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292",
+    ("syn", "2.0.119"): "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297",
+    ("syn", "3.0.10"): "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79",
+    ("synstructure", "0.14.0"): "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02",
+    ("tag_ptr", "0.1.0"): "c0e973b34477b7823833469eb0f5a3a60370fef7a453e02d751b59180d0a5a05",
+    ("tap", "1.0.1"): "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369",
+    ("thin-vec", "0.2.21"): "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e",
+    ("thiserror", "2.0.21"): "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e",
+    ("thiserror-impl", "2.0.21"): "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524",
+    ("time", "0.3.55"): "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134",
+    ("time-core", "0.1.9"): "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109",
+    ("time-macros", "0.2.32"): "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85",
+    ("tinystr", "0.8.5"): "abc840c238154d58f9e86b2792261edfde565a17696e1cda1a449de27979801a",
+    ("toml_datetime", "1.1.3+spec-1.1.0"): "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49",
+    ("toml_edit", "0.25.21+spec-1.1.0"): "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4",
+    ("toml_parser", "1.1.7+spec-1.1.0"): "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a",
+    ("typed-path", "0.13.0"): "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e",
+    ("typenum", "1.20.1"): "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20",
+    ("unicode-ident", "1.0.27"): "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563",
+    ("untrusted", "0.9.0"): "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1",
+    ("ureq", "2.12.1"): "02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d",
+    ("ureq", "3.6.0"): "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4",
+    ("ureq-proto", "0.7.2"): "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57",
+    ("url", "2.5.9"): "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a",
+    ("utf16_iter", "1.1.0"): "1c7de35d9d8757dbc1f5125dc8b51438c68b4430546a735c3a9b91aaaaf9a18a",
+    ("utf8-zero", "0.8.1"): "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e",
+    ("utf8_iter", "1.1.0"): "af3bd9d3e571c26fcce9d033b87ea5ab061b8d2ffe9b7a5675d810d68f03edf0",
+    ("utf_types", "1.0.0"): "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6",
+    ("version_check", "0.9.5"): "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a",
+    ("wasi", "0.11.1+wasi-snapshot-preview1"): "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b",
+    ("wasm-bindgen", "0.2.130"): "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c",
+    ("wasm-bindgen-macro", "0.2.130"): "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9",
+    ("wasm-bindgen-macro-support", "0.2.130"): "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a",
+    ("wasm-bindgen-shared", "0.2.130"): "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e",
+    ("webpki-roots", "0.26.11"): "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9",
+    ("webpki-roots", "1.0.12"): "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297",
+    ("windows-link", "0.2.1"): "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5",
+    ("windows-sys", "0.52.0"): "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d",
+    ("windows-sys", "0.61.2"): "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc",
+    ("windows-targets", "0.52.6"): "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973",
+    ("windows_aarch64_gnullvm", "0.52.6"): "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3",
+    ("windows_aarch64_msvc", "0.52.6"): "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469",
+    ("windows_i686_gnu", "0.52.6"): "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b",
+    ("windows_i686_gnullvm", "0.52.6"): "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66",
+    ("windows_i686_msvc", "0.52.6"): "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66",
+    ("windows_x86_64_gnu", "0.52.6"): "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78",
+    ("windows_x86_64_gnullvm", "0.52.6"): "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d",
+    ("windows_x86_64_msvc", "0.52.6"): "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec",
+    ("winnow", "1.0.5"): "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef",
+    ("write16", "1.0.0"): "d1890f4022759daae28ed4fe62859b1236caebfc61ede2f63ed4e695f3f6d936",
+    ("writeable", "0.6.4"): "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc",
+    ("yoke", "0.8.4"): "417ef3fcf6c300b7dbd25c85531a746931c02ad536f3cf4786ed1e88223340b3",
+    ("yoke-derive", "0.8.4"): "ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71",
+    ("zerofrom", "0.1.8"): "0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272",
+    ("zerofrom-derive", "0.1.8"): "f75b4683f6c7f45248d4d64056a24298c6281e0993356d7d1b4a1a962ef10d4a",
+    ("zeroize", "1.9.2"): "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa",
+    ("zeroize_derive", "1.5.0"): "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328",
+    ("zerotrie", "0.2.5"): "4ea269c3bd32f0a32c321907a2ae912ba6f4649bb0fc764a15627e99a7095a3f",
+    ("zerovec", "0.11.9"): "f58a2799cfe9a1670c7ea8edbd52ef8edb93cb37a7f83bf31ba9e35d9dae6a40",
+    ("zerovec-derive", "0.11.7"): "c3743ddbf47738d929cd1ae2e199d40d0162979dfe31aef8ae646d2bf00bf97a",
+    ("zip", "9.9.0"): "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9",
+    ("zlib-rs", "0.6.10"): "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14",
+    ("zmij", "1.0.23"): "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b",
+}
+
+
+def ruhtsjdk_closure(root, pkgs, nodes, members, lock):
+    """Only core's unaliased, unconditional normal edge may introduce this graph."""
+    git = [i for i, p in pkgs.items() if (p.get("source") or "").startswith("git+")]
+    if not git:
+        return set(), []
+    if len(git) != 1:
+        return set(), ["expected only one git package"]
+    rid = git[0]
+    p = pkgs[rid]
+    if (p["name"], p["version"], p["source"]) != ("ruhtsjdk", "0.1.0", RU_SOURCE):
+        return set(), ["unexpected RuHTSJDK repository, revision or package"]
+    expected = ("ruhtsjdk", "0.1.0", RU_SOURCE)
+    if [k for k in lock if (k[2] or "").startswith("git+")] != [expected]:
+        return set(), ["unexpected git lock entry"]
+    cores = [i for i in members if pkgs[i]["name"] == "rupicard-core" and
+             pkgs[i]["manifest_path"] == os.path.join(root, "crates/core/Cargo.toml")]
+    if len(cores) != 1:
+        return set(), ["missing core member for RuHTSJDK"]
+    core = cores[0]
+    decl = [(i, d) for i in members for d in pkgs[i]["dependencies"]
+            if (d.get("source") or "").startswith("git+")]
+    if len(decl) != 1 or decl[0][0] != core:
+        return set(), ["git declaration outside core or missing"]
+    d = decl[0][1]
+    if (d["name"] != "ruhtsjdk" or d["source"] != RU_GIT or d["kind"] is not None
+            or d.get("rename") or d.get("target") or d["optional"] or d["features"]
+            or not d["uses_default_features"] or d["req"] != "*"):
+        return set(), ["changed core RuHTSJDK declaration"]
+    incoming = [(i, d) for i, n in nodes.items() for d in n["deps"] if d["pkg"] == rid]
+    if (len(incoming) != 1 or incoming[0][0] != core or incoming[0][1]["name"] != "ruhtsjdk"
+            or incoming[0][1]["dep_kinds"] != [{"kind": None, "target": None}]):
+        return set(), ["only the direct core edge may reach RuHTSJDK"]
+
+    def reachable(start, cut):
+        found, todo = set(), list(start)
+        while todo:
+            i = todo.pop()
+            if i in found or i == cut:
+                continue
+            found.add(i)
+            todo.extend(d["pkg"] for d in nodes[i]["deps"])
+        return found
+
+    private = reachable([rid], None)
+    overlap = private & reachable(members, rid)
+    if overlap:
+        return set(), ["RuHTSJDK-only package reached independently: " + pkgs[i]["name"]
+                       for i in sorted(overlap)]
+    seen = set()
+    for i in private - {rid}:
+        p = pkgs[i]
+        key = (p["name"], p["version"])
+        if p["source"] != CRATES_IO or key not in RU_CRATES or key in seen:
+            return set(), ["unexpected RuHTSJDK transitive package: %s %s" % key]
+        if lock.get((*key, CRATES_IO)) != RU_CRATES[key]:
+            return set(), ["RuHTSJDK checksum mismatch: %s %s" % key]
+        seen.add(key)
+    if seen != RU_CRATES.keys():
+        return set(), ["incomplete RuHTSJDK closure"]
+    return private, []
+
+
 def run(root, env=None, meta=None, trees=None):
     """Return a list of failures for the repository at root. meta and trees are
     test-harness overrides only; the gate entry point never passes them."""
@@ -866,7 +1147,11 @@ def run(root, env=None, meta=None, trees=None):
     # dependency counts; for other packages only the edges cargo resolved (a
     # third-party crate's own dev-dependencies are never built).
     nodes = {n["id"]: n for n in (meta.get("resolve") or {}).get("nodes", [])}
+    private, errors = ruhtsjdk_closure(real_root, pkgs, nodes, approved_ids | ws_ids, lock)
+    errs += errors
     for pid, p in pkgs.items():
+        if pid in private:
+            continue
         names = {p["name"]}
         if pid in ws_ids:
             for d in p.get("dependencies", []):
@@ -892,7 +1177,7 @@ def run(root, env=None, meta=None, trees=None):
 
     # registry packages: exact identity, source, checksum, kinds, native
     for pid, p in sorted(pkgs.items()):
-        if pid in ws_ids or p.get("source") is None:
+        if pid in private or pid in ws_ids or p.get("source") is None:
             continue
         name, ver, src = p["name"], p["version"], p["source"]
         if src.startswith("git+"):

@@ -142,7 +142,7 @@ impl Bam {
                     .setSortOrderChecking(false)
                     .map_err(|e| hts::write_error(ch, e, output))?;
             }
-            bam.drain(ch, output, false)?;
+            bam.drain(ch, output, None, false)?;
             if opts.create_index && order == SortOrder::coordinate {
                 let path = Path::new(output).with_extension("bai");
                 let header = bam
@@ -168,6 +168,7 @@ impl Bam {
         &mut self,
         ch: &mut Channel<T>,
         output: &str,
+        indexed_record: Option<&SAMRecord>,
         finish: bool,
     ) -> Result<(), Fault> {
         let raw = &mut self.writer.getWriter().raw;
@@ -198,6 +199,25 @@ impl Bam {
                     return Err(Fault::Internal("truncated BGZF member".into()));
                 };
                 if let Err(e) = self.blocks.write_all(member) {
+                    // The factory sink writes outside BAMFileWriter. Supply
+                    // the record context here, only for the indexed data pass.
+                    if e.kind() == std::io::ErrorKind::FileTooLarge
+                        && let Some(rec) = indexed_record
+                    {
+                        let text = rec.toString().map_err(|e| {
+                            hts::exception(
+                                ch,
+                                e.className(),
+                                e.getMessageOrNull().map(str::to_owned),
+                            )
+                        })?;
+                        let cause = hts::binary_error(ch, e.into(), output);
+                        return Err(hts::index_failure(
+                            ch,
+                            &format!("Exception when processing alignment for BAM index {text}"),
+                            cause,
+                        ));
+                    }
                     return Err(hts::binary_error(ch, e.into(), output));
                 }
                 self.address += n as i64;
@@ -247,7 +267,7 @@ impl Bam {
         self.writer
             .addAlignmentMut(rec)
             .map_err(|e| hts::write_error(ch, e, output))?;
-        self.drain(ch, output, false)?;
+        self.drain(ch, output, self.index.is_some().then_some(rec), false)?;
         if self.index.is_some() {
             let span = BAMFileSpan::fromChunk(Chunk::new(start, self.pointer()?));
             rec.setFileSource(Arc::new(SAMFileSource::new(None, Some(span))));
@@ -297,7 +317,7 @@ impl Bam {
             .writer
             .close()
             .map_err(|e| hts::write_error(ch, e, output))
-            .and_then(|()| self.drain(ch, output, true));
+            .and_then(|()| self.drain(ch, output, None, true));
         if let Err(error) = result {
             self.release(ch)?;
             return Err(error);

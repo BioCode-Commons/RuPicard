@@ -1988,3 +1988,106 @@ impl RnaOrder {
         release(ch, self.0)
     }
 }
+
+/// A reusable HashMap, with paged key traversal and optional clear or set copy.
+/// Unlike ORDER it never needs to retain a step number or historic keys.
+#[derive(Default)]
+pub struct MapKeys {
+    handle: i64,
+    changes: Vec<(bool, Value)>,
+    bytes: usize,
+}
+
+const OP_MAP_KEYS: u8 = 20;
+
+impl MapKeys {
+    /// Queue a put or remove, flushing at the request caps.
+    pub fn update<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        key: Value,
+        put: bool,
+    ) -> Result<(), Fault> {
+        let size = 1 + value_size(&key);
+        if self.bytes + size > caps.bytes as usize || self.changes.len() == caps.records as usize {
+            self.flush(ch)?;
+        }
+        self.changes.push((put, key));
+        self.bytes += size;
+        Ok(())
+    }
+
+    fn flush<T: Transport>(&mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        if self.changes.is_empty() {
+            return Ok(());
+        }
+        let w = ch.req();
+        w.u8(0).count(self.changes.len())?;
+        for (put, key) in self.changes.drain(..) {
+            key.write(w.bool(put))?;
+        }
+        self.bytes = 0;
+        let mut r = ch.call_ok(SERVICE, OP_MAP_KEYS, self.handle)?;
+        self.handle = read_handle(&mut r, self.handle)?;
+        r.end()?;
+        Ok(())
+    }
+
+    /// Walk keySet(), optionally clearing the same map afterwards.
+    pub fn keys<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        clear: bool,
+    ) -> Result<Vec<Value>, Fault> {
+        self.read(ch, caps, if clear { 2 } else { 1 }, None)
+    }
+
+    /// Walk new HashSet<>(map.keySet()) after an optional add.
+    pub fn copied_set<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        extra: Option<Value>,
+    ) -> Result<Vec<Value>, Fault> {
+        self.read(ch, caps, 3, extra)
+    }
+
+    fn read<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        mut op: u8,
+        extra: Option<Value>,
+    ) -> Result<Vec<Value>, Fault> {
+        self.flush(ch)?;
+        let mut result = Vec::new();
+        loop {
+            let w = ch.req();
+            w.u8(op).i32(caps.records as i32).i32(caps.bytes as i32);
+            if op == 3 {
+                w.bool(extra.is_some());
+                if let Some(value) = &extra {
+                    value.write(w)?;
+                }
+            }
+            let mut r = ch.call_ok(SERVICE, OP_MAP_KEYS, self.handle)?;
+            self.handle = read_handle(&mut r, self.handle)?;
+            while r.bool()? {
+                result.push(Value::read(&mut r)?);
+            }
+            let more = r.bool()?;
+            r.end()?;
+            if !more {
+                return Ok(result);
+            }
+            op = 4;
+        }
+    }
+
+    /// Discard queued changes and release a live map even on early termination.
+    pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        release(ch, self.handle)
+    }
+}
