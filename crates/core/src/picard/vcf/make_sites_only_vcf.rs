@@ -1,1 +1,80 @@
 //! Port of `picard/vcf/MakeSitesOnlyVcf.java` (owner: T05).
+
+use ruhtsjdk::htsjdk::variant::{
+    variantcontext::VariantContextBuilder,
+    vcf::{VCFFileReader, VCFHeader, VCFReader},
+};
+use rupicard_boundary::channel::{Fault, Transport};
+use rupicard_boundary::value::Value;
+use rupicard_spi::arguments::{self, Target};
+use rupicard_spi::bytes;
+
+use crate::helpers::hts_vcf::{self, Progress, file, read_error, unmapped};
+use crate::picard::cmdline::command_line_program::{Clp, Program};
+
+const CLASS: &str = "picard.vcf.MakeSitesOnlyVcf";
+
+#[derive(Default)]
+pub struct MakeSitesOnlyVcf;
+
+impl<T: Transport> Program<T> for MakeSitesOnlyVcf {
+    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
+        let input = file(clp, CLASS, "INPUT")?;
+        let output = file(clp, CLASS, "OUTPUT")?;
+        bytes::assert_file_is_writable(clp.ch, &output)?;
+        let mut reader = VCFFileReader::withRequirement(input.to_string_lossy(), false)
+            .map_err(|e| read_error(clp.ch, &input, e))?;
+        let metadata = VCFHeader::fromMetaData(reader.getFileHeader().getMetaDataInInputOrder());
+        // The route requires CREATE_INDEX=false (VCF-INDEX).
+        metadata.getSequenceDictionary().map_err(unmapped)?;
+        let progress = Progress::new(clp.ch, CLASS, 10_000)?;
+        let mut out = hts_vcf::output(&output)?;
+        // Barclay populated Picard's TreeSet. Keep its order including names
+        // absent from the input, just as the header constructor does.
+        let Value::List(names) =
+            arguments::field_get(clp.ch, Target::Object(clp.carrier), CLASS, "SAMPLE")?
+        else {
+            return Err(Fault::Internal("missing SAMPLE collection".into()));
+        };
+        let samples = names
+            .into_iter()
+            .map(|n| match n {
+                Value::Str(s) => Ok(s.to_string_lossy()),
+                _ => Err(Fault::Internal("non-string sample".into())),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let header =
+            VCFHeader::fromMetaDataAndSamples(metadata.getMetaDataInInputOrder(), samples.clone())
+                .map_err(unmapped)?;
+        let result = (|| {
+            hts_vcf::write_header(&mut out, &header)?;
+            let mut it = reader
+                .iterator()
+                .map_err(|e| read_error(clp.ch, &input, e))?;
+            hts_vcf::records(
+                clp.ch,
+                &input,
+                &mut it,
+                &header,
+                &mut out,
+                Some(progress),
+                |vc| {
+                    let mut builder = VariantContextBuilder::fromVariant(&vc);
+                    let kept = vc
+                        .getGenotypes()
+                        .subsetToSamples(samples.iter())
+                        .map_err(unmapped)?;
+                    builder
+                        .alleles(vc.getAlleles().to_vec())
+                        .genotypes(kept)
+                        .make()
+                        .map_err(unmapped)
+                },
+            )?;
+            it.close();
+            drop(it);
+            reader.close().map_err(|e| read_error(clp.ch, &input, e))
+        })();
+        out.finish(clp.ch, result).map(|()| 0)
+    }
+}

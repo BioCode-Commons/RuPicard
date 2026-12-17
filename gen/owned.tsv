@@ -11,6 +11,7 @@ crates/core/src/helpers/h_barcode.rs	helper	T15
 crates/core/src/helpers/h_discover.rs	helper	S0C
 crates/core/src/helpers/h_fpreads.rs	helper	U-FP
 crates/core/src/helpers/h_tile.rs	helper	T33A
+crates/core/src/helpers/hts_vcf.rs	module:helpers	T05
 crates/core/src/helpers/u_alnfix.rs	helper	U-ALNFIX
 crates/core/src/picard/analysis/abstract_wgs_metrics_collector.rs	file	T19
 crates/core/src/picard/analysis/adapter_utility.rs	file	U-ADAPTER

@@ -11,6 +11,10 @@ use rupicard_core::picard::cmdline::command_line_program::Program;
 pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
     match tool {
         "CalculateReadGroupChecksum" => Some(Box::new(rupicard_core::picard::sam::calculate_read_group_checksum::CalculateReadGroupChecksum::default())),
+        "MakeSitesOnlyVcf" => Some(Box::new(rupicard_core::picard::vcf::make_sites_only_vcf::MakeSitesOnlyVcf::default())),
+        "RenameSampleInVcf" => Some(Box::new(rupicard_core::picard::vcf::rename_sample_in_vcf::RenameSampleInVcf::default())),
+        "VcfFormatConverter" => Some(Box::new(rupicard_core::picard::vcf::vcf_format_converter::VcfFormatConverter::default())),
+        "VcfToIntervalList" => Some(Box::new(rupicard_core::picard::vcf::vcf_to_interval_list::VcfToIntervalList::default())),
         _ => None,
     }
 }

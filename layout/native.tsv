@@ -4,3 +4,7 @@
 # A row makes the tool Route::Native in the registry and adds it to the generated dispatcher. It
 # does not make any invocation run natively: the backend, routing/<Tool>.toml and the approvals do.
 native	CalculateReadGroupChecksum	S0B
+native	VcfToIntervalList	T05
+native	MakeSitesOnlyVcf	T05
+native	VcfFormatConverter	T05
+native	RenameSampleInVcf	T05

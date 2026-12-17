@@ -3,4 +3,5 @@ pub mod h_barcode;
 pub mod h_discover;
 pub mod h_fpreads;
 pub mod h_tile;
+pub mod hts_vcf;
 pub mod u_alnfix;

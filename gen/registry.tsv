@@ -80,7 +80,7 @@ IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06	stock
 LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25	stock
 LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	stock
 LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23	stock
-MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	stock
+MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	native
 MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	stock
 MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15	stock
 MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock
@@ -94,7 +94,7 @@ NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	stock
 NormalizeFasta	reference/NormalizeFasta.java	Reference	T06	stock
 PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03	stock
 QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10	stock
-RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05	stock
+RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05	native
 ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02	stock
 ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01	stock
 RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03	stock
@@ -115,7 +115,7 @@ SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05	stock
 UmiAwareMarkDuplicatesWithMateCigar	sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock
 UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05	stock
 ValidateSamFile	sam/ValidateSamFile.java	Diagnostics and Quality Control	T22	stock
-VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05	stock
+VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05	native
 VcfToAdpc	arrays/VcfToAdpc.java	Genotyping Arrays Manipulation	T32B	stock
-VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05	stock
+VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05	native
 ViewSam	sam/ViewSam.java	Diagnostics and Quality Control	T01	stock
