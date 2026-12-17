@@ -10,14 +10,18 @@ use rupicard_core::picard::cmdline::command_line_program::Program;
 #[rustfmt::skip]
 pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
     match tool {
+        "AccumulateQualityYieldMetrics" => Some(Box::new(rupicard_core::picard::util::accumulate_quality_yield_metrics::AccumulateQualityYieldMetrics::default())),
         "AddCommentsToBam" => Some(Box::new(rupicard_core::picard::sam::add_comments_to_bam::AddCommentsToBam::default())),
         "BamIndexStats" => Some(Box::new(rupicard_core::picard::sam::bam_index_stats::BamIndexStats::default())),
         "BuildBamIndex" => Some(Box::new(rupicard_core::picard::sam::build_bam_index::BuildBamIndex::default())),
         "CalculateReadGroupChecksum" => Some(Box::new(rupicard_core::picard::sam::calculate_read_group_checksum::CalculateReadGroupChecksum::default())),
         "CheckTerminatorBlock" => Some(Box::new(rupicard_core::picard::sam::check_terminator_block::CheckTerminatorBlock::default())),
         "CleanSam" => Some(Box::new(rupicard_core::picard::sam::clean_sam::CleanSam::default())),
+        "CollectAlignmentSummaryMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_alignment_summary_metrics::CollectAlignmentSummaryMetrics::default())),
         "CollectBaseDistributionByCycle" => Some(Box::new(rupicard_core::picard::analysis::collect_base_distribution_by_cycle::CollectBaseDistributionByCycle::default())),
+        "CollectInsertSizeMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_insert_size_metrics::CollectInsertSizeMetrics::default())),
         "CollectQualityYieldMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_quality_yield_metrics::CollectQualityYieldMetrics::default())),
+        "CreateVerifyIDIntensityContaminationMetricsFile" => Some(Box::new(rupicard_core::picard::arrays::create_verify_id_intensity_contamination_metrics_file::CreateVerifyIDIntensityContaminationMetricsFile::default())),
         "FastqToSam" => Some(Box::new(rupicard_core::picard::sam::fastq_to_sam::FastqToSam::default())),
         "GatherVcfs" => Some(Box::new(rupicard_core::picard::vcf::gather_vcfs::GatherVcfs::default())),
         "MakeSitesOnlyVcf" => Some(Box::new(rupicard_core::picard::vcf::make_sites_only_vcf::MakeSitesOnlyVcf::default())),

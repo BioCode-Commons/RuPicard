@@ -29,3 +29,7 @@ native	SamToFastq	T04
 native	FastqToSam	T04
 native	MarkIlluminaAdapters	T04
 native	SamToFastqWithTags	T04
+native	AccumulateQualityYieldMetrics	T10
+native	CollectAlignmentSummaryMetrics	T11
+native	CollectInsertSizeMetrics	T10
+native	CreateVerifyIDIntensityContaminationMetricsFile	T07

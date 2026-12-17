@@ -7,7 +7,7 @@ use crate::tool::{Route, Tool};
 
 #[rustfmt::skip]
 pub const TOOLS: &[Tool] = &[
-    Tool { name: "AccumulateQualityYieldMetrics", java_path: "util/AccumulateQualityYieldMetrics.java", group: "Diagnostics and Quality Control", package: "T10", route: Route::Stock },
+    Tool { name: "AccumulateQualityYieldMetrics", java_path: "util/AccumulateQualityYieldMetrics.java", group: "Diagnostics and Quality Control", package: "T10", route: Route::Native },
     Tool { name: "AccumulateVariantCallingMetrics", java_path: "vcf/AccumulateVariantCallingMetrics.java", group: "Diagnostics and Quality Control", package: "T27", route: Route::Stock },
     Tool { name: "AddCommentsToBam", java_path: "sam/AddCommentsToBam.java", group: "Read Data Manipulation", package: "T01", route: Route::Native },
     Tool { name: "AddOATag", java_path: "sam/AddOATag.java", group: "Read Data Manipulation", package: "T02", route: Route::Stock },
@@ -26,7 +26,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "CheckTerminatorBlock", java_path: "sam/CheckTerminatorBlock.java", group: "Diagnostics and Quality Control", package: "T01", route: Route::Native },
     Tool { name: "CleanSam", java_path: "sam/CleanSam.java", group: "Read Data Manipulation", package: "T02", route: Route::Native },
     Tool { name: "ClusterCrosscheckMetrics", java_path: "fingerprint/ClusterCrosscheckMetrics.java", group: "Diagnostics and Quality Control", package: "T07", route: Route::Stock },
-    Tool { name: "CollectAlignmentSummaryMetrics", java_path: "analysis/CollectAlignmentSummaryMetrics.java", group: "Diagnostics and Quality Control", package: "T11", route: Route::Stock },
+    Tool { name: "CollectAlignmentSummaryMetrics", java_path: "analysis/CollectAlignmentSummaryMetrics.java", group: "Diagnostics and Quality Control", package: "T11", route: Route::Native },
     Tool { name: "CollectArraysVariantCallingMetrics", java_path: "arrays/CollectArraysVariantCallingMetrics.java", group: "Diagnostics and Quality Control", package: "T32B", route: Route::Stock },
     Tool { name: "CollectBaseDistributionByCycle", java_path: "analysis/CollectBaseDistributionByCycle.java", group: "Diagnostics and Quality Control", package: "T10", route: Route::Native },
     Tool { name: "CollectDuplicateMetrics", java_path: "sam/markduplicates/CollectDuplicateMetrics.java", group: "Read Data Manipulation", package: "T15", route: Route::Stock },
@@ -36,7 +36,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "CollectIlluminaBasecallingMetrics", java_path: "illumina/CollectIlluminaBasecallingMetrics.java", group: "Base Calling", package: "T33B", route: Route::Stock },
     Tool { name: "CollectIlluminaLaneMetrics", java_path: "illumina/CollectIlluminaLaneMetrics.java", group: "Base Calling", package: "T33B", route: Route::Stock },
     Tool { name: "CollectIndependentReplicateMetrics", java_path: "analysis/replicates/CollectIndependentReplicateMetrics.java", group: "Diagnostics and Quality Control", package: "T30", route: Route::Stock },
-    Tool { name: "CollectInsertSizeMetrics", java_path: "analysis/CollectInsertSizeMetrics.java", group: "Diagnostics and Quality Control", package: "T10", route: Route::Stock },
+    Tool { name: "CollectInsertSizeMetrics", java_path: "analysis/CollectInsertSizeMetrics.java", group: "Diagnostics and Quality Control", package: "T10", route: Route::Native },
     Tool { name: "CollectJumpingLibraryMetrics", java_path: "analysis/CollectJumpingLibraryMetrics.java", group: "Diagnostics and Quality Control", package: "T30", route: Route::Stock },
     Tool { name: "CollectMultipleMetrics", java_path: "analysis/CollectMultipleMetrics.java", group: "Diagnostics and Quality Control", package: "T14", route: Route::Stock },
     Tool { name: "CollectOxoGMetrics", java_path: "analysis/CollectOxoGMetrics.java", group: "Diagnostics and Quality Control", package: "T13", route: Route::Stock },
@@ -62,7 +62,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "CreateBafRegressMetricsFile", java_path: "arrays/CreateBafRegressMetricsFile.java", group: "Genotyping Arrays Manipulation", package: "T07", route: Route::Stock },
     Tool { name: "CreateExtendedIlluminaManifest", java_path: "arrays/illumina/CreateExtendedIlluminaManifest.java", group: "Genotyping Arrays Manipulation", package: "T32B", route: Route::Stock },
     Tool { name: "CreateSequenceDictionary", java_path: "sam/CreateSequenceDictionary.java", group: "Reference", package: "T06", route: Route::Stock },
-    Tool { name: "CreateVerifyIDIntensityContaminationMetricsFile", java_path: "arrays/CreateVerifyIDIntensityContaminationMetricsFile.java", group: "Genotyping Arrays Manipulation", package: "T07", route: Route::Stock },
+    Tool { name: "CreateVerifyIDIntensityContaminationMetricsFile", java_path: "arrays/CreateVerifyIDIntensityContaminationMetricsFile.java", group: "Genotyping Arrays Manipulation", package: "T07", route: Route::Native },
     Tool { name: "CrosscheckFingerprints", java_path: "fingerprint/CrosscheckFingerprints.java", group: "Diagnostics and Quality Control", package: "T24", route: Route::Stock },
     Tool { name: "CrosscheckReadGroupFingerprints", java_path: "fingerprint/CrosscheckReadGroupFingerprints.java", group: "Diagnostics and Quality Control", package: "T24", route: Route::Stock },
     Tool { name: "DownsampleSam", java_path: "sam/DownsampleSam.java", group: "Read Data Manipulation", package: "T03", route: Route::Stock },
