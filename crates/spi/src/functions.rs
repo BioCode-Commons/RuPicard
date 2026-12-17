@@ -725,6 +725,8 @@ pub enum Container {
 pub enum Key {
     /// Null, a string, or a boxed boolean, character or number.
     Value(Value),
+    /// The seven equality fields of a FingerprintIdDetails carrier.
+    FingerprintId(Box<[Value; 7]>),
     /// An object of a Picard class that Rust holds: `id` names it (equal objects
     /// have the same), `hash` is what its `hashCode` gives.
     Ticket {
@@ -740,12 +742,14 @@ impl Key {
         match self {
             Key::Value(v) => 1 + value_size(v),
             Key::Ticket { .. } => 9,
+            Key::FingerprintId(fields) => 5 + fields.iter().map(value_size).sum::<usize>(),
         }
     }
 
     fn write(&self, w: &mut Writer) -> Result<(), WireError> {
         match self {
             Key::Value(v) => v.write(w.bool(false)),
+            Key::FingerprintId(fields) => Value::write_all(fields.as_ref(), w.u8(2)),
             Key::Ticket { id, hash } => {
                 w.bool(true).i32(*id).i32(*hash);
                 Ok(())
@@ -917,6 +921,11 @@ impl History {
     /// `put` or `add`, also of a key that is there.
     pub fn put(&mut self, to: Slot, key: Place) {
         self.step(4).int(to.0).int(key);
+    }
+
+    /// `map.computeIfAbsent(key, k -> nonNullValue)`.
+    pub fn compute_if_absent(&mut self, to: Slot, key: Place) {
+        self.step(10).int(to.0).int(key);
     }
 
     /// `remove`, also of a key that isn't there.
@@ -1572,6 +1581,56 @@ pub fn percent_ratios<T: Transport>(
             Ok(())
         },
         |r| r.java(),
+    )?
+    .all()
+}
+
+/// Paired integer and double columns via HTSJDK FormatUtil.
+pub const OP_FORMAT_NUMBERS: u8 = 15;
+
+/// Parse two columns in row order, retaining the first failure.
+pub fn parse_numbers<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    rows: &[(&JavaString, &JavaString)],
+) -> Result<Results<(i32, f64)>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_FORMAT_NUMBERS,
+        rows,
+        |(a, b)| text_size(Some(*a)) + text_size(Some(*b)),
+        |w, part| {
+            w.bool(true).count(part.len())?;
+            for (a, b) in part {
+                w.java(a)?.java(b)?;
+            }
+            Ok(())
+        },
+        |r| Ok((r.i32()?, read_f64(r)?)),
+    )
+}
+
+/// Format two columns, preserving HTSJDK's locale, rounding mode and non-finite symbols.
+pub fn format_numbers<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    rows: &[(i32, f64)],
+) -> Result<Vec<(JavaString, JavaString)>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_FORMAT_NUMBERS,
+        rows,
+        |_| 12,
+        |w, part| {
+            w.bool(false).count(part.len())?;
+            for (a, b) in part {
+                put_f64(w.i32(*a), *b);
+            }
+            Ok(())
+        },
+        |r| Ok((r.java()?, r.java()?)),
     )?
     .all()
 }

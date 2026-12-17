@@ -12,7 +12,7 @@ BuildBamIndex	sam/BuildBamIndex.java	Read Data Manipulation	T01	native
 CalculateFingerprintMetrics	fingerprint/CalculateFingerprintMetrics.java	Diagnostics and Quality Control	T25	stock
 CalculateReadGroupChecksum	sam/CalculateReadGroupChecksum.java	Diagnostics and Quality Control	S0B	native
 CheckDuplicateMarking	sam/markduplicates/CheckDuplicateMarking.java	Diagnostics and Quality Control	T17	stock
-CheckFingerprint	fingerprint/CheckFingerprint.java	Diagnostics and Quality Control	T25	stock
+CheckFingerprint	fingerprint/CheckFingerprint.java	Diagnostics and Quality Control	T25	native
 CheckIlluminaDirectory	illumina/CheckIlluminaDirectory.java	Base Calling	T33B	stock
 CheckTerminatorBlock	sam/CheckTerminatorBlock.java	Diagnostics and Quality Control	T01	native
 CleanSam	sam/CleanSam.java	Read Data Manipulation	T02	native
@@ -48,7 +48,7 @@ CombineGenotypingArrayVcfs	arrays/CombineGenotypingArrayVcfs.java	Genotyping Arr
 CompareGtcFiles	arrays/illumina/CompareGtcFiles.java	Genotyping Arrays Manipulation	T32B	stock
 CompareMetrics	analysis/CompareMetrics.java	Diagnostics and Quality Control	T07	native
 CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22	stock
-ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Diagnostics and Quality Control	T25	stock
+ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Diagnostics and Quality Control	T25	native
 ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13	stock
 CreateBafRegressMetricsFile	arrays/CreateBafRegressMetricsFile.java	Genotyping Arrays Manipulation	T07	native
 CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B	stock
@@ -77,7 +77,7 @@ IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33
 IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	stock
 IntervalListToBed	util/IntervalListToBed.java	Intervals Manipulation	T06	native
 IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06	stock
-LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25	stock
+LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25	native
 LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	native
 LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23	native
 MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	native

@@ -74,3 +74,6 @@ native	CollectJumpingLibraryMetrics	T30
 native	CollectOxoGMetrics	T13
 native	CollectGcBiasMetrics	T12
 native	CollectRrbsMetrics	T30
+native	LiftOverHaplotypeMap	T25
+native	CheckFingerprint	T25
+native	ConvertHaplotypeDatabaseToVcf	T25

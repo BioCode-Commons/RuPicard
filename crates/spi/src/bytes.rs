@@ -96,3 +96,28 @@ pub fn write_text<T: Transport>(
     }
     Ok(ch.call_ok(SERVICE, OP_WRITE_TEXT, 0)?.end()?)
 }
+
+/// CHECK: HTSJDK's regular input-file check.
+pub fn assert_file_is_readable<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<(), Fault> {
+    ch.req().u8(1).java(path)?;
+    Ok(ch.call_ok(SERVICE, OP_CHECK, 0)?.end()?)
+}
+
+/// Replay IOUtil's open only when Rust failed to open this path.
+pub fn failed_io_util_open<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+    writing: bool,
+) -> Fault {
+    let mut probe = || -> Result<(), Fault> {
+        ch.req().u8(if writing { 3 } else { 2 }).java(path)?;
+        Ok(ch.call_ok(SERVICE, OP_CHECK, 0)?.end()?)
+    };
+    match probe() {
+        Err(f) => f,
+        Ok(()) => Fault::Internal("IOUtil open succeeded after failed native open".into()),
+    }
+}

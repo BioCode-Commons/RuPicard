@@ -37,6 +37,7 @@ public final class Family4 implements Family {
     static final int GAUSSIAN = 12;
     static final int METRIC_RATIOS = 13;
     static final int PERCENT_RATIOS = 14;
+    static final int FORMAT_NUMBERS = 15;
 
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
@@ -86,6 +87,8 @@ public final class Family4 implements Family {
                 in.end();
                 return org.rupicard.boot.Status.OK;
             }
+            case FORMAT_NUMBERS:
+                return Family4Numbers.call(in, out);
             case GAUSSIAN:
                 return Family4Gaussian.next(handle, in, out);
             default:

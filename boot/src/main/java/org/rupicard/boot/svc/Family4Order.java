@@ -1,6 +1,7 @@
 package org.rupicard.boot.svc;
 
 import htsjdk.samtools.util.CollectionUtil;
+import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -13,6 +14,7 @@ import org.rupicard.boot.ProtocolError;
 import org.rupicard.boot.Status;
 import org.rupicard.boot.Stock;
 import org.rupicard.boot.Values;
+import picard.fingerprint.FingerprintIdDetails;
 
 /**
  * ORDER: the iteration order of a real hash map or set (L19.2). For a new one (handle 0) u8 kind and
@@ -98,7 +100,31 @@ final class Family4Order {
 
     /** A key of a request. */
     static Object key(final In in) {
-        return in.bool() ? new Ticket(in.i32(), in.i32()) : Family4Hash.hashable(Values.read(in));
+        switch (in.u8()) {
+            case 0: return Family4Hash.hashable(Values.read(in));
+            case 1: return new Ticket(in.i32(), in.i32());
+            case 2: return fingerprintKey(Values.readArray(in));
+            default: throw new ProtocolError("unknown order key");
+        }
+    }
+
+    // An empty carrier populated with the seven equality fields computed by
+    // Rust. HashMap must see the real key class, including for hash collisions.
+    private static FingerprintIdDetails fingerprintKey(final Object[] values) {
+        final String[] names = {"platformUnit", "runBarcode", "runLane",
+                "molecularBarcode", "library", "file", "sample"};
+        if (values.length != names.length) throw new ProtocolError("fingerprint key size");
+        final FingerprintIdDetails key = new FingerprintIdDetails();
+        try {
+            for (int i = 0; i < names.length; ++i) {
+                final Field field = FingerprintIdDetails.class.getDeclaredField(names[i]);
+                field.setAccessible(true);
+                field.set(key, values[i]);
+            }
+            return key;
+        } catch (ReflectiveOperationException e) {
+            throw ProtocolError.of("fingerprint key", e);
+        }
     }
 
     private void step(final boolean remove, final Object key) throws Stock.Raised {
