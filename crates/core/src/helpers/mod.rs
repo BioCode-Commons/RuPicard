@@ -10,6 +10,7 @@ pub mod hts_fingerprint;
 pub mod hts_intervals;
 pub mod hts_metrics2;
 pub mod hts_metrics3;
+pub mod hts_precheck;
 pub mod hts_records;
 pub mod hts_records2;
 pub mod hts_records3;

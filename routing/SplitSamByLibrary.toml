@@ -1,4 +1,4 @@
-# Local SAM and BAM. Check the output directory before creating any shards.
+# A single named library. The implicit output directory gets the same checks as -O.
 schema = "rupicard-routing/1"
 tool = "SplitSamByLibrary"
 
@@ -22,8 +22,8 @@ syntax = "modern"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
 timezone = ["UTC"]
-preflight = ["input-cram", "output-regular"]
-require = ["INPUT", "OUTPUT", "USE_JDK_DEFLATER"]
+preflight = ["input-cram", "output-regular", "one-library"]
+require = ["INPUT", "USE_JDK_DEFLATER"]
 [rule.values]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
@@ -45,8 +45,8 @@ syntax = "legacy"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
 timezone = ["UTC"]
-preflight = ["input-cram", "output-regular"]
-require = ["INPUT", "OUTPUT", "USE_JDK_DEFLATER"]
+preflight = ["input-cram", "output-regular", "one-library"]
+require = ["INPUT", "USE_JDK_DEFLATER"]
 [rule.values]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
@@ -69,8 +69,8 @@ syntax = "modern"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
 timezone = ["UTC"]
-preflight = ["input-cram", "output-regular"]
-require = ["INPUT", "OUTPUT"]
+preflight = ["input-cram", "output-regular", "one-library"]
+require = ["INPUT"]
 [rule.values]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
@@ -92,8 +92,8 @@ syntax = "legacy"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
 timezone = ["UTC"]
-preflight = ["input-cram", "output-regular"]
-require = ["INPUT", "OUTPUT"]
+preflight = ["input-cram", "output-regular", "one-library"]
+require = ["INPUT"]
 [rule.values]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]

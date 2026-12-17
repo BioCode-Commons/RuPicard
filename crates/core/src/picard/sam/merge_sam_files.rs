@@ -1,5 +1,7 @@
 //! Port of `picard/sam/MergeSamFiles.java` (owner: T02).
-//! MERGE-MULTI and MERGE-INTERVALS exclude reader identity ordering.
+//! Multiple readers are admitted only for a coordinate/queryname merge.
+//! ComparableSamRecordIterator returns the record comparison even on a tie.
+//! Preserve reader order including duplicates for RuHTSJDK's merge queue.
 //! Even a single reader needs the merged header and the merge lookahead.
 
 use crate::helpers::{hts_records as hts, hts_sort as sort};
@@ -57,9 +59,6 @@ impl<T: Transport> Program<T> for MergeSamFiles {
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
         let opts = hts::common(clp)?;
         let inputs = strings(clp, "INPUT")?;
-        let [input] = inputs.as_slice() else {
-            return Err(Fault::Internal("expected one INPUT".into()));
-        };
         let output = hts::file(clp, CLASS, "OUTPUT")?;
         let order = sort::order(clp, CLASS)?;
         let assume = hts::field(clp, CLASS, "ASSUME_SORTED")? == Value::Bool(true);
@@ -70,13 +69,27 @@ impl<T: Transport> Program<T> for MergeSamFiles {
 
         // Preflight checked readability. Picard opens the reader before
         // checking OUTPUT, unlike SortSam.
-        let mut reader = hts::open(ch, input, &opts.validation_stringency)?;
-        let source = reader
-            .getSharedFileHeader()
-            .ok_or_else(|| Fault::Internal("missing SAM header".into()))?;
-        let matched = source.getSortOrder() == order;
+        let mut readers = Vec::with_capacity(inputs.len());
+        let mut headers = Vec::with_capacity(inputs.len());
+        let mut matched = true;
+        for input in &inputs {
+            let reader = hts::open(ch, input, &opts.validation_stringency)?;
+            let header = reader
+                .getSharedFileHeader()
+                .ok_or_else(|| Fault::Internal("missing SAM header".into()))?;
+            matched &= header.getSortOrder() == order;
+            headers.push(header);
+            readers.push(reader);
+        }
         bytes::assert_file_is_writable(ch, &JavaString::of(&output))?;
         let presorted = matched || order == SortOrder::unsorted || assume;
+        if readers.len() > 1
+            && !(presorted && matches!(order, SortOrder::coordinate | SortOrder::queryname))
+        {
+            return Err(Fault::Internal(
+                "merge order changed after preflight".into(),
+            ));
+        }
         let merge_order = if presorted {
             sort::info(
                 ch,
@@ -95,14 +108,10 @@ impl<T: Transport> Program<T> for MergeSamFiles {
             SortOrder::unsorted
         };
 
-        let merger = SamFileHeaderMerger::new(merge_order, [source], merge_dicts)
+        let merger = SamFileHeaderMerger::new(merge_order, headers, merge_dicts)
             .map_err(|e| merge_error(ch, e))?;
-        let iter = MergingSamRecordIterator::fromReaders(
-            &merger,
-            std::slice::from_mut(&mut reader),
-            assume,
-        )
-        .map_err(|e| merge_error(ch, e))?;
+        let iter = MergingSamRecordIterator::fromReaders(&merger, &mut readers, assume)
+            .map_err(|e| merge_error(ch, e))?;
         let mut header = merger
             .getMergedHeader()
             .tryClone()
@@ -137,7 +146,9 @@ impl<T: Transport> Program<T> for MergeSamFiles {
             Ok(sorter)
         })();
         let result = result.and_then(|sorter| {
-            let _ = reader.close();
+            for reader in &mut readers {
+                let _ = reader.close();
+            }
             if let Some(sorter) = sorter {
                 writer.set_sort_order_checking(ch, false, &output)?;
                 sorter.drain(ch, &output, |ch, mut rec| writer.add(ch, &mut rec, &output))?;

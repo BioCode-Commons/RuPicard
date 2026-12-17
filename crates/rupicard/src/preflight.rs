@@ -67,7 +67,7 @@
 //!   nesting ends stock), so that one exists is enough. The home directory is
 //!   the JVM's `user.home`, which is not HOME: that of the user's row in
 //!   `/etc/passwd` or, only if there is none, in the answer of `/usr/bin/getent`
-//!   (the one program the launcher starts; its time is limited).
+//!   (its time is limited).
 //!
 //! Nothing is created, written, locked or printed; the reason is only for
 //! `--explain-route`, and stock reports every error itself. No stream is
@@ -75,8 +75,9 @@
 //! (opening a FIFO, even with `O_NONBLOCK`, would release a waiting writer and
 //! then kill it with SIGPIPE), and only a regular file is then opened for
 //! reading, through that same descriptor. So no other file can slip in between
-//! the two. At most four bytes are read per input, without updating the access time where the
-//! user owns the file.
+//! the two. The ordinary probe reads at most four bytes. A header rule
+//! additionally retains each INPUT for a bounded child, requiring O_NOATIME.
+//! The child runs only after the other checks, including record placement.
 //!
 //! Visible differences from running stock alone:
 //!
@@ -102,6 +103,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::ioargs::{Condition, Form, IoUse, MadeIn, MadeOutput};
+use crate::precheck;
 use crate::routing::{self, Arg, Evaluation, Invocation, Rule, State, Table};
 
 /// `CramHeader.MAGIC`: what `SamStreams.isCRAMFile` compares the first bytes
@@ -129,6 +131,10 @@ pub enum Check {
     /// Every output is absent or a regular file, and a directory in which the
     /// tool makes files holds nothing else either.
     OutputRegular,
+    /// Multiple INPUT readers must use a record comparator.
+    MergeOrderSorted,
+    /// One named library, distinct from the lazy unknown shard.
+    OneLibrary,
 }
 
 impl Check {
@@ -139,6 +145,8 @@ impl Check {
             Check::InputCram => "input-cram",
             Check::ReferenceFastaIndexed => "reference-fasta-indexed",
             Check::OutputRegular => "output-regular",
+            Check::MergeOrderSorted => "merge-order-sorted",
+            Check::OneLibrary => "one-library",
         }
     }
 
@@ -151,9 +159,11 @@ impl Check {
                 "input-cram" => Check::InputCram,
                 "reference-fasta-indexed" => Check::ReferenceFastaIndexed,
                 "output-regular" => Check::OutputRegular,
+                "merge-order-sorted" => Check::MergeOrderSorted,
+                "one-library" => Check::OneLibrary,
                 _ => {
                     return Err(format!(
-                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed)"
+                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library)"
                     ));
                 }
             };
@@ -246,7 +256,7 @@ fn regular(f: &File, resolved: &Path) -> Result<(), String> {
 }
 
 /// Opens a located regular file for reading, as that same file.
-fn open_located(f: &File) -> Result<File, String> {
+fn open_located(f: &File, require_noatime: bool) -> Result<File, String> {
     let open = |flags: i32| {
         OpenOptions::new()
             .read(true)
@@ -255,7 +265,7 @@ fn open_located(f: &File) -> Result<File, String> {
     };
     // O_NOATIME is refused (EPERM) for a file of another user
     let r = match open(O_NOATIME) {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => open(0),
+        Err(e) if !require_noatime && e.kind() == io::ErrorKind::PermissionDenied => open(0),
         r => r,
     };
     let r = r.map_err(|e| format!("cannot be opened: {e}"))?;
@@ -276,6 +286,7 @@ fn open_located(f: &File) -> Result<File, String> {
 enum Input {
     Regular,
     ExcludeCram,
+    Header,
     Fasta,
     Fai,
 }
@@ -291,21 +302,22 @@ pub fn check_input(p: &Path, cwd: Option<&Path>, cram: bool) -> Result<(), Strin
             Input::Regular
         },
     )
+    .map(drop)
 }
 
-fn inspect_input(p: &Path, cwd: Option<&Path>, kind: Input) -> Result<(), String> {
+fn inspect_input(p: &Path, cwd: Option<&Path>, kind: Input) -> Result<File, String> {
     let Some(resolved) = resolve(p, cwd)? else {
         return Err("does not exist".to_string());
     };
     let located = locate(p).map_err(unknown)?;
     regular(&located, &resolved)?;
-    let f = open_located(&located)?;
+    let f = open_located(&located, kind == Input::Header)?;
     if kind == Input::Fai && f.metadata().map_err(unknown)?.len() == 0 {
         return Err("is an empty FASTA index".into());
     }
-    if matches!(kind, Input::ExcludeCram | Input::Fasta) {
+    if matches!(kind, Input::ExcludeCram | Input::Fasta | Input::Header) {
         let mut head = Vec::with_capacity(CRAM_MAGIC.len());
-        f.take(CRAM_MAGIC.len() as u64)
+        (&f).take(CRAM_MAGIC.len() as u64)
             .read_to_end(&mut head)
             .map_err(|e| format!("cannot be read: {e}"))?;
         if head == CRAM_MAGIC {
@@ -317,7 +329,7 @@ fn inspect_input(p: &Path, cwd: Option<&Path>, kind: Input) -> Result<(), String
             return Err("does not start with a plain FASTA header".into());
         }
     }
-    Ok(())
+    Ok(f)
 }
 
 /// Why an output of this path goes to stock, if it does.
@@ -749,6 +761,8 @@ fn is_list(v: &str, endings: &[String]) -> bool {
 /// identities even for names derived by the tool and names reached by links.
 #[derive(Default)]
 pub struct Targets {
+    header_check: Option<Check>,
+    headers: Vec<precheck::Header>,
     lookups: Vec<PathBuf>,
     temporary: Vec<PathBuf>,
     absent: HashSet<Ident>,
@@ -864,7 +878,47 @@ fn check_files(
     }
     let asked = |c: Check| rule.preflight.contains(&c);
     let cram = asked(Check::InputCram);
+    let count = args.iter().filter(|a| a.name == "INPUT").count();
+    if asked(Check::MergeOrderSorted)
+        && args.iter().any(|a| a.name == "ASSUME_SORTED")
+        && args.iter().any(|a| a.name == "ASSUME_SORT_ORDER")
+    {
+        return Err("conflicting sort assumptions".into());
+    }
+    if asked(Check::OneLibrary) {
+        targets.header_check = Some(Check::OneLibrary);
+    } else if asked(Check::MergeOrderSorted) && count != 1 {
+        // A single reader is never compared, even when re-sorting.
+        targets.header_check = Some(Check::MergeOrderSorted);
+    }
+    if targets.header_check.is_some() && count > precheck::MAX_INPUTS {
+        return Err("too many inputs for header check".into());
+    }
     let used = |io: &IoUse| (io.input || io.output) && io.form != Form::Tmp;
+    // SplitSamByLibrary initializes OUTPUT to new File(".").getAbsoluteFile().
+    // Supply that directory only to the file checks. Keep argv and Barclay intact.
+    let implicit = Arg {
+        name: "OUTPUT".into(),
+        value: ".".into(),
+    };
+    let default_dir = table.tool == "SplitSamByLibrary"
+        && asked(Check::OneLibrary)
+        && !args.iter().any(|a| a.name == "OUTPUT");
+    let mut with_dir;
+    let args = if default_dir {
+        if !table
+            .defaults
+            .iter()
+            .any(|(n, io)| n == "OUTPUT" && io.output && io.form == Form::Dir)
+        {
+            return Err("cannot check default OUTPUT directory".into());
+        }
+        with_dir = args.to_vec();
+        with_dir.push(implicit);
+        &with_dir[..]
+    } else {
+        args
+    };
     for (n, io) in &table.defaults {
         if used(io) && !args.iter().any(|a| &a.name == n) {
             return Err(format!("{n} is not given and has a default"));
@@ -946,6 +1000,9 @@ fn check_files(
                 return Err(why(a, "does not end in .fa or .fasta".into()));
             }
             inspect_input(p, cwd, Input::Fasta).map_err(|e| why(a, e))?;
+        } else if io.input && a.name == "INPUT" && targets.header_check.is_some() {
+            let file = inspect_input(p, cwd, Input::Header).map_err(|e| why(a, e))?;
+            targets.headers.push(precheck::Header::new(&a.value, file)?);
         } else if io.input && (cram || asked(Check::InputRegular)) {
             check_input(p, cwd, cram).map_err(|e| why(a, e))?;
         }
@@ -1529,6 +1586,20 @@ pub fn admit(table: &Table, inv: &Invocation<'_>, min_state: State) -> Result<Ev
         };
         if let Some(out) = record_path(inv) {
             targets.check_record(out, inv.cwd)?;
+        }
+        if let Some(check) = targets.header_check {
+            let can_wait = std::fs::read_to_string("/proc/self/status")
+                .is_ok_and(|s| children_can_be_awaited(&s));
+            if !can_wait {
+                return Ok(Evaluation::NoMatch("cannot wait for header helper".into()));
+            }
+            if let Err(e) = precheck::run(check, &table.tool, args, &targets.headers) {
+                return Ok(Evaluation::NoMatch(format!(
+                    "preflight of rule {}: {}: {e}",
+                    rule.id,
+                    check.as_str()
+                )));
+            }
         }
     }
     Ok(evaluation)

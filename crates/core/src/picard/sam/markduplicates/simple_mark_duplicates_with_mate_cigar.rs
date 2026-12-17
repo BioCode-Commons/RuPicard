@@ -172,10 +172,14 @@ pub(super) fn run<T: Transport>(
     let caps = caps(runtime::memory(ch)?.max)?;
     let policy = ValidationStringency::valueOf(&opts.common.validation_stringency)
         .map_err(Fault::Internal)?;
+    // One reader: its route admits exactly one INPUT.
+    let [input] = opts.inputs.as_slice() else {
+        return Err(Fault::Internal("expected one INPUT".into()));
+    };
     let mut reader = SamReaderFactory::makeDefault()
         .setValidationStringency(policy)
         .enable([SamReaderFactoryOption::EAGERLY_DECODE])
-        .open(&opts.input)
+        .open(input)
         .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
     let header = reader
         .getSharedFileHeader()

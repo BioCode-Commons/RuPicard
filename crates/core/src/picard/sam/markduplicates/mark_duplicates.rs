@@ -11,8 +11,9 @@ use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception;
 use ruhtsjdk::htsjdk::samtools::util::{SortingCollection, SortingError, SortingLongCollection};
 use ruhtsjdk::htsjdk::samtools::{
-    CoordinateSortedPairInfoMap, GroupOrder, PairInfoMapError, SAMRecord, SAMRecordError,
-    SAMTagValue, SamReader, SamReaderFactory, SamReaderFactoryOption, SortOrder,
+    CoordinateSortedPairInfoMap, FactorySamReader, GroupOrder, MergingSamRecordIterator,
+    PairInfoMapError, SAMFileHeader, SAMRecord, SAMRecordError, SAMTagValue, SamFileHeaderMerger,
+    SamMergeError, SamReadIterator, SamReader, SamReaderFactory, SamReaderFactoryOption, SortOrder,
     ValidationStringency,
 };
 use rupicard_boundary::batch::Caps;
@@ -23,6 +24,7 @@ use rupicard_spi::{bytes, markdup_sort, runtime};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub(crate) const CLASS: &str = "picard.sam.markduplicates.MarkDuplicates";
 
@@ -299,6 +301,108 @@ impl Ends {
     }
 }
 
+// openInputs is repeated on both passes. Keep input header identities
+// for RG/PG translations. Never merge a single reader (its PGs, comments
+// and group order must survive unchanged).
+struct Inputs {
+    readers: Vec<FactorySamReader<'static>>,
+    merger: Option<SamFileHeaderMerger>,
+    header: Arc<SAMFileHeader>,
+    assume: bool,
+}
+
+impl Inputs {
+    fn open<T: Transport>(ch: &mut Channel<T>, opts: &Options, eager: bool) -> Result<Self, Fault> {
+        let policy = ValidationStringency::valueOf(&opts.common.validation_stringency)
+            .map_err(Fault::Internal)?;
+        let mut readers = Vec::new();
+        let mut headers = Vec::new();
+        for path in &opts.inputs {
+            let mut factory = SamReaderFactory::makeDefault();
+            factory.setValidationStringency(policy);
+            if eager {
+                factory.enable([SamReaderFactoryOption::EAGERLY_DECODE]);
+            }
+            let reader = factory
+                .open(path)
+                .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+            headers.push(
+                reader
+                    .getSharedFileHeader()
+                    .ok_or_else(|| Fault::Internal("missing header".into()))?,
+            );
+            readers.push(reader);
+        }
+        let first = headers
+            .first()
+            .ok_or_else(|| Fault::Internal("missing INPUT".into()))?;
+        let (header, merger) = if readers.len() == 1 {
+            (first.clone(), None)
+        } else {
+            let order = opts.assume.unwrap_or_else(|| first.getSortOrder());
+            if !matches!(order, SortOrder::coordinate | SortOrder::queryname) {
+                return Err(Fault::Internal(
+                    "merge order changed after preflight".into(),
+                ));
+            }
+            let merger =
+                SamFileHeaderMerger::new(order, headers, false).map_err(|e| merge_error(ch, e))?;
+            (merger.sharedHeader(), Some(merger))
+        };
+        Ok(Self {
+            readers,
+            merger,
+            header,
+            assume: opts.assume.is_some(),
+        })
+    }
+
+    fn records<T: Transport>(&mut self, ch: &mut Channel<T>) -> Result<Records<'_>, Fault> {
+        match &self.merger {
+            None => self.readers[0]
+                .iterator()
+                .map(|it| Records::Single(Box::new(it)))
+                .map_err(|e| hts::read_error(ch, e)),
+            Some(merger) => {
+                MergingSamRecordIterator::fromReaders(merger, &mut self.readers, self.assume)
+                    .map(|it| Records::Merged(Box::new(it)))
+                    .map_err(|e| merge_error(ch, e))
+            }
+        }
+    }
+}
+
+enum Records<'a> {
+    Single(Box<SamReadIterator<'a>>),
+    Merged(Box<MergingSamRecordIterator<'a>>),
+}
+
+impl Iterator for Records<'_> {
+    type Item = Result<SAMRecord, SamMergeError>;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Single(it) => it.next().map(|r| r.map_err(Into::into)),
+            Self::Merged(it) => it.next(),
+        }
+    }
+}
+
+impl Records<'_> {
+    fn close(&mut self) {
+        match self {
+            Self::Single(it) => it.close(),
+            Self::Merged(it) => it.close(),
+        }
+    }
+}
+
+fn merge_error<T: Transport>(ch: &mut Channel<T>, e: SamMergeError) -> Fault {
+    match e {
+        SamMergeError::Reader(e) => hts::read_error(ch, *e),
+        _ => hts::exception(ch, e.className(), e.getMessage()),
+    }
+}
+
 fn build<T: Transport>(
     ch: &mut Channel<T>,
     opts: &Options,
@@ -321,20 +425,11 @@ fn build<T: Transport>(
         pairs: new_sort()?,
         fragments: new_sort()?,
     };
-    let mut reader = SamReaderFactory::makeDefault()
-        .setValidationStringency(
-            ValidationStringency::valueOf(&opts.common.validation_stringency)
-                .map_err(Fault::Internal)?,
-        )
-        .enable([SamReaderFactoryOption::EAGERLY_DECODE])
-        .open(&opts.input)
-        .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
-    let header = reader
-        .getSharedFileHeader()
-        .ok_or_else(|| Fault::Internal("missing header".into()))?;
+    let mut inputs = Inputs::open(ch, opts, true)?;
+    let header = inputs.header.clone();
     let order = opts.assume.unwrap_or_else(|| header.getSortOrder());
     let query = order == SortOrder::queryname;
-    let mut it = reader.iterator().map_err(|e| hts::read_error(ch, e))?;
+    let mut it = inputs.records(ch)?;
     let mut mates = if query {
         Mates::Query(HashMap::new())
     } else {
@@ -350,7 +445,7 @@ fn build<T: Transport>(
     let mut previous = String::new();
     let mut first_index = 0;
     for result in &mut it {
-        let rec = result.map_err(|e| hts::read_error(ch, e))?;
+        let rec = result.map_err(|e| merge_error(ch, e))?;
         pg.see(
             rec.getStringAttribute("PG")
                 .map_err(|e| error(ch, e.into()))?,
@@ -668,11 +763,9 @@ fn write_bam<T: Transport>(
     libraries: &mut Libraries,
     indices: &mut Indices,
 ) -> Result<(), Fault> {
-    let mut reader = hts::open(clp.ch, &opts.input, &opts.common.validation_stringency)?;
-    let header = reader
-        .getSharedFileHeader()
-        .ok_or_else(|| Fault::Internal("missing header".into()))?;
-    let mut it = reader.iterator().map_err(|e| hts::read_error(clp.ch, e))?;
+    let mut inputs = Inputs::open(clp.ch, opts, false)?;
+    let header = inputs.header.clone();
+    let mut it = inputs.records(clp.ch)?;
     let order = opts.assume.unwrap_or_else(|| header.getSortOrder());
     let query = order == SortOrder::queryname;
     let mut output_header = header
@@ -732,7 +825,7 @@ fn write_bam<T: Transport>(
         let mut last = (String::new(), 0);
         let mut backwards = 0;
         for (index, item) in (0i64..).zip(&mut it) {
-            let mut rec = item.map_err(|e| hts::read_error(ch, e))?;
+            let mut rec = item.map_err(|e| merge_error(ch, e))?;
             let name = rec.getReadName();
             let same = query && name == duplicate_name.as_deref();
             let duplicate = duplicates

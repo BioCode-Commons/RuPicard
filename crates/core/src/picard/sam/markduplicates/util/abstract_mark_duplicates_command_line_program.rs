@@ -22,7 +22,7 @@ const PARENT: &str = "picard.sam.markduplicates.util.AbstractMarkDuplicatesComma
 
 pub(crate) struct Options {
     pub common: CommonArguments,
-    pub input: String,
+    pub inputs: Vec<String>,
     pub output: String,
     pub metrics: String,
     pub tmp: Vec<String>,
@@ -63,9 +63,15 @@ impl Options {
         let Value::List(inputs) = hts::field(clp, PARENT, "INPUT")? else {
             return Err(Fault::Internal("missing INPUT".into()));
         };
-        let [Value::Str(input)] = &inputs[..] else {
-            return Err(Fault::Internal("expected one INPUT".into()));
-        };
+        let inputs = inputs
+            .into_iter()
+            .map(|input| match input {
+                Value::Str(s) => s
+                    .to_string_exact()
+                    .ok_or_else(|| Fault::Internal("invalid INPUT".into())),
+                _ => Err(Fault::Internal("non-string INPUT".into())),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let Value::Double(ratio) = hts::field(clp, CLASS, "SORTING_COLLECTION_SIZE_RATIO")? else {
             return Err(Fault::Internal("missing ratio".into()));
         };
@@ -81,6 +87,11 @@ impl Options {
             .map(SortOrder::valueOf)
             .transpose()
             .map_err(Fault::Internal)?;
+        let assume = if boolean(hts::field(clp, PARENT, "ASSUME_SORTED")?)? {
+            Some(SortOrder::coordinate)
+        } else {
+            assume
+        };
         let scoring = ScoringStrategy::valueOf(
             &text(hts::field(clp, PARENT, "DUPLICATE_SCORING_STRATEGY")?)?.unwrap_or_default(),
         )
@@ -98,7 +109,7 @@ impl Options {
         runtime::release(clp.ch, handle)?;
         Ok(Self {
             common: hts::common(clp)?,
-            input: input.to_string_lossy(),
+            inputs,
             output: hts::file(clp, PARENT, "OUTPUT")?,
             metrics: hts::file(clp, PARENT, "METRICS_FILE")?,
             tmp: clp

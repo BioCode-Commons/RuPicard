@@ -79,3 +79,6 @@ module	helpers	crates/core/src/helpers/hts_metrics3.rs	T30
 module	helpers	crates/core/src/helpers/hts_fingerprint.rs	T25
 module	helpers	crates/core/src/helpers/hts_dupmisc.rs	T30
 module	helpers	crates/core/src/helpers/hts_arrays.rs	T32B
+module	cli	crates/rupicard/src/bin/rupicard_precheck.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/precheck.rs	P0-LAUNCH
+module	helpers	crates/core/src/helpers/hts_precheck.rs	T02
