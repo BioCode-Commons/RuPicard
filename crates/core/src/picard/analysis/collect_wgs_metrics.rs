@@ -5,6 +5,7 @@ use super::abstract_wgs_metrics_collector::filters;
 use super::single_pass_sam_program::boolean;
 use super::wgs_metrics::{COLUMNS, Counts};
 use super::wgs_metrics_processor_impl::{LocusLog, Progress};
+use crate::helpers::hts_pipeline2::locus_error;
 use crate::helpers::{
     hts_records::{self, exception, field},
     hts_wgs::Metrics,
@@ -14,7 +15,7 @@ use crate::picard::picard_exception::picard_exception_from;
 use ruhtsjdk::htsjdk::samtools::{
     SAMException,
     reference::ReferenceSequenceFileWalker,
-    util::{LocusIteratorError, SamLocusIterator, SequenceUtil},
+    util::{SamLocusIterator, SequenceUtil},
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -56,13 +57,6 @@ fn ref_error<T: Transport>(ch: &mut Channel<T>, err: SAMException) -> Fault {
         return fault;
     }
     exception(ch, err.getClassName(), err.getMessage().map(str::to_owned))
-}
-
-fn locus_error<T: Transport>(ch: &mut Channel<T>, err: LocusIteratorError) -> Fault {
-    match err {
-        LocusIteratorError::Input(e) => crate::helpers::hts_pipeline2::filter_error(ch, e),
-        e => exception(ch, e.className(), e.getMessage()),
-    }
 }
 
 pub(super) enum Report {

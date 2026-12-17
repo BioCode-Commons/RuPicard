@@ -1,7 +1,7 @@
 //! Port of `picard/sam/SamErrorMetric/CollectSamErrorMetrics.java` (owner: T31).
 
 use super::base_error_aggregation::{Tables, reports};
-use crate::helpers::{hts_records as hts, hts_sort::info};
+use crate::helpers::{hts_pipeline2::locus_error, hts_records as hts, hts_sort::info};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception;
 use crate::picard::sam::markduplicates::util::{
@@ -12,7 +12,7 @@ use ruhtsjdk::htsjdk::samtools::{
     reference::{
         ReferenceSequenceFileWalker, SamLocusAndReferenceError, SamLocusAndReferenceIterator,
     },
-    util::{LocusIteratorError, SamLocusIterator},
+    util::SamLocusIterator,
 };
 use rupicard_boundary::{
     channel::{Channel, Fault, Transport},
@@ -28,12 +28,11 @@ const CLASS: &str = "picard.sam.SamErrorMetric.CollectSamErrorMetrics";
 #[derive(Default)]
 pub struct CollectSamErrorMetrics;
 
-fn locus_error<T: Transport>(ch: &mut Channel<T>, err: LocusIteratorError) -> Fault {
-    hts::exception(ch, err.className(), err.getMessage())
-}
-
 fn iter_error<T: Transport>(ch: &mut Channel<T>, err: SamLocusAndReferenceError) -> Fault {
-    hts::exception(ch, err.className(), err.getMessage())
+    match err {
+        SamLocusAndReferenceError::Source(e) => locus_error(ch, *e),
+        e => hts::exception(ch, e.className(), e.getMessage()),
+    }
 }
 
 impl<T: Transport> Program<T> for CollectSamErrorMetrics {

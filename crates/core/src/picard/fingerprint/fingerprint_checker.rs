@@ -19,7 +19,7 @@ use crate::picard::picard_exception::picard_exception_from;
 use crate::{helpers::hts_records, picard::picard_exception::picard_exception};
 use ruhtsjdk::htsjdk::samtools::{
     SamReader, SortOrder,
-    util::{IntervalList, LocusIteratorError, SamLocusIterator},
+    util::{IntervalList, SamLocusIterator},
 };
 use ruhtsjdk::htsjdk::{
     samtools::{SAMSequenceDictionary, util::SequenceUtil},
@@ -366,10 +366,7 @@ pub(super) fn reads<'a, T: Transport>(
         .map_err(Fault::Internal)?;
     let groups = intervals.getHeader().getReadGroups();
     let sort = intervals.getHeader().getSortOrder();
-    let locus_error = |ch: &mut Channel<T>, err: LocusIteratorError| match err {
-        LocusIteratorError::Input(e) => crate::helpers::hts_pipeline2::filter_error(ch, e),
-        e => exception(ch, e.className(), e.getMessage()),
-    };
+    use crate::helpers::hts_pipeline2::locus_error;
     let log = crate::helpers::hts_fingerprint::LocusLog::new();
     let result = SamLocusIterator::withIntervals(&mut reader, &intervals);
     log.replay(ch)?;
