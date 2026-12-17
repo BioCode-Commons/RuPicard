@@ -529,6 +529,11 @@ public final class Family0 implements Family {
                         constructor.setAccessible(true);
                         return (Throwable) constructor.newInstance(children);
                     case A_MESSAGE_AND_CAUSE:
+                        // The caller supplies the complete source-qualified text.
+                        if (c == htsjdk.tribble.TribbleException.MalformedFeatureFile.class) {
+                            return new htsjdk.tribble.TribbleException.MalformedFeatureFile(
+                                    message, null, (Exception) cause);
+                        }
                         return (Throwable) c.getConstructor(String.class, Throwable.class).newInstance(message, cause);
                     default:
                         return (Throwable) c.getConstructor(Throwable.class).newInstance(cause);

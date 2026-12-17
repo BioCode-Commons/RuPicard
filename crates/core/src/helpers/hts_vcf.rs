@@ -1,7 +1,7 @@
 //! Shared adapters for VCF. Record coding and header
 //! ordering are RuHTSJDK's. The JVM formats QUAL in bounded groups.
 use crate::picard::cmdline::command_line_program::Clp;
-use crate::picard::picard_exception::throwable;
+use crate::picard::picard_exception::{throwable, throwable_from};
 use ruhtsjdk::htsjdk::tribble::SimpleFeature;
 use ruhtsjdk::htsjdk::{
     tribble::TribbleException,
@@ -32,6 +32,54 @@ pub(crate) fn file<T: Transport>(
     }
 }
 
+// The unindexed Tribble path uses gzip even for a BGZF file. Header
+// decoding can wrap the same I/O failure as a VCFCodecError. Match only
+// observed decoder diagnostics. Tabix has its own reader and CRC policy.
+fn gzip_exception(e: &(dyn Error + 'static)) -> Option<(&'static str, &'static str)> {
+    const TRAILER: &str = "corrupt gzip stream does not have a matching checksum";
+    const SHORT: &str = "incomplete deflate stream";
+    if let Some(err) = e.downcast_ref::<io::Error>() {
+        match (err.kind(), err.to_string().as_str()) {
+            (io::ErrorKind::InvalidInput, TRAILER) => (),
+            (io::ErrorKind::UnexpectedEof, SHORT) => {
+                return Some((
+                    "java.io.EOFException",
+                    "Unexpected end of ZLIB input stream",
+                ));
+            }
+            _ => return None,
+        }
+    } else if !e.downcast_ref::<VCFCodecError>().is_some_and(|codec| {
+        codec.className() == "java.io.IOException" && codec.getMessage() == Some(TRAILER)
+    }) {
+        return None;
+    }
+    Some(("java.util.zip.ZipException", "Corrupt GZIP trailer"))
+}
+
+fn header_error<T: Transport>(ch: &mut Channel<T>, input: &JavaString, wrapped: Fault) -> Fault {
+    let Fault::Thrown(ref cause) = wrapped else {
+        return wrapped;
+    };
+    let uri = match runtime::hts_path_uri_string(ch, input) {
+        Ok(Some(s)) => s,
+        Ok(None) => return Fault::Internal("missing input URI".into()),
+        Err(f) => return f,
+    };
+    let mut text = JavaString::of("Unable to parse header with error: ");
+    if let Some(message) = cause.message() {
+        text.0.extend_from_slice(&message.0);
+    }
+    text.0.extend(", for input source: ".encode_utf16());
+    text.0.extend(uri.0);
+    throwable(
+        ch,
+        "htsjdk.tribble.TribbleException$MalformedFeatureFile",
+        Some(&text),
+        Some(cause),
+    )
+}
+
 // The whole-file Tribble iterator sets the input source on a codec exception.
 // The library can instead carry it inside an I/O error from advancing the cursor.
 pub(crate) fn read_error<T: Transport>(
@@ -39,9 +87,47 @@ pub(crate) fn read_error<T: Transport>(
     input: &JavaString,
     error: io::Error,
 ) -> Fault {
+    if input.to_string_lossy().ends_with(".vcf.gz") {
+        let msg = error.to_string();
+        if error.kind() == io::ErrorKind::UnexpectedEof
+            && msg.starts_with("Premature end of file: ")
+        {
+            return throwable(
+                ch,
+                "htsjdk.samtools.FileTruncatedException",
+                Some(&JavaString::of(&msg)),
+                None,
+            );
+        }
+        if msg.starts_with("GZIP ISIZE mismatch: ") {
+            return throwable(
+                ch,
+                "htsjdk.samtools.SAMFormatException",
+                Some(&JavaString::of("Did not inflate expected amount")),
+                None,
+            );
+        }
+    }
     const TRIBBLE: &str = "htsjdk.tribble.TribbleException";
-    let mut cause: Option<&dyn Error> = error.get_ref().map(|e| e as &dyn Error);
+    let mut cause: Option<&dyn Error> = Some(&error);
+    let mut header = false;
     while let Some(e) = cause {
+        if let Some((class, message)) = gzip_exception(e)
+            && input.to_string_lossy().ends_with(".vcf.gz")
+        {
+            let zip = throwable(ch, class, Some(&JavaString::of(message)), None);
+            let Fault::Thrown(zip) = zip else { return zip };
+            let wrapped = throwable_from(ch, "htsjdk.samtools.util.RuntimeIOException", &zip);
+            if header {
+                return header_error(ch, input, wrapped);
+            }
+            return wrapped;
+        }
+        header |= e.downcast_ref::<TribbleException>().is_some_and(|t| {
+            t.getClassName() == "htsjdk.tribble.TribbleException$MalformedFeatureFile"
+                && t.getMessage()
+                    .starts_with("Unable to parse header with error: ")
+        });
         if let Some(codec) = e.downcast_ref::<VCFCodecError>()
             && codec.className() == TRIBBLE
             && let Some(message) = codec.getMessage()
@@ -285,6 +371,54 @@ use ruhtsjdk::htsjdk::{
 use rupicard_spi::functions::{self, History, Key, Source};
 use std::sync::Arc;
 
+use ruhtsjdk::htsjdk::tribble::{
+    CodecSource, FeatureCodecHeader,
+    readers::{LineIteratorImpl, SynchronousLineReader},
+};
+
+// TribbleIndexedFeatureReader.WFIterator and readHeader put a
+// PositionalBufferedStream under SynchronousLineReader. Its bulk read
+// fills the request unless EOF intervenes. RuHTSJDK's Rust Read instead
+// returns a short buffered prefix. Complete the request here so an error
+// in the rest of that buffer surfaces before any of its lines are emitted.
+struct Fill<R>(R);
+impl<R: io::Read> io::Read for Fill<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut n = 0;
+        while n < buf.len() {
+            match self.0.read(&mut buf[n..])? {
+                0 => break,
+                count => n += count,
+            }
+        }
+        Ok(n)
+    }
+}
+struct Lines<R: io::Read>(LineIteratorImpl<SynchronousLineReader<Fill<R>>>);
+impl<R: io::Read> CodecSource<Codec> for Lines<R> {
+    type Input = R;
+    fn fromStream(input: R) -> io::Result<Self> {
+        Ok(Self(LineIteratorImpl::new(SynchronousLineReader::new(
+            Fill(input),
+        ))))
+    }
+    fn decodeRecord(&mut self, codec: &mut Codec) -> io::Result<Option<Row>> {
+        codec.decodeIterator(&mut self.0)
+    }
+    fn readSourceHeader(
+        &mut self,
+        codec: &mut Codec,
+    ) -> io::Result<FeatureCodecHeader<Arc<VCFHeader>>> {
+        codec.readLineHeader(&mut self.0)
+    }
+    fn sourceDone(&mut self) -> io::Result<bool> {
+        Ok(!self.0.hasNext()?)
+    }
+    fn closeSource(&mut self) {
+        self.0.close()
+    }
+}
+
 struct Codec {
     inner: VCFCodec,
     strict: bool,
@@ -319,7 +453,7 @@ impl Feature for Row {}
 impl FeatureCodec for Codec {
     type Record = Row;
     type Header = Arc<VCFHeader>;
-    type Source<R: io::Read> = <VCFCodec as FeatureCodec>::Source<R>;
+    type Source<R: io::Read> = Lines<R>;
     type IndexableSource<R: io::Read> = <VCFCodec as FeatureCodec>::IndexableSource<R>;
     fn getFeatureType(&self) -> &'static str {
         self.inner.getFeatureType()
@@ -401,7 +535,146 @@ impl Codec {
     }
 }
 
-type Reader = Box<dyn FeatureReader<Record = Row, Header = Arc<VCFHeader>>>;
+use super::hts_precheck::VcfBlocks;
+use ruhtsjdk::htsjdk::{
+    samtools::util::CloseableIterator,
+    tribble::{
+        CloseableTribbleIterator,
+        readers::{PositionalBufferedStream, TabixReader},
+    },
+};
+
+// TabixFeatureReader uses a BlockCompressedInputStream for *both* the
+// header and the iterator. Its bulk read fills PositionalBufferedStream's
+// entire request. RuHTSJDK's Read adapter stops at a single member, and
+// BlockGunzipper can publish padding on an overstated ISIZE. Use its
+// size-checking GzipCodec with the Tabix CRC policy instead.
+struct TabixBlocks {
+    file: std::fs::File,
+    blocks: VcfBlocks,
+    ended: bool,
+    offset: usize,
+    path: String,
+}
+impl io::Read for TabixBlocks {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if self.ended || dst.is_empty() {
+            return Ok(0);
+        }
+        if self.offset == self.blocks.decoded().len() {
+            let block = self.blocks.tabix(&mut self.file).map_err(|e| {
+                if e.kind() == io::ErrorKind::UnexpectedEof {
+                    io::Error::new(e.kind(), format!("Premature end of file: {}", self.path))
+                } else {
+                    e
+                }
+            })?;
+            if block.is_empty() {
+                self.ended = true;
+                return Ok(0);
+            }
+            self.offset = 0;
+        }
+        let src = &self.blocks.decoded()[self.offset..];
+        let n = src.len().min(dst.len());
+        dst[..n].copy_from_slice(&src[..n]);
+        self.offset += n;
+        Ok(n)
+    }
+}
+type TabixStream = PositionalBufferedStream<Fill<TabixBlocks>>;
+fn tabix_stream(path: &str) -> io::Result<TabixStream> {
+    Ok(PositionalBufferedStream::new(Fill(TabixBlocks {
+        file: std::fs::File::open(path)?,
+        path: std::path::absolute(path)?.to_string_lossy().into_owned(),
+        blocks: VcfBlocks::new(),
+        ended: false,
+        offset: 0,
+    })))
+}
+
+struct Tabix {
+    index: TabixReader<'static>,
+    path: String,
+    codec: Codec,
+    header: Option<Arc<VCFHeader>>,
+}
+
+struct Cursor<'a> {
+    codec: &'a mut Codec,
+    lines: SynchronousLineReader<Fill<TabixStream>>,
+    current: Option<Row>,
+}
+
+impl Cursor<'_> {
+    // TabixFeatureReader.FeatureIterator prefetches one record. These
+    // commands only request the whole-file iterator, starting at zero.
+    fn advance(&mut self) -> io::Result<()> {
+        while let Some(line) = self.lines.readLine()? {
+            if let Some(row) = self.codec.decodeLine(&line)?
+                && row.getEnd() > 0
+            {
+                self.current = Some(row);
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+impl Iterator for Cursor<'_> {
+    type Item = io::Result<Row>;
+    fn next(&mut self) -> Option<Self::Item> {
+        let row = self.current.take()?;
+        Some(self.advance().map(|()| row))
+    }
+}
+impl CloseableIterator for Cursor<'_> {
+    fn hasNext(&mut self) -> bool {
+        self.current.is_some()
+    }
+    fn close(&mut self) {
+        self.lines.close();
+    }
+}
+
+enum SourceReader {
+    Standard(Box<dyn FeatureReader<Record = Row, Header = Arc<VCFHeader>>>),
+    Indexed(Box<Tabix>),
+}
+pub(crate) struct Reader(SourceReader);
+impl Reader {
+    #[allow(non_snake_case)]
+    pub(crate) fn getHeader(&self) -> Option<&Arc<VCFHeader>> {
+        match &self.0 {
+            SourceReader::Standard(r) => r.getHeader(),
+            SourceReader::Indexed(r) => r.header.as_ref(),
+        }
+    }
+    pub(crate) fn iterator(&mut self) -> io::Result<Box<dyn CloseableTribbleIterator<Row> + '_>> {
+        match &mut self.0 {
+            SourceReader::Standard(r) => r.iterator(),
+            SourceReader::Indexed(r) => {
+                let lines = SynchronousLineReader::new(Fill(tabix_stream(&r.path)?));
+                let mut it = Cursor {
+                    codec: &mut r.codec,
+                    lines,
+                    current: None,
+                };
+                it.advance()?;
+                Ok(Box::new(it))
+            }
+        }
+    }
+    pub(crate) fn close(&mut self) -> io::Result<()> {
+        match &mut self.0 {
+            SourceReader::Standard(r) => r.close(),
+            SourceReader::Indexed(r) => {
+                r.index.close();
+                Ok(())
+            }
+        }
+    }
+}
 
 pub(crate) fn input<T: Transport>(
     clp: &mut Clp<'_, T>,
@@ -429,16 +702,81 @@ fn open<T: Transport>(
     replace_filters: bool,
 ) -> Result<Reader, Fault> {
     let strict = super::hts_records::common(clp)?.validation_stringency == "STRICT";
+    reader(clp.ch, path, require, strict, rebuild, replace_filters)
+}
+
+// Commands that do their own validation on write still need the same
+// Tribble input buffering and the same lookahead on read errors.
+pub(crate) struct Variants(Reader);
+impl Variants {
+    pub(crate) fn open<T: Transport>(
+        ch: &mut Channel<T>,
+        path: &JavaString,
+    ) -> Result<Self, Fault> {
+        let inner = reader(ch, path, false, false, false, false)?;
+        if inner.getHeader().is_none() {
+            return Err(Fault::Internal("missing VCF header".into()));
+        }
+        Ok(Self(inner))
+    }
+    pub(crate) fn header(&self) -> &VCFHeader {
+        self.0.getHeader().expect("checked VCF header")
+    }
+    pub(crate) fn iterator(
+        &mut self,
+    ) -> io::Result<impl Iterator<Item = io::Result<VariantContext>> + '_> {
+        Ok(self.0.iterator()?.map(|row| row.map(|r| r.variant)))
+    }
+    pub(crate) fn close(&mut self) -> io::Result<()> {
+        self.0.close()
+    }
+}
+
+fn reader<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+    require: bool,
+    strict: bool,
+    rebuild: bool,
+    replace_filters: bool,
+) -> Result<Reader, Fault> {
     let codec = Codec {
         inner: VCFCodec::new(),
         strict,
         rebuild,
         replace_filters,
     };
-    let uri = runtime::hts_path_uri_string(clp.ch, path)?
+    let uri = runtime::hts_path_uri_string(ch, path)?
         .ok_or_else(|| Fault::Internal("missing input URI".into()))?;
-    AbstractFeatureReader::getFeatureReaderWithRequirement(&uri.to_string_lossy(), codec, require)
-        .map_err(|e| read_error(clp.ch, path, e))
+    let uri = uri.to_string_lossy();
+    if AbstractFeatureReader::isTabix(&uri, None).map_err(|e| read_error(ch, path, e))? {
+        let mut codec = codec;
+        let index = TabixReader::new(&uri).map_err(|e| read_error(ch, path, e))?;
+        let name = path.to_string_lossy();
+        let mut stream = tabix_stream(&name).map_err(|e| read_error(ch, path, e))?;
+        // The first fill is inside readHeader. Preserve its exception
+        // before the ASCII codec flattens the error to a string.
+        if let Err(e) = stream.peek() {
+            let cause = read_error(ch, path, e);
+            return Err(header_error(ch, path, cause));
+        }
+        let header = codec
+            .makeSourceFromStream(stream)
+            .and_then(|mut lines| codec.readHeader(&mut lines))
+            .map_err(|e| {
+                let cause = read_error(ch, path, e);
+                header_error(ch, path, cause)
+            })?;
+        return Ok(Reader(SourceReader::Indexed(Box::new(Tabix {
+            index,
+            path: name,
+            codec,
+            header: header.getHeaderValue().cloned(),
+        }))));
+    }
+    AbstractFeatureReader::getFeatureReaderWithRequirement(&uri, codec, require)
+        .map(|r| Reader(SourceReader::Standard(r)))
+        .map_err(|e| read_error(ch, path, e))
 }
 
 impl Missing {

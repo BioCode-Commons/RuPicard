@@ -137,6 +137,8 @@ pub enum Check {
     OneLibrary,
     /// Bounded Picard variant-calling detail and summary files.
     VariantMetrics,
+    /// Check VCF magic, compression and final BGZF terminator in the child.
+    Vcf,
 }
 
 impl Check {
@@ -150,6 +152,7 @@ impl Check {
             Check::MergeOrderSorted => "merge-order-sorted",
             Check::OneLibrary => "one-library",
             Check::VariantMetrics => "variant-metrics",
+            Check::Vcf => "vcf",
         }
     }
 
@@ -165,9 +168,10 @@ impl Check {
                 "merge-order-sorted" => Check::MergeOrderSorted,
                 "one-library" => Check::OneLibrary,
                 "variant-metrics" => Check::VariantMetrics,
+                "vcf" => Check::Vcf,
                 _ => {
                     return Err(format!(
-                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library, variant-metrics)"
+                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library, variant-metrics, vcf)"
                     ));
                 }
             };
@@ -1158,7 +1162,9 @@ fn check_files(
     {
         return Err("conflicting sort assumptions".into());
     }
-    if asked(Check::OneLibrary) {
+    if asked(Check::Vcf) {
+        targets.header_check = Some(Check::Vcf);
+    } else if asked(Check::OneLibrary) {
         targets.header_check = Some(Check::OneLibrary);
     } else if asked(Check::MergeOrderSorted) && count != 1 {
         // A single reader is never compared, even when re-sorting.

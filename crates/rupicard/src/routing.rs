@@ -656,8 +656,24 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
     let mut rules: Vec<Rule> = Vec::new();
     for (i, t) in rules_v.iter().enumerate() {
         let r = parse_rule(t, &names, needs).map_err(|e| format!("rule {}: {e}", i + 1))?;
+        if matches!(
+            tool,
+            "SortVcf"
+                | "MergeVcfs"
+                | "GatherVcfs"
+                | "SplitVcfs"
+                | "MakeSitesOnlyVcf"
+                | "VcfFormatConverter"
+                | "FilterVcf"
+        ) && !r.preflight.contains(&Check::Vcf)
+        {
+            return Err(format!("rule {}: {tool} needs vcf", i + 1));
+        }
         if r.preflight.contains(&Check::OneLibrary)
             && r.preflight.contains(&Check::MergeOrderSorted)
+            || r.preflight.contains(&Check::Vcf)
+                && (r.preflight.contains(&Check::OneLibrary)
+                    || r.preflight.contains(&Check::MergeOrderSorted))
         {
             return Err(format!("rule {}: conflicting header checks", i + 1));
         }

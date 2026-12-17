@@ -1,4 +1,4 @@
-# See CMD-vcfindex for file checks and index selection.
+# See CMD-vcfplain for file checks and index selection.
 schema = "rupicard-routing/1"
 tool = "FilterVcf"
 
@@ -29,7 +29,7 @@ locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_D
 locale_mixed = true
 timezone_any = true
 timezone_unset = true
-preflight = ["input-regular", "output-regular"]
+preflight = ["input-regular", "output-regular", "vcf"]
 require = ["INPUT", "OUTPUT", "CREATE_INDEX"]
 [rule.properties]
 "user.language" = ["de", "ja", "tr", "en"]
@@ -49,7 +49,7 @@ MIN_GQ = ["0", "10", "20", "30", "40", "50", "60"]
 MAX_FS = ["0", "10", "15", "20", "30", "60", "100"]
 MIN_QD = ["0", "1", "2", "5", "10"]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 OUTPUT = ["suffix:.vcf"]
 TMP_DIR = ["plain"]
 
@@ -62,7 +62,7 @@ locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_D
 locale_mixed = true
 timezone_any = true
 timezone_unset = true
-preflight = ["input-regular", "output-regular"]
+preflight = ["input-regular", "output-regular", "vcf"]
 require = ["INPUT", "OUTPUT"]
 [rule.properties]
 "user.language" = ["de", "ja", "tr", "en"]
@@ -82,7 +82,7 @@ MIN_GQ = ["0", "10", "20", "30", "40", "50", "60"]
 MAX_FS = ["0", "10", "15", "20", "30", "60", "100"]
 MIN_QD = ["0", "1", "2", "5", "10"]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 OUTPUT = ["suffix:.vcf.gz"]
 TMP_DIR = ["plain"]
 
@@ -95,7 +95,7 @@ locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_D
 locale_mixed = true
 timezone_any = true
 timezone_unset = true
-preflight = ["input-regular", "output-regular"]
+preflight = ["input-regular", "output-regular", "vcf"]
 require = ["INPUT", "OUTPUT", "CREATE_INDEX"]
 [rule.properties]
 "user.language" = ["de", "ja", "tr", "en"]
@@ -115,7 +115,7 @@ MIN_GQ = ["0", "10", "20", "30", "40", "50", "60"]
 MAX_FS = ["0", "10", "15", "20", "30", "60", "100"]
 MIN_QD = ["0", "1", "2", "5", "10"]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 OUTPUT = ["suffix:.vcf"]
 TMP_DIR = ["plain"]
 [[rule]]
@@ -127,7 +127,7 @@ locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_D
 locale_mixed = true
 timezone_any = true
 timezone_unset = true
-preflight = ["input-regular", "output-regular"]
+preflight = ["input-regular", "output-regular", "vcf"]
 require = ["INPUT", "OUTPUT"]
 [rule.properties]
 "user.language" = ["de", "ja", "tr", "en"]
@@ -147,6 +147,6 @@ MIN_GQ = ["0", "10", "20", "30", "40", "50", "60"]
 MAX_FS = ["0", "10", "15", "20", "30", "60", "100"]
 MIN_QD = ["0", "1", "2", "5", "10"]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 OUTPUT = ["suffix:.vcf.gz"]
 TMP_DIR = ["plain"]

@@ -1,4 +1,4 @@
-# See CMD-vcfindex for file checks and index selection.
+# See CMD-vcfplain for file checks and index selection.
 schema = "rupicard-routing/1"
 tool = "SplitVcfs"
 
@@ -28,7 +28,7 @@ locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_D
 locale_mixed = true
 timezone_any = true
 timezone_unset = true
-preflight = ["input-cram", "output-regular"]
+preflight = ["input-cram", "output-regular", "vcf"]
 require = ["INPUT", "SNP_OUTPUT", "INDEL_OUTPUT", "CREATE_INDEX"]
 [rule.properties]
 "user.language" = ["de", "ja", "tr", "en"]
@@ -44,7 +44,7 @@ USE_JDK_DEFLATER = ["true", "false"]
 USE_JDK_INFLATER = ["true", "false"]
 STRICT = ["true", "false"]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 SNP_OUTPUT = ["suffix:.vcf"]
 INDEL_OUTPUT = ["suffix:.vcf"]
 SEQUENCE_DICTIONARY = ["suffix:.dict"]
@@ -60,7 +60,7 @@ locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_D
 locale_mixed = true
 timezone_any = true
 timezone_unset = true
-preflight = ["input-cram", "output-regular"]
+preflight = ["input-cram", "output-regular", "vcf"]
 require = ["INPUT", "SNP_OUTPUT", "INDEL_OUTPUT"]
 [rule.properties]
 "user.language" = ["de", "ja", "tr", "en"]
@@ -76,7 +76,7 @@ USE_JDK_DEFLATER = ["true", "false"]
 USE_JDK_INFLATER = ["true", "false"]
 STRICT = ["true", "false"]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 SNP_OUTPUT = ["suffix:.vcf.gz"]
 INDEL_OUTPUT = ["suffix:.vcf.gz"]
 SEQUENCE_DICTIONARY = ["suffix:.dict"]
@@ -92,7 +92,7 @@ locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_D
 locale_mixed = true
 timezone_any = true
 timezone_unset = true
-preflight = ["input-cram", "output-regular"]
+preflight = ["input-cram", "output-regular", "vcf"]
 require = ["INPUT", "SNP_OUTPUT", "INDEL_OUTPUT", "CREATE_INDEX"]
 [rule.properties]
 "user.language" = ["de", "ja", "tr", "en"]
@@ -108,7 +108,7 @@ USE_JDK_DEFLATER = ["true", "false"]
 USE_JDK_INFLATER = ["true", "false"]
 STRICT = ["true", "false"]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 SNP_OUTPUT = ["suffix:.vcf"]
 INDEL_OUTPUT = ["suffix:.vcf"]
 SEQUENCE_DICTIONARY = ["suffix:.dict"]
@@ -123,7 +123,7 @@ locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_D
 locale_mixed = true
 timezone_any = true
 timezone_unset = true
-preflight = ["input-cram", "output-regular"]
+preflight = ["input-cram", "output-regular", "vcf"]
 require = ["INPUT", "SNP_OUTPUT", "INDEL_OUTPUT"]
 [rule.properties]
 "user.language" = ["de", "ja", "tr", "en"]
@@ -139,7 +139,7 @@ USE_JDK_DEFLATER = ["true", "false"]
 USE_JDK_INFLATER = ["true", "false"]
 STRICT = ["true", "false"]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 SNP_OUTPUT = ["suffix:.vcf.gz"]
 INDEL_OUTPUT = ["suffix:.vcf.gz"]
 SEQUENCE_DICTIONARY = ["suffix:.dict"]

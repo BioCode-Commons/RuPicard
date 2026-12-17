@@ -320,48 +320,89 @@ fn with_cause<T: Transport>(
 use ruhtsjdk::htsjdk::{
     samtools::util::Locatable,
     tribble::{
-        index::{DynamicIndexCreator, IndexBalanceApproach, LoadedIndex, MutableIndex},
+        index::{
+            LoadedIndex, MutableIndex, interval::IntervalIndexCreator, linear::LinearIndexCreator,
+        },
         util::RunningStat,
     },
 };
 use rupicard_boundary::value::Value;
 
-// Preflight has excluded equal scores. Keep the library's builders,
-// optimization, size, timestamp and serialization. Ask the JVM for all
-// statistics text (DynamicIndexCreator pushes the running maximum span).
+// DynamicIndexCreator.java, FOR_SEEK_TIME. Keep both RuHTSJDK creators
+// live through the last actual feature (including a failed FilterVcf row).
+// The library's DynamicIndexCreator always selects interval on equality.
 struct Tribble {
-    creator: DynamicIndexCreator,
+    linear: LinearIndexCreator,
+    interval: IntervalIndexCreator,
     dictionary: SAMSequenceDictionary,
     position: i64,
     stats: RunningStat,
     longest: i32,
+    bases: i64,
+    last: i32,
 }
+
+fn seek_score(count: i64, bases: i64, longest: i32, width: i32) -> f64 {
+    let width = f64::from(width);
+    width * (count as f64 / bases as f64) * (f64::from(longest) / width).ceil()
+}
+
 impl Tribble {
     fn new(path: &JavaString, dictionary: SAMSequenceDictionary) -> Self {
+        let name = path.to_string_lossy();
         Self {
-            creator: DynamicIndexCreator::new(
-                path.to_string_lossy(),
-                IndexBalanceApproach::FOR_SEEK_TIME,
-            ),
+            linear: LinearIndexCreator::withBinSize(&name, 2000),
+            interval: IntervalIndexCreator::withFeaturesPerInterval(&name, 75),
             dictionary,
             position: 0,
             stats: RunningStat::new(),
             longest: 0,
+            bases: 0,
+            last: 0,
         }
     }
     fn add(&mut self, feature: &SimpleFeature) -> Result<(), Fault> {
-        self.longest = self.longest.max(feature.getEnd() - feature.getStart() + 1);
+        let start = feature.getStart();
+        let delta = start.wrapping_sub(self.last);
+        self.bases = self
+            .bases
+            .wrapping_add(i64::from(if delta >= 0 { delta } else { start }));
+        self.last = start;
+        self.longest = self
+            .longest
+            .max(feature.getEnd().wrapping_sub(start).wrapping_add(1));
         self.stats.push(f64::from(self.longest));
-        self.creator
+        self.linear
+            .addFeature(feature, self.position)
+            .map_err(unmapped)?;
+        self.interval
             .addFeature(feature, self.position)
             .map_err(unmapped)
     }
     fn finish<T: Transport>(mut self, ch: &mut Channel<T>, path: &JavaString) -> Result<(), Fault> {
-        self.creator.setIndexSequenceDictionary(&self.dictionary);
-        let mut index = self
-            .creator
-            .finalizeIndex(self.position)
-            .map_err(unmapped)?;
+        let linear = seek_score(
+            self.stats.numDataValues(),
+            self.bases,
+            self.longest,
+            self.linear.getBinSize(),
+        );
+        let interval = f64::from(self.interval.getFeaturesPerInterval());
+        if linear == interval {
+            // Indexed plain output stays outside the seven routes until
+            // HTSJDK's identity-dependent choice can be reproduced.
+            return Err(Fault::Internal("unexpected Tribble score tie".into()));
+        }
+        let mut index = if linear < interval {
+            self.linear.setIndexSequenceDictionary(&self.dictionary);
+            LoadedIndex::Linear(self.linear.finalizeIndex(self.position).map_err(unmapped)?)
+        } else {
+            self.interval.setIndexSequenceDictionary(&self.dictionary);
+            LoadedIndex::IntervalTree(
+                self.interval
+                    .finalizeIndex(self.position)
+                    .map_err(unmapped)?,
+            )
+        };
         let text = runtime::format(
             ch,
             "%s\t%s\t%s\t%s",
@@ -397,261 +438,11 @@ impl Tribble {
     }
 }
 
-// Input admission runs in the launcher, before the JVM or any output.
-// Require an unbroken sequence of BGZF members with one final terminator.
-// The ordinary VCF reader alone would also accept some plain gzip streams,
-// stop at a premature terminator or skip CRC verification.
-use ruhtsjdk::htsjdk::{
-    samtools::util::{GzipCodec, zip::LibdeflateInflater},
-    tribble::readers::{LineIteratorImpl, SynchronousLineReader},
-    variant::{variantcontext::VariantContext, vcf::VCFCodec},
-};
-use std::io::{BufRead, BufReader, Read};
-
-struct CheckedBgzf {
-    file: BufReader<File>,
-    gunzip: GzipCodec,
-    prefix: LibdeflateInflater,
-    member: Vec<u8>,
-    decoded: Vec<u8>,
-    offset: usize,
-    done: bool,
-}
-
-impl CheckedBgzf {
-    fn new(file: File) -> Self {
-        let mut gunzip = GzipCodec::new();
-        gunzip.setCheckCrcs(true);
-        Self {
-            file: BufReader::new(file),
-            gunzip,
-            prefix: LibdeflateInflater::new(true),
-            member: vec![0; Bgzf::MAX_COMPRESSED_BLOCK_SIZE],
-            decoded: vec![],
-            offset: 0,
-            done: false,
-        }
-    }
-
-    fn next_block(&mut self) -> io::Result<()> {
-        let h = Bgzf::BLOCK_HEADER_LENGTH;
-        self.file.read_exact(&mut self.member[..h])?;
-        let size = 1 + usize::from(u16::from_le_bytes([self.member[16], self.member[17]]));
-        if self.member[..4] != Bgzf::GZIP_BLOCK_PREAMBLE[..4]
-            || self.member[10..16] != Bgzf::GZIP_BLOCK_PREAMBLE[10..16]
-            || size < 28
-        {
-            return Err(io::Error::other("not a BGZF member"));
-        }
-        self.file.read_exact(&mut self.member[h..size])?;
-        let block = &self.member[..size];
-        if block == Bgzf::EMPTY_GZIP_BLOCK {
-            if !self.file.fill_buf()?.is_empty() {
-                return Err(io::Error::other("trailing bytes after BGZF terminator"));
-            }
-            self.done = true;
-            return Ok(());
-        }
-        // BlockGunzipper can report ISIZE even after a short inflate.
-        // GzipCodec checks the actual length and CRC. Its decoder accepts
-        // a prefix, so also reject a payload complete one byte early.
-        let n = u32::from_le_bytes(block[size - 4..].try_into().unwrap()) as usize;
-        if !(1..=65536).contains(&n) {
-            return Err(io::Error::other("invalid uncompressed BGZF size"));
-        }
-        self.decoded.resize(n, 0);
-        if self
-            .prefix
-            .inflate(
-                &block[h..size - Bgzf::BLOCK_FOOTER_LENGTH - 1],
-                &mut self.decoded,
-            )
-            .is_ok()
-        {
-            return Err(io::Error::other("trailing bytes inside BGZF member"));
-        }
-        self.gunzip.decompressInto(block, &mut self.decoded)?;
-        self.offset = 0;
-        Ok(())
-    }
-}
-
-impl Read for CheckedBgzf {
-    fn read(&mut self, mut dst: &mut [u8]) -> io::Result<usize> {
-        if self.offset == self.decoded.len() && !self.done {
-            self.next_block()?;
-        }
-        let n = dst.write(&self.decoded[self.offset..])?;
-        self.offset += n;
-        Ok(n)
-    }
-}
-
-#[derive(Default)]
-struct Score {
-    count: i64,
-    bases: i64,
-    last: i32,
-    max: i32,
-    longest: i32,
-    sum: i64,
-    contig: Option<String>,
-    multiple: bool,
-}
-
-impl Score {
-    fn add(&mut self, vc: &VariantContext) -> Result<(), String> {
-        let start = vc.getStart();
-        if !(1..=2_147_482_000).contains(&start) || vc.getEnd() < start {
-            return Err("unsupported Tribble coordinates".into());
-        }
-        self.multiple |=
-            self.contig.get_or_insert_with(|| vc.getContig().to_owned()) != vc.getContig();
-        self.count += 1;
-        self.bases = self
-            .bases
-            .checked_add(i64::from(if start >= self.last {
-                start - self.last
-            } else {
-                start
-            }))
-            .ok_or("Tribble coordinate sum overflow")?;
-        self.last = start;
-        self.max = self.max.max(start);
-        self.longest = self.longest.max(vc.getEnd() - start + 1);
-        self.sum = self
-            .sum
-            .checked_add(i64::from(start))
-            .ok_or("Tribble start sum overflow")?;
-        Ok(())
-    }
-
-    // DynamicIndexCreator.java:145-154,197-205. For any permutation
-    // max(start) <= basesSeen <= sum(start). Find the first integer
-    // in that interval with score <= 75. The positive binary64
-    // operations are monotone, including plateaus from rounding.
-    fn check(&self, sorted: bool, reordered: bool) -> Result<(), String> {
-        if self.count == 0 {
-            return Ok(());
-        }
-        let score = |bases: i64| {
-            2000.0 * (self.count as f64 / bases as f64) * (self.longest as f64 / 2000.0).ceil()
-        };
-        let mut bases = self.bases;
-        if sorted || reordered {
-            bases = i64::from(self.max);
-            // Sorting one contig telescopes exactly to its maximum.
-            let mut upper = if sorted && !self.multiple {
-                bases
-            } else {
-                self.sum
-            };
-            while bases < upper {
-                let mid = bases + (upper - bases) / 2;
-                if score(mid) > 75.0 {
-                    bases = mid + 1;
-                } else {
-                    upper = mid;
-                }
-            }
-        }
-        if score(bases) == 75.0 {
-            return Err("cannot exclude a Tribble index score tie".into());
-        }
-        Ok(())
-    }
-}
-
-/// Check all input members before a native route can start. The launcher
-/// supplies descriptors opened through its existing regular-file checks.
-pub fn preflight<'a>(
-    tool: &str,
-    args: impl Iterator<Item = (&'a str, &'a str)>,
-    open: impl Fn(&str) -> Result<File, String>,
-) -> Result<(), String> {
-    if !matches!(
-        tool,
-        "SortVcf"
-            | "MergeVcfs"
-            | "GatherVcfs"
-            | "SplitVcfs"
-            | "MakeSitesOnlyVcf"
-            | "VcfFormatConverter"
-            | "FilterVcf"
-    ) {
-        return Ok(());
-    }
-    let args: Vec<_> = args.collect();
-    let plain = |field: &str| {
-        !args.contains(&("CREATE_INDEX", "false"))
-            && args.iter().any(|&(k, v)| k == field && v.ends_with(".vcf"))
-    };
-    let outputs = if tool == "SplitVcfs" {
-        [plain("SNP_OUTPUT"), plain("INDEL_OUTPUT")]
-    } else {
-        [plain("OUTPUT"), false]
-    };
-    let mut scores = [Score::default(), Score::default()];
-    let err = |e: io::Error| format!("VCF preflight: {e}");
-    for &(_, path) in args.iter().filter(|(k, _)| *k == "INPUT") {
-        let file = open(path)?;
-        let gz = path.ends_with(".vcf.gz");
-        let mut input: Box<dyn Read> = if gz {
-            Box::new(CheckedBgzf::new(file))
-        } else {
-            Box::new(file)
-        };
-        const MAGIC: &[u8] = b"##fileformat=VCFv4.";
-        let mut prefix = [0; MAGIC.len()];
-        input.read_exact(&mut prefix).map_err(err)?;
-        if prefix != MAGIC {
-            return Err("expected a VCF header matching the file name".into());
-        }
-        if !gz && !outputs.contains(&true) {
-            continue;
-        }
-        let mut lines =
-            LineIteratorImpl::new(SynchronousLineReader::new(prefix.as_slice().chain(input)));
-        let mut codec = VCFCodec::new();
-        codec
-            .readActualHeader(&mut lines)
-            .map_err(|_| "unsupported VCF header")?;
-        while lines.hasNext().map_err(err)? {
-            let line = lines.nextLine().map_err(err)?;
-            let vc = codec
-                .decode(&line)
-                .map_err(|_| "unsupported VCF record")?
-                .ok_or("unexpected header inside VCF")?;
-            let which = if tool != "SplitVcfs" {
-                0
-            } else if vc.isIndel() {
-                1
-            } else if vc.isSNP() {
-                0
-            } else {
-                continue;
-            };
-            if outputs[which] {
-                scores[which].add(&vc)?;
-                // FilterVcf alone closes in finally, possibly on a prefix.
-                if tool == "FilterVcf" {
-                    scores[which].check(false, false)?;
-                }
-            }
-        }
-    }
-    for score in scores {
-        score.check(
-            matches!(tool, "SortVcf" | "MergeVcfs"),
-            tool == "GatherVcfs" && args.contains(&("REORDER_INPUT_BY_FIRST_VARIANT", "true")),
-        )?;
-    }
-    Ok(())
-}
+use std::io::{BufReader, Read};
 
 /// GatherVcfs only. The first input keeps its header. In subsequent
 /// inputs only the member containing the first data byte is recompressed.
-/// Preflight checked every member, including the single final terminator.
+/// The precheck establishes the final terminator, not the intervening bytes.
 pub(crate) fn copy_blocks<T: Transport>(
     ch: &mut Channel<T>,
     path: &JavaString,
@@ -666,15 +457,16 @@ pub(crate) fn copy_blocks<T: Transport>(
         .map_err(unmapped)?
         .len()
         .saturating_sub(Bgzf::EMPTY_GZIP_BLOCK.len() as u64);
-    let mut blocks = CheckedBgzf::new(file);
+    let mut file = BufReader::new(file);
     if !first {
+        let mut blocks = super::hts_precheck::VcfBlocks::new();
         let mut line_start = true;
         loop {
-            blocks.next_block().map_err(unmapped)?;
-            if blocks.done {
+            let decoded = blocks.next(&mut file).map_err(unmapped)?;
+            if decoded.is_empty() {
                 return Ok(());
             }
-            let first_data = blocks.decoded.iter().position(|&b| {
+            let first_data = decoded.iter().position(|&b| {
                 let newline = matches!(b, b'\r' | b'\n');
                 let data = line_start && !newline && b != b'#';
                 line_start = newline;
@@ -683,7 +475,7 @@ pub(crate) fn copy_blocks<T: Transport>(
             if let Some(i) = first_data {
                 let mut stream = bgzf::Stream::open(ch, level)?;
                 let result = stream
-                    .compress(ch, &blocks.decoded[i..])
+                    .compress(ch, &decoded[i..])
                     .and_then(|bytes| out.write_all(bytes).map_err(unmapped));
                 stream.close(ch)?;
                 result?;
@@ -691,43 +483,26 @@ pub(crate) fn copy_blocks<T: Transport>(
             }
         }
     }
-    let start = blocks.file.stream_position().map_err(unmapped)?;
-    io::copy(&mut blocks.file.take(end.saturating_sub(start)), out).map_err(unmapped)?;
+    let start = file.stream_position().map_err(unmapped)?;
+    io::copy(&mut file.take(end.saturating_sub(start)), out).map_err(unmapped)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Score;
+    use super::seek_score;
 
     #[test]
     fn seek_time_tie_and_neighbors() {
-        assert!(Score::default().check(false, false).is_ok());
-        for bases in [79, 80, 81] {
-            let score = Score {
-                bases,
-                count: 3,
-                longest: 1,
-                max: bases as i32,
-                sum: 70 + bases,
-                ..Score::default()
-            };
-            assert_eq!(score.check(false, false).is_err(), bases == 80);
-            assert_eq!(score.check(true, false).is_err(), bases == 80);
-            assert_eq!(score.check(false, true).is_err(), bases <= 80);
-        }
+        assert!(seek_score(0, 0, 0, 2000).is_nan());
+        assert!(seek_score(3, 79, 1, 2000) > 75.);
+        assert_eq!(seek_score(3, 80, 1, 2000), 75.);
+        assert!(seek_score(3, 81, 1, 2000) < 75.);
     }
 
     #[test]
     fn running_span_can_create_a_tie() {
-        let mut score = Score {
-            count: 3,
-            bases: 160,
-            longest: 2000,
-            ..Score::default()
-        };
-        assert!(score.check(false, false).is_ok());
-        score.longest += 1;
-        assert!(score.check(false, false).is_err());
+        assert!(seek_score(3, 160, 2000, 2000) < 75.);
+        assert_eq!(seek_score(3, 160, 2001, 2000), 75.);
     }
 }

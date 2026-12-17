@@ -8,7 +8,7 @@ use crate::helpers::{
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use ruhtsjdk::htsjdk::variant::{
     variantcontext::{VariantContext, VariantContextComparator},
-    vcf::{VCFFileReader, VCFHeaderLineError, VCFReader},
+    vcf::VCFHeaderLineError,
 };
 use rupicard_boundary::channel::{Fault, Transport};
 use std::io;
@@ -96,11 +96,8 @@ impl<T: Transport> Program<T> for MergeVcfs {
         let mut comparator: Option<VariantContextComparator> = None;
         for (path, slot) in inputs.iter().zip(&mut readers) {
             let name = path.to_string_lossy();
-            let reader = slot.insert(
-                VCFFileReader::withRequirement(&name, false)
-                    .map_err(|e| read_error(clp.ch, path, e))?,
-            );
-            let mut header = reader.getFileHeader().clone();
+            let reader = slot.insert(hts_vcf::Variants::open(clp.ch, path)?);
+            let mut header = reader.header().clone();
             if header.getContigLines().is_empty() {
                 let Some(ref dictionary) = dict else {
                     return Err(exception(clp.ch, ARG, Some(REQUIRED.into())));

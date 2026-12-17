@@ -33,6 +33,9 @@ pub enum Miss {
     Library,
     Collision,
     Order,
+    VcfMagic,
+    VcfBlock,
+    VcfEnd,
 }
 
 use Miss::*;
@@ -49,6 +52,9 @@ pub fn reason(code: u8) -> &'static str {
         (Library, "expected one distinct named library"),
         (Collision, "ambiguous library filename"),
         (Order, "merge order is not supported by this header"),
+        (VcfMagic, "expected VCF magic"),
+        (VcfBlock, "invalid initial BGZF member"),
+        (VcfEnd, "missing or misplaced BGZF terminator"),
     ]
     .into_iter()
     .find(|(m, _)| *m as u8 == code)
@@ -230,7 +236,10 @@ impl<R: Read> Bam<R> {
 
 /// The request already reflects Picard's arguments and defaults. An
 /// assumption overrides SO, but never turns an unreadable header into a hit.
-pub fn inspect(input: impl Read, request: &str) -> Result<u8> {
+pub fn inspect(input: impl Read + Seek, request: &str) -> Result<u8> {
+    if matches!(request, "vcf" | "vcf-bgzf") {
+        return vcf(input, request == "vcf-bgzf");
+    }
     let mut reader = BufReader::new(input.take(RAW as u64));
     let header = match reader.fill_buf().map_err(|_| Invalid)?.first() {
         Some(b'@') => sam(reader)?,
@@ -266,4 +275,139 @@ pub fn inspect(input: impl Read, request: &str) -> Result<u8> {
         ("first", SortOrder::queryname) => Ok(QUERYNAME),
         _ => Err(Order),
     }
+}
+
+use ruhtsjdk::htsjdk::samtools::util::{
+    BlockCompressedStreamConstants as Bgzf, GzipCodec, zip::LibdeflateInflater,
+};
+use std::io::{self, Seek, SeekFrom};
+
+/// Shared with GatherVcfs when it strips a later header. Only inflate
+/// complete members. Never allocate according to an unchecked ISIZE.
+pub(super) struct VcfBlocks {
+    gunzip: GzipCodec,
+    prefix: LibdeflateInflater,
+    member: Vec<u8>,
+    decoded: Vec<u8>,
+}
+
+impl VcfBlocks {
+    pub(super) fn new() -> Self {
+        Self {
+            gunzip: GzipCodec::new(),
+            prefix: LibdeflateInflater::new(true),
+            member: vec![0; Bgzf::MAX_COMPRESSED_BLOCK_SIZE],
+            decoded: vec![],
+        }
+    }
+
+    pub(super) fn decoded(&self) -> &[u8] {
+        &self.decoded
+    }
+
+    fn frame(&mut self, file: &mut impl Read) -> io::Result<usize> {
+        let h = Bgzf::BLOCK_HEADER_LENGTH;
+        file.read_exact(&mut self.member[..h])?;
+        let size = 1 + usize::from(u16::from_le_bytes([self.member[16], self.member[17]]));
+        if self.member[..4] != Bgzf::GZIP_BLOCK_PREAMBLE[..4]
+            || self.member[10..16] != Bgzf::GZIP_BLOCK_PREAMBLE[10..16]
+            || size < 28
+        {
+            return Err(io::Error::other("not a BGZF member"));
+        }
+        file.read_exact(&mut self.member[h..size])?;
+        let block = &self.member[..size];
+        if block == Bgzf::EMPTY_GZIP_BLOCK {
+            return Ok(0);
+        }
+        let n = u32::from_le_bytes(block[size - 4..].try_into().unwrap()) as usize;
+        if !(1..=65536).contains(&n) {
+            return Err(io::Error::other("invalid uncompressed BGZF size"));
+        }
+        self.decoded.resize(n, 0);
+        Ok(size)
+    }
+
+    // The Tabix data reader, unlike precheck, ignores CRCs and accepts
+    // unused deflate payload bytes. Both must check the actual ISIZE.
+    pub(super) fn tabix(&mut self, file: &mut impl Read) -> io::Result<&[u8]> {
+        let size = self.frame(file)?;
+        if size == 0 {
+            return Ok(&[]);
+        }
+        self.gunzip.setCheckCrcs(false);
+        self.gunzip
+            .decompressInto(&self.member[..size], &mut self.decoded)?;
+        Ok(&self.decoded)
+    }
+
+    pub(super) fn next(&mut self, file: &mut impl Read) -> io::Result<&[u8]> {
+        let size = self.frame(file)?;
+        if size == 0 {
+            return Ok(&[]);
+        }
+        let block = &self.member[..size];
+        let h = Bgzf::BLOCK_HEADER_LENGTH;
+        // GzipCodec checks length and CRC but can accept a payload
+        // completed before its end. Reject even a single spare byte.
+        if self
+            .prefix
+            .inflate(
+                &block[h..size - Bgzf::BLOCK_FOOTER_LENGTH - 1],
+                &mut self.decoded,
+            )
+            .is_ok()
+        {
+            return Err(io::Error::other("trailing bytes inside BGZF member"));
+        }
+        self.gunzip.setCheckCrcs(true);
+        self.gunzip.decompressInto(block, &mut self.decoded)?;
+        Ok(&self.decoded)
+    }
+}
+
+fn vcf(mut file: impl Read + Seek, compressed: bool) -> Result<u8> {
+    const MAGIC: &[u8] = b"##fileformat=VCFv4.";
+    let mut prefix = [0; MAGIC.len()];
+    if compressed {
+        // Reserve space in the physical read budget for the end and a
+        // look at the next member. A split signature consumes at most
+        // MAGIC.len() nonempty members and at most 64 KiB + 18 decoded.
+        let mut marker = Bgzf::EMPTY_GZIP_BLOCK;
+        let len = marker.len() as i64;
+        let end = file.seek(SeekFrom::End(-len)).map_err(|_| VcfEnd)?;
+        file.read_exact(&mut marker).map_err(|_| VcfEnd)?;
+        if marker != Bgzf::EMPTY_GZIP_BLOCK {
+            return Err(VcfEnd);
+        }
+        file.rewind().map_err(|_| VcfBlock)?;
+        let mut blocks = VcfBlocks::new();
+        let limit = (RAW - 2 * marker.len()) as u64;
+        let mut input = file.take(limit.min(end));
+        let mut rest = &mut prefix[..];
+        while !rest.is_empty() {
+            let bytes = blocks.next(&mut input).map_err(|_| VcfBlock)?;
+            if bytes.is_empty() {
+                return Err(VcfEnd);
+            }
+            let n = bytes.len().min(rest.len());
+            rest[..n].copy_from_slice(&bytes[..n]);
+            rest = &mut rest[n..];
+        }
+        if input.limit() != 0 {
+            input
+                .into_inner()
+                .read_exact(&mut marker)
+                .map_err(|_| VcfEnd)?;
+            if marker == Bgzf::EMPTY_GZIP_BLOCK {
+                return Err(VcfEnd);
+            }
+        }
+    } else {
+        file.read_exact(&mut prefix).map_err(|_| VcfMagic)?;
+    }
+    if prefix != MAGIC {
+        return Err(VcfMagic);
+    }
+    Ok(HOLDS)
 }
