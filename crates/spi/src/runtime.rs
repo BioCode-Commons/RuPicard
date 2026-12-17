@@ -964,3 +964,21 @@ pub fn metric_values<T: Transport>(
     r.end()?;
     Ok(result)
 }
+
+/// Render one string-keyed HTSJDK histogram with the JVM's ordering and FormatUtil.
+pub fn string_histogram<T: Transport>(
+    ch: &mut Channel<T>,
+    bin: &str,
+    count: &str,
+    rows: &[(&str, f64)],
+) -> Result<String, Fault> {
+    let w = ch.req();
+    w.str(bin)?.str(count)?.count(rows.len())?;
+    for (key, value) in rows {
+        w.str(key)?.i64(value.to_bits() as i64);
+    }
+    let mut r = ch.call_ok(SERVICE, 236, 0)?;
+    let text = r.str()?;
+    r.end()?;
+    Ok(text)
+}

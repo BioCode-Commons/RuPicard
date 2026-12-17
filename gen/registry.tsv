@@ -47,7 +47,7 @@ CollectWgsMetricsWithNonZeroCoverage	analysis/CollectWgsMetricsWithNonZeroCovera
 CombineGenotypingArrayVcfs	arrays/CombineGenotypingArrayVcfs.java	Genotyping Arrays Manipulation	T32B	native
 CompareGtcFiles	arrays/illumina/CompareGtcFiles.java	Genotyping Arrays Manipulation	T32B	stock
 CompareMetrics	analysis/CompareMetrics.java	Diagnostics and Quality Control	T07	native
-CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22	stock
+CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22	native
 ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Diagnostics and Quality Control	T25	native
 ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13	native
 CreateBafRegressMetricsFile	arrays/CreateBafRegressMetricsFile.java	Genotyping Arrays Manipulation	T07	native
@@ -114,7 +114,7 @@ SplitSamByNumberOfReads	sam/SplitSamByNumberOfReads.java	Read Data Manipulation	
 SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05	native
 UmiAwareMarkDuplicatesWithMateCigar	sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	native
 UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05	native
-ValidateSamFile	sam/ValidateSamFile.java	Diagnostics and Quality Control	T22	stock
+ValidateSamFile	sam/ValidateSamFile.java	Diagnostics and Quality Control	T22	native
 VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05	native
 VcfToAdpc	arrays/VcfToAdpc.java	Genotyping Arrays Manipulation	T32B	native
 VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05	native

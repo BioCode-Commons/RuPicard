@@ -80,6 +80,7 @@ public final class Family0 implements Family {
     static final int ISO_DATES = 233;
     static final int DEFAULT_GROUPS = 234;
     static final int METRIC_VALUES = 235;
+    static final int STRING_HISTOGRAM = 236;
 
     // FILE kinds: u8 kind, str path; each on new File(path)
     static final int F_EXISTS = 0;
@@ -220,6 +221,8 @@ public final class Family0 implements Family {
                 return Family0Hts.defaultGroups(in, out);
             case METRIC_VALUES:
                 return Family0Hts.metricValues(in, out);
+            case STRING_HISTOGRAM:
+                return Family0Hts.stringHistogram(in, out);
             case DECIMAL_BATCH: {
                 final String pattern = in.strNonNull();
                 final int size = in.count(8);
