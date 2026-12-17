@@ -84,3 +84,8 @@ native	MarkDuplicatesWithMateCigar	T17
 native	UmiAwareMarkDuplicatesWithMateCigar	T17
 native	CollectIndependentReplicateMetrics	T30
 native	EstimateLibraryComplexity	T16
+native	ExtractIlluminaBarcodes	T33C
+native	CollectIlluminaBasecallingMetrics	T33B
+native	CollectHiSeqXPfFailMetrics	T33B
+native	IlluminaBasecallsToSam	T33C
+native	IlluminaBasecallsToFastq	T33C

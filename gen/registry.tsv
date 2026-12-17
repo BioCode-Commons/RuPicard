@@ -22,9 +22,9 @@ CollectArraysVariantCallingMetrics	arrays/CollectArraysVariantCallingMetrics.jav
 CollectBaseDistributionByCycle	analysis/CollectBaseDistributionByCycle.java	Diagnostics and Quality Control	T10	native
 CollectDuplicateMetrics	sam/markduplicates/CollectDuplicateMetrics.java	Read Data Manipulation	T15	native
 CollectGcBiasMetrics	analysis/CollectGcBiasMetrics.java	Diagnostics and Quality Control	T12	native
-CollectHiSeqXPfFailMetrics	illumina/quality/CollectHiSeqXPfFailMetrics.java	Diagnostics and Quality Control	T33B	stock
+CollectHiSeqXPfFailMetrics	illumina/quality/CollectHiSeqXPfFailMetrics.java	Diagnostics and Quality Control	T33B	native
 CollectHsMetrics	analysis/directed/CollectHsMetrics.java	Diagnostics and Quality Control	T18	native
-CollectIlluminaBasecallingMetrics	illumina/CollectIlluminaBasecallingMetrics.java	Base Calling	T33B	stock
+CollectIlluminaBasecallingMetrics	illumina/CollectIlluminaBasecallingMetrics.java	Base Calling	T33B	native
 CollectIlluminaLaneMetrics	illumina/CollectIlluminaLaneMetrics.java	Base Calling	T33B	stock
 CollectIndependentReplicateMetrics	analysis/replicates/CollectIndependentReplicateMetrics.java	Diagnostics and Quality Control	T30	native
 CollectInsertSizeMetrics	analysis/CollectInsertSizeMetrics.java	Diagnostics and Quality Control	T10	native
@@ -59,7 +59,7 @@ CrosscheckReadGroupFingerprints	fingerprint/CrosscheckReadGroupFingerprints.java
 DownsampleSam	sam/DownsampleSam.java	Read Data Manipulation	T03	native
 EstimateLibraryComplexity	sam/markduplicates/EstimateLibraryComplexity.java	Diagnostics and Quality Control	T16	native
 ExtractFingerprint	fingerprint/ExtractFingerprint.java	Diagnostics and Quality Control	T25	stock
-ExtractIlluminaBarcodes	illumina/ExtractIlluminaBarcodes.java	Base Calling	T33C	stock
+ExtractIlluminaBarcodes	illumina/ExtractIlluminaBarcodes.java	Base Calling	T33C	native
 ExtractSequences	reference/ExtractSequences.java	Reference	T06	native
 FastqToSam	sam/FastqToSam.java	Read Data Manipulation	T04	native
 FifoBuffer	util/FifoBuffer.java	Other	T34	stock
@@ -73,8 +73,8 @@ GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	native
 GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26	native
 GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	stock
 IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality Control	T25	stock
-IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C	stock
-IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	stock
+IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C	native
+IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	native
 IntervalListToBed	util/IntervalListToBed.java	Intervals Manipulation	T06	native
 IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06	stock
 LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25	native

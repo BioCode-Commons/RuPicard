@@ -1119,6 +1119,8 @@ pub enum Function {
     Log10 = 2,
     /// `Math.log1p`.
     Log1p = 3,
+    /// `Math.round(double)` widened to double for metrics.
+    Round = 28,
 }
 
 const POW: u8 = 4;

@@ -14,6 +14,7 @@ crates/core/src/helpers/h_tile.rs	helper	T33A
 crates/core/src/helpers/hts_dupmisc.rs	module:helpers	T30
 crates/core/src/helpers/hts_fastq.rs	module:helpers	T04
 crates/core/src/helpers/hts_fingerprint.rs	module:helpers	T25
+crates/core/src/helpers/hts_illumina.rs	module:helpers	T33C
 crates/core/src/helpers/hts_intervals.rs	module:helpers	T06
 crates/core/src/helpers/hts_metrics2.rs	module:helpers	T10
 crates/core/src/helpers/hts_metrics3.rs	module:helpers	T30
