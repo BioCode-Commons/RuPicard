@@ -203,8 +203,8 @@ public final class Family0 implements Family {
             case ZERO_ARG_METHODS: {
                 final String name = in.strNonNull();
                 in.end();
-                final java.lang.reflect.Method[] methods = Stock.call(() ->
-                    Class.forName(name, false, Boot.class.getClassLoader()).getMethods());
+                final Class<?> type = loaded(name);
+                final java.lang.reflect.Method[] methods = Stock.call(type::getMethods);
                 for (final java.lang.reflect.Method method : methods) {
                     if (method.getParameterCount() == 0) out.str(method.getName());
                 }
@@ -533,10 +533,11 @@ public final class Family0 implements Family {
                         constructor.setAccessible(true);
                         return (Throwable) constructor.newInstance(children);
                     case A_MESSAGE_AND_CAUSE:
+                        // Keep HTSJDK out of the handshake, even during class verification.
                         // The caller supplies the complete source-qualified text.
-                        if (c == htsjdk.tribble.TribbleException.MalformedFeatureFile.class) {
-                            return new htsjdk.tribble.TribbleException.MalformedFeatureFile(
-                                    message, null, (Exception) cause);
+                        if (cls.equals("htsjdk.tribble.TribbleException$MalformedFeatureFile")) {
+                            return (Throwable) c.getConstructor(String.class, String.class, Exception.class)
+                                    .newInstance(message, null, (Exception) cause);
                         }
                         return (Throwable) c.getConstructor(String.class, Throwable.class).newInstance(message, cause);
                     default:
