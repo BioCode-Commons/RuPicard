@@ -100,5 +100,4 @@ native	CollectMultipleMetrics	T14
 native	MergeBamAlignment	T20
 native	BaitDesigner	T06
 native	CollectSamErrorMetrics	T31
-native	ValidateSamFile	T22
 native	CompareSAMs	T22

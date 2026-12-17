@@ -104,7 +104,6 @@ pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
         "SplitVcfs" => Some(Box::new(rupicard_core::picard::vcf::split_vcfs::SplitVcfs::default())),
         "UmiAwareMarkDuplicatesWithMateCigar" => Some(Box::new(rupicard_core::picard::sam::markduplicates::umi_aware_mark_duplicates_with_mate_cigar::UmiAwareMarkDuplicatesWithMateCigar::default())),
         "UpdateVcfSequenceDictionary" => Some(Box::new(rupicard_core::picard::vcf::update_vcf_sequence_dictionary::UpdateVcfSequenceDictionary::default())),
-        "ValidateSamFile" => Some(Box::new(rupicard_core::picard::sam::validate_sam_file::ValidateSamFile::default())),
         "VcfFormatConverter" => Some(Box::new(rupicard_core::picard::vcf::vcf_format_converter::VcfFormatConverter::default())),
         "VcfToAdpc" => Some(Box::new(rupicard_core::picard::arrays::vcf_to_adpc::VcfToAdpc::default())),
         "VcfToIntervalList" => Some(Box::new(rupicard_core::picard::vcf::vcf_to_interval_list::VcfToIntervalList::default())),
