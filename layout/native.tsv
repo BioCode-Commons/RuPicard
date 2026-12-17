@@ -94,3 +94,6 @@ native	IntervalListTools	T06
 native	FilterSamReads	T03
 native	RevertSam	T21
 native	FixMateInformation	T03
+native	ConvertSequencingArtifactToOxoG	T13
+native	CollectSequencingArtifactMetrics	T13
+native	CollectMultipleMetrics	T14
