@@ -12,14 +12,15 @@
 //! schema             rupicard-args/3
 //! source_sha256      <64 hex: sha256 of the dump-args file it was generated from>
 //! picard_jar_sha256  <64 hex: the jar the oracle ran; must equal the pins>
-//! arg  <Tool>  <long name>  <other aliases, comma separated, or ->  <collection 0|1>  <flag 0|1>  <special 0|1>  <Java type>  <default 0|1>
+//! arg  <Tool>  <long name>  <other aliases, comma separated, or ->  <collection 0|1>  <flag 0|1>  <special 0|1>  <Java type>  <default 0|1>  [constant]
 //! ```
 //!
 //! `special` marks Barclay's own arguments (`arguments_file`, `help`, `version`,
 //! `showHidden`): no routing table may name them. The type is the Java class
 //! Barclay parses each value into; [`is_path_type`] and [`may_hold_path`] read
 //! path arguments from it. `default` is 1 if the argument has a value when it is
-//! not given.
+//! not given. Only the reviewed subset has a final constant literal. The
+//! presence bit alone never supplies a value to a rule.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,8 @@ pub struct ArgDef {
     pub java_type: String,
     /// It has a value when it is not given.
     pub has_default: bool,
+    /// A reviewed scalar default from this jar, if known.
+    pub constant: Option<String>,
 }
 
 /// The parsed schema.
@@ -155,7 +158,8 @@ impl ArgSchema {
                     special,
                     java_type,
                     default,
-                ] => {
+                    literal @ ..,
+                ] if literal.len() <= 1 => {
                     let ok_name = |s: &str| {
                         !s.is_empty()
                             && s.bytes()
@@ -180,7 +184,18 @@ impl ArgSchema {
                         special: bit(special, "special").map_err(at)?,
                         java_type: java_type.to_string(),
                         has_default: bit(default, "default").map_err(at)?,
+                        constant: literal.first().map(|v| v.to_string()),
                     };
+                    if let Some(value) = &def.constant
+                        && (!def.has_default
+                            || def.special
+                            || def.collection
+                            || is_path_type(&def.java_type)
+                            || is_opaque_type(&def.java_type)
+                            || value.eq_ignore_ascii_case("null"))
+                    {
+                        return Err(at(format!("invalid constant default for {tool} {long}")));
+                    }
                     // against earlier rows only: an alias repeated in one row is no clash
                     let names = || std::iter::once(long).chain(&aliases).map(|n| (*tool, *n));
                     if names().any(|n| taken.contains(&n)) {

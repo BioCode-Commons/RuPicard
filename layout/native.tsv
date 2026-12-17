@@ -47,3 +47,5 @@ native	CollectRawWgsMetrics	T19
 native	CollectWgsMetricsWithNonZeroCoverage	T19
 native	CollectDuplicateMetrics	T15
 native	CreateBafRegressMetricsFile	T07
+native	SetNmMdAndUqTags	T02
+native	SetNmAndUqTags	T02

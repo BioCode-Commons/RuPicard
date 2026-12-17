@@ -13,6 +13,10 @@
 //!   with the four bytes by which HTSJDK recognises CRAM
 //!   (`SamStreams.isCRAMFile`). An empty file, or one shorter than that, is not
 //!   CRAM for HTSJDK either;
+//! - `reference-fasta-indexed` requires REFERENCE_SEQUENCE by its given
+//!   spelling, a plain FASTA header and a nonempty <reference>.fai. The tag
+//!   walkers also work without a dictionary. Both dictionary names are
+//!   checked like any other companion when present.
 //! - a file that HTSJDK finds by its name beside an input (L104: an index, a
 //!   `.dict`; see [`companions`]) is an input too, if it exists: it must be a
 //!   regular file, and no output may be the same file. It is looked for where
@@ -71,14 +75,14 @@
 //! (opening a FIFO, even with `O_NONBLOCK`, would release a waiting writer and
 //! then kill it with SIGPIPE), and only a regular file is then opened for
 //! reading, through that same descriptor. So no other file can slip in between
-//! the two. Four bytes are read, without updating the access time where the
+//! the two. At most four bytes are read per input, without updating the access time where the
 //! user owns the file.
 //!
 //! Visible differences from running stock alone:
 //!
 //! - listing a directory can update the directory's own access time (the
 //!   standard library cannot list one without);
-//! - a file of another user that is read for the CRAM check can get a new access
+//! - a file of another user that is read for a header check can get a new access
 //!   time (`O_NOATIME` is the owner's right).
 //!
 //! Limits. The tool opens its files later, by name: a file replaced after this
@@ -120,6 +124,8 @@ pub enum Check {
     InputRegular,
     /// The same, and no input is CRAM.
     InputCram,
+    /// A local, plain FASTA reference with a nonempty index.
+    ReferenceFastaIndexed,
     /// Every output is absent or a regular file, and a directory in which the
     /// tool makes files holds nothing else either.
     OutputRegular,
@@ -131,6 +137,7 @@ impl Check {
         match self {
             Check::InputRegular => "input-regular",
             Check::InputCram => "input-cram",
+            Check::ReferenceFastaIndexed => "reference-fasta-indexed",
             Check::OutputRegular => "output-regular",
         }
     }
@@ -142,10 +149,11 @@ impl Check {
             let c = match n {
                 "input-regular" => Check::InputRegular,
                 "input-cram" => Check::InputCram,
+                "reference-fasta-indexed" => Check::ReferenceFastaIndexed,
                 "output-regular" => Check::OutputRegular,
                 _ => {
                     return Err(format!(
-                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular)"
+                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed)"
                     ));
                 }
             };
@@ -264,21 +272,49 @@ fn open_located(f: &File) -> Result<File, String> {
     Ok(r)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Input {
+    Regular,
+    ExcludeCram,
+    Fasta,
+    Fai,
+}
+
 /// Why an input of this path goes to stock, if it does.
 pub fn check_input(p: &Path, cwd: Option<&Path>, cram: bool) -> Result<(), String> {
+    inspect_input(
+        p,
+        cwd,
+        if cram {
+            Input::ExcludeCram
+        } else {
+            Input::Regular
+        },
+    )
+}
+
+fn inspect_input(p: &Path, cwd: Option<&Path>, kind: Input) -> Result<(), String> {
     let Some(resolved) = resolve(p, cwd)? else {
         return Err("does not exist".to_string());
     };
     let located = locate(p).map_err(unknown)?;
     regular(&located, &resolved)?;
     let f = open_located(&located)?;
-    if cram {
+    if kind == Input::Fai && f.metadata().map_err(unknown)?.len() == 0 {
+        return Err("is an empty FASTA index".into());
+    }
+    if matches!(kind, Input::ExcludeCram | Input::Fasta) {
         let mut head = Vec::with_capacity(CRAM_MAGIC.len());
         f.take(CRAM_MAGIC.len() as u64)
             .read_to_end(&mut head)
             .map_err(|e| format!("cannot be read: {e}"))?;
         if head == CRAM_MAGIC {
             return Err("is CRAM".to_string());
+        }
+        // A header must start with '>' and a printable name byte.
+        // This also excludes gzip and BGZF (1f 8b), even under a plain name.
+        if kind == Input::Fasta && !matches!(head.as_slice(), [b'>', b'!'..=b'~', ..]) {
+            return Err("does not start with a plain FASTA header".into());
         }
     }
     Ok(())
@@ -777,6 +813,14 @@ fn check_files(
         })
         .chain(made.iter().map(|(a, _)| (a, &path_out)))
         .collect();
+    let indexed = asked(Check::ReferenceFastaIndexed);
+    if indexed
+        && !given
+            .iter()
+            .any(|(a, io)| a.name == "REFERENCE_SEQUENCE" && io.input && io.form == Form::Path)
+    {
+        return Err("reference-fasta-indexed needs REFERENCE_SEQUENCE".into());
+    }
     let path_in = IoUse {
         input: true,
         output: false,
@@ -793,7 +837,12 @@ fn check_files(
         if io.input && is_list(&a.value, &io.endings) {
             return Err(why(a, "is read as a list of files".to_string()));
         }
-        if io.input && (cram || asked(Check::InputRegular)) {
+        if indexed && a.name == "REFERENCE_SEQUENCE" {
+            if !a.value.ends_with(".fa") && !a.value.ends_with(".fasta") {
+                return Err(why(a, "does not end in .fa or .fasta".into()));
+            }
+            inspect_input(p, cwd, Input::Fasta).map_err(|e| why(a, e))?;
+        } else if io.input && (cram || asked(Check::InputRegular)) {
             check_input(p, cwd, cram).map_err(|e| why(a, e))?;
         }
         if io.output && asked(Check::OutputRegular) {
@@ -807,8 +856,22 @@ fn check_files(
     }
     // files that HTSJDK finds beside the inputs are inputs
     for &(a, _) in given.iter().filter(|(_, io)| io.input) {
-        for path in found_beside(&a.value, cwd, &mut targets).map_err(|e| why(a, e))? {
-            check_input(Path::new(&path), cwd, false)
+        let companions = found_beside(&a.value, cwd, &mut targets).map_err(|e| why(a, e))?;
+        // An index beside a symlink target alone does not satisfy the
+        // lookup beside the spelling that the reference reader receives.
+        let index = (indexed && a.name == "REFERENCE_SEQUENCE").then(|| format!("{}.fai", a.value));
+        if let Some(path) = &index
+            && !companions.contains(path)
+        {
+            return Err(why(a, format!("has no FASTA index {path}")));
+        }
+        for path in companions {
+            let kind = if index.as_ref() == Some(&path) {
+                Input::Fai
+            } else {
+                Input::Regular
+            };
+            inspect_input(Path::new(&path), cwd, kind)
                 .map_err(|e| why(a, format!("has {path} beside it, which {e}")))?;
             beside.push(Arg {
                 name: format!("a file beside {}", a.name),

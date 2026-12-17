@@ -29,7 +29,7 @@
 //! locale_unset = false                  # also admit no locale at all (default false)
 //! timezone = ["UTC"]                    # TZ values admitted (exact; "" is a value)
 //! timezone_unset = false                # also admit TZ absent (default false)
-//! preflight = ["input-cram"]            # input-regular, input-cram, output-regular
+//! preflight = ["input-cram"]            # see preflight::Check
 //! require = ["INPUT", "OUTPUT"]         # must be present
 //! allow = ["SORT_ORDER"]                # may be present
 //! [rule.properties]                     # -D<name>=<value> admitted, with their values
@@ -46,6 +46,12 @@
 //! `values` and `paths`. Any other argument present means the rule does not
 //! match: an envelope is a closed set. A rule must admit at least one locale
 //! (a value or `locale_unset`) and one time zone.
+//!
+//! A rule may give a required scalar a fallback, e.g. `[rule.defaults]`
+//! with `CREATE_INDEX = "true"`. The literal must match the reviewed
+//! constant in the pinned argument schema for that tool. It counts once
+//! for require, count and values only when absent. It never changes the
+//! command line or the arguments reported to the parser recheck.
 //!
 //! An admitted argument whose Java type is a path (`File`, `HtsPath`, ...; from
 //! the argument schema), or that the table of input and output arguments names
@@ -427,6 +433,8 @@ pub struct NameDef {
     pub collection: bool,
     /// The Java type of a value (from the schema).
     pub java_type: String,
+    /// Reviewed literal from the tool's schema, never inferred from a type.
+    pub constant: Option<String>,
     /// What the tool does with the files it names, if the table of input and
     /// output arguments names it.
     pub io: Option<IoUse>,
@@ -483,6 +491,8 @@ pub struct Rule {
     pub require: Vec<String>,
     /// Arguments that may be present.
     pub allow: Vec<String>,
+    /// Reviewed literals that stand for missing required scalar arguments.
+    pub defaults: Vec<Arg>,
     /// Occurrence counts: name, min, max.
     pub count: Vec<(String, u32, u32)>,
     /// Literal values.
@@ -551,7 +561,7 @@ pub struct Context<'a> {
 }
 
 const TABLE_KEYS: [&str; 4] = ["schema", "tool", "names", "rule"];
-const RULE_KEYS: [&str; 15] = [
+const RULE_KEYS: [&str; 16] = [
     "id",
     "state",
     "syntax",
@@ -563,6 +573,7 @@ const RULE_KEYS: [&str; 15] = [
     "timezone_unset",
     "require",
     "allow",
+    "defaults",
     "count",
     "values",
     "paths",
@@ -634,6 +645,15 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
     let mut rules: Vec<Rule> = Vec::new();
     for (i, t) in rules_v.iter().enumerate() {
         let r = parse_rule(t, &names, needs).map_err(|e| format!("rule {}: {e}", i + 1))?;
+        // Both tag bodies bind an indexed, uncompressed local reference.
+        if matches!(tool, "SetNmMdAndUqTags" | "SetNmAndUqTags")
+            && !r.preflight.contains(&Check::ReferenceFastaIndexed)
+        {
+            return Err(format!(
+                "rule {}: {tool} needs reference-fasta-indexed",
+                i + 1
+            ));
+        }
         // FastqToSam.java 307-317, 353-360 discovers both mates by number.
         // The default is false. Only an explicit literal restriction is safe.
         const SEQUENTIAL: &str = "USE_SEQUENTIAL_FASTQS";
@@ -782,6 +802,21 @@ fn rule_json(r: &Rule, s: &mut String) {
     json_list(&r.require, s);
     s.push_str(",\"allow\":");
     json_list(&r.allow, s);
+    // Preserve the canonical bytes of every rule without defaults.
+    if !r.defaults.is_empty() {
+        s.push_str(",\"defaults\":[");
+        for (i, arg) in r.defaults.iter().enumerate() {
+            if i != 0 {
+                s.push(',');
+            }
+            s.push('[');
+            json_string(&arg.name, s);
+            s.push(',');
+            json_string(&arg.value, s);
+            s.push(']');
+        }
+        s.push(']');
+    }
     s.push_str(",\"count\":[");
     for (j, (n, lo, hi)) in r.count.iter().enumerate() {
         if j > 0 {
@@ -950,6 +985,7 @@ fn parse_names(v: Option<&Value>, tool: &str, ctx: &Context<'_>) -> Result<Vec<N
             aliases,
             collection: def.collection,
             java_type: def.java_type.clone(),
+            constant: def.constant.clone(),
             io: ctx.io.io(tool, k).cloned(),
         });
     }
@@ -1193,6 +1229,27 @@ fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule,
             ));
         }
     }
+    let mut defaults = Vec::new();
+    if let Some(entries) = sub("defaults")? {
+        for (k, v) in entries.entries() {
+            let d = def("defaults", k)?;
+            let Value::Str(value) = v else {
+                return Err(format!("defaults.{k} must be a string"));
+            };
+            if !require.contains(k) || d.is_path() || paths.iter().any(|(n, _)| n == k) {
+                return Err(format!("defaults.{k} needs a required non-path scalar"));
+            }
+            if d.constant.as_ref() != Some(value) {
+                return Err(format!(
+                    "defaults.{k} is not the reviewed constant for this tool"
+                ));
+            }
+            defaults.push(Arg {
+                name: k.clone(),
+                value: value.clone(),
+            });
+        }
+    }
     let preflight = get_list("preflight")?.unwrap_or_default();
     let preflight = Check::parse_list(preflight.iter().map(String::as_str))
         .map_err(|e| format!("preflight: {e}"))?;
@@ -1236,6 +1293,7 @@ fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule,
         timezone_unset,
         require,
         allow,
+        defaults,
         count,
         values,
         paths,
@@ -1717,7 +1775,16 @@ pub fn rule_mismatch(
             return Some(format!("argument {} is not admitted", a.name));
         }
     }
-    let n_of = |n: &str| args.iter().filter(|a| a.name == n).count();
+    // All occurrences are already canonical. An explicit value wins,
+    // even if it is outside the rule. Never manufacture a parser token.
+    let effective = || {
+        args.iter().chain(
+            rule.defaults
+                .iter()
+                .filter(|d| !args.iter().any(|a| a.name == d.name)),
+        )
+    };
+    let n_of = |n: &str| effective().filter(|a| a.name == n).count();
     for n in &rule.require {
         if n_of(n) == 0 {
             return Some(format!("required argument {n} is absent"));
@@ -1730,7 +1797,7 @@ pub fn rule_mismatch(
         }
     }
     for (n, vals) in &rule.values {
-        for a in args.iter().filter(|a| &a.name == n) {
+        for a in effective().filter(|a| &a.name == n) {
             if !vals.contains(&a.value) {
                 return Some(format!("{n}={} is not an admitted value", a.value));
             }
