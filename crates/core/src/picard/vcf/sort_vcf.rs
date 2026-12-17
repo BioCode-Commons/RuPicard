@@ -246,10 +246,10 @@ impl<T: Transport> Program<T> for SortVcf {
             reader.close().map_err(|e| read_error(clp.ch, path, e))?;
         }
         let mut wrote = Progress::new(clp.ch, CLASS, 25000, "wrote")?;
-        header.getSequenceDictionary().map_err(unmapped)?;
-        let mut out = hts_vcf2::output(clp.ch, &output)?;
+        let dict = header.getSequenceDictionary().map_err(unmapped)?;
+        let mut out = crate::helpers::hts_vcfindex::writer(clp.ch, &output, &args, dict)?;
         let result = (|| {
-            hts_vcf::write_header(&mut out, &header)?;
+            out.header(clp.ch, &header)?;
             let iter = sorter.iterator();
             check(clp.ch)?;
             let mut iter = iter.map_err(|e| sorting_error(clp.ch, e))?;

@@ -85,7 +85,8 @@ impl<T: Transport> Program<T> for MergeVcfs {
             return Err(Fault::Internal("unsupported input count".into()));
         }
         let output = file(clp, CLASS, "OUTPUT")?;
-        let strict = common(clp)?.validation_stringency == "STRICT";
+        let opts = common(clp)?;
+        let strict = opts.validation_stringency == "STRICT";
         let mut comments = hts_vcf2::comments(clp, CLASS, "MergeVcfs.comment")?;
         let mut dict = hts_vcf2::dictionary(clp, CLASS)?;
         let mut readers = [None, None];
@@ -144,10 +145,17 @@ impl<T: Transport> Program<T> for MergeVcfs {
             headers.push(header);
             streams.push(reader.iterator().map_err(|e| read_error(clp.ch, path, e))?);
         }
-        let mut out = hts_vcf2::output(clp.ch, &output)?;
+        if opts.create_index && dict.is_none() {
+            return Err(exception(
+                clp.ch,
+                "picard.PicardException",
+                Some(format!("Index creation failed. {REQUIRED}")),
+            ));
+        }
+        let mut out = crate::helpers::hts_vcfindex::writer(clp.ch, &output, &opts, dict)?;
         let result = (|| {
             let header = hts_vcf2::merged(clp.ch, &mut headers, samples)?;
-            hts_vcf::write_header(&mut out, &header)?;
+            out.header(clp.ch, &header)?;
             let mut failed = None;
             let mut records = merge(
                 streams,

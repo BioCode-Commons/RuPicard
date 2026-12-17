@@ -1,6 +1,6 @@
 //! Port of `picard/vcf/SplitVcfs.java` (owner: T05).
 
-use crate::helpers::{hts_records, hts_vcf, hts_vcf2};
+use crate::helpers::{hts_records, hts_vcf, hts_vcf2, hts_vcfindex};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
 use crate::picard::picard_exception::throwable;
@@ -31,14 +31,26 @@ impl<T: Transport> Program<T> for SplitVcfs {
         let header = &reader.getFileHeader().clone();
         // The reference dictionary is read even without indexing. Neither
         // output header is replaced with it.
-        if hts_vcf2::dictionary(clp, CLASS)?.is_none() {
-            header.getSequenceDictionary().map_err(hts_vcf::unmapped)?;
+        let opts = hts_records::common(clp)?;
+        let dict = match hts_vcf2::dictionary(clp, CLASS)? {
+            Some(d) => Some(d),
+            None => header.getSequenceDictionary().map_err(hts_vcf::unmapped)?,
+        };
+        if opts.create_index && dict.is_none() {
+            return Err(hts_records::exception(
+                clp.ch,
+                "picard.PicardException",
+                Some("A sequence dictionary must be available (either through the input file or by setting it explicitly) when creating indexed output.".into()),
+            ));
         }
-        let mut snp = hts_vcf2::output(clp.ch, &snps)?;
-        let mut indel = hts_vcf2::output(clp.ch, &indels)?;
+        let mut snp = hts_vcfindex::writer(clp.ch, &snps, &opts, dict.clone())?;
+        let mut indel = match hts_vcfindex::writer(clp.ch, &indels, &opts, dict) {
+            Ok(indel) => indel,
+            Err(e) => return snp.finish(clp.ch, Err(e)).map(|()| 0),
+        };
         let result = (|| {
-            hts_vcf::write_header(&mut snp, header)?;
-            hts_vcf::write_header(&mut indel, header)?;
+            snp.header(clp.ch, header)?;
+            indel.header(clp.ch, header)?;
             let mut skipped = 0i32;
             let mut it = reader
                 .iterator()

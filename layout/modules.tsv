@@ -83,3 +83,4 @@ module	cli	crates/rupicard/src/bin/rupicard_precheck.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/precheck.rs	P0-LAUNCH
 module	helpers	crates/core/src/helpers/hts_precheck.rs	T02
 module	helpers	crates/core/src/helpers/hts_illumina.rs	T33C
+module	helpers	crates/core/src/helpers/hts_vcfindex.rs	T05
