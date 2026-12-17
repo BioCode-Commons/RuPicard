@@ -32,6 +32,7 @@ pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
         "CompareMetrics" => Some(Box::new(rupicard_core::picard::analysis::compare_metrics::CompareMetrics::default())),
         "CreateBafRegressMetricsFile" => Some(Box::new(rupicard_core::picard::arrays::create_baf_regress_metrics_file::CreateBafRegressMetricsFile::default())),
         "CreateVerifyIDIntensityContaminationMetricsFile" => Some(Box::new(rupicard_core::picard::arrays::create_verify_id_intensity_contamination_metrics_file::CreateVerifyIDIntensityContaminationMetricsFile::default())),
+        "DownsampleSam" => Some(Box::new(rupicard_core::picard::sam::downsample_sam::DownsampleSam::default())),
         "ExtractSequences" => Some(Box::new(rupicard_core::picard::reference::extract_sequences::ExtractSequences::default())),
         "FastqToSam" => Some(Box::new(rupicard_core::picard::sam::fastq_to_sam::FastqToSam::default())),
         "GatherBamFiles" => Some(Box::new(rupicard_core::picard::sam::gather_bam_files::GatherBamFiles::default())),
@@ -47,10 +48,12 @@ pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
         "MergeVcfs" => Some(Box::new(rupicard_core::picard::vcf::merge_vcfs::MergeVcfs::default())),
         "NonNFastaSize" => Some(Box::new(rupicard_core::picard::reference::non_n_fasta_size::NonNFastaSize::default())),
         "NormalizeFasta" => Some(Box::new(rupicard_core::picard::reference::normalize_fasta::NormalizeFasta::default())),
+        "PositionBasedDownsampleSam" => Some(Box::new(rupicard_core::picard::sam::position_based_downsample_sam::PositionBasedDownsampleSam::default())),
         "QualityScoreDistribution" => Some(Box::new(rupicard_core::picard::analysis::quality_score_distribution::QualityScoreDistribution::default())),
         "RenameSampleInVcf" => Some(Box::new(rupicard_core::picard::vcf::rename_sample_in_vcf::RenameSampleInVcf::default())),
         "ReorderSam" => Some(Box::new(rupicard_core::picard::sam::reorder_sam::ReorderSam::default())),
         "ReplaceSamHeader" => Some(Box::new(rupicard_core::picard::sam::replace_sam_header::ReplaceSamHeader::default())),
+        "RevertOriginalBaseQualitiesAndAddMateCigar" => Some(Box::new(rupicard_core::picard::sam::revert_original_base_qualities_and_add_mate_cigar::RevertOriginalBaseQualitiesAndAddMateCigar::default())),
         "SamFormatConverter" => Some(Box::new(rupicard_core::picard::sam::sam_format_converter::SamFormatConverter::default())),
         "SamToFastq" => Some(Box::new(rupicard_core::picard::sam::sam_to_fastq::SamToFastq::default())),
         "SamToFastqWithTags" => Some(Box::new(rupicard_core::picard::sam::sam_to_fastq_with_tags::SamToFastqWithTags::default())),
@@ -65,6 +68,7 @@ pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
         "UpdateVcfSequenceDictionary" => Some(Box::new(rupicard_core::picard::vcf::update_vcf_sequence_dictionary::UpdateVcfSequenceDictionary::default())),
         "VcfFormatConverter" => Some(Box::new(rupicard_core::picard::vcf::vcf_format_converter::VcfFormatConverter::default())),
         "VcfToIntervalList" => Some(Box::new(rupicard_core::picard::vcf::vcf_to_interval_list::VcfToIntervalList::default())),
+        "ViewSam" => Some(Box::new(rupicard_core::picard::sam::view_sam::ViewSam::default())),
         _ => None,
     }
 }

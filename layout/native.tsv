@@ -58,3 +58,7 @@ native	NormalizeFasta	T06
 native	ExtractSequences	T06
 native	ScatterIntervalsByNs	T06
 native	LiftOverIntervalList	T06
+native	ViewSam	T01
+native	DownsampleSam	T03
+native	PositionBasedDownsampleSam	T03
+native	RevertOriginalBaseQualitiesAndAddMateCigar	T03

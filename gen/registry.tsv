@@ -56,7 +56,7 @@ CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06	stock
 CreateVerifyIDIntensityContaminationMetricsFile	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	Genotyping Arrays Manipulation	T07	native
 CrosscheckFingerprints	fingerprint/CrosscheckFingerprints.java	Diagnostics and Quality Control	T24	stock
 CrosscheckReadGroupFingerprints	fingerprint/CrosscheckReadGroupFingerprints.java	Diagnostics and Quality Control	T24	stock
-DownsampleSam	sam/DownsampleSam.java	Read Data Manipulation	T03	stock
+DownsampleSam	sam/DownsampleSam.java	Read Data Manipulation	T03	native
 EstimateLibraryComplexity	sam/markduplicates/EstimateLibraryComplexity.java	Diagnostics and Quality Control	T16	stock
 ExtractFingerprint	fingerprint/ExtractFingerprint.java	Diagnostics and Quality Control	T25	stock
 ExtractIlluminaBarcodes	illumina/ExtractIlluminaBarcodes.java	Base Calling	T33C	stock
@@ -92,12 +92,12 @@ MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02	native
 MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	native
 NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	native
 NormalizeFasta	reference/NormalizeFasta.java	Reference	T06	native
-PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03	stock
+PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03	native
 QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10	native
 RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05	native
 ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02	native
 ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01	native
-RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03	stock
+RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03	native
 RevertSam	sam/RevertSam.java	Read Data Manipulation	T21	stock
 SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01	native
 SamToFastq	sam/SamToFastq.java	Read Data Manipulation	T04	native
@@ -118,4 +118,4 @@ ValidateSamFile	sam/ValidateSamFile.java	Diagnostics and Quality Control	T22	sto
 VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05	native
 VcfToAdpc	arrays/VcfToAdpc.java	Genotyping Arrays Manipulation	T32B	stock
 VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05	native
-ViewSam	sam/ViewSam.java	Diagnostics and Quality Control	T01	stock
+ViewSam	sam/ViewSam.java	Diagnostics and Quality Control	T01	native
