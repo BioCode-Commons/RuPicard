@@ -1,4 +1,4 @@
-AccumulateQualityYieldMetrics	util/AccumulateQualityYieldMetrics.java	Diagnostics and Quality Control	T10	stock
+AccumulateQualityYieldMetrics	util/AccumulateQualityYieldMetrics.java	Diagnostics and Quality Control	T10	native
 AccumulateVariantCallingMetrics	vcf/AccumulateVariantCallingMetrics.java	Diagnostics and Quality Control	T27	stock
 AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01	native
 AddOATag	sam/AddOATag.java	Read Data Manipulation	T02	stock
@@ -17,7 +17,7 @@ CheckIlluminaDirectory	illumina/CheckIlluminaDirectory.java	Base Calling	T33B	st
 CheckTerminatorBlock	sam/CheckTerminatorBlock.java	Diagnostics and Quality Control	T01	native
 CleanSam	sam/CleanSam.java	Read Data Manipulation	T02	native
 ClusterCrosscheckMetrics	fingerprint/ClusterCrosscheckMetrics.java	Diagnostics and Quality Control	T07	stock
-CollectAlignmentSummaryMetrics	analysis/CollectAlignmentSummaryMetrics.java	Diagnostics and Quality Control	T11	stock
+CollectAlignmentSummaryMetrics	analysis/CollectAlignmentSummaryMetrics.java	Diagnostics and Quality Control	T11	native
 CollectArraysVariantCallingMetrics	arrays/CollectArraysVariantCallingMetrics.java	Diagnostics and Quality Control	T32B	stock
 CollectBaseDistributionByCycle	analysis/CollectBaseDistributionByCycle.java	Diagnostics and Quality Control	T10	native
 CollectDuplicateMetrics	sam/markduplicates/CollectDuplicateMetrics.java	Read Data Manipulation	T15	stock
@@ -27,7 +27,7 @@ CollectHsMetrics	analysis/directed/CollectHsMetrics.java	Diagnostics and Quality
 CollectIlluminaBasecallingMetrics	illumina/CollectIlluminaBasecallingMetrics.java	Base Calling	T33B	stock
 CollectIlluminaLaneMetrics	illumina/CollectIlluminaLaneMetrics.java	Base Calling	T33B	stock
 CollectIndependentReplicateMetrics	analysis/replicates/CollectIndependentReplicateMetrics.java	Diagnostics and Quality Control	T30	stock
-CollectInsertSizeMetrics	analysis/CollectInsertSizeMetrics.java	Diagnostics and Quality Control	T10	stock
+CollectInsertSizeMetrics	analysis/CollectInsertSizeMetrics.java	Diagnostics and Quality Control	T10	native
 CollectJumpingLibraryMetrics	analysis/CollectJumpingLibraryMetrics.java	Diagnostics and Quality Control	T30	stock
 CollectMultipleMetrics	analysis/CollectMultipleMetrics.java	Diagnostics and Quality Control	T14	stock
 CollectOxoGMetrics	analysis/CollectOxoGMetrics.java	Diagnostics and Quality Control	T13	stock
@@ -53,7 +53,7 @@ ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOx
 CreateBafRegressMetricsFile	arrays/CreateBafRegressMetricsFile.java	Genotyping Arrays Manipulation	T07	stock
 CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B	stock
 CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06	stock
-CreateVerifyIDIntensityContaminationMetricsFile	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	Genotyping Arrays Manipulation	T07	stock
+CreateVerifyIDIntensityContaminationMetricsFile	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	Genotyping Arrays Manipulation	T07	native
 CrosscheckFingerprints	fingerprint/CrosscheckFingerprints.java	Diagnostics and Quality Control	T24	stock
 CrosscheckReadGroupFingerprints	fingerprint/CrosscheckReadGroupFingerprints.java	Diagnostics and Quality Control	T24	stock
 DownsampleSam	sam/DownsampleSam.java	Read Data Manipulation	T03	stock

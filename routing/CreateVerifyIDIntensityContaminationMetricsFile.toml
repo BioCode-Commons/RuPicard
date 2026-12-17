@@ -1,0 +1,61 @@
+schema = "rupicard-routing/1"
+tool = "CreateVerifyIDIntensityContaminationMetricsFile"
+
+[names]
+INPUT = ["I"]
+OUTPUT = ["O"]
+TMP_DIR = []
+VERBOSITY = []
+QUIET = []
+VALIDATION_STRINGENCY = []
+COMPRESSION_LEVEL = []
+CREATE_INDEX = []
+CREATE_MD5_FILE = []
+USE_JDK_DEFLATER = ["use_jdk_deflater"]
+USE_JDK_INFLATER = ["use_jdk_inflater"]
+
+[[rule]]
+id = "modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-regular", "output-regular"]
+require = ["INPUT", "OUTPUT"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO", "DEBUG"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["true", "false"]
+USE_JDK_INFLATER = ["true", "false"]
+[rule.paths]
+INPUT = ["plain"]
+OUTPUT = ["plain"]
+TMP_DIR = ["plain"]
+
+[[rule]]
+id = "legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-regular", "output-regular"]
+require = ["INPUT", "OUTPUT"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO", "DEBUG"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["true", "false"]
+USE_JDK_INFLATER = ["true", "false"]
+[rule.paths]
+INPUT = ["plain"]
+OUTPUT = ["plain"]
+TMP_DIR = ["plain"]

@@ -19,3 +19,7 @@ native	VcfToIntervalList	T05
 native	MakeSitesOnlyVcf	T05
 native	VcfFormatConverter	T05
 native	RenameSampleInVcf	T05
+native	AccumulateQualityYieldMetrics	T10
+native	CollectAlignmentSummaryMetrics	T11
+native	CollectInsertSizeMetrics	T10
+native	CreateVerifyIDIntensityContaminationMetricsFile	T07
