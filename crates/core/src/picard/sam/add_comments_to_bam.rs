@@ -51,6 +51,10 @@ impl<T: Transport> Program<T> for AddCommentsToBam {
             }
             header.addComment(&comment);
         }
+        if !opts.use_jdk_deflater {
+            crate::helpers::hts_svc::reheader(clp.ch, &header, &input, &output, &opts)?;
+            return Ok(0);
+        }
         // This API uses the process default for the header and the remainder
         // of its last block. It copies subsequent compressed blocks unchanged.
         let old = BlockCompressedOutputStream::getDefaultCompressionLevel();

@@ -17,6 +17,20 @@ const CLASS: &str = "picard.sam.SplitSamByNumberOfReads";
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SplitSamByNumberOfReads;
 
+enum Shard {
+    Bgzf(hts::Writer),
+    Path(Box<ruhtsjdk::htsjdk::samtools::FactorySAMFileWriter<'static>>),
+}
+
+impl Shard {
+    fn close<T: Transport>(&mut self, ch: &mut Channel<T>, output: &str) -> Result<(), Fault> {
+        match self {
+            Self::Bgzf(writer) => writer.close(ch, output),
+            Self::Path(writer) => writer.close().map_err(|e| hts::write_error(ch, e, output)),
+        }
+    }
+}
+
 struct Counts {
     reads: i32,
     files: i32,
@@ -192,6 +206,10 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
             let output = bytes::file_child(ch, Some(&parent), &name)?
                 .to_string_exact()
                 .ok_or_else(|| Fault::Internal("invalid shard path".into()))?;
+            if !opts.use_jdk_deflater && extension == "bam" {
+                let writer = hts::writer_with_header(ch, header.clone(), &output, &opts)?;
+                return Ok((Shard::Bgzf(writer), output));
+            }
             let writer = factory
                 .makeSAMOrBAMWriter(header.clone(), true, &output)
                 .map_err(|e| {
@@ -208,7 +226,7 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
             if index == 1 && extension == "bam" {
                 hts::log_deflater(ch)?;
             }
-            Ok::<_, Fault>((writer, output))
+            Ok::<_, Fault>((Shard::Path(Box::new(writer)), output))
         };
 
         let mut written = 0i32;
@@ -218,28 +236,32 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
         let mut progress = hts::Progress::new(ch)?;
         let split = (|| {
             for record in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
-                let record = record.map_err(|e| hts::read_error(ch, e))?;
+                let mut record = record.map_err(|e| hts::read_error(ch, e))?;
                 let name = record.getReadName().unwrap_or_default();
                 if written >= per_file && last != name {
-                    writer
-                        .close()
-                        .map_err(|e| hts::write_error(ch, e, &output))?;
+                    writer.close(ch, &output)?;
                     index = index.wrapping_add(1);
                     (writer, output) = create(ch, index)?;
                     written = 0;
                 }
-                writer
-                    .addAlignment(record.clone())
-                    .map_err(|e| hts::write_error(ch, e, &output))?;
                 last.clear();
                 last.push_str(name);
+                match &mut writer {
+                    Shard::Bgzf(bam) => bam.add(ch, &mut record, &output)?,
+                    Shard::Path(path) => path
+                        .addAlignment(record.clone())
+                        .map_err(|e| hts::write_error(ch, e, &output))?,
+                }
                 written = written.wrapping_add(1);
                 progress.record(ch, CLASS, "Processed", &record)?;
             }
-            writer.close().map_err(|e| hts::write_error(ch, e, &output))
+            writer.close(ch, &output)
         })();
         if let Err(e) = split {
-            std::mem::forget(writer);
+            match writer {
+                Shard::Bgzf(bam) => bam.abandon(ch)?,
+                Shard::Path(path) => std::mem::forget(path),
+            }
             return Err(e);
         }
         let _ = reader.close();

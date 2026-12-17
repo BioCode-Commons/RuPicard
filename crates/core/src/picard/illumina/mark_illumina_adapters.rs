@@ -309,9 +309,7 @@ impl<T: Transport> Program<T> for MarkIlluminaAdapters {
                 for read in std::iter::once(&mut rec).chain(other.as_mut()) {
                     progress.record(ch, CLASS, "Read", read)?;
                     if let (Some(out), Some(w)) = (&output, &mut writer) {
-                        w.bam
-                            .addAlignmentMut(read)
-                            .map_err(|e| hts::write_error(ch, e, out))?;
+                        w.add(ch, read, out)?;
                     }
                     if let Some(point) = read.getIntegerAttribute("XT").map_err(|e| {
                         hts::exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
@@ -321,12 +319,14 @@ impl<T: Transport> Program<T> for MarkIlluminaAdapters {
                 }
             }
             if let (Some(out), Some(w)) = (&output, &mut writer) {
-                w.bam.close().map_err(|e| hts::write_error(ch, e, out))?;
+                w.close(ch, out)?;
             }
             Ok(())
         })();
         if let Err(e) = run {
-            std::mem::forget(writer);
+            if let Some(w) = writer {
+                w.abandon(ch)?;
+            }
             return Err(e);
         }
         metrics(clp, &path, &hist)?;

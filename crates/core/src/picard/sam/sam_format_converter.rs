@@ -23,10 +23,7 @@ impl<T: Transport> Program<T> for SamFormatConverter {
         // Picard has no finally here. On an exception the buffers and the
         // unfinished index must be abandoned, even for an existing output.
         let copy = (|| {
-            if opts.create_index
-                && writer.bam.getFileHeader().map(|h| h.getSortOrder())
-                    != Some(SortOrder::coordinate)
-            {
+            if opts.create_index && writer.order != SortOrder::coordinate {
                 return Err(picard_exception(
                     ch,
                     &JavaString::of("Can't CREATE_INDEX unless sort order is coordinate"),
@@ -40,14 +37,11 @@ impl<T: Transport> Program<T> for SamFormatConverter {
             Ok(())
         })();
         if let Err(e) = copy {
-            std::mem::forget(writer);
+            writer.abandon(ch)?;
             return Err(e);
         }
         let _ = reader.close(); // CloserUtil
-        writer
-            .bam
-            .close()
-            .map_err(|e| hts::write_error(ch, e, &output))?;
+        writer.close(ch, &output)?;
         Ok(0)
     }
 }

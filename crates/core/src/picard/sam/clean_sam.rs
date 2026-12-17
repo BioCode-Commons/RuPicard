@@ -104,15 +104,12 @@ impl<T: Transport> Program<T> for CleanSam {
                     .map_err(|e| hts::exception(ch, e.className(), Some(e.getMessage())))?;
                 progress.add(ch, CLASS, &mut writer, &output, record)?;
             }
-            writer
-                .bam
-                .close()
-                .map_err(|e| hts::write_error(ch, e, &output))?;
+            writer.close(ch, &output)?;
             it.close();
             Ok(())
         })();
         if let Err(e) = copy {
-            std::mem::forget(writer);
+            writer.abandon(ch)?;
             return Err(e);
         }
         let _ = reader.close();

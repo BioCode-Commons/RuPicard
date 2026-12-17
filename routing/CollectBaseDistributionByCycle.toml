@@ -1,10 +1,11 @@
-# Local SAM/BAM and UTF-8 metrics. Reference walking and R stay on stock.
+# Local SAM/BAM and UTF-8 metrics. Reference walking stays on stock.
 schema = "rupicard-routing/1"
 tool = "CollectBaseDistributionByCycle"
 
 [names]
 INPUT = ["I"]
 OUTPUT = ["O"]
+CHART_OUTPUT = ["CHART"]
 ASSUME_SORTED = ["AS"]
 STOP_AFTER = []
 ALIGNED_READS_ONLY = []
@@ -44,6 +45,7 @@ USE_JDK_INFLATER = ["true", "false"]
 [rule.paths]
 INPUT = ["plain"]
 OUTPUT = ["plain"]
+CHART_OUTPUT = ["plain"]
 TMP_DIR = ["plain"]
 
 [[rule]]
@@ -71,4 +73,5 @@ USE_JDK_INFLATER = ["true", "false"]
 [rule.paths]
 INPUT = ["plain"]
 OUTPUT = ["plain"]
+CHART_OUTPUT = ["plain"]
 TMP_DIR = ["plain"]

@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 
 pub mod arguments;
+pub mod bgzf;
 pub mod bytes;
 pub mod functions;
+pub mod process;
 pub mod pull;
 pub mod reads;
 pub mod runtime;

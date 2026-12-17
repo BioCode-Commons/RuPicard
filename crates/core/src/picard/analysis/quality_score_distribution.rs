@@ -7,7 +7,9 @@ use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::bytes;
 
-use super::single_pass_sam_program::{Collector, Filters, Metrics, ReadError, boolean, run};
+use super::single_pass_sam_program::{
+    Chart, Collector, Filters, Metrics, ReadError, boolean, run, validate_chart,
+};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 
 const CLASS: &str = "picard.analysis.QualityScoreDistribution";
@@ -16,6 +18,13 @@ const CLASS: &str = "picard.analysis.QualityScoreDistribution";
 pub struct QualityScoreDistribution;
 
 impl<T: Transport> Program<T> for QualityScoreDistribution {
+    fn custom_command_line_validation(
+        &mut self,
+        clp: &mut Clp<'_, T>,
+    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
+        validate_chart(clp, CLASS)
+    }
+
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
         run::<Distribution, _>(clp)
     }
@@ -46,6 +55,17 @@ fn bins(counts: &[i64; 128]) -> BTreeMap<i32, f64> {
 }
 
 impl Collector for Distribution {
+    const CHART: Option<Chart> = Some(Chart {
+        class: CLASS,
+        script: "qualityScoreDistribution.R",
+        failure_name: "qualityScoreDistribution.R",
+        warn_without_chart: false,
+    });
+
+    fn has_plot_data(&self) -> bool {
+        self.q.iter().chain(&self.oq).any(|&count| count > 0)
+    }
+
     fn setup<T: Transport>(clp: &mut Clp<'_, T>, output: &JavaString) -> Result<Self, Fault> {
         bytes::assert_file_is_writable(clp.ch, output)?;
         Ok(Self {

@@ -127,22 +127,16 @@ impl<T: Transport> Program<T> for SetNmMdAndUqTags {
                 fix_record(ch, &mut read, &mut walker, bisulfite, only_uq)?;
                 // HTSJDK's writer progress callback runs only when draining
                 // a sorter (SAMFileWriterImpl.close). This writer is presorted.
-                writer
-                    .bam
-                    .addAlignmentMut(&mut read)
-                    .map_err(|e| hts::write_error(ch, e, &output))?;
+                writer.add(ch, &mut read, &output)?;
             }
             Ok(())
         })();
         if let Err(f) = result {
-            std::mem::forget(writer);
+            writer.abandon(ch)?;
             return Err(f);
         }
         let _ = reader.close();
-        writer
-            .bam
-            .close()
-            .map_err(|e| hts::write_error(ch, e, &output))?;
+        writer.close(ch, &output)?;
         Ok(0)
     }
 }
