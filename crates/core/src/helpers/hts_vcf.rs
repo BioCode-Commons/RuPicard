@@ -19,7 +19,7 @@ use rupicard_boundary::wire::JavaString;
 use rupicard_spi::arguments::{self, Target};
 use rupicard_spi::runtime;
 use std::error::Error;
-use std::io;
+use std::{cell::RefCell, io, rc::Rc};
 
 pub(crate) fn file<T: Transport>(
     clp: &mut Clp<'_, T>,
@@ -224,6 +224,72 @@ impl Progress {
     }
 }
 
+// The writer owns its sink. Share the buffer only with this output's
+// encoder so a SplitVcfs switch never defers writes to the other stream.
+#[derive(Clone, Default)]
+struct Sink(Rc<RefCell<Vec<u8>>>);
+
+impl io::Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(super) struct Encoder {
+    writer: VCFWriter<Sink>,
+    sink: Sink,
+    rows: Vec<(usize, Option<f64>, SimpleFeature)>,
+    last: Option<(u64, String)>,
+}
+
+impl Encoder {
+    fn new(header: &VCFHeader) -> Result<Self, Fault> {
+        let sink = Sink::default();
+        let mut writer = VCFWriter::new(None, sink.clone(), None, false, false, true, false)
+            .map_err(unmapped)?;
+        writer.setHeader(header).map_err(unmapped)?;
+        Ok(Self {
+            writer,
+            sink,
+            rows: Vec::new(),
+            last: None,
+        })
+    }
+}
+
+// One JVM result per constant batch, also reused across batches for
+// the same header. Match the raw bits, including the sign of zero.
+pub(crate) fn qualities<T: Transport>(
+    ch: &mut Channel<T>,
+    args: &[Value],
+    last: &mut Option<(u64, String)>,
+) -> Result<String, Fault> {
+    let Some(first) = args.first() else {
+        return Ok(String::new());
+    };
+    if let Value::Double(bits) = first
+        && args
+            .iter()
+            .all(|v| matches!(v, Value::Double(x) if x == bits))
+    {
+        if let Some((key, text)) = last
+            && key == bits
+        {
+            return Ok(text.repeat(args.len()));
+        }
+        let text = runtime::format_us(ch, "%.2f\t", &args[..1])?.to_string_lossy();
+        let batch = text.repeat(args.len());
+        *last = Some((*bits, text));
+        return Ok(batch);
+    }
+    Ok(runtime::format_us(ch, &"%.2f\t".repeat(args.len()), args)?.to_string_lossy())
+}
+
 // Plain text VCF keeps INFO and extended FORMAT values as text (HTSJDK
 // AbstractVCFCodec). For QUAL use VCFEncoder.java's %.2f and trim only .00.
 // HTSJDK uses Locale.US independently of the default FORMAT locale.
@@ -233,16 +299,13 @@ fn emit<T: Transport>(
     buf: &[u8],
     rows: &[(usize, Option<f64>, SimpleFeature)],
     progress: &mut Option<Progress>,
+    last: &mut Option<(u64, String)>,
 ) -> Result<(), Fault> {
     let args: Vec<_> = rows
         .iter()
         .filter_map(|r| r.1.map(|x| Value::Double(x.to_bits())))
         .collect();
-    let qualities = if args.is_empty() {
-        String::new()
-    } else {
-        runtime::format_us(ch, &"%.2f\t".repeat(args.len()), &args)?.to_string_lossy()
-    };
+    let qualities = qualities(ch, &args, last)?;
     let mut fields = qualities.split_terminator('\t');
     let mut start = 0;
     let mut line = Vec::new();
@@ -307,17 +370,23 @@ pub(crate) fn encode<T: Transport, R>(
     mut progress: Option<Progress>,
     mut transform: impl FnMut(&mut Channel<T>, R) -> Result<(VariantContext, Result<(), Fault>), Fault>,
 ) -> Result<(), Fault> {
-    let mut buf = Vec::new();
-    let mut rows = Vec::new();
+    let mut state = match out.encoder.take() {
+        Some(state) => state,
+        None => Box::new(Encoder::new(header)?),
+    };
+    let Encoder {
+        writer,
+        sink,
+        rows,
+        last,
+    } = &mut *state;
     loop {
-        buf.clear();
+        let base = writer.getPosition();
+        sink.0.borrow_mut().clear();
         rows.clear();
-        let mut writer =
-            VCFWriter::new(None, &mut buf, None, false, false, true, false).map_err(unmapped)?;
-        writer.setHeader(header).map_err(unmapped)?;
         let mut rejected = None;
         let result = (|| {
-            while rows.len() < 512 && writer.getPosition() < 1024 * 1024 {
+            while rows.len() < 512 && writer.getPosition() - base < 1024 * 1024 {
                 let Some(raw) = next(ch)? else {
                     return Ok(true);
                 };
@@ -329,12 +398,11 @@ pub(crate) fn encode<T: Transport, R>(
                     return Err(e);
                 }
                 writer.add(vc).map_err(unmapped)?;
-                rows.push((writer.getPosition() as usize, q, feature));
+                rows.push(((writer.getPosition() - base) as usize, q, feature));
             }
             Ok::<_, Fault>(false)
         })();
-        drop(writer);
-        emit(ch, out, &buf, &rows, &mut progress)?;
+        emit(ch, out, &sink.0.borrow(), rows, &mut progress, last)?;
         // VCFWriter.add calls super.add before VCFEncoder checks the header.
         // FilterVcf closes even on failure, so the rejected row can affect the index.
         if let Some(feature) = rejected {
@@ -344,10 +412,12 @@ pub(crate) fn encode<T: Transport, R>(
             break;
         }
     }
+    out.encoder = Some(state);
     Ok(())
 }
 
 pub(crate) fn write_header(out: &mut Output<'_>, header: &VCFHeader) -> Result<(), Fault> {
+    out.encoder = None;
     let mut writer =
         VCFWriter::new(None, &mut out.file, None, false, false, true, false).map_err(unmapped)?;
     writer.writeHeader(header).map_err(unmapped)

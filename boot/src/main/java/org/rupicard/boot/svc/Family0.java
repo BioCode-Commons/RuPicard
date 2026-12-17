@@ -521,6 +521,10 @@ public final class Family0 implements Family {
                 switch (kind) {
                     case A_MESSAGE:
                         if (c == AssertionError.class) return new AssertionError((Object) message);
+                        // Truncated BAI reads raise this exception without a message.
+                        if (c == java.nio.BufferUnderflowException.class && message == null) {
+                            return new java.nio.BufferUnderflowException();
+                        }
                         return (Throwable) c.getConstructor(String.class).newInstance(message);
                     case A_CHILDREN:
                     case A_SINGLE_CHILD:

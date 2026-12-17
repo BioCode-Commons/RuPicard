@@ -106,6 +106,7 @@ pub(crate) struct Output<'a> {
     blocks: Option<Blocks>,
     tabix: Option<Box<TabixIndexCreator<'static>>>,
     tribble: Option<Box<Tribble>>,
+    pub(super) encoder: Option<Box<super::hts_vcf::Encoder>>,
 }
 
 pub(crate) fn output(path: &JavaString) -> Result<Output<'_>, Fault> {
@@ -116,6 +117,7 @@ pub(crate) fn output(path: &JavaString) -> Result<Output<'_>, Fault> {
         blocks: None,
         tabix: None,
         tribble: None,
+        encoder: None,
     })
 }
 
@@ -156,6 +158,7 @@ impl Output<'_> {
         ch: &mut Channel<T>,
         header: &VCFHeader,
     ) -> Result<(), Fault> {
+        self.encoder = None;
         let mut buf = Vec::new();
         {
             let mut writer = VCFWriter::new(None, &mut buf, None, false, false, true, false)
