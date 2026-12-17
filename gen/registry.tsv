@@ -23,7 +23,7 @@ CollectBaseDistributionByCycle	analysis/CollectBaseDistributionByCycle.java	Diag
 CollectDuplicateMetrics	sam/markduplicates/CollectDuplicateMetrics.java	Read Data Manipulation	T15	stock
 CollectGcBiasMetrics	analysis/CollectGcBiasMetrics.java	Diagnostics and Quality Control	T12	stock
 CollectHiSeqXPfFailMetrics	illumina/quality/CollectHiSeqXPfFailMetrics.java	Diagnostics and Quality Control	T33B	stock
-CollectHsMetrics	analysis/directed/CollectHsMetrics.java	Diagnostics and Quality Control	T18	stock
+CollectHsMetrics	analysis/directed/CollectHsMetrics.java	Diagnostics and Quality Control	T18	native
 CollectIlluminaBasecallingMetrics	illumina/CollectIlluminaBasecallingMetrics.java	Base Calling	T33B	stock
 CollectIlluminaLaneMetrics	illumina/CollectIlluminaLaneMetrics.java	Base Calling	T33B	stock
 CollectIndependentReplicateMetrics	analysis/replicates/CollectIndependentReplicateMetrics.java	Diagnostics and Quality Control	T30	stock
@@ -39,7 +39,7 @@ CollectRnaSeqMetrics	analysis/CollectRnaSeqMetrics.java	Diagnostics and Quality 
 CollectRrbsMetrics	analysis/CollectRrbsMetrics.java	Diagnostics and Quality Control	T30	stock
 CollectSamErrorMetrics	sam/SamErrorMetric/CollectSamErrorMetrics.java	Diagnostics and Quality Control	T31	stock
 CollectSequencingArtifactMetrics	analysis/artifacts/CollectSequencingArtifactMetrics.java	Diagnostics and Quality Control	T13	stock
-CollectTargetedPcrMetrics	analysis/directed/CollectTargetedPcrMetrics.java	Diagnostics and Quality Control	T18	stock
+CollectTargetedPcrMetrics	analysis/directed/CollectTargetedPcrMetrics.java	Diagnostics and Quality Control	T18	native
 CollectUmiPrevalenceMetrics	analysis/CollectUmiPrevalenceMetrics.java	Diagnostics and Quality Control	T30	stock
 CollectVariantCallingMetrics	vcf/CollectVariantCallingMetrics.java	Diagnostics and Quality Control	T27	stock
 CollectWgsMetrics	analysis/CollectWgsMetrics.java	Diagnostics and Quality Control	T19	stock

@@ -19,3 +19,5 @@ native	VcfToIntervalList	T05
 native	MakeSitesOnlyVcf	T05
 native	VcfFormatConverter	T05
 native	RenameSampleInVcf	T05
+native	CollectHsMetrics	T18
+native	CollectTargetedPcrMetrics	T18
