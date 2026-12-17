@@ -91,6 +91,7 @@ pub(crate) fn run(check: Check, tool: &str, args: &[Arg], inputs: &[Header]) -> 
     // With intervals, iteration starts in a HashMap's order. Never admit it.
     // openInputs uses the first header unless an assumption replaces it.
     let mut request = match check {
+        Check::Vcf => "vcf",
         Check::OneLibrary if count == 1 => "one-library",
         Check::MergeOrderSorted if value("INTERVALS").is_none() => {
             let assume = match value("ASSUME_SORTED") {
@@ -119,7 +120,12 @@ pub(crate) fn run(check: Check, tool: &str, args: &[Arg], inputs: &[Header]) -> 
         .map_err(|e| e.to_string())?
         .with_file_name("rupicard-precheck");
     for input in inputs {
-        match (request, input.ask(&helper, request, end)?) {
+        let kind = if check == Check::Vcf && input.name.ends_with(".vcf.gz") {
+            "vcf-bgzf"
+        } else {
+            request
+        };
+        match (request, input.ask(&helper, kind, end)?) {
             ("first", COORDINATE) => request = "coordinate",
             ("first", QUERYNAME) => request = "queryname",
             (_, HOLDS) if request != "first" => (),

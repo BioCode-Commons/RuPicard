@@ -10,7 +10,7 @@ use ruhtsjdk::htsjdk::{
     samtools::util::{SortingCollection, SortingCollectionCodec, SortingError},
     variant::{
         variantcontext::VariantContext,
-        vcf::{VCFFileReader, VCFHeader, VCFReader, VCFRecordCodec},
+        vcf::{VCFHeader, VCFRecordCodec},
     },
 };
 use rupicard_boundary::{
@@ -139,9 +139,8 @@ impl<T: Transport> Program<T> for SortVcf {
         let mut headers = Vec::new();
         let mut samples = Vec::new();
         for path in &inputs {
-            let reader = VCFFileReader::withRequirement(path.to_string_lossy(), false)
-                .map_err(|e| read_error(clp.ch, path, e))?;
-            let mut header = reader.getFileHeader().clone();
+            let reader = hts_vcf::Variants::open(clp.ch, path)?;
+            let mut header = reader.header().clone();
             if let Some(d) = header
                 .getSequenceDictionary()
                 .map_err(unmapped)?

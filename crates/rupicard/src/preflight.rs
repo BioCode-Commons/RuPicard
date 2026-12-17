@@ -135,6 +135,8 @@ pub enum Check {
     MergeOrderSorted,
     /// One named library, distinct from the lazy unknown shard.
     OneLibrary,
+    /// Check VCF magic, compression and final BGZF terminator in the child.
+    Vcf,
 }
 
 impl Check {
@@ -147,6 +149,7 @@ impl Check {
             Check::OutputRegular => "output-regular",
             Check::MergeOrderSorted => "merge-order-sorted",
             Check::OneLibrary => "one-library",
+            Check::Vcf => "vcf",
         }
     }
 
@@ -161,9 +164,10 @@ impl Check {
                 "output-regular" => Check::OutputRegular,
                 "merge-order-sorted" => Check::MergeOrderSorted,
                 "one-library" => Check::OneLibrary,
+                "vcf" => Check::Vcf,
                 _ => {
                     return Err(format!(
-                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library)"
+                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library, vcf)"
                     ));
                 }
             };
@@ -885,7 +889,9 @@ fn check_files(
     {
         return Err("conflicting sort assumptions".into());
     }
-    if asked(Check::OneLibrary) {
+    if asked(Check::Vcf) {
+        targets.header_check = Some(Check::Vcf);
+    } else if asked(Check::OneLibrary) {
         targets.header_check = Some(Check::OneLibrary);
     } else if asked(Check::MergeOrderSorted) && count != 1 {
         // A single reader is never compared, even when re-sorting.
