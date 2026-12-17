@@ -20,6 +20,7 @@ crates/core/src/helpers/hts_illumina.rs	module:helpers	T33C
 crates/core/src/helpers/hts_intervals.rs	module:helpers	T06
 crates/core/src/helpers/hts_metrics2.rs	module:helpers	T10
 crates/core/src/helpers/hts_metrics3.rs	module:helpers	T30
+crates/core/src/helpers/hts_pipeline2.rs	module:helpers	T01
 crates/core/src/helpers/hts_precheck.rs	module:helpers	T02
 crates/core/src/helpers/hts_records.rs	module:helpers	T01
 crates/core/src/helpers/hts_records2.rs	module:helpers	T01

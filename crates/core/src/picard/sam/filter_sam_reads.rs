@@ -113,7 +113,7 @@ impl<T: Transport> Program<T> for FilterSamReads {
 fn filter<T: Transport>(clp: &mut Clp<'_, T>, input: &str, output: &str) -> Result<i32, Fault> {
     let opts = hts::common(clp)?;
     bytes::assert_file_is_writable(clp.ch, &JavaString::of(output))?;
-    let mut reader = hts::open(clp.ch, input, &opts.validation_stringency)?;
+    let mut reader = hts::pipeline_reader(clp.ch, input, &opts.validation_stringency)?;
     let it = reader.iterator().map_err(|e| hts::read_error(clp.ch, e))?;
     let mode = mode(clp)?;
     let include = mode.starts_with("include");
@@ -155,7 +155,7 @@ fn filter<T: Transport>(clp: &mut Clp<'_, T>, input: &str, output: &str) -> Resu
     // FilteringSamIterator primes its first passing record before Picard
     // reads the header again. Errors here leave no new output or writer log.
     let mut passing = FilteringSamIterator::fromReader(it, filter, by_pair)
-        .map_err(|e| hts::exception(clp.ch, e.className(), e.getMessage()))?;
+        .map_err(|e| crate::helpers::hts_pipeline2::filter_error(clp.ch, e))?;
     let mut header = SamReaderFactory::makeDefault()
         .setValidationStringency(
             ValidationStringency::valueOf(&opts.validation_stringency).map_err(Fault::Internal)?,
@@ -183,13 +183,17 @@ fn filter<T: Transport>(clp: &mut Clp<'_, T>, input: &str, output: &str) -> Resu
     let copied = (|| {
         let mut sorted = records::output_sorter(ch, header, &opts, presorted)?;
         let mut progress = hts::Progress::new(ch)?;
-        for record in passing.by_ref() {
-            let rec = record.map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
-            records::add(ch, &mut writer, output, &mut sorted, rec.clone())?;
-            progress.record(ch, CLASS, "Written", &rec)?;
-        }
-        passing.close();
-        records::drain(ch, &mut writer, output, sorted)?;
+        writer.pipeline(ch, output, &opts, |ch, writer| {
+            for record in passing.by_ref() {
+                let rec = record.map_err(|e| crate::helpers::hts_pipeline2::filter_error(ch, e))?;
+                records::add(ch, writer, output, &mut sorted, rec.clone())?;
+                progress.sync_before_record(ch, writer, output)?;
+                progress.record(ch, CLASS, "Written", &rec)?;
+            }
+            passing.close();
+            records::drain(ch, writer, output, sorted)?;
+            Ok(())
+        })?;
         writer.close(ch, output)?;
         Ok(progress.count)
     })();

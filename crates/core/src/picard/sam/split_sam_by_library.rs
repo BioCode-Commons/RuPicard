@@ -134,7 +134,7 @@ impl<T: Transport> Program<T> for SplitSamByLibrary {
             ));
         }
 
-        let mut reader = hts::open(ch, &input, &opts.validation_stringency)?;
+        let mut reader = hts::pipeline_reader(ch, &input, &opts.validation_stringency)?;
         let format = reader.r#type().map_err(|e| hts::read_error(ch, e))?;
         let extension = format.fileExtension();
         let header = reader

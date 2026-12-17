@@ -47,7 +47,7 @@ impl<T: Transport> Program<T> for ReplaceSamHeader {
         }
 
         // Only the standard record reader ignores the command's stringency.
-        let mut reader = hts::open(ch, &input, "SILENT")?;
+        let mut reader = hts::pipeline_reader(ch, &input, "SILENT")?;
         let order = reader
             .getFileHeader()
             .ok_or_else(|| Fault::Internal("missing SAM header".into()))?
@@ -65,13 +65,15 @@ impl<T: Transport> Program<T> for ReplaceSamHeader {
         let mut writer = hts::writer_with_header(ch, header.clone(), &output, &opts)?;
         let copy = (|| {
             let mut progress = hts::Progress::new(ch)?;
-            for record in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
-                let mut rec = record.map_err(|e| hts::read_error(ch, e))?;
-                rec.setHeader(header.clone())
-                    .map_err(|e| bam::record_error(ch, e))?;
-                writer.add(ch, &mut rec, &output)?;
-                progress.record(ch, CLASS, "Processed", &rec)?;
-            }
+            writer.pipeline(ch, &output, &opts, |ch, writer| {
+                for record in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
+                    let mut rec = record.map_err(|e| hts::read_error(ch, e))?;
+                    rec.setHeader(header.clone())
+                        .map_err(|e| bam::record_error(ch, e))?;
+                    progress.add(ch, CLASS, writer, &output, rec)?;
+                }
+                Ok(())
+            })?;
             writer.close(ch, &output)
         })();
         if let Err(e) = copy {

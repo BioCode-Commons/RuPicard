@@ -10,8 +10,7 @@ use crate::picard::nio::picard_hts_path::PicardHtsPath;
 use crate::picard::picard_exception::picard_exception;
 use crate::picard::util::r_executor::{self, Process};
 use ruhtsjdk::htsjdk::samtools::{
-    SamReader, SamReaderFactory, SortOrder, ValidationStringency,
-    reference::ReferenceSequenceFileWalker,
+    SamReader, SortOrder, ValidationStringency, reference::ReferenceSequenceFileWalker,
 };
 use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -69,7 +68,7 @@ impl<T: Transport> Program<T> for CollectRrbsMetrics {
         if plot {
             bytes::assert_file_is_writable(clp.ch, &chart)?;
         }
-        let mut factory = SamReaderFactory::makeDefault();
+        let mut factory = crate::helpers::hts_pipeline2::factory();
         factory.setValidationStringency(
             ValidationStringency::valueOf(&hts::common(clp)?.validation_stringency)
                 .map_err(Fault::Internal)?,

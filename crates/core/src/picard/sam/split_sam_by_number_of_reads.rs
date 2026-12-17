@@ -25,7 +25,10 @@ enum Shard {
 impl Shard {
     fn close<T: Transport>(&mut self, ch: &mut Channel<T>, output: &str) -> Result<(), Fault> {
         match self {
-            Self::Bgzf(writer) => writer.close(ch, output),
+            Self::Bgzf(writer) => {
+                writer.finish_pipeline(ch, output, Ok(()))?;
+                writer.close(ch, output)
+            }
             Self::Path(writer) => writer.close().map_err(|e| hts::write_error(ch, e, output)),
         }
     }
@@ -114,7 +117,7 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
                 Some(format!("Directory exists but is not writable: {uri}")),
             ));
         }
-        let mut reader = hts::open(ch, &input, &opts.validation_stringency)?;
+        let mut reader = hts::pipeline_reader(ch, &input, &opts.validation_stringency)?;
         let extension = reader
             .r#type()
             .map_err(|e| hts::read_error(ch, e))?
@@ -152,6 +155,7 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
 
         let mut first = hts::Progress::new(ch)?;
         let total = if n.total == 0 {
+            // The outer reader remains open during this pass. Reserve only one worker.
             let mut count_reader = hts::open(ch, &input, &opts.validation_stringency)?;
             log(
                 ch,
@@ -209,7 +213,7 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
             // Both compressors need the shared BAM sink so an abandoned
             // shard can end inside a member, e.g. just after its header.
             if extension == "bam" {
-                let writer = hts::configured_writer(
+                let mut writer = hts::configured_writer(
                     ch,
                     header.clone(),
                     &output,
@@ -218,6 +222,7 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
                     index == 1,
                     None,
                 )?;
+                writer.begin_pipeline(&opts);
                 return Ok((Shard::Bgzf(writer), output));
             }
             let writer = factory
@@ -254,7 +259,10 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
                 last.clear();
                 last.push_str(name);
                 match &mut writer {
-                    Shard::Bgzf(bam) => bam.add(ch, &mut record, &output)?,
+                    Shard::Bgzf(bam) => {
+                        bam.add(ch, &mut record, &output)?;
+                        progress.sync_before_record(ch, bam, &output)?;
+                    }
                     Shard::Path(path) => path
                         .addAlignment(record.clone())
                         .map_err(|e| hts::write_error(ch, e, &output))?,
@@ -265,11 +273,17 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
             writer.close(ch, &output)
         })();
         if let Err(e) = split {
-            match writer {
-                Shard::Bgzf(bam) => bam.abandon(ch)?,
-                Shard::Path(path) => std::mem::forget(path),
-            }
-            return Err(e);
+            return match writer {
+                Shard::Bgzf(mut bam) => {
+                    let error = bam.finish_pipeline(ch, &output, Err(e));
+                    bam.abandon(ch)?;
+                    error
+                }
+                Shard::Path(path) => {
+                    std::mem::forget(path);
+                    Err(e)
+                }
+            };
         }
         let _ = reader.close();
         if progress.count != total {

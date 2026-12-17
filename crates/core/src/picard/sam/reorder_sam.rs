@@ -204,7 +204,7 @@ impl<T: Transport> Program<T> for ReorderSam {
         let discordant = bam::flag(clp, CLASS, "ALLOW_CONTIG_LENGTH_DISCORDANCE")?;
         let (input, output) = hts::paths(clp, CLASS)?;
         let ch = &mut *clp.ch;
-        let mut reader = hts::open(ch, &input, &opts.validation_stringency)?;
+        let mut reader = hts::pipeline_reader(ch, &input, &opts.validation_stringency)?;
         let kind = if source.ends_with(".dict") {
             DictionaryType::DICTIONARY
         } else {

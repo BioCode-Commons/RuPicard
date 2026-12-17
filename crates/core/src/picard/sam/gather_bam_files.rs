@@ -217,10 +217,11 @@ fn records<T: Transport>(
         .getFileHeader(&inputs[0])
         .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
     let mut writer = hts::writer_with_header(ch, header.into(), output, opts)?;
-    let copy = (|| {
+    let copy = writer.pipeline(ch, output, opts, |ch, writer| {
         for input in inputs {
+            writer.sync(ch, output)?;
             log(ch, CLASS, input, "Gathering %s")?;
-            let mut reader = hts::open(ch, input, &opts.validation_stringency)?;
+            let mut reader = hts::pipeline_reader(ch, input, &opts.validation_stringency)?;
             for record in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
                 let mut record = record.map_err(|e| hts::read_error(ch, e))?;
                 writer.add(ch, &mut record, output)?;
@@ -228,7 +229,7 @@ fn records<T: Transport>(
             let _ = reader.close();
         }
         Ok(())
-    })();
+    });
     if let Err(f) = copy {
         writer.abandon(ch)?;
         return Err(f);

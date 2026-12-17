@@ -1,5 +1,6 @@
 //! Port of `picard/vcf/LiftoverVcf.java` (owner: T23).
 
+use crate::helpers::hts_pipeline2::{Codec as SpillCodec, VcfSpill, spill};
 use crate::{
     helpers::{
         hts_records::{common, exception, field},
@@ -333,7 +334,7 @@ fn prepare<T: Transport>(ch: &mut Channel<T>, rows: &mut [Row]) -> Result<(), Fa
 
 #[derive(Clone)]
 struct Codec {
-    codec: VCFRecordCodec,
+    codec: VcfSpill,
     header: Arc<VCFHeader>,
     strict: bool,
 }
@@ -397,6 +398,9 @@ fn encode_error<T: Transport>(ch: &mut Channel<T>, err: io::Error) -> Fault {
     unmapped(err)
 }
 fn sort_error<T: Transport>(ch: &mut Channel<T>, err: SortingError) -> Fault {
+    if let Some(f) = spill(ch, &err, SpillCodec::Vcf) {
+        return f;
+    }
     match err {
         SortingError::RuntimeIOException(io) => encode_error(ch, io),
         e => unmapped(e),
@@ -580,8 +584,10 @@ impl<T: Transport> Program<T> for LiftoverVcf {
             };
             let mut sorter = None;
             let mut codec = Codec {
-                codec: VCFRecordCodec::withMissingFields(accepted_header.clone(), true)
-                    .map_err(unmapped)?,
+                codec: VcfSpill::new(
+                    VCFRecordCodec::withMissingFields(accepted_header.clone(), true)
+                        .map_err(unmapped)?,
+                ),
                 header: accepted_header.clone(),
                 strict: !allow,
             };

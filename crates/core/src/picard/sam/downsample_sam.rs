@@ -5,9 +5,7 @@ use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
 use crate::picard::picard_exception::picard_exception_from;
 use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, SamReaderError, util::Murmur3};
-use ruhtsjdk::htsjdk::samtools::{
-    SamInputResource, SamReader, SamReaderFactory, ValidationStringency,
-};
+use ruhtsjdk::htsjdk::samtools::{SamInputResource, SamReader, ValidationStringency};
 use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
@@ -77,7 +75,7 @@ impl<T: Transport> Program<T> for DownsampleSam {
                 "Running DownsampleSam with PROBABILITY=0! This will create an empty file.",
             )?;
         }
-        let mut reader = SamReaderFactory::makeDefault()
+        let mut reader = crate::helpers::hts_pipeline2::factory()
             .setValidationStringency(
                 ValidationStringency::valueOf(&opts.validation_stringency)
                     .map_err(Fault::Internal)?,
@@ -108,12 +106,16 @@ impl<T: Transport> Program<T> for DownsampleSam {
         let result = (|| {
             let mut progress = records::Progress::new(ch, CLASS, "Wrote")?;
             let mut iter = reader.iterator().map_err(|e| hts::read_error(ch, e))?;
-            sampler.sample(ch, &mut iter, |ch, mut rec| {
-                writer.add(ch, &mut rec, &output)?;
-                if metrics.is_some() {
-                    totals.accept(ch, &rec)?;
-                }
-                progress.record(ch, &rec)
+            writer.pipeline(ch, &output, &opts, |ch, writer| {
+                sampler.sample(ch, &mut iter, |ch, mut rec| {
+                    writer.add(ch, &mut rec, &output)?;
+                    if metrics.is_some() {
+                        totals.accept(ch, &rec)?;
+                    }
+                    progress.sync_before_record(ch, writer, &output)?;
+                    progress.record(ch, &rec)
+                })?;
+                Ok(())
             })?;
             writer.close(ch, &output)
         })();

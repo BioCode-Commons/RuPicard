@@ -4,6 +4,7 @@ use super::util::abstract_mark_duplicates_command_line_program::{Options, caps};
 use super::util::library_id_generator::Libraries;
 use super::util::optical_duplicate_finder::locate;
 use super::util::read_ends_for_mark_duplicates::{End, FR, RF};
+use crate::helpers::hts_pipeline2::bam_sort_error;
 use crate::helpers::{hts_records as hts, hts_sort::Sorter};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception;
@@ -233,12 +234,12 @@ pub(super) fn run<T: Transport>(
         for row in it.by_ref() {
             let result = sort.add(row.map_err(|e| hts::read_error(ch, e))?);
             check(ch)?;
-            result.map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+            result.map_err(|e| bam_sort_error(ch, e))?;
         }
         it.close();
         let sorted = sort.iterator();
         check(ch)?;
-        let sorted = sorted.map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+        let sorted = sorted.map_err(|e| bam_sort_error(ch, e))?;
         let mut sets =
             DuplicateSetIterator::withComparator(sorted, header.clone(), true, Some(cmp.clone()))
                 .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;

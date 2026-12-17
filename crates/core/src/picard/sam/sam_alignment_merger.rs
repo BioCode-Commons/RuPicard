@@ -130,7 +130,7 @@ pub(super) fn merge<T: Transport>(
     let mut header = SAMFileHeader::new();
     header.setSortOrder(SortOrder::coordinate);
     header.setReadGroups(src.getReadGroups().iter().cloned());
-    let mut aligned = hts::open(ch, &o.aligned, &o.common.validation_stringency)?;
+    let mut aligned = hts::pipeline_reader(ch, &o.aligned, &o.common.validation_stringency)?;
     let ah = aligned
         .getSharedFileHeader()
         .ok_or_else(|| Fault::Internal("missing aligned header".into()))?;
@@ -344,10 +344,13 @@ pub(super) fn merge<T: Transport>(
     drop(groups);
     let mut writer = hts::writer_with_header(ch, header, &o.output, &o.common)?;
     let mut progress = Progress::new(ch, CLASS, "Written in coordinate order to output")?;
-    let result = sorter.drain(ch, &o.output, |ch, mut rec| {
-        fix_record(ch, &mut rec, &mut walker, o.bisulfite, false)?;
-        writer.add(ch, &mut rec, &o.output)?;
-        progress.record(ch, &rec)
+    let result = writer.pipeline(ch, &o.output, &o.common, |ch, writer| {
+        sorter.drain(ch, &o.output, |ch, mut rec| {
+            fix_record(ch, &mut rec, &mut walker, o.bisulfite, false)?;
+            writer.add(ch, &mut rec, &o.output)?;
+            progress.sync_before_record(ch, writer, &o.output)?;
+            progress.record(ch, &rec)
+        })
     });
     if let Err(e) = result {
         writer.abandon(ch)?;

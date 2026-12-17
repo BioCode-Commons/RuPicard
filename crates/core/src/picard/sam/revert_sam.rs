@@ -5,7 +5,7 @@ use crate::picard::nio::picard_hts_path::PicardHtsPath;
 use crate::picard::picard_exception::picard_exception;
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SAMRecord, SAMRecordError, SAMUtils, SAMUtilsError, SamInputResource, SamReader,
-    SamReaderFactory, ValidationStringency,
+    ValidationStringency,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -71,6 +71,8 @@ impl Reversion {
         &mut self,
         ch: &mut Channel<T>,
         rec: &mut SAMRecord,
+        writer: &mut hts::Writer,
+        output: &str,
     ) -> Result<(), Fault> {
         if self.restore
             && let Some(q) = rec
@@ -104,6 +106,7 @@ impl Reversion {
                 {
                     runtime::token_release(ch, token.id)?;
                     if self.warnings < 100 {
+                        writer.sync(ch, output)?;
                         let msg = format!(
                             "Problem with tag XB or XQ, in read {}",
                             rec.getReadName().unwrap_or("null")
@@ -155,7 +158,7 @@ impl<T: Transport> Program<T> for RevertSam {
         let output = path(clp, "OUTPUT")?;
         bytes::assert_file_is_writable(clp.ch, &output)?;
         let output = output.to_string_lossy();
-        let mut reader = SamReaderFactory::makeDefault()
+        let mut reader = crate::helpers::hts_pipeline2::factory()
             .setValidationStringency(
                 ValidationStringency::valueOf(&opts.validation_stringency)
                     .map_err(Fault::Internal)?,
@@ -203,19 +206,23 @@ impl<T: Transport> Program<T> for RevertSam {
         let header = Arc::new(header);
         let mut writer = hts::writer_with_header(ch, header.clone(), &output, &opts)?;
         let result = (|| {
-            let mut sorted = records::output_sorter(ch, header, &opts, presorted)?;
-            let mut progress = hts::Progress::new(ch)?;
-            for item in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
-                let mut rec = item.map_err(|e| hts::read_error(ch, e))?;
-                if rec.isSecondaryOrSupplementary() {
-                    continue;
+            writer.pipeline(ch, &output, &opts, |ch, writer| {
+                let mut sorted = records::output_sorter(ch, header, &opts, presorted)?;
+                let mut progress = hts::Progress::new(ch)?;
+                for item in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
+                    let mut rec = item.map_err(|e| hts::read_error(ch, e))?;
+                    if rec.isSecondaryOrSupplementary() {
+                        continue;
+                    }
+                    progress.sync_before_record(ch, writer, &output)?;
+                    progress.record(ch, CLASS, "Reverted", &rec)?;
+                    revert.apply(ch, &mut rec, writer, &output)?;
+                    records::add(ch, writer, &output, &mut sorted, rec)?;
                 }
-                progress.record(ch, CLASS, "Reverted", &rec)?;
-                revert.apply(ch, &mut rec)?;
-                records::add(ch, &mut writer, &output, &mut sorted, rec)?;
-            }
-            let _ = reader.close();
-            records::drain(ch, &mut writer, &output, sorted)?;
+                let _ = reader.close();
+                records::drain(ch, writer, &output, sorted)?;
+                Ok(())
+            })?;
             writer.close(ch, &output)
         })();
         if let Err(e) = result {

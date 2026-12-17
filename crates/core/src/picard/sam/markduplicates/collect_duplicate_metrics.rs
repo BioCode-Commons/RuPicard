@@ -202,7 +202,7 @@ impl<T: Transport> Program<T> for CollectDuplicateMetrics {
             return Err(Fault::Internal("missing STOP_AFTER".into()));
         };
         let policy = hts_records::common(clp)?.validation_stringency;
-        let mut reader = hts_records::open(clp.ch, &input, &policy)?;
+        let mut reader = hts_records::pipeline_reader(clp.ch, &input, &policy)?;
         let header = reader
             .getFileHeader()
             .ok_or_else(|| Fault::Internal("missing SAM header".into()))?;

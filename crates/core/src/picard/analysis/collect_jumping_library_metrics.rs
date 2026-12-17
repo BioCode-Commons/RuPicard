@@ -214,7 +214,7 @@ impl<T: Transport> Program<T> for CollectJumpingLibraryMetrics {
                 let Value::File(path) = input else {
                     return Err(Fault::Internal("non-file input".into()));
                 };
-                let mut reader = hts::open(clp.ch, &path.to_string_lossy(), &policy)?;
+                let mut reader = hts::pipeline_reader(clp.ch, &path.to_string_lossy(), &policy)?;
                 if pass == 1
                     && reader
                         .getFileHeader()

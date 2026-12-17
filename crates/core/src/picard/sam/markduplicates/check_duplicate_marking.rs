@@ -1,5 +1,6 @@
 //! Port of `picard/sam/markduplicates/CheckDuplicateMarking.java` (owner: T17).
 
+use crate::helpers::hts_pipeline2::bam_sort_error;
 use crate::helpers::{hts_records as hts, hts_sort::info};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception_from;
@@ -118,7 +119,7 @@ impl Check {
     ) -> Result<i32, Fault> {
         let opts = hts::common(clp)?;
         let ch = &mut *clp.ch;
-        let mut reader = hts::open(ch, input, &opts.validation_stringency)?;
+        let mut reader = hts::pipeline_reader(ch, input, &opts.validation_stringency)?;
         let header = reader
             .getSharedFileHeader()
             .ok_or_else(|| Fault::Internal("missing header".into()))?;
@@ -166,13 +167,13 @@ impl Check {
                 let name = progress.observe(&rec);
                 let result = sorter.add(rec);
                 check(ch)?;
-                result.map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+                result.map_err(|e| bam_sort_error(ch, e))?;
                 progress.advance(ch, CLASS, "Read into sorter", name)?;
             }
             // Complete the sort before opening even a pre-existing OUTPUT.
             let it = sorter.iterator();
             check(ch)?;
-            let it = it.map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+            let it = it.map_err(|e| bam_sort_error(ch, e))?;
             let mut writer = output_file(ch, output)?;
             for item in it {
                 check(ch)?;

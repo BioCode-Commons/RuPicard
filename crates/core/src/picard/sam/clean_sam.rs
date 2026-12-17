@@ -93,17 +93,23 @@ impl<T: Transport> Program<T> for CleanSam {
             "STRICT" => "LENIENT",
             other => other,
         };
-        let mut reader = hts::open(ch, &input, validation)?;
+        let mut reader = hts::pipeline_reader(ch, &input, validation)?;
         let mut writer = hts::writer(ch, &reader, &output, &opts)?;
+        let policy = validation.to_owned();
+        let mut effective = opts;
+        effective.validation_stringency = policy;
         let copy = (|| {
             let mut it = reader.iterator().map_err(|e| hts::read_error(ch, e))?;
             let mut progress = hts::Progress::new(ch)?;
-            for record in it.by_ref() {
-                let mut record = record.map_err(|e| hts::read_error(ch, e))?;
-                clean(&mut record)
-                    .map_err(|e| hts::exception(ch, e.className(), Some(e.getMessage())))?;
-                progress.add(ch, CLASS, &mut writer, &output, record)?;
-            }
+            writer.pipeline(ch, &output, &effective, |ch, writer| {
+                for record in it.by_ref() {
+                    let mut record = record.map_err(|e| hts::read_error(ch, e))?;
+                    clean(&mut record)
+                        .map_err(|e| hts::exception(ch, e.className(), Some(e.getMessage())))?;
+                    progress.add(ch, CLASS, writer, &output, record)?;
+                }
+                Ok(())
+            })?;
             writer.close(ch, &output)?;
             it.close();
             Ok(())

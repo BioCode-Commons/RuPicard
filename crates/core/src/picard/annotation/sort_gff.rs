@@ -2,6 +2,7 @@
 
 use crate::{
     helpers::{
+        hts_pipeline2::{Codec, spill},
         hts_records::{exception, field},
         hts_vcf::file,
         hts_vcf2::{Progress, dictionary},
@@ -29,9 +30,9 @@ use rupicard_boundary::{
 use rupicard_spi::{bytes, runtime};
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::File,
-    io::{self, BufWriter, Read, Write},
+    io::{self, BufRead, BufWriter, Read, Write},
     rc::Rc,
 };
 
@@ -121,13 +122,33 @@ impl Row {
     }
 }
 
-// A private length prefix keeps each borrowed spill reader exactly on
-// its next record. As in Picard, spilling round-trips through shallow GFF3.
+// Picard writes a GFF3 stream per run. The header and the individual
+// field writes matter for identifying which field failed during a spill.
+// Each input gets its own codec clone and retains any read-ahead bytes.
 #[derive(Clone, Default)]
 struct Runs {
     debug_lines: Rc<Cell<usize>>,
+    pending: VecDeque<u8>,
 }
 impl Runs {
+    fn line(&mut self, input: &mut dyn Read) -> io::Result<Vec<u8>> {
+        let mut data = Vec::new();
+        loop {
+            if self.pending.is_empty() {
+                let mut block = [0; 8192];
+                let n = input.read(&mut block)?;
+                if n == 0 {
+                    return Ok(data);
+                }
+                self.pending.extend(&block[..n]);
+            }
+            self.pending.read_until(b'\n', &mut data)?;
+            if data.last() == Some(&b'\n') {
+                return Ok(data);
+            }
+        }
+    }
+
     fn replay<T: Transport>(&self, ch: &mut Channel<T>) -> Result<(), Fault> {
         for _ in 0..self.debug_lines.replace(0) {
             runtime::println(ch, runtime::Stream::Out, &Value::Str(JavaString::of("hi")))?;
@@ -136,22 +157,45 @@ impl Runs {
     }
 }
 impl SortingCollectionCodec<Row> for Runs {
+    fn setOutputStream(&mut self, out: &mut dyn Write) -> io::Result<()> {
+        // Emit the library's version directive once, without a flush.
+        Gff3Writer::new(out)?;
+        Ok(())
+    }
+    fn setInputStream(&mut self, input: &mut dyn Read) -> io::Result<()> {
+        self.line(input)?; // consume that run's version directive
+        Ok(())
+    }
     fn encode(&mut self, row: &Row, out: &mut dyn Write) -> io::Result<()> {
         if row.feature.getStart() == 113982 {
             self.debug_lines.set(self.debug_lines.get() + 1);
         }
         let data = row.encode(false)?;
-        out.write_all(&data.len().to_le_bytes())?;
-        out.write_all(&data)
+        // Row::encode already applied Gff3Writer escaping and the JVM
+        // score text. Match tryToWrite on strings, not on delimiters.
+        for part in data.split_inclusive(|b| b"\t;=,\n".contains(b)) {
+            let (field, delimiter) = part.split_at(part.len() - 1);
+            out.write_all(field).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    TribbleException::withMessageAndCause(
+                        format!(
+                            "Error writing out string {}",
+                            String::from_utf8_lossy(field)
+                        ),
+                        e,
+                    ),
+                )
+            })?;
+            out.write_all(delimiter)?;
+        }
+        Ok(())
     }
     fn decode(&mut self, input: &mut dyn Read) -> io::Result<Option<Row>> {
-        let mut size = [0; size_of::<usize>()];
-        if input.read(&mut size[..1])? == 0 {
+        let data = self.line(input)?;
+        if data.is_empty() {
             return Ok(None);
         }
-        input.read_exact(&mut size[1..])?;
-        let mut data = vec![0; usize::from_le_bytes(size)];
-        input.read_exact(&mut data)?;
         let line = std::str::from_utf8(&data)
             .map_err(io::Error::other)?
             .trim_end_matches('\n');
@@ -168,6 +212,15 @@ impl SortingCollectionCodec<Row> for Runs {
 }
 
 fn sort_error<T: Transport>(ch: &mut Channel<T>, error: SortingError) -> Fault {
+    if let SortingError::RuntimeIOException(e) = &error
+        && let Some(t) = e
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<TribbleException>())
+        && let Some(cause) = t.getCause()
+        && let Some(f) = spill(ch, cause, Codec::Gff(&t.getMessage()))
+    {
+        return f;
+    }
     exception(ch, error.className(), error.getMessage())
 }
 fn io_error(e: io::Error) -> Fault {

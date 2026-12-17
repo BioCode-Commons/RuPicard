@@ -59,7 +59,10 @@ fn ref_error<T: Transport>(ch: &mut Channel<T>, err: SAMException) -> Fault {
 }
 
 fn locus_error<T: Transport>(ch: &mut Channel<T>, err: LocusIteratorError) -> Fault {
-    exception(ch, err.className(), err.getMessage())
+    match err {
+        LocusIteratorError::Input(e) => crate::helpers::hts_pipeline2::filter_error(ch, e),
+        e => exception(ch, e.className(), e.getMessage()),
+    }
 }
 
 pub(super) enum Report {
@@ -81,7 +84,7 @@ pub(super) fn run<T: Transport>(clp: &mut Clp<'_, T>, report: Report) -> Result<
     // before the superclass checks its output. Reuse both objects below.
     let (early_reader, early_counts) = if matches!(report, Report::NonZero) {
         (
-            Some(hts_records::open(clp.ch, &input, &policy)?),
+            Some(hts_records::pipeline_reader(clp.ch, &input, &policy)?),
             Some(Counts::new(clp.ch, cap)?),
         )
     } else {
@@ -111,7 +114,7 @@ pub(super) fn run<T: Transport>(clp: &mut Clp<'_, T>, report: Report) -> Result<
         .map_err(|e| ref_error(clp.ch, e))?;
     let mut reader = match early_reader {
         Some(reader) => reader,
-        None => hts_records::open(clp.ch, &input, &policy)?,
+        None => hts_records::pipeline_reader(clp.ch, &input, &policy)?,
     };
     let log = LocusLog::new();
     let iterator = SamLocusIterator::new(&mut reader);

@@ -70,7 +70,7 @@ impl<T: Transport> Program<T> for CollectSamErrorMetrics {
         let mut count = 0i64;
         {
             let mut reader =
-                hts::open(ch, &input.to_string_lossy(), &common.validation_stringency)?;
+                hts::pipeline_reader(ch, &input.to_string_lossy(), &common.validation_stringency)?;
             let mut walker = ReferenceSequenceFileWalker::fromFile(reference.to_string_lossy())
                 .map_err(|e| {
                     hts::exception(ch, e.getClassName(), e.getMessage().map(str::to_owned))

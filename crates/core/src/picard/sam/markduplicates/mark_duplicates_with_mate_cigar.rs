@@ -9,8 +9,8 @@ use crate::helpers::hts_records as hts;
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception;
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileWriterImpl, SAMRecord, SAMTagValue, SamReader, SamReaderFactory, SamReaderFactoryOption,
-    ScoringStrategy, SortOrder, ValidationStringency,
+    SAMFileWriterImpl, SAMRecord, SAMTagValue, SamReader, SamReaderFactoryOption, ScoringStrategy,
+    SortOrder, ValidationStringency,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -137,7 +137,7 @@ impl<T: Transport> Program<T> for MarkDuplicatesWithMateCigar {
         };
         let policy =
             ValidationStringency::valueOf(&opts.validation_stringency).map_err(Fault::Internal)?;
-        let mut reader = SamReaderFactory::makeDefault()
+        let mut reader = crate::helpers::hts_pipeline2::factory()
             .setValidationStringency(policy)
             .enable([SamReaderFactoryOption::EAGERLY_DECODE])
             .open(input.to_string_lossy())

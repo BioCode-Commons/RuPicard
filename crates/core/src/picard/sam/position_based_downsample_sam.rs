@@ -144,7 +144,7 @@ impl<T: Transport> Program<T> for PositionBasedDownsampleSam {
             CLASS,
             "Starting first pass. Examining read distribution in tiles.",
         )?;
-        let mut reader = hts::open(ch, &input, &opts.validation_stringency)?;
+        let mut reader = hts::pipeline_reader(ch, &input, &opts.validation_stringency)?;
         let mut progress = records::Progress::new(ch, CLASS, "Read")?;
         let mut tiles = BTreeMap::<i16, Tile>::new();
         let mut count = 0i32;
@@ -166,7 +166,7 @@ impl<T: Transport> Program<T> for PositionBasedDownsampleSam {
         info(ch, CLASS, "First pass done.")?;
         info(ch, CLASS, "Starting second pass. Outputting reads.")?;
         let mut progress = records::Progress::new(ch, CLASS, "Processed")?;
-        let mut reader = hts::open(ch, &input, &opts.validation_stringency)?;
+        let mut reader = hts::pipeline_reader(ch, &input, &opts.validation_stringency)?;
         let mut header = reader
             .getFileHeader()
             .ok_or_else(|| Fault::Internal("missing SAM header".into()))?
@@ -181,62 +181,68 @@ impl<T: Transport> Program<T> for PositionBasedDownsampleSam {
         let mut total = 0i64;
         let mut kept = 0i64;
         let result = (|| {
-            let positive = fraction <= 0.5;
-            let p = if positive { fraction } else { 1.0 - fraction };
-            let radius_squared = p / std::f64::consts::PI;
-            let offset = math::sqrt(radius_squared - p * p / 4.0);
-            let caps = caps(runtime::memory(ch)?.max)?;
-            let size = (caps.records as usize).min(4096);
-            let mut iter = reader.iterator().map_err(|e| hts::read_error(ch, e))?;
-            let mut pending = Vec::with_capacity(size);
-            let mut distances = Vec::with_capacity(2 * size);
-            loop {
-                let mut error = None;
-                while pending.len() < size {
-                    let Some(item) = iter.next() else { break };
-                    let rec = match item {
-                        Ok(rec) => rec,
-                        Err(e) => {
-                            error = Some(e);
+            writer.pipeline(ch, &output, &opts, |ch, writer| {
+                let positive = fraction <= 0.5;
+                let p = if positive { fraction } else { 1.0 - fraction };
+                let radius_squared = p / std::f64::consts::PI;
+                let offset = math::sqrt(radius_squared - p * p / 4.0);
+                let caps = caps(runtime::memory(ch)?.max)?;
+                let size = (caps.records as usize).min(4096);
+                let mut iter = reader.iterator().map_err(|e| hts::read_error(ch, e))?;
+                let mut pending = Vec::with_capacity(size);
+                let mut distances = Vec::with_capacity(2 * size);
+                loop {
+                    let mut error = None;
+                    while pending.len() < size {
+                        let Some(item) = iter.next() else { break };
+                        let rec = match item {
+                            Ok(rec) => rec,
+                            Err(e) => {
+                                error = Some(e);
+                                break;
+                            }
+                        };
+                        if total >= limit {
                             break;
                         }
-                    };
-                    if total >= limit {
+                        total = total.wrapping_add(1);
+                        let (tile, xy) = position(&rec);
+                        distances.extend(tiles.entry(tile).or_default().distances(xy, offset));
+                        pending.push(rec);
+                    }
+                    // Math.pow for both axes of every record in one batch. Drain
+                    // prior records before surfacing a deferred reader exception.
+                    let end = pending.len() < size;
+                    if !pending.is_empty() {
+                        let squares = functions::pow_to(ch, &caps, &distances, 2.0)?;
+                        distances.clear();
+                        let (pairs, tail) = squares.as_chunks::<2>();
+                        if !tail.is_empty() || pairs.len() != pending.len() {
+                            return Err(Fault::Internal(
+                                "unexpected Math.pow result length".into(),
+                            ));
+                        }
+                        for (mut rec, pair) in pending.drain(..).zip(pairs) {
+                            if (pair[0] + pair[1] > radius_squared) ^ positive {
+                                if clear {
+                                    rec.setDuplicateReadFlag(false);
+                                }
+                                writer.add(ch, &mut rec, &output)?;
+                                kept = kept.wrapping_add(1);
+                            }
+                            progress.sync_before_record(ch, writer, &output)?;
+                            progress.record(ch, &rec)?;
+                        }
+                    }
+                    if let Some(e) = error {
+                        return Err(hts::read_error(ch, e));
+                    }
+                    if end {
                         break;
                     }
-                    total = total.wrapping_add(1);
-                    let (tile, xy) = position(&rec);
-                    distances.extend(tiles.entry(tile).or_default().distances(xy, offset));
-                    pending.push(rec);
                 }
-                // Math.pow for both axes of every record in one batch. Drain
-                // prior records before surfacing a deferred reader exception.
-                let end = pending.len() < size;
-                if !pending.is_empty() {
-                    let squares = functions::pow_to(ch, &caps, &distances, 2.0)?;
-                    distances.clear();
-                    let (pairs, tail) = squares.as_chunks::<2>();
-                    if !tail.is_empty() || pairs.len() != pending.len() {
-                        return Err(Fault::Internal("unexpected Math.pow result length".into()));
-                    }
-                    for (mut rec, pair) in pending.drain(..).zip(pairs) {
-                        if (pair[0] + pair[1] > radius_squared) ^ positive {
-                            if clear {
-                                rec.setDuplicateReadFlag(false);
-                            }
-                            writer.add(ch, &mut rec, &output)?;
-                            kept = kept.wrapping_add(1);
-                        }
-                        progress.record(ch, &rec)?;
-                    }
-                }
-                if let Some(e) = error {
-                    return Err(hts::read_error(ch, e));
-                }
-                if end {
-                    break;
-                }
-            }
+                Ok(())
+            })?;
             writer.close(ch, &output)
         })();
         if let Err(e) = result {

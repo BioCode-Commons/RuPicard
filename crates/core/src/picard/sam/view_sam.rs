@@ -3,8 +3,8 @@ use crate::helpers::{hts_records as hts, hts_records2 as bam};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::sam::markduplicates::util::abstract_mark_duplicates_command_line_program::caps;
 use ruhtsjdk::htsjdk::samtools::{
-    SAMRecord, SAMTagValue, SAMTextHeaderCodec, SamInputResource, SamReader, SamReaderFactory,
-    ValidationStringency, util::AsciiWriter,
+    SAMRecord, SAMTagValue, SAMTextHeaderCodec, SamInputResource, SamReader, ValidationStringency,
+    util::AsciiWriter,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -162,7 +162,7 @@ impl<T: Transport> Program<T> for ViewSam {
         let unmapped = selected(clp, "ALIGNMENT_STATUS", "Unaligned")?;
         let failed = selected(clp, "PF_STATUS", "NonPF")?;
         let ch = &mut *clp.ch;
-        let mut reader = SamReaderFactory::makeDefault()
+        let mut reader = crate::helpers::hts_pipeline2::factory()
             .setValidationStringency(
                 ValidationStringency::valueOf(&opts.validation_stringency)
                     .map_err(Fault::Internal)?,

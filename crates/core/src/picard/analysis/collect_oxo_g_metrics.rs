@@ -14,7 +14,7 @@ use ruhtsjdk::htsjdk::samtools::reference::ReferenceSequenceFileWalker;
 use ruhtsjdk::htsjdk::samtools::util::{
     IntervalList, LocusInfo, LocusIteratorError, SamLocusIterator, SequenceUtil,
 };
-use ruhtsjdk::htsjdk::samtools::{SamReader, SamReaderFactory, ValidationStringency};
+use ruhtsjdk::htsjdk::samtools::{SamReader, ValidationStringency};
 use rupicard_boundary::batch::Caps;
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -260,7 +260,7 @@ impl<T: Transport> Program<T> for CollectOxoGMetrics {
             .ok_or_else(|| Fault::Internal("missing reference".into()))?;
         let mut walker = ReferenceSequenceFileWalker::fromFile(reference.to_string_lossy())
             .map_err(|e| exception(clp.ch, e.getClassName(), e.getMessage().map(str::to_owned)))?;
-        let mut factory = SamReaderFactory::makeDefault();
+        let mut factory = crate::helpers::hts_pipeline2::factory();
         factory.setValidationStringency(
             ValidationStringency::valueOf(&hts::common(clp)?.validation_stringency)
                 .map_err(Fault::Internal)?,

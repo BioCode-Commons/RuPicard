@@ -12,6 +12,7 @@ use super::illumina::{
     infinium_gtc_record::Record,
     infinium_vcf_fields::{self, GENOTYPES},
 };
+use crate::helpers::hts_pipeline2::{Codec as SpillCodec, VcfSpill, spill};
 use crate::{
     helpers::{
         hts_arrays::Writer,
@@ -556,7 +557,7 @@ fn write<T: Transport>(
     let limit = args
         .max_records_in_ram
         .ok_or_else(|| unmapped("RAM limit"))?;
-    let codec = VCFRecordCodec::new(header.clone()).map_err(unmapped)?;
+    let codec = VcfSpill::new(VCFRecordCodec::new(header.clone()).map_err(unmapped)?);
     let order = header
         .getVCFRecordComparator()
         .map_err(|e| header_error(clp.ch, e))?;
@@ -630,7 +631,8 @@ fn write<T: Transport>(
                 written += 1;
                 let result = sorter.add(v);
                 check(ch)?;
-                result.map_err(unmapped)?;
+                result
+                    .map_err(|e| spill(ch, &e, SpillCodec::Vcf).unwrap_or_else(|| unmapped(e)))?;
             }
         }
         if let Some(e) = failure {
@@ -670,7 +672,9 @@ fn write<T: Transport>(
     let result = (|| {
         let iter = sorter.iterator();
         check(ch)?;
-        for record in iter.map_err(unmapped)? {
+        for record in
+            iter.map_err(|e| spill(ch, &e, SpillCodec::Vcf).unwrap_or_else(|| unmapped(e)))?
+        {
             check(ch)?;
             let mut v = record.map_err(unmapped)?;
             if v.getAlternateAlleles().len() > 1 {

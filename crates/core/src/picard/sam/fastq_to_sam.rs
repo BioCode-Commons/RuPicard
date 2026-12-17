@@ -314,30 +314,33 @@ impl<T: Transport> Program<T> for FastqToSam {
                 .transpose()?;
             let mut progress = hts::Progress::new(ch)?;
             let mut count = 0i32;
-            while left.hasNext() && right.as_ref().is_none_or(Reader::hasNext) {
-                let a = left.nextRecord().map_err(|e| read_error(ch, e))?;
-                let b = right
-                    .as_mut()
-                    .map(Reader::nextRecord)
-                    .transpose()
-                    .map_err(|e| read_error(ch, e))?;
-                let base = name(ch, &a)?;
-                if let Some(mate) = &b {
-                    let other = name(ch, mate)?;
-                    paired_name(ch, base, other)?;
+            writer.pipeline(ch, &output, &opts, |ch, writer| {
+                while left.hasNext() && right.as_ref().is_none_or(Reader::hasNext) {
+                    let a = left.nextRecord().map_err(|e| read_error(ch, e))?;
+                    let b = right
+                        .as_mut()
+                        .map(Reader::nextRecord)
+                        .transpose()
+                        .map_err(|e| read_error(ch, e))?;
+                    let base = name(ch, &a)?;
+                    if let Some(mate) = &b {
+                        let other = name(ch, mate)?;
+                        paired_name(ch, base, other)?;
+                    }
+                    for (idx, read) in std::iter::once(&a).chain(b.as_ref()).enumerate() {
+                        let rec = convert.record(ch, &header, base, read, idx == 0)?;
+                        progress.add(ch, CLASS, writer, &output, rec)?;
+                    }
+                    count = count.wrapping_add(1);
                 }
-                for (idx, read) in std::iter::once(&a).chain(b.as_ref()).enumerate() {
-                    let rec = convert.record(ch, &header, base, read, idx == 0)?;
-                    progress.add(ch, CLASS, &mut writer, &output, rec)?;
+                if left.hasNext() || right.as_ref().is_some_and(Reader::hasNext) {
+                    return Err(picard_exception(
+                        ch,
+                        &JavaString::of("Input paired fastq files must be the same length"),
+                    ));
                 }
-                count = count.wrapping_add(1);
-            }
-            if left.hasNext() || right.as_ref().is_some_and(Reader::hasNext) {
-                return Err(picard_exception(
-                    ch,
-                    &JavaString::of("Input paired fastq files must be the same length"),
-                ));
-            }
+                Ok(())
+            })?;
             let msg = runtime::format(ch, "Processed %d fastq reads", &[Value::Int(count)])?;
             log(ch, Level::Info, msg)?;
             left.close();

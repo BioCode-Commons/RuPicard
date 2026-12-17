@@ -1,6 +1,7 @@
 //! Port of `picard/sam/util/SamComparison.java` (owner: T22).
 
 use super::sam_comparison_argument_collection::Options;
+use crate::helpers::hts_pipeline2::bam_sort_error;
 use crate::helpers::{hts_records as hts, hts_records2::record_error};
 use crate::picard::{
     cmdline::command_line_program::Clp, picard_exception::picard_exception,
@@ -242,9 +243,7 @@ impl Duplicates {
     }
 
     fn add<T: Transport>(&mut self, ch: &mut Channel<T>, rec: SAMRecord) -> Result<(), Fault> {
-        self.sorted
-            .add(rec)
-            .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+        self.sorted.add(rec).map_err(|e| bam_sort_error(ch, e))?;
         if let Some(e) = self.failed.get() {
             return Err(record_error(ch, e.clone()));
         }
@@ -255,10 +254,7 @@ impl Duplicates {
         &mut self,
         ch: &mut Channel<T>,
     ) -> Result<DuplicateSetIterator<'_>, Fault> {
-        let records = self
-            .sorted
-            .iterator()
-            .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+        let records = self.sorted.iterator().map_err(|e| bam_sort_error(ch, e))?;
         if let Some(e) = self.failed.get() {
             return Err(record_error(ch, e.clone()));
         }
