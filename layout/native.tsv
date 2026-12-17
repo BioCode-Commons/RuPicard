@@ -49,3 +49,10 @@ native	CollectDuplicateMetrics	T15
 native	CreateBafRegressMetricsFile	T07
 native	SetNmMdAndUqTags	T02
 native	SetNmAndUqTags	T02
+native	CollectUmiPrevalenceMetrics	T30
+native	CheckDuplicateMarking	T17
+native	SimpleMarkDuplicatesWithMateCigar	T17
+native	MarkDuplicatesWithMateCigar	T17
+native	UmiAwareMarkDuplicatesWithMateCigar	T17
+native	CollectIndependentReplicateMetrics	T30
+native	EstimateLibraryComplexity	T16
