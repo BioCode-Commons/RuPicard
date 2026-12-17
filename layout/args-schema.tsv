@@ -53,7 +53,7 @@ arg	AddCommentsToBam	help	h	0	1	1	java.lang.Boolean	1
 arg	AddCommentsToBam	version	-	0	1	1	java.lang.Boolean	1
 arg	AddCommentsToBam	arguments_file	-	1	0	1	java.io.File	0
 arg	AddCommentsToBam	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	AddCommentsToBam	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	AddCommentsToBam	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	AddCommentsToBam	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	AddOATag	INPUT	I	0	0	0	java.lang.String	0
 arg	AddOATag	OUTPUT	O	0	0	0	java.lang.String	0
@@ -76,7 +76,7 @@ arg	AddOATag	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	AddOrReplaceReadGroups	INPUT	I	0	0	0	java.lang.String	0
 arg	AddOrReplaceReadGroups	OUTPUT	O	0	0	0	java.io.File	0
 arg	AddOrReplaceReadGroups	SORT_ORDER	SO	0	0	0	htsjdk.samtools.SAMFileHeader$SortOrder	0
-arg	AddOrReplaceReadGroups	RGID	ID	0	0	0	java.lang.String	1
+arg	AddOrReplaceReadGroups	RGID	ID	0	0	0	java.lang.String	1	1
 arg	AddOrReplaceReadGroups	RGLB	LB	0	0	0	java.lang.String	0
 arg	AddOrReplaceReadGroups	RGPL	PL	0	0	0	java.lang.String	0
 arg	AddOrReplaceReadGroups	RGPU	PU	0	0	0	java.lang.String	0
@@ -102,7 +102,7 @@ arg	AddOrReplaceReadGroups	help	h	0	1	1	java.lang.Boolean	1
 arg	AddOrReplaceReadGroups	version	-	0	1	1	java.lang.Boolean	1
 arg	AddOrReplaceReadGroups	arguments_file	-	1	0	1	java.io.File	0
 arg	AddOrReplaceReadGroups	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	AddOrReplaceReadGroups	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	AddOrReplaceReadGroups	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	AddOrReplaceReadGroups	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	BaitDesigner	TARGETS	T	0	0	0	java.io.File	0
 arg	BaitDesigner	DESIGN_NAME	-	0	0	0	java.lang.String	0
@@ -373,7 +373,7 @@ arg	CleanSam	help	h	0	1	1	java.lang.Boolean	1
 arg	CleanSam	version	-	0	1	1	java.lang.Boolean	1
 arg	CleanSam	arguments_file	-	1	0	1	java.io.File	0
 arg	CleanSam	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	CleanSam	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	CleanSam	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	CleanSam	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	ClusterCrosscheckMetrics	INPUT	I	0	0	0	java.io.File	0
 arg	ClusterCrosscheckMetrics	OUTPUT	O	0	0	0	java.io.File	0
@@ -1532,7 +1532,7 @@ arg	FastqToSam	help	h	0	1	1	java.lang.Boolean	1
 arg	FastqToSam	version	-	0	1	1	java.lang.Boolean	1
 arg	FastqToSam	arguments_file	-	1	0	1	java.io.File	0
 arg	FastqToSam	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	FastqToSam	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	FastqToSam	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	FastqToSam	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	FifoBuffer	BUFFER_SIZE	-	0	0	0	java.lang.Integer	1
 arg	FifoBuffer	IO_SIZE	-	0	0	0	java.lang.Integer	1
@@ -1685,7 +1685,7 @@ arg	GatherBamFiles	help	h	0	1	1	java.lang.Boolean	1
 arg	GatherBamFiles	version	-	0	1	1	java.lang.Boolean	1
 arg	GatherBamFiles	arguments_file	-	1	0	1	java.io.File	0
 arg	GatherBamFiles	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	GatherBamFiles	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	GatherBamFiles	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	GatherBamFiles	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	GatherVcfs	INPUT	I	1	0	0	htsjdk.io.HtsPath	0
 arg	GatherVcfs	OUTPUT	O	0	0	0	java.io.File	0
@@ -1697,7 +1697,7 @@ arg	GatherVcfs	QUIET	-	0	1	0	java.lang.Boolean	1
 arg	GatherVcfs	VALIDATION_STRINGENCY	-	0	0	0	htsjdk.samtools.ValidationStringency	1
 arg	GatherVcfs	COMPRESSION_LEVEL	-	0	0	0	java.lang.Integer	1
 arg	GatherVcfs	MAX_RECORDS_IN_RAM	-	0	0	0	java.lang.Integer	1
-arg	GatherVcfs	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1
+arg	GatherVcfs	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1	true
 arg	GatherVcfs	CREATE_MD5_FILE	-	0	1	0	java.lang.Boolean	1
 arg	GatherVcfs	REFERENCE_SEQUENCE	R	0	0	0	picard.nio.PicardHtsPath	0
 arg	GatherVcfs	help	h	0	1	1	java.lang.Boolean	1
@@ -2017,10 +2017,10 @@ arg	MakeSitesOnlyVcf	SAMPLE	S	1	0	0	java.lang.String	0
 arg	MakeSitesOnlyVcf	TMP_DIR	-	1	0	0	java.io.File	0
 arg	MakeSitesOnlyVcf	VERBOSITY	-	0	0	0	htsjdk.samtools.util.Log$LogLevel	1
 arg	MakeSitesOnlyVcf	QUIET	-	0	1	0	java.lang.Boolean	1
-arg	MakeSitesOnlyVcf	VALIDATION_STRINGENCY	-	0	0	0	htsjdk.samtools.ValidationStringency	1
+arg	MakeSitesOnlyVcf	VALIDATION_STRINGENCY	-	0	0	0	htsjdk.samtools.ValidationStringency	1	STRICT
 arg	MakeSitesOnlyVcf	COMPRESSION_LEVEL	-	0	0	0	java.lang.Integer	1
 arg	MakeSitesOnlyVcf	MAX_RECORDS_IN_RAM	-	0	0	0	java.lang.Integer	1
-arg	MakeSitesOnlyVcf	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1
+arg	MakeSitesOnlyVcf	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1	true
 arg	MakeSitesOnlyVcf	CREATE_MD5_FILE	-	0	1	0	java.lang.Boolean	1
 arg	MakeSitesOnlyVcf	REFERENCE_SEQUENCE	R	0	0	0	picard.nio.PicardHtsPath	0
 arg	MakeSitesOnlyVcf	help	h	0	1	1	java.lang.Boolean	1
@@ -2144,7 +2144,7 @@ arg	MarkIlluminaAdapters	ADAPTERS	-	1	0	0	picard.util.IlluminaUtil$IlluminaAdapt
 arg	MarkIlluminaAdapters	FIVE_PRIME_ADAPTER	-	0	0	0	java.lang.String	0
 arg	MarkIlluminaAdapters	THREE_PRIME_ADAPTER	-	0	0	0	java.lang.String	0
 arg	MarkIlluminaAdapters	ADAPTER_TRUNCATION_LENGTH	-	0	0	0	java.lang.Integer	1
-arg	MarkIlluminaAdapters	PRUNE_ADAPTER_LIST_AFTER_THIS_MANY_ADAPTERS_SEEN	APT	0	0	0	java.lang.Integer	1
+arg	MarkIlluminaAdapters	PRUNE_ADAPTER_LIST_AFTER_THIS_MANY_ADAPTERS_SEEN	APT	0	0	0	java.lang.Integer	1	100
 arg	MarkIlluminaAdapters	NUM_ADAPTERS_TO_KEEP	-	0	0	0	java.lang.Integer	1
 arg	MarkIlluminaAdapters	TMP_DIR	-	1	0	0	java.io.File	0
 arg	MarkIlluminaAdapters	VERBOSITY	-	0	0	0	htsjdk.samtools.util.Log$LogLevel	1
@@ -2159,7 +2159,7 @@ arg	MarkIlluminaAdapters	help	h	0	1	1	java.lang.Boolean	1
 arg	MarkIlluminaAdapters	version	-	0	1	1	java.lang.Boolean	1
 arg	MarkIlluminaAdapters	arguments_file	-	1	0	1	java.io.File	0
 arg	MarkIlluminaAdapters	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	MarkIlluminaAdapters	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	MarkIlluminaAdapters	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	MarkIlluminaAdapters	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	MeanQualityByCycle	CHART_OUTPUT	CHART	0	0	0	java.io.File	0
 arg	MeanQualityByCycle	ALIGNED_READS_ONLY	-	0	1	0	java.lang.Boolean	1
@@ -2286,7 +2286,7 @@ arg	MergeVcfs	QUIET	-	0	1	0	java.lang.Boolean	1
 arg	MergeVcfs	VALIDATION_STRINGENCY	-	0	0	0	htsjdk.samtools.ValidationStringency	1
 arg	MergeVcfs	COMPRESSION_LEVEL	-	0	0	0	java.lang.Integer	1
 arg	MergeVcfs	MAX_RECORDS_IN_RAM	-	0	0	0	java.lang.Integer	1
-arg	MergeVcfs	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1
+arg	MergeVcfs	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1	true
 arg	MergeVcfs	CREATE_MD5_FILE	-	0	1	0	java.lang.Boolean	1
 arg	MergeVcfs	REFERENCE_SEQUENCE	R	0	0	0	picard.nio.PicardHtsPath	0
 arg	MergeVcfs	help	h	0	1	1	java.lang.Boolean	1
@@ -2384,7 +2384,7 @@ arg	RenameSampleInVcf	NEW_SAMPLE_NAME	-	0	0	0	java.lang.String	0
 arg	RenameSampleInVcf	TMP_DIR	-	1	0	0	java.io.File	0
 arg	RenameSampleInVcf	VERBOSITY	-	0	0	0	htsjdk.samtools.util.Log$LogLevel	1
 arg	RenameSampleInVcf	QUIET	-	0	1	0	java.lang.Boolean	1
-arg	RenameSampleInVcf	VALIDATION_STRINGENCY	-	0	0	0	htsjdk.samtools.ValidationStringency	1
+arg	RenameSampleInVcf	VALIDATION_STRINGENCY	-	0	0	0	htsjdk.samtools.ValidationStringency	1	STRICT
 arg	RenameSampleInVcf	COMPRESSION_LEVEL	-	0	0	0	java.lang.Integer	1
 arg	RenameSampleInVcf	MAX_RECORDS_IN_RAM	-	0	0	0	java.lang.Integer	1
 arg	RenameSampleInVcf	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1
@@ -2414,7 +2414,7 @@ arg	ReorderSam	help	h	0	1	1	java.lang.Boolean	1
 arg	ReorderSam	version	-	0	1	1	java.lang.Boolean	1
 arg	ReorderSam	arguments_file	-	1	0	1	java.io.File	0
 arg	ReorderSam	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	ReorderSam	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	ReorderSam	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	ReorderSam	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	ReplaceSamHeader	INPUT	I	0	0	0	java.io.File	0
 arg	ReplaceSamHeader	HEADER	-	0	0	0	java.io.File	0
@@ -2432,7 +2432,7 @@ arg	ReplaceSamHeader	help	h	0	1	1	java.lang.Boolean	1
 arg	ReplaceSamHeader	version	-	0	1	1	java.lang.Boolean	1
 arg	ReplaceSamHeader	arguments_file	-	1	0	1	java.io.File	0
 arg	ReplaceSamHeader	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	ReplaceSamHeader	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	ReplaceSamHeader	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	ReplaceSamHeader	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	RevertOriginalBaseQualitiesAndAddMateCigar	INPUT	I	0	0	0	java.io.File	0
 arg	RevertOriginalBaseQualitiesAndAddMateCigar	OUTPUT	O	0	0	0	java.io.File	0
@@ -2502,7 +2502,7 @@ arg	SamFormatConverter	help	h	0	1	1	java.lang.Boolean	1
 arg	SamFormatConverter	version	-	0	1	1	java.lang.Boolean	1
 arg	SamFormatConverter	arguments_file	-	1	0	1	java.io.File	0
 arg	SamFormatConverter	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	SamFormatConverter	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	SamFormatConverter	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	SamFormatConverter	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	SamToFastq	INPUT	I	0	0	0	java.io.File	0
 arg	SamToFastq	FASTQ	F	0	0	0	java.io.File	0
@@ -2613,7 +2613,7 @@ arg	SetNmAndUqTags	help	h	0	1	1	java.lang.Boolean	1
 arg	SetNmAndUqTags	version	-	0	1	1	java.lang.Boolean	1
 arg	SetNmAndUqTags	arguments_file	-	1	0	1	java.io.File	0
 arg	SetNmAndUqTags	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	SetNmAndUqTags	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	SetNmAndUqTags	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	SetNmAndUqTags	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	SetNmMdAndUqTags	INPUT	I	0	0	0	java.io.File	0
 arg	SetNmMdAndUqTags	OUTPUT	O	0	0	0	java.io.File	0
@@ -2632,7 +2632,7 @@ arg	SetNmMdAndUqTags	help	h	0	1	1	java.lang.Boolean	1
 arg	SetNmMdAndUqTags	version	-	0	1	1	java.lang.Boolean	1
 arg	SetNmMdAndUqTags	arguments_file	-	1	0	1	java.io.File	0
 arg	SetNmMdAndUqTags	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	SetNmMdAndUqTags	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	SetNmMdAndUqTags	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	SetNmMdAndUqTags	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	SimpleMarkDuplicatesWithMateCigar	MAX_SEQUENCES_FOR_DISK_READ_ENDS_MAP	MAX_SEQS	0	0	0	java.lang.Integer	1
 arg	SimpleMarkDuplicatesWithMateCigar	MAX_FILE_HANDLES_FOR_READ_ENDS_MAP	MAX_FILE_HANDLES	0	0	0	java.lang.Integer	1
@@ -2732,7 +2732,7 @@ arg	SortVcf	QUIET	-	0	1	0	java.lang.Boolean	1
 arg	SortVcf	VALIDATION_STRINGENCY	-	0	0	0	htsjdk.samtools.ValidationStringency	1
 arg	SortVcf	COMPRESSION_LEVEL	-	0	0	0	java.lang.Integer	1
 arg	SortVcf	MAX_RECORDS_IN_RAM	-	0	0	0	java.lang.Integer	1
-arg	SortVcf	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1
+arg	SortVcf	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1	true
 arg	SortVcf	CREATE_MD5_FILE	-	0	1	0	java.lang.Boolean	1
 arg	SortVcf	REFERENCE_SEQUENCE	R	0	0	0	picard.nio.PicardHtsPath	0
 arg	SortVcf	help	h	0	1	1	java.lang.Boolean	1
@@ -2777,7 +2777,7 @@ arg	SplitSamByNumberOfReads	help	h	0	1	1	java.lang.Boolean	1
 arg	SplitSamByNumberOfReads	version	-	0	1	1	java.lang.Boolean	1
 arg	SplitSamByNumberOfReads	arguments_file	-	1	0	1	java.io.File	0
 arg	SplitSamByNumberOfReads	showHidden	-	0	1	1	java.lang.Boolean	1
-arg	SplitSamByNumberOfReads	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
+arg	SplitSamByNumberOfReads	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1	false
 arg	SplitSamByNumberOfReads	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
 arg	SplitVcfs	INPUT	I	0	0	0	picard.nio.PicardHtsPath	0
 arg	SplitVcfs	SNP_OUTPUT	-	0	0	0	java.io.File	0
@@ -2790,7 +2790,7 @@ arg	SplitVcfs	QUIET	-	0	1	0	java.lang.Boolean	1
 arg	SplitVcfs	VALIDATION_STRINGENCY	-	0	0	0	htsjdk.samtools.ValidationStringency	1
 arg	SplitVcfs	COMPRESSION_LEVEL	-	0	0	0	java.lang.Integer	1
 arg	SplitVcfs	MAX_RECORDS_IN_RAM	-	0	0	0	java.lang.Integer	1
-arg	SplitVcfs	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1
+arg	SplitVcfs	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1	true
 arg	SplitVcfs	CREATE_MD5_FILE	-	0	1	0	java.lang.Boolean	1
 arg	SplitVcfs	REFERENCE_SEQUENCE	R	0	0	0	picard.nio.PicardHtsPath	0
 arg	SplitVcfs	help	h	0	1	1	java.lang.Boolean	1
@@ -2905,10 +2905,10 @@ arg	VcfFormatConverter	REQUIRE_INDEX	-	0	1	0	java.lang.Boolean	1
 arg	VcfFormatConverter	TMP_DIR	-	1	0	0	java.io.File	0
 arg	VcfFormatConverter	VERBOSITY	-	0	0	0	htsjdk.samtools.util.Log$LogLevel	1
 arg	VcfFormatConverter	QUIET	-	0	1	0	java.lang.Boolean	1
-arg	VcfFormatConverter	VALIDATION_STRINGENCY	-	0	0	0	htsjdk.samtools.ValidationStringency	1
+arg	VcfFormatConverter	VALIDATION_STRINGENCY	-	0	0	0	htsjdk.samtools.ValidationStringency	1	STRICT
 arg	VcfFormatConverter	COMPRESSION_LEVEL	-	0	0	0	java.lang.Integer	1
 arg	VcfFormatConverter	MAX_RECORDS_IN_RAM	-	0	0	0	java.lang.Integer	1
-arg	VcfFormatConverter	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1
+arg	VcfFormatConverter	CREATE_INDEX	-	0	1	0	java.lang.Boolean	1	true
 arg	VcfFormatConverter	CREATE_MD5_FILE	-	0	1	0	java.lang.Boolean	1
 arg	VcfFormatConverter	REFERENCE_SEQUENCE	R	0	0	0	picard.nio.PicardHtsPath	0
 arg	VcfFormatConverter	help	h	0	1	1	java.lang.Boolean	1

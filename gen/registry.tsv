@@ -103,8 +103,8 @@ SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01	native
 SamToFastq	sam/SamToFastq.java	Read Data Manipulation	T04	native
 SamToFastqWithTags	sam/SamToFastqWithTags.java	Read Data Manipulation	T04	native
 ScatterIntervalsByNs	util/ScatterIntervalsByNs.java	Reference	T06	stock
-SetNmAndUqTags	sam/SetNmAndUqTags.java	Read Data Manipulation	T02	stock
-SetNmMdAndUqTags	sam/SetNmMdAndUqTags.java	Read Data Manipulation	T02	stock
+SetNmAndUqTags	sam/SetNmAndUqTags.java	Read Data Manipulation	T02	native
+SetNmMdAndUqTags	sam/SetNmMdAndUqTags.java	Read Data Manipulation	T02	native
 SimpleMarkDuplicatesWithMateCigar	sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock
 SortGff	annotation/SortGff.java	Other	T34	stock
 SortSam	sam/SortSam.java	Read Data Manipulation	T01	stock

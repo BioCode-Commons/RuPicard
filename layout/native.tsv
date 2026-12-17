@@ -37,3 +37,5 @@ native	ReplaceSamHeader	T01
 native	AddOrReplaceReadGroups	T02
 native	GatherBamFiles	T01
 native	ReorderSam	T02
+native	SetNmMdAndUqTags	T02
+native	SetNmAndUqTags	T02

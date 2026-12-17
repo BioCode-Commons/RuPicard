@@ -38,6 +38,8 @@ pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
         "SamFormatConverter" => Some(Box::new(rupicard_core::picard::sam::sam_format_converter::SamFormatConverter::default())),
         "SamToFastq" => Some(Box::new(rupicard_core::picard::sam::sam_to_fastq::SamToFastq::default())),
         "SamToFastqWithTags" => Some(Box::new(rupicard_core::picard::sam::sam_to_fastq_with_tags::SamToFastqWithTags::default())),
+        "SetNmAndUqTags" => Some(Box::new(rupicard_core::picard::sam::set_nm_and_uq_tags::SetNmAndUqTags::default())),
+        "SetNmMdAndUqTags" => Some(Box::new(rupicard_core::picard::sam::set_nm_md_and_uq_tags::SetNmMdAndUqTags::default())),
         "SortVcf" => Some(Box::new(rupicard_core::picard::vcf::sort_vcf::SortVcf::default())),
         "SplitSamByNumberOfReads" => Some(Box::new(rupicard_core::picard::sam::split_sam_by_number_of_reads::SplitSamByNumberOfReads::default())),
         "SplitVcfs" => Some(Box::new(rupicard_core::picard::vcf::split_vcfs::SplitVcfs::default())),
