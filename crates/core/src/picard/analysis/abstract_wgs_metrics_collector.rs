@@ -155,9 +155,15 @@ impl Counts {
         min_q: i32,
     ) -> Result<(), Fault> {
         let cap = self.high.len() - 1;
-        let mut names = HashSet::new();
+        // Overlap exclusion only observes membership and cardinality. Most
+        // pileups fit in a small array of borrowed names. Bound the linear
+        // search even at high coverage, including when the cap is small.
+        let entries = info.getRecordAndOffsets();
+        let mut names = [None; 16];
+        let mut deep = (entries.len() > names.len()).then(|| HashSet::with_capacity(entries.len()));
+        let mut unique = 0;
         let mut depth = 0;
-        for entry in info.getRecordAndOffsets() {
+        for entry in entries {
             // L03/L04: the accessor supplies the text only. For an actual
             // array overrun the class is shown by the locus witnesses.
             let mut bounds = |msg: String| {
@@ -184,12 +190,24 @@ impl Counts {
                 || SequenceUtil::isNoCall(entry.getReadBase().map_err(bounds)? as u8)
             {
                 self.excluded[4] += 1;
-            } else if !names.insert(entry.getRecord().getReadName()) {
+                continue;
+            }
+            let name = entry.getRecord().getReadName();
+            let duplicate = match &mut deep {
+                Some(set) => !set.insert(name),
+                None => names[..unique].contains(&name),
+            };
+            if duplicate {
                 self.excluded[5] += 1;
+            } else {
+                if deep.is_none() {
+                    names[unique] = name;
+                }
+                unique += 1;
             }
         }
-        self.excluded[6] += names.len().saturating_sub(cap) as i64;
-        self.high[names.len().min(cap)] += 1;
+        self.excluded[6] += unique.saturating_sub(cap) as i64;
+        self.high[unique.min(cap)] += 1;
         self.depth[depth] += 1;
         Ok(())
     }

@@ -64,7 +64,9 @@ impl Options {
         read: &SAMRecord,
         mate: Option<usize>,
     ) -> Result<(), Fault> {
-        let mut name = read.getReadName().unwrap_or_default().to_owned();
+        let original = read.getReadName().unwrap_or_default();
+        let mut name = String::with_capacity(original.len() + 2);
+        name.push_str(original);
         if let Some(index) = mate {
             name.push_str(["/1", "/2"][index]);
         }
@@ -111,8 +113,20 @@ impl Options {
             }
         }
         if self.reverse && negative {
-            seq = SequenceUtil::reverseComplement(&seq);
-            qual = qual.chars().rev().collect();
+            if seq.is_ascii() {
+                let mut bases = seq.into_bytes();
+                SequenceUtil::reverseComplementInPlace(&mut bases);
+                seq = String::from_utf8(bases).expect("complement preserves ASCII");
+            } else {
+                seq = SequenceUtil::reverseComplement(&seq);
+            }
+            if qual.is_ascii() {
+                let mut scores = qual.into_bytes();
+                scores.reverse();
+                qual = String::from_utf8(scores).expect("reversing ASCII");
+            } else {
+                qual = qual.chars().rev().collect();
+            }
         }
         let index = mate.unwrap_or_default();
         let trim = self.trim[index];
@@ -249,6 +263,10 @@ pub(super) fn run<T: Transport>(
     let mut writer = fq::Writer::open(ch, &output, common.create_md5_file)?;
     let mut pending = HashMap::<String, SAMRecord>::new();
     let mut extra = None;
+    // Keep the most recent unpaired read outside the map. Adjacent mates
+    // need neither an owned key nor a hash lookup. On a gap, preserve the
+    // earlier read for the same arbitrary pairing order as before.
+    let mut recent: Option<SAMRecord> = None;
     let result = (|| {
         if let Some(group) = &tags {
             extra = Some(group.open(ch, &output, common.create_md5_file)?);
@@ -263,7 +281,15 @@ pub(super) fn run<T: Transport>(
                 rec.getReadGroup().map_err(|e| fq::record_error(ch, e))?;
                 if rec.getReadPairedFlag() {
                     let name = rec.getReadName().unwrap_or_default();
-                    if let Some(previous) = pending.remove(name) {
+                    let previous = if recent
+                        .as_ref()
+                        .is_some_and(|r| r.getReadName().unwrap_or_default() == name)
+                    {
+                        recent.take()
+                    } else {
+                        pending.remove(name)
+                    };
+                    if let Some(previous) = previous {
                         let first = rec
                             .getFirstOfPairFlag()
                             .map_err(|e| fq::record_error(ch, e))?;
@@ -313,8 +339,8 @@ pub(super) fn run<T: Transport>(
                 }
             }
             progress.record(ch, CLASS, "Processed", &rec)?;
-            if save {
-                pending.insert(rec.getReadName().unwrap_or_default().to_owned(), rec);
+            if save && let Some(older) = recent.replace(rec) {
+                pending.insert(older.getReadName().unwrap_or_default().to_owned(), older);
             }
         }
         let _ = reader.close();
@@ -330,11 +356,12 @@ pub(super) fn run<T: Transport>(
         std::mem::forget(extra);
         return Err(e);
     }
-    if !pending.is_empty() && common.validation_stringency != "SILENT" {
+    let unmatched = pending.len() + usize::from(recent.is_some());
+    if unmatched != 0 && common.validation_stringency != "SILENT" {
         let message = runtime::format(
             ch,
             "SAM validation error: ERROR::MATE_NOT_FOUND:Found %d unpaired mates",
-            &[Value::Int(pending.len() as i32)],
+            &[Value::Int(unmatched as i32)],
         )?;
         if common.validation_stringency == "STRICT" {
             return Err(throwable(

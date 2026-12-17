@@ -38,6 +38,8 @@ struct Collector {
     caps: Caps,
     heap: u64,
     probability: Vec<f64>,
+    work: FlowBuffers,
+    log10: BTreeMap<u64, f64>,
     max_classes: BTreeMap<String, i32>,
     reads: i64,
     pf: i64,
@@ -47,6 +49,17 @@ struct Collector {
     sum: i64,
     counts: Histogram<i32>,
     cycles: Vec<Cycle>,
+}
+
+#[derive(Default)]
+struct FlowBuffers {
+    key: Vec<usize>,
+    column: Vec<f64>,
+    errors: Vec<f64>,
+    logs: Vec<f64>,
+    missing: Vec<f64>,
+    indices: Vec<usize>,
+    scores: Vec<i32>,
 }
 
 // SeriesStats receives averages of one to four integral scores. Twelfths
@@ -97,6 +110,8 @@ impl Pass for Collector {
             heap: heap as u64,
             caps,
             probability: functions::pow_of(clp.ch, &caps, 10., &exponents)?,
+            work: FlowBuffers::default(),
+            log10: BTreeMap::new(),
             max_classes: BTreeMap::new(),
             reads: 0,
             pf: 0,
@@ -125,12 +140,14 @@ impl Pass for Collector {
         if rec.getReadFailsVendorQualityCheckFlag() {
             return Ok(());
         }
-        let errors = self.errors(ch, rec)?;
+        self.errors(ch, rec)?;
+        self.log_errors(ch)?;
+        let errors = &self.work.errors;
         self.pf = self.pf.wrapping_add(1);
         self.flows = self.flows.wrapping_add(errors.len() as i64);
-        let logs = functions::math(ch, &self.caps, functions::Function::Log10, &errors)?;
-        let mut scores = Vec::new();
-        for (i, log) in logs.into_iter().enumerate() {
+        let scores = &mut self.work.scores;
+        scores.clear();
+        for (i, &log) in self.work.logs.iter().enumerate() {
             // The argument of Math.round is nonnegative (normalized
             // probability <= 1). Nearest integer, ties toward positive.
             let mut q = (-10. * log).round() as i64;
@@ -226,7 +243,12 @@ impl Pass for Collector {
 }
 
 // FlowBasedKeyCodec.baseArrayToKey. A no-call consumes the current flow.
-fn key<T: Transport>(ch: &mut Channel<T>, bases: &[u8], order: &str) -> Result<Vec<usize>, Fault> {
+fn key<T: Transport>(
+    ch: &mut Channel<T>,
+    bases: &[u8],
+    order: &str,
+    key: &mut Vec<usize>,
+) -> Result<(), Fault> {
     if order.is_empty() {
         return Err(exception(
             ch,
@@ -236,7 +258,7 @@ fn key<T: Transport>(ch: &mut Channel<T>, bases: &[u8], order: &str) -> Result<V
     }
     let mut pos = 0;
     let mut skip = 0;
-    let mut key = Vec::new();
+    key.clear();
     for &base in order.as_bytes().iter().cycle() {
         if pos == bases.len() {
             break;
@@ -257,7 +279,7 @@ fn key<T: Transport>(ch: &mut Channel<T>, bases: &[u8], order: &str) -> Result<V
             ));
         }
     }
-    Ok(key)
+    Ok(())
 }
 
 fn clipped(element: Option<&CigarElement>) -> bool {
@@ -274,11 +296,37 @@ fn spread(column: &mut [f64], run: usize, floor: f64) {
 }
 
 impl Collector {
-    fn errors<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        rec: &SAMRecord,
-    ) -> Result<Vec<f64>, Fault> {
+    // A flow's normalized probability depends on a small set of quality
+    // scores and run lengths. Cache exact JVM results by input bits. Send
+    // misses together, without reading ahead across a record or warning.
+    fn log_errors<T: Transport>(&mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        let work = &mut self.work;
+        work.logs.clear();
+        work.indices.clear();
+        work.missing.clear();
+        for (i, &error) in work.errors.iter().enumerate() {
+            if let Some(&log) = self.log10.get(&error.to_bits()) {
+                work.logs.push(log);
+            } else {
+                work.logs.push(0.);
+                work.missing.push(error);
+                work.indices.push(i);
+            }
+        }
+        if !work.missing.is_empty() {
+            let logs = functions::math(ch, &self.caps, functions::Function::Log10, &work.missing)?;
+            for (&i, log) in work.indices.iter().zip(logs) {
+                work.logs[i] = log;
+                if self.log10.len() == 4096 {
+                    self.log10.clear();
+                }
+                self.log10.insert(work.errors[i].to_bits(), log);
+            }
+        }
+        Ok(())
+    }
+
+    fn errors<T: Transport>(&mut self, ch: &mut Channel<T>, rec: &SAMRecord) -> Result<(), Fault> {
         let group = rec.getReadGroup().map_err(|e| pair_error(ch,e.into()))?
             .ok_or_else(|| null(ch, r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getReadGroupId()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#))?;
         if !matches!(group.getPlatform(), Some("LS454" | "ULTIMA")) {
@@ -327,7 +375,12 @@ impl Collector {
                 r#"Cannot invoke "String.getBytes()" because "flowOrder" is null"#,
             )
         })?;
-        let key = key(ch, rec.getReadBases().unwrap_or_default(), order)?;
+        key(
+            ch,
+            rec.getReadBases().unwrap_or_default(),
+            order,
+            &mut self.work.key,
+        )?;
         if max.wrapping_add(1) < 0 {
             let size = runtime::to_string(ch, &Value::Int(max.wrapping_add(1)))?;
             return Err(exception(
@@ -379,16 +432,17 @@ impl Collector {
         };
         // Each flow is independent. Reuse one column, preserving summation
         // order and the distinct bounds of the call sum and normalization.
-        let mut col = Vec::new();
+        let col = &mut self.work.column;
         if (max + 1) as u64 * 8 > self.heap {
             return Err(Fault::Internal(
                 "flow column exceeds the JVM heap budget".into(),
             ));
         }
         col.resize(max + 1, floor);
-        let mut errors = Vec::with_capacity(key.len());
+        self.work.errors.clear();
         let mut offset = 0;
-        for &run in &key {
+        let len = rec.getReadLength() as usize;
+        for &run in &self.work.key {
             col.fill(floor);
             for i in offset..offset + run {
                 let shift = *tp.get(i).ok_or_else(|| bounds(ch, i, tp.len()))? as i8;
@@ -429,15 +483,15 @@ impl Collector {
                 }
             }
             if left && run > 0 && offset == 0 {
-                spread(&mut col, run, floor);
+                spread(col, run, floor);
             }
             offset += run;
-            if right && offset == rec.getReadLength() as usize {
-                spread(&mut col, run, floor);
+            if right && offset == len {
+                spread(col, run, floor);
             }
             let sum = col.iter().fold(0., |s, &p| s + p.min(1.));
-            errors.push(1. - col[call].min(1.) / sum);
+            self.work.errors.push(1. - col[call].min(1.) / sum);
         }
-        Ok(errors)
+        Ok(())
     }
 }

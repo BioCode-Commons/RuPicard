@@ -14,8 +14,41 @@ pub(crate) struct Settings {
     pub duplicates: bool,
 }
 
+// The two insert-size collectors increment by 1.0 in encounter order.
+// Index ordinary fragment lengths directly. Keep extreme lengths (and
+// wrapping_abs(i32::MIN)) sparse, then use Histogram for all statistics.
 #[derive(Default)]
-pub(crate) struct Unit([Histogram<i32>; 3]);
+pub(crate) struct Sizes {
+    dense: Vec<f64>,
+    sparse: Histogram<i32>,
+}
+
+impl Sizes {
+    pub(crate) fn increment(&mut self, size: i32) {
+        if !(0..4096).contains(&size) {
+            self.sparse.increment(size);
+            return;
+        }
+        let i = size as usize;
+        if i >= self.dense.len() {
+            self.dense.resize(i + 1, 0.);
+        }
+        self.dense[i] += 1.;
+    }
+
+    pub(crate) fn histogram(&self) -> Histogram<i32> {
+        let mut h = self.sparse.clone();
+        for (i, &count) in self.dense.iter().enumerate() {
+            if count != 0. {
+                h.incrementBy(i as i32, count);
+            }
+        }
+        h
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Unit([Sizes; 3]);
 
 impl Settings {
     pub fn accept(&self, groups: &mut Groups<Unit>, rec: &SAMRecord) -> Result<(), SamPairError> {
@@ -52,7 +85,8 @@ impl Unit {
         labels: &Labels,
         report: &mut Report,
     ) -> Result<f64, String> {
-        let total = self.0.iter().map(Histogram::getCount).sum::<f64>();
+        let histograms = self.0.each_ref().map(Sizes::histogram);
+        let total = histograms.iter().map(Histogram::getCount).sum::<f64>();
         if total == 0. {
             return Ok(total);
         }
@@ -63,7 +97,7 @@ impl Unit {
             .next()
             .map(String::as_str)
             .unwrap_or("All_Reads");
-        for (&orientation, h) in PairOrientation::values().iter().zip(&self.0) {
+        for (&orientation, h) in PairOrientation::values().iter().zip(histograms) {
             let count = h.getCount();
             if count < total * f64::from(settings.minimum) {
                 continue;
@@ -72,9 +106,9 @@ impl Unit {
             // order statistics precede trimming. Only mean and SD follow it.
             let mut stats = Stats::default();
             if !h.isEmpty() {
-                stats = Stats::measure(h, count)?;
+                stats = Stats::measure(&h, count)?;
             }
-            let mut trimmed = h.clone();
+            let mut trimmed = h;
             trimmed.trimByWidth(settings.trim_width(stats.median, stats.mad))?;
             let (mean, sd) = if trimmed.isEmpty() {
                 (0., 0.)
