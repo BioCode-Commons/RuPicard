@@ -11,3 +11,4 @@ workspace = true
 [dependencies]
 rupicard-boundary = { path = "../boundary" }
 rupicard-spi = { path = "../spi" }
+ruhtsjdk = { git = "https://github.com/BioCode-Commons/RuHTSJDK.git", rev = "f3a1522d0d4efe1b9fd493b7022f0c6e0092dcc2" }
