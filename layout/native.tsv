@@ -40,3 +40,7 @@ native	ReorderSam	T02
 native	SortSam	T01
 native	MergeSamFiles	T02
 native	MarkDuplicates	T15
+native	ViewSam	T01
+native	DownsampleSam	T03
+native	PositionBasedDownsampleSam	T03
+native	RevertOriginalBaseQualitiesAndAddMateCigar	T03
