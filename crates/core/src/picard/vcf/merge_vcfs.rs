@@ -7,6 +7,7 @@ use crate::helpers::{
 };
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::throwable;
+use ruhtsjdk::htsjdk::tribble::SimpleFeature;
 use ruhtsjdk::htsjdk::variant::variantcontext::{VariantContext, VariantContextComparator};
 use rupicard_boundary::{
     batch,
@@ -23,6 +24,12 @@ const CLASS: &str = "picard.vcf.MergeVcfs";
 const REQUIRED: &str = "A sequence dictionary must be available (either through the input file or by setting it explicitly).";
 const UNSORTED: &str = "The elements of the input Iterators are not sorted according to the comparator htsjdk.variant.variantcontext.VariantContextComparator";
 const ARG: &str = "java.lang.IllegalArgumentException";
+
+// VariantContextComparator only reads Locatable coordinates. Keep these
+// across queue steps without cloning alleles, attributes or genotypes.
+fn location(row: &VariantContext) -> SimpleFeature {
+    SimpleFeature::new(row.getContig(), row.getStart(), row.getEnd())
+}
 
 // A buffer ends at EOF or at the first failed read. Report that failure
 // only when HTSJDK's PeekableIterator would advance to it.
@@ -176,7 +183,7 @@ impl<T: Transport> Program<T> for MergeVcfs {
                         cmp.compare(head, other)
                             .map_err(|e| header_error(clp.ch, e))?;
                     } else {
-                        first = Some(head.clone());
+                        first = Some(location(head));
                     }
                     queue.step(clp.ch, i, &src.keys(&ranks), 0)?;
                     active += 1;
@@ -227,7 +234,7 @@ impl<T: Transport> Program<T> for MergeVcfs {
                 {
                     cmp.compare(head, head).map_err(|e| header_error(ch, e))?;
                 }
-                last = Some(row.clone());
+                last = Some(location(&row));
                 Ok(Some(row))
             };
             hts_vcf::encode(clp.ch, next, &header, &mut out, Some(progress), |ch, vc| {
