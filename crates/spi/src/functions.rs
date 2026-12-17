@@ -900,6 +900,11 @@ impl History {
         self.step(3).list(list).slot()
     }
 
+    /// Group non-null keys with Collectors.groupingBy, retaining duplicates.
+    pub fn grouping_by(&mut self, list: &[Place]) -> Slot {
+        self.step(8).list(list).slot()
+    }
+
     /// `put` or `add`, also of a key that is there.
     pub fn put(&mut self, to: Slot, key: Place) {
         self.step(4).int(to.0).int(key);

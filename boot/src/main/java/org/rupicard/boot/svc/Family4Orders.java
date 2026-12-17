@@ -33,13 +33,15 @@ final class Family4Orders {
     private static final int PUT_ALL = 6; // container, source: addAll, or putAll of a map into a map
     private static final int REMOVE_ALL = 7; // set, source
 
+    private static final int GROUPING_BY = 8; // list: group by key, including duplicates
+
     // a source: u8 and its argument
     private static final int LIST = 0; // i32 n, n x i32 key
     private static final int CONTAINER = 1; // i32
 
     private final In in;
     private final Object[] keys;
-    /** Each a {@code Map<Object, Integer>} or a {@code Set<Object>}. */
+    /** Each a {@code Map<Object, ?>} or a {@code Set<Object>}. */
     private final List<Object> containers = new ArrayList<>();
 
     private Family4Orders(final In in) {
@@ -82,6 +84,14 @@ final class Family4Orders {
                 final Object from = source();
                 containers.add(Stock.call(() -> from instanceof Map
                         ? new HashMap<>((Map<?, ?>) from) : new HashSet<>((Collection<?>) from)));
+                break;
+            }
+            case GROUPING_BY: {
+                final List<Object> list = list();
+                if (list.contains(null)) {
+                    throw new ProtocolError("a null grouping key");
+                }
+                containers.add(Stock.call(() -> list.stream().collect(Collectors.groupingBy(k -> k))));
                 break;
             }
             case TO_MAP: {
