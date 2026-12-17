@@ -77,3 +77,4 @@ module	helpers	crates/core/src/helpers/hts_records3.rs	T03
 module	helpers	crates/core/src/helpers/hts_vcf3.rs	T26
 module	helpers	crates/core/src/helpers/hts_metrics3.rs	T30
 module	helpers	crates/core/src/helpers/hts_fingerprint.rs	T25
+module	helpers	crates/core/src/helpers/hts_dupmisc.rs	T30

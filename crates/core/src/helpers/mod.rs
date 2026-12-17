@@ -3,6 +3,7 @@ pub mod h_barcode;
 pub mod h_discover;
 pub mod h_fpreads;
 pub mod h_tile;
+pub mod hts_dupmisc;
 pub mod hts_fastq;
 pub mod hts_fingerprint;
 pub mod hts_intervals;
