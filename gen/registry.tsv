@@ -69,7 +69,7 @@ FindMendelianViolations	vcf/MendelianViolations/FindMendelianViolations.java	Var
 FixMateInformation	sam/FixMateInformation.java	Read Data Manipulation	T03	stock
 FixVcfHeader	vcf/FixVcfHeader.java	Variant Manipulation	T05	stock
 GatherBamFiles	sam/GatherBamFiles.java	Read Data Manipulation	T01	stock
-GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	stock
+GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	native
 GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26	stock
 GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	stock
 IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality Control	T25	stock
@@ -81,7 +81,7 @@ LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quali
 LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	stock
 LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23	stock
 MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	native
-MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	stock
+MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	native
 MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15	stock
 MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock
 MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04	stock
@@ -89,7 +89,7 @@ MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Cont
 MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20	stock
 MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B	stock
 MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02	stock
-MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	stock
+MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	native
 NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	stock
 NormalizeFasta	reference/NormalizeFasta.java	Reference	T06	stock
 PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03	stock
@@ -108,12 +108,12 @@ SetNmMdAndUqTags	sam/SetNmMdAndUqTags.java	Read Data Manipulation	T02	stock
 SimpleMarkDuplicatesWithMateCigar	sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock
 SortGff	annotation/SortGff.java	Other	T34	stock
 SortSam	sam/SortSam.java	Read Data Manipulation	T01	stock
-SortVcf	vcf/SortVcf.java	Variant Manipulation	T05	stock
+SortVcf	vcf/SortVcf.java	Variant Manipulation	T05	native
 SplitSamByLibrary	sam/SplitSamByLibrary.java	Read Data Manipulation	T02	stock
 SplitSamByNumberOfReads	sam/SplitSamByNumberOfReads.java	Read Data Manipulation	T02	native
-SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05	stock
+SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05	native
 UmiAwareMarkDuplicatesWithMateCigar	sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock
-UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05	stock
+UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05	native
 ValidateSamFile	sam/ValidateSamFile.java	Diagnostics and Quality Control	T22	stock
 VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05	native
 VcfToAdpc	arrays/VcfToAdpc.java	Genotyping Arrays Manipulation	T32B	stock

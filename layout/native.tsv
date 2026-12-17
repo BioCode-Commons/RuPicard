@@ -19,3 +19,9 @@ native	VcfToIntervalList	T05
 native	MakeSitesOnlyVcf	T05
 native	VcfFormatConverter	T05
 native	RenameSampleInVcf	T05
+native	SplitVcfs	T05
+native	UpdateVcfSequenceDictionary	T05
+native	MakeVcfSampleNameMap	T05
+native	MergeVcfs	T05
+native	SortVcf	T05
+native	GatherVcfs	T05
