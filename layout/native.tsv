@@ -40,3 +40,5 @@ native	ReorderSam	T02
 native	SortSam	T01
 native	MergeSamFiles	T02
 native	MarkDuplicates	T15
+native	CollectHsMetrics	T18
+native	CollectTargetedPcrMetrics	T18
