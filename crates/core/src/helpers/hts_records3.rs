@@ -4,24 +4,48 @@
 use super::{hts_records as hts, hts_sort::Sorter};
 use crate::picard::cmdline::command_line_program::Clp;
 use crate::picard::cmdline::command_line_program::CommonArguments;
-use ruhtsjdk::htsjdk::samtools::{PgIdGenerator, SAMProgramRecord};
+use ruhtsjdk::htsjdk::samtools::{
+    BAMRecordCodec, PgIdGenerator, SAMProgramRecord, util::SortingCollectionCodec,
+};
 use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, SetMateInfoIterator, SortOrder};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::runtime;
+use std::io::{self, Read, Write};
 use std::sync::Arc;
+
+// SetMateInfoIterator rewrites MQ and MC immediately after the
+// query-name merge. Decode all tags once here. A projected tag list
+// would be thrown away on the first edit of almost every record.
+#[derive(Clone)]
+pub(crate) struct MateSpill(BAMRecordCodec<'static>);
+
+impl SortingCollectionCodec<SAMRecord> for MateSpill {
+    fn encode(&mut self, rec: &SAMRecord, out: &mut dyn Write) -> io::Result<()> {
+        SortingCollectionCodec::encode(&mut self.0, rec, out)
+    }
+
+    fn decode(&mut self, input: &mut dyn Read) -> io::Result<Option<SAMRecord>> {
+        self.0
+            .decodeFrom(input)
+            .and_then(|v| v.map(|r| r.intoSAMRecord()).transpose())
+            .map_err(io::Error::other)
+    }
+}
 
 pub(crate) fn query_sorter<T: Transport>(
     ch: &mut Channel<T>,
     header: &SAMFileHeader,
     opts: &CommonArguments,
-) -> Result<Sorter, Fault> {
+) -> Result<Sorter<MateSpill>, Fault> {
     let mut names = header
         .tryClone()
         .map_err(|e| hts::exception(ch, e.className(), Some(e.getMessage())))?;
     names.setSortOrder(SortOrder::queryname);
-    Sorter::new(ch, Arc::new(names), opts)
+    let header = Arc::new(names);
+    let codec = MateSpill(BAMRecordCodec::new(header.clone()));
+    Sorter::with_codec(ch, header, opts, codec)
 }
 
 #[derive(Default)]
@@ -109,7 +133,7 @@ pub(crate) fn drain<T: Transport>(
 ) -> Result<(), Fault> {
     if let Some(s) = sorter {
         writer.set_sort_order_checking(ch, false, output)?;
-        s.drain(ch, output, |ch, mut r| writer.add(ch, &mut r, output))?;
+        s.drain(ch, output, |ch, r| writer.add_owned(ch, r, output))?;
     }
     Ok(())
 }

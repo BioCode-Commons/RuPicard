@@ -5,7 +5,7 @@
 
 use crate::helpers::hts_records as hts;
 use crate::picard::cmdline::command_line_program::{Clp, CommonArguments};
-use ruhtsjdk::htsjdk::samtools::util::SortingCollection;
+use ruhtsjdk::htsjdk::samtools::util::{SortingCollection, SortingCollectionCodec};
 use ruhtsjdk::htsjdk::samtools::{
     BAMRecordCodec, SAMFileHeader, SAMFileWriterImpl, SAMRecord, SAMRecordError, SAMWriterError,
     SortOrder,
@@ -38,9 +38,9 @@ pub(crate) fn info<T: Transport>(ch: &mut Channel<T>, class: &str, msg: &str) ->
 
 type Compare = Box<dyn Fn(&SAMRecord, &SAMRecord) -> i32>;
 
-pub(crate) struct Sorter {
+pub(crate) struct Sorter<C = BAMRecordCodec<'static>> {
     header: Arc<SAMFileHeader>,
-    records: SortingCollection<SAMRecord, BAMRecordCodec<'static>, Compare>,
+    records: SortingCollection<SAMRecord, C, Compare>,
     error: Rc<OnceCell<SAMRecordError>>,
 }
 
@@ -49,6 +49,18 @@ impl Sorter {
         ch: &mut Channel<T>,
         header: Arc<SAMFileHeader>,
         opts: &CommonArguments,
+    ) -> Result<Self, Fault> {
+        let codec = BAMRecordCodec::new(header.clone());
+        Self::with_codec(ch, header, opts, codec)
+    }
+}
+
+impl<C: SortingCollectionCodec<SAMRecord>> Sorter<C> {
+    pub(super) fn with_codec<T: Transport>(
+        ch: &mut Channel<T>,
+        header: Arc<SAMFileHeader>,
+        opts: &CommonArguments,
+        codec: C,
     ) -> Result<Self, Fault> {
         let cmp = header
             .getSortOrder()
@@ -72,13 +84,8 @@ impl Sorter {
         let limit = opts
             .max_records_in_ram
             .unwrap_or_else(SAMFileWriterImpl::getDefaultMaxRecordsInRam);
-        let records = SortingCollection::newInstanceFromPaths(
-            BAMRecordCodec::new(header.clone()),
-            compare,
-            limit,
-            [directory],
-        )
-        .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+        let records = SortingCollection::newInstanceFromPaths(codec, compare, limit, [directory])
+            .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
         Ok(Self {
             header,
             records,

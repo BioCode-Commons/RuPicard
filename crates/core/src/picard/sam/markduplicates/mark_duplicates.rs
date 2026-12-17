@@ -890,7 +890,7 @@ fn write_bam<T: Transport>(
             } else {
                 None
             };
-            writer.add(ch, &mut rec, &opts.output)?;
+            writer.add_owned(ch, rec, &opts.output)?;
             if progress.tick(ch)? {
                 writer.sync(ch, &opts.output)?;
                 progress.report(ch, CLASS, &last.0, last.1, report_name.as_deref())?;

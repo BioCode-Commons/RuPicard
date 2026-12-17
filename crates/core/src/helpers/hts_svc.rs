@@ -1,10 +1,11 @@
 //! Adapter for the pinned RuHTSJDK writer. Its DeflaterFactory is a unit
 //! struct fixed to libdeflate, so use its public SAMWriterSink hook to get
 //! the raw bytes from its codecs. Only complete blocks cross to HTSJDK's
-//! deflater factory. Drain before indexing the record or reporting progress.
+//! deflater factory. Resolve each index span after its final member and
+//! drain before reporting progress.
 use ruhtsjdk::htsjdk::samtools::{
-    BAMFileSpan, BAMFileWriter, BAMIndexer, BAMRecordCodec, Chunk, SAMFileHeader, SAMFileSource,
-    SAMFileWriterImpl, SAMRecord, SAMRecordError, SAMWriterError, SAMWriterSink, SortOrder,
+    BAMFileWriter, BAMIndexer, BAMRecordCodec, SAMFileHeader, SAMFileWriterImpl, SAMRecord,
+    SAMRecordError, SAMWriterError, SAMWriterSink, SortOrder,
     util::{
         BinaryCodec, BlockCompressedFilePointerUtil as Pointer,
         BlockCompressedStreamConstants as Bgzf, SortingCollection,
@@ -14,7 +15,10 @@ use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_spi::bgzf;
 use std::{cell::OnceCell, io::Write, path::Path, rc::Rc, sync::Arc};
 
-use super::hts_records::{self as hts, Blocks};
+use super::{
+    hts_bamtime::IndexQueue,
+    hts_records::{self as hts, Blocks},
+};
 use crate::picard::cmdline::command_line_program::CommonArguments;
 
 const BLOCK: usize = Bgzf::DEFAULT_UNCOMPRESSED_BLOCK_SIZE;
@@ -101,6 +105,39 @@ fn checked_member(member: &[u8]) -> Result<&[u8], Fault> {
     Ok(member)
 }
 
+// The record crossing the block supplies the EFBIG diagnostic. Its
+// index entry follows a successful write and precedes the next write.
+fn commit(blocks: &mut Blocks, address: &mut i64, member: &[u8]) -> std::io::Result<()> {
+    blocks.write_all(member)?;
+    *address += member.len() as i64;
+    Ok(())
+}
+
+fn write_failure<T: Transport>(
+    ch: &mut Channel<T>,
+    output: &str,
+    e: std::io::Error,
+    record: Option<&SAMRecord>,
+) -> Fault {
+    if e.kind() == std::io::ErrorKind::FileTooLarge
+        && let Some(rec) = record
+    {
+        let text = match rec.toString() {
+            Ok(text) => text,
+            Err(e) => {
+                return hts::exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned));
+            }
+        };
+        let cause = hts::binary_error(ch, e.into(), output);
+        return hts::index_failure(
+            ch,
+            &format!("Exception when processing alignment for BAM index {text}"),
+            cause,
+        );
+    }
+    hts::binary_error(ch, e.into(), output)
+}
+
 pub(super) struct Bam {
     sort: Option<Sort>,
     writer: SAMFileWriterImpl<Encoder>,
@@ -109,6 +146,9 @@ pub(super) struct Bam {
     address: i64,
     lanes: u8,
     index: Option<BAMIndexer<'static>>,
+    waiting: IndexQueue,
+    merge_lanes: u8,
+    limit_hit: bool,
 }
 
 impl Bam {
@@ -137,6 +177,13 @@ impl Bam {
             address: 0,
             lanes: 0,
             index: None,
+            waiting: IndexQueue::default(),
+            limit_hit: false,
+            merge_lanes: if !presorted && opts.validation_stringency != "LENIENT" {
+                hts::threads().saturating_sub(2)
+            } else {
+                0
+            },
         };
         let setup = (|| {
             if !presorted {
@@ -177,13 +224,11 @@ impl Bam {
         Ok(bam)
     }
 
-    // Opt in only inside an effect-free traversal. An index consumes the
-    // current compressed offset on every record. Oversized references may
+    // Opt in only inside an effect-free traversal. Oversized references may
     // produce a warning in BAMRecordCodec before the next writer call.
     pub(super) fn enable_pipeline(&mut self, lanes: u8) {
         use ruhtsjdk::htsjdk::samtools::GenomicIndexUtil;
-        if self.index.is_none()
-            && self.sort.is_none()
+        if self.sort.is_none()
             && self
                 .writer
                 .getWriter()
@@ -228,26 +273,20 @@ impl Bam {
             } else {
                 continue;
             };
-            let n = member.len();
-            if let Err(e) = self.blocks.write_all(checked_member(member)?) {
-                // The factory sink writes outside BAMFileWriter. Supply
-                // the record context here, only for the indexed data pass.
-                if e.kind() == std::io::ErrorKind::FileTooLarge
-                    && let Some(rec) = indexed_record
-                {
-                    let text = rec.toString().map_err(|e| {
-                        hts::exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
-                    })?;
-                    let cause = hts::binary_error(ch, e.into(), output);
-                    return Err(hts::index_failure(
-                        ch,
-                        &format!("Exception when processing alignment for BAM index {text}"),
-                        cause,
-                    ));
-                }
-                return Err(hts::binary_error(ch, e.into(), output));
+            commit(&mut self.blocks, &mut self.address, checked_member(member)?).map_err(|e| {
+                self.limit_hit = lanes != 0 && e.kind() == std::io::ErrorKind::FileTooLarge;
+                write_failure(
+                    ch,
+                    output,
+                    e,
+                    indexed_record.or_else(|| self.waiting.crossing()),
+                )
+            })?;
+            if let Some(index) = &mut self.index
+                && self.waiting.crossing().is_some()
+            {
+                self.waiting.committed(ch, index, self.address)?;
             }
-            self.address += n as i64;
         }
         self.lanes = lanes;
         raw.drain(..len);
@@ -266,11 +305,17 @@ impl Bam {
                 .as_mut()
                 .ok_or_else(|| Fault::Internal("BGZF stream closed".into()))?;
             while let Some(member) = stream.take(ch)? {
-                let n = member.len();
-                self.blocks
-                    .write_all(checked_member(member)?)
-                    .map_err(|e| hts::binary_error(ch, e.into(), output))?;
-                self.address += n as i64;
+                commit(&mut self.blocks, &mut self.address, checked_member(member)?).map_err(
+                    |e| {
+                        self.limit_hit = e.kind() == std::io::ErrorKind::FileTooLarge;
+                        write_failure(ch, output, e, self.waiting.crossing())
+                    },
+                )?;
+                if let Some(index) = &mut self.index
+                    && self.waiting.crossing().is_some()
+                {
+                    self.waiting.committed(ch, index, self.address)?;
+                }
             }
             self.lanes = lanes;
         }
@@ -300,6 +345,46 @@ impl Bam {
         self.writer.setSortOrderChecking(check)
     }
 
+    // Sorting and deferred indexing retain the record. Take ownership
+    // so neither requires a deep clone of an alignment and its tags.
+    pub(super) fn add_owned<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        mut rec: SAMRecord,
+        output: &str,
+    ) -> Result<(), Fault> {
+        if let Some(sort) = &mut self.sort {
+            rec.setHeaderStrict(self.writer.getWriter().header.clone())
+                .map_err(|e| hts::write_error(ch, e.into(), output))?;
+            let result = sort.records.add(rec);
+            if let Some(e) = sort.error.get() {
+                return Err(hts::write_error(ch, e.clone().into(), output));
+            }
+            return result.map_err(|e| hts::write_error(ch, e.into(), output));
+        }
+        if self.index.is_none() || self.lanes == 0 || self.address == 0 {
+            return self.add(ch, &mut rec, output);
+        }
+        let idle = self.waiting.crossing().is_none();
+        let start = if idle { self.pointer()? } else { 0 };
+        self.writer
+            .addAlignmentMut(&mut rec)
+            .map_err(|e| hts::write_error(ch, e, output))?;
+        let len = self.writer.getWriter().raw.len();
+        if idle && len < BLOCK {
+            let stop = self.pointer()?;
+            return IndexQueue::process(
+                ch,
+                self.index.as_mut().expect("indexed output"),
+                &mut rec,
+                start,
+                stop,
+            );
+        }
+        self.waiting.push(start, len, rec);
+        self.drain(ch, output, None, false)
+    }
+
     pub(super) fn add<T: Transport>(
         &mut self,
         ch: &mut Channel<T>,
@@ -315,6 +400,15 @@ impl Bam {
             }
             return result.map_err(|e| hts::write_error(ch, e.into(), output));
         }
+        // A caller retaining its alignment can inspect its file source
+        // immediately. Keep these writes and the initial block synchronous.
+        if self.index.is_some() && self.lanes != 0 {
+            self.sync(ch, output)?;
+            let lanes = std::mem::take(&mut self.lanes);
+            let result = self.add(ch, rec, output);
+            self.lanes = lanes;
+            return result;
+        }
         let start = if self.index.is_some() {
             self.pointer()?
         } else {
@@ -325,12 +419,9 @@ impl Bam {
             .map_err(|e| hts::write_error(ch, e, output))?;
         self.drain(ch, output, self.index.is_some().then_some(rec), false)?;
         if self.index.is_some() {
-            let span = BAMFileSpan::fromChunk(Chunk::new(start, self.pointer()?));
-            rec.setFileSource(Arc::new(SAMFileSource::new(None, Some(span))));
+            let stop = self.pointer()?;
             if let Some(index) = &mut self.index {
-                index.processAlignment(rec).map_err(|e| {
-                    hts::exception(ch, e.getClassName(), e.getMessage().map(str::to_owned))
-                })?;
+                IndexQueue::process(ch, index, rec, start, stop)?;
             }
         }
         Ok(())
@@ -348,7 +439,19 @@ impl Bam {
         ch: &mut Channel<T>,
         output: &str,
     ) -> Result<(), Fault> {
+        if self.limit_hit {
+            // MarkDuplicates closes even after a failed add. A full output
+            // buffer still owes a close-time flush. Release queued members
+            // without re-submitting raw bytes to an occupied compressor.
+            // The caller attaches the flush failure to the original token.
+            self.release(ch)?;
+            return self
+                .blocks
+                .flush()
+                .map_err(|e| hts::binary_error(ch, e.into(), output));
+        }
         if let Some(mut sort) = self.sort.take() {
+            self.enable_pipeline(self.merge_lanes);
             let result = (|| {
                 let iter = sort
                     .records
@@ -358,11 +461,13 @@ impl Bam {
                     if let Some(e) = sort.error.get() {
                         return Err(hts::write_error(ch, e.clone().into(), output));
                     }
-                    let mut rec = item.map_err(|e| hts::write_error(ch, e.into(), output))?;
-                    self.add(ch, &mut rec, output)?;
+                    let rec = item.map_err(|e| hts::write_error(ch, e.into(), output))?;
+                    self.add_owned(ch, rec, output)?;
                 }
                 Ok(())
             })();
+            let prior = self.end_pipeline(ch, output);
+            let result = hts::earlier_write(ch, prior, result);
             sort.records.cleanup();
             if let Err(error) = result {
                 self.release(ch)?;

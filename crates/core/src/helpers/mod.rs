@@ -4,6 +4,7 @@ pub mod h_discover;
 pub mod h_fpreads;
 pub mod h_tile;
 pub mod hts_arrays;
+pub mod hts_bamtime;
 pub mod hts_batch;
 pub mod hts_dupmisc;
 pub mod hts_fastq;

@@ -36,6 +36,8 @@ impl<T: Transport> Program<T> for CompareSAMs {
             .as_ref()
             .map(JavaString::to_string_lossy);
         let mut factory = SamReaderFactory::makeDefault();
+        // Two independent BGZF streams and the foreground traversal.
+        factory.setUseAsyncIo(hts::threads() >= 3);
         factory
             .setValidationStringency(ValidationStringency::STRICT)
             .referenceSequenceNullable(reference.as_deref().map(Path::new))
