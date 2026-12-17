@@ -6,7 +6,7 @@ AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T0
 BaitDesigner	util/BaitDesigner.java	Reference	T06	stock
 BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01	native
 BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04	stock
-BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06	stock
+BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06	native
 BpmToNormalizationManifestCsv	arrays/illumina/BpmToNormalizationManifestCsv.java	Genotyping Arrays Manipulation	T32B	stock
 BuildBamIndex	sam/BuildBamIndex.java	Read Data Manipulation	T01	native
 CalculateFingerprintMetrics	fingerprint/CalculateFingerprintMetrics.java	Diagnostics and Quality Control	T25	stock
@@ -60,7 +60,7 @@ DownsampleSam	sam/DownsampleSam.java	Read Data Manipulation	T03	stock
 EstimateLibraryComplexity	sam/markduplicates/EstimateLibraryComplexity.java	Diagnostics and Quality Control	T16	stock
 ExtractFingerprint	fingerprint/ExtractFingerprint.java	Diagnostics and Quality Control	T25	stock
 ExtractIlluminaBarcodes	illumina/ExtractIlluminaBarcodes.java	Base Calling	T33C	stock
-ExtractSequences	reference/ExtractSequences.java	Reference	T06	stock
+ExtractSequences	reference/ExtractSequences.java	Reference	T06	native
 FastqToSam	sam/FastqToSam.java	Read Data Manipulation	T04	native
 FifoBuffer	util/FifoBuffer.java	Other	T34	stock
 FilterSamReads	sam/FilterSamReads.java	Read Data Manipulation	T03	stock
@@ -75,10 +75,10 @@ GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	stock
 IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality Control	T25	stock
 IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C	stock
 IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	stock
-IntervalListToBed	util/IntervalListToBed.java	Intervals Manipulation	T06	stock
+IntervalListToBed	util/IntervalListToBed.java	Intervals Manipulation	T06	native
 IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06	stock
 LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25	stock
-LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	stock
+LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	native
 LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23	stock
 MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	native
 MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	native
@@ -90,8 +90,8 @@ MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20	stock
 MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B	stock
 MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02	native
 MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	native
-NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	stock
-NormalizeFasta	reference/NormalizeFasta.java	Reference	T06	stock
+NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	native
+NormalizeFasta	reference/NormalizeFasta.java	Reference	T06	native
 PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03	stock
 QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10	native
 RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05	native
@@ -102,7 +102,7 @@ RevertSam	sam/RevertSam.java	Read Data Manipulation	T21	stock
 SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01	native
 SamToFastq	sam/SamToFastq.java	Read Data Manipulation	T04	native
 SamToFastqWithTags	sam/SamToFastqWithTags.java	Read Data Manipulation	T04	native
-ScatterIntervalsByNs	util/ScatterIntervalsByNs.java	Reference	T06	stock
+ScatterIntervalsByNs	util/ScatterIntervalsByNs.java	Reference	T06	native
 SetNmAndUqTags	sam/SetNmAndUqTags.java	Read Data Manipulation	T02	stock
 SetNmMdAndUqTags	sam/SetNmMdAndUqTags.java	Read Data Manipulation	T02	stock
 SimpleMarkDuplicatesWithMateCigar	sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock

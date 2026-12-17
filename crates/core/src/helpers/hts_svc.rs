@@ -160,6 +160,14 @@ impl Bam {
             .map_err(Fault::Internal)
     }
 
+    pub(super) fn shared_header(&self) -> Option<Arc<SAMFileHeader>> {
+        self.writer.getSharedHeader()
+    }
+
+    pub(super) fn set_sort_order_checking(&mut self, check: bool) -> Result<(), SAMWriterError> {
+        self.writer.setSortOrderChecking(check)
+    }
+
     pub(super) fn add<T: Transport>(
         &mut self,
         ch: &mut Channel<T>,

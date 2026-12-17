@@ -255,6 +255,29 @@ impl Writer {
         }
     }
 
+    pub(crate) fn shared_header(
+        &self,
+    ) -> Option<std::sync::Arc<ruhtsjdk::htsjdk::samtools::SAMFileHeader>> {
+        match &self.bam {
+            Backend::Libdeflate(bam) => bam.getSharedHeader(),
+            Backend::Factory(bam) => bam.shared_header(),
+        }
+    }
+
+    /// For records that a sorter has already put in order.
+    pub(crate) fn set_sort_order_checking<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        check: bool,
+        output: &str,
+    ) -> Result<(), Fault> {
+        match &mut self.bam {
+            Backend::Libdeflate(bam) => bam.setSortOrderChecking(check),
+            Backend::Factory(bam) => bam.set_sort_order_checking(check),
+        }
+        .map_err(|e| write_error(ch, e, output))
+    }
+
     pub(crate) fn add<T: Transport>(
         &mut self,
         ch: &mut Channel<T>,
