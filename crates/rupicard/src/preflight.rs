@@ -23,6 +23,9 @@
 //!   the value points and, as `SamFiles.findIndex` does, where links end;
 //! - an output goes to stock if it exists and is not a regular file, if it is a
 //!   dangling link, or on any error but a missing last component;
+//! - require enough file size and temporary storage for GKL extraction
+//!   on an executable mount. A factory fallback can change stderr even
+//!   when the records themselves are identical;
 //! - before validation Picard creates the temporary directories and requests
 //!   read and write permission for all on each one. Check every entry (or
 //!   HTSJDK's default), even for a tool which needs no temporary files. Reject
@@ -1889,25 +1892,153 @@ impl Targets {
     }
 }
 
-/// Linux /proc/pid/limits. Require exactly one complete descriptor row.
-/// Only the soft limit applies to this start, even when the hard one is high.
-fn enough_descriptors() -> bool {
-    let Ok(limits) = std::fs::read_to_string("/proc/self/limits") else {
-        return false;
-    };
-    let mut rows = limits
-        .lines()
-        .filter_map(|line| line.strip_prefix("Max open files "));
+// Unpacked size of com/intel/gkl/native/libgkl_compression.so in the pinned
+// Picard jar. NativeLibraryLoader copies the resource before System.load.
+// One failed copy can change both diagnostics and the bytes of later writes.
+const GKL_BYTES: u64 = 703_576;
+
+/// Linux /proc/pid/limits. Require a single complete row. Check the soft
+/// limit, even if the hard one is high.
+fn soft_limit(limits: &str, prefix: &str, units: &str) -> Option<u64> {
+    let mut rows = limits.lines().filter_map(|line| line.strip_prefix(prefix));
     let (Some(row), None) = (rows.next(), rows.next()) else {
-        return false;
+        return None;
     };
     let mut fields = row.split_ascii_whitespace();
-    let valid = |s: &str| {
-        s == "unlimited" || (s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok())
+    let parse = |s: &str| match s {
+        "unlimited" => Some(u64::MAX),
+        _ if s.bytes().all(|b| b.is_ascii_digit()) => s.parse::<u64>().ok(),
+        _ => None,
     };
-    matches!((fields.next(), fields.next(), fields.next(), fields.next()),
-        (Some(soft), Some(hard), Some("files"), None)
-        if valid(soft) && valid(hard) && (soft == "unlimited" || soft.parse::<u64>().is_ok_and(|n| n >= 256)))
+    let soft = parse(fields.next()?)?;
+    let hard = parse(fields.next()?)?;
+    (soft <= hard && fields.next()? == units && fields.next().is_none()).then_some(soft)
+}
+
+fn check_limits() -> Result<(), &'static str> {
+    const DESCRIPTORS: &str = "open-file soft limit is unknown or below 256";
+    let Ok(limits) = std::fs::read_to_string("/proc/self/limits") else {
+        return Err(DESCRIPTORS);
+    };
+    if soft_limit(&limits, "Max open files ", "files").is_none_or(|n| n < 256) {
+        return Err(DESCRIPTORS);
+    }
+    if soft_limit(&limits, "Max file size ", "bytes").is_none_or(|n| n < GKL_BYTES) {
+        return Err("file-size soft limit is unknown or below 703576 bytes for GKL");
+    }
+    Ok(())
+}
+
+/// Match the actual mount of the opened directory, including bind mounts.
+/// A directory can be searchable on a noexec filesystem. Neither its mode
+/// nor the device number tells us whether a library can be loaded there.
+fn gkl_mount(dir: &File) -> Option<bool> {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", dir.as_raw_fd())).ok()?;
+    let id = info.lines().find_map(|s| s.strip_prefix("mnt_id:"))?.trim();
+    let mounts = std::fs::read("/proc/self/mountinfo").ok()?;
+    let text = String::from_utf8_lossy(&mounts);
+    let row = text
+        .lines()
+        .find(|line| line.split_ascii_whitespace().next() == Some(id))?;
+    let options = row.split_ascii_whitespace().nth(5)?;
+    Some(
+        options.split(',').any(|s| s == "rw")
+            && !options.split(',').any(|s| matches!(s, "noexec" | "ro")),
+    )
+}
+
+/// The available blocks, fundamental block size and free inodes, as reported
+/// by stat -f. Reserve one directory block and inode per missing component.
+fn gkl_space(dir: &Path, missing: u64) -> Option<bool> {
+    let out = Command::new("/usr/bin/stat")
+        .env_clear()
+        .args(["-f", "-c", "%a %S %d", "--"])
+        .arg(dir)
+        .output()
+        .ok()?;
+    if !out.status.success() || !out.stderr.is_empty() {
+        return None;
+    }
+    let mut fields = std::str::from_utf8(&out.stdout)
+        .ok()?
+        .split_ascii_whitespace();
+    let mut number = || fields.next()?.parse::<u64>().ok();
+    let (blocks, size, inodes) = (number()?, number()?, number()?);
+    if fields.next().is_some() || size == 0 {
+        return None;
+    }
+    Some(inodes > missing && blocks.saturating_sub(missing) >= GKL_BYTES.div_ceil(size))
+}
+
+/// CommandLineProgram.parseArgs sets java.io.tmpdir in order. On Temurin
+/// 17.0.21.1 the extracted files were observed in the last TMP_DIR, or
+/// IOUtil's default. check_tmp has already excluded dangling links. Inspect
+/// the nearest existing directory without creating a probe file or assuming
+/// that Picard can change permissions. This is a snapshot, not a reservation.
+fn check_gkl(temp: &Path, inv: &Invocation<'_>) -> Result<(), &'static str> {
+    #[cfg(target_arch = "x86_64")]
+    let supported = std::is_x86_feature_detected!("avx");
+    #[cfg(not(target_arch = "x86_64"))]
+    let supported = false;
+    if !supported {
+        return Err("cannot establish x86-64 AVX support for GKL");
+    }
+    const UNKNOWN: &str = "cannot establish a usable temporary directory for GKL";
+    let absolute = if temp.is_absolute() {
+        temp.to_owned()
+    } else {
+        inv.cwd.ok_or(UNKNOWN)?.join(temp)
+    };
+    // Leave room for a slash, the generated basename and a terminating NUL.
+    if absolute.as_os_str().len() > 4096 - 64 {
+        return Err("temporary path is too long for GKL");
+    }
+    let mut dir = absolute.as_path();
+    let mut missing = 0;
+    let handle = loop {
+        match locate(dir) {
+            Ok(f) => break f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                missing += 1;
+                dir = dir.parent().ok_or(UNKNOWN)?;
+            }
+            Err(_) => return Err(UNKNOWN),
+        }
+    };
+    if !handle.metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(UNKNOWN);
+    }
+    if !gkl_mount(&handle).ok_or(UNKNOWN)? {
+        return Err("temporary filesystem is read-only or noexec for GKL");
+    }
+    let status = std::fs::read_to_string("/proc/self/status").map_err(|_| UNKNOWN)?;
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Umask:"))
+        .and_then(|s| u32::from_str_radix(s.trim(), 8).ok())
+        .ok_or(UNKNOWN)?;
+    if mask & 0o600 != 0 || (missing != 0 && mask & 0o100 != 0) {
+        return Err("umask can prevent GKL extraction");
+    }
+    if !children_can_be_awaited(&status) {
+        return Err("cannot wait for GKL temporary directory checks");
+    }
+    let access = Command::new("/usr/bin/test")
+        .env_clear()
+        .arg("-w")
+        .arg(dir)
+        .arg("-a")
+        .arg("-x")
+        .arg(dir)
+        .output()
+        .map_err(|_| UNKNOWN)?;
+    if !access.status.success() || !access.stdout.is_empty() || !access.stderr.is_empty() {
+        return Err("cannot establish write and search access to the GKL temporary directory");
+    }
+    if !gkl_space(dir, missing).ok_or(UNKNOWN)? {
+        return Err("insufficient temporary space or inodes for GKL");
+    }
+    Ok(())
 }
 
 /// Ask the system locale utility, without PATH lookup or private locale
@@ -1944,9 +2075,7 @@ pub fn run(
     let mut targets =
         check_files(table, rule, args, inv.cwd, record_path(inv).is_some()).map_err(why)?;
     let user = surroundings(inv.cwd, &mut targets)?;
-    if !enough_descriptors() {
-        return Err("open-file soft limit is unknown or below 256".to_string());
-    }
+    check_limits()?;
     if routing::needs_utf8_probe(rule, inv.env) && !installed_utf8(inv) {
         return Err(why(
             "cannot establish an installed UTF-8 locale for text I/O".into(),
@@ -1959,20 +2088,34 @@ pub fn run(
         .outside(Path::new(jvm_tmp(inv)), true)
         .map_err(why)?;
     targets.temporary.push(jvm_tmp(inv).into());
-    let mut given = false;
+    let mut last = None;
     for arg in args.iter().filter(|a| a.name == "TMP_DIR") {
-        given = true;
+        last = Some(Path::new(&arg.value));
         targets.temporary.push(arg.value.clone().into());
         targets
             .check_tmp(&arg.value, inv)
             .map_err(|e| why(format!("TMP_DIR={} {e}", arg.value)))?;
     }
-    if !given {
+    if let Some(dir) = last {
+        check_gkl(dir, inv)?;
+    } else {
         let temp = default_tmp(inv, &user).map_err(why)?;
         targets
             .check_tmp(&temp, inv)
             .map_err(|e| why(format!("default TMP_DIR={temp} {e}")))?;
+        check_gkl(Path::new(&temp), inv)?;
         targets.temporary.push(temp.into());
+    }
+    // USE_JDK_DEFLATER can also extract libjlibdeflate under the initial
+    // property, even with a usable explicit TMP_DIR. A failure changes the
+    // compression backend. Keep the same conservative limits for both.
+    if args
+        .iter()
+        .any(|a| a.name == "USE_JDK_DEFLATER" && a.value.eq_ignore_ascii_case("true"))
+    {
+        let base = Path::new(jvm_tmp(inv));
+        resolve(base, inv.cwd).map_err(why)?;
+        check_gkl(base, inv)?;
     }
     Ok(targets)
 }
