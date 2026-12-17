@@ -97,3 +97,11 @@ native	FixMateInformation	T03
 native	ConvertSequencingArtifactToOxoG	T13
 native	CollectSequencingArtifactMetrics	T13
 native	CollectMultipleMetrics	T14
+native	ExtractIlluminaBarcodes	T33C
+native	CollectIlluminaBasecallingMetrics	T33B
+native	CollectHiSeqXPfFailMetrics	T33B
+native	IlluminaBasecallsToSam	T33C
+native	IlluminaBasecallsToFastq	T33C
+native	CollectIlluminaLaneMetrics	T33B
+native	CheckIlluminaDirectory	T33B
+native	AccumulateVariantCallingMetrics	T27

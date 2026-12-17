@@ -92,6 +92,12 @@ io	CheckFingerprint	OUTPUT	out	prefix	-
 io	CheckFingerprint	REFERENCE_SEQUENCE	in	path	-
 io	CheckFingerprint	SUMMARY_OUTPUT	out	path	-
 io	CheckFingerprint	TMP_DIR	out	tmp	-
+needs	CheckIlluminaDirectory	input-regular
+io	CheckIlluminaDirectory	BASECALLS_DIR	in	tree	-
+io	CheckIlluminaDirectory	REFERENCE_SEQUENCE	none	path	-
+io	CheckIlluminaDirectory	TMP_DIR	out	tmp	-
+when	CheckIlluminaDirectory	FAKE_FILES	absent
+when	CheckIlluminaDirectory	LINK_LOCS	absent
 needs	CheckTerminatorBlock	input-regular
 io	CheckTerminatorBlock	INPUT	in	path	-
 io	CheckTerminatorBlock	REFERENCE_SEQUENCE	none	path	-
@@ -138,7 +144,7 @@ io	CollectGcBiasMetrics	REFERENCE_SEQUENCE	in	path	-
 io	CollectGcBiasMetrics	SUMMARY_OUTPUT	out	path	-
 io	CollectGcBiasMetrics	TMP_DIR	out	tmp	-
 needs	CollectHiSeqXPfFailMetrics	input-regular,output-regular
-io	CollectHiSeqXPfFailMetrics	BASECALLS_DIR	in	derived	-
+io	CollectHiSeqXPfFailMetrics	BASECALLS_DIR	in	tree	-
 io	CollectHiSeqXPfFailMetrics	OUTPUT	out	prefix	-
 io	CollectHiSeqXPfFailMetrics	REFERENCE_SEQUENCE	none	path	-
 io	CollectHiSeqXPfFailMetrics	TMP_DIR	out	tmp	-
@@ -152,12 +158,20 @@ io	CollectHsMetrics	REFERENCE_SEQUENCE	in	path	-
 io	CollectHsMetrics	TARGET_INTERVALS	in	path	-
 io	CollectHsMetrics	THEORETICAL_SENSITIVITY_OUTPUT	out	path	-
 io	CollectHsMetrics	TMP_DIR	out	tmp	-
+needs	CollectIlluminaBasecallingMetrics	input-regular,output-regular
+io	CollectIlluminaBasecallingMetrics	BARCODES_DIR	in	tree	-
+io	CollectIlluminaBasecallingMetrics	BASECALLS_DIR	in	tree	-
+io	CollectIlluminaBasecallingMetrics	INPUT	in	path	-
+io	CollectIlluminaBasecallingMetrics	OUTPUT	out	path	-
+io	CollectIlluminaBasecallingMetrics	REFERENCE_SEQUENCE	none	path	-
+io	CollectIlluminaBasecallingMetrics	TMP_DIR	out	tmp	-
+when	CollectIlluminaBasecallingMetrics	OUTPUT	present
 needs	CollectIlluminaLaneMetrics	input-regular,output-regular
 io	CollectIlluminaLaneMetrics	FILE_EXTENSION	out	name	-
 io	CollectIlluminaLaneMetrics	OUTPUT_DIRECTORY	out	dir	-
 io	CollectIlluminaLaneMetrics	OUTPUT_PREFIX	out	name	-
 io	CollectIlluminaLaneMetrics	REFERENCE_SEQUENCE	none	path	-
-io	CollectIlluminaLaneMetrics	RUN_DIRECTORY	in	derived	-
+io	CollectIlluminaLaneMetrics	RUN_DIRECTORY	in	tree	-
 io	CollectIlluminaLaneMetrics	TMP_DIR	out	tmp	-
 needs	CollectIndependentReplicateMetrics	input-cram,output-regular
 io	CollectIndependentReplicateMetrics	INPUT	in	path	-
@@ -395,6 +409,15 @@ io	ExtractFingerprint	INPUT	in	path	-
 io	ExtractFingerprint	OUTPUT	out	path	-
 io	ExtractFingerprint	REFERENCE_SEQUENCE	in	path	-
 io	ExtractFingerprint	TMP_DIR	out	tmp	-
+needs	ExtractIlluminaBarcodes	input-regular,output-regular
+io	ExtractIlluminaBarcodes	BARCODE_FILE	in	path	-
+io	ExtractIlluminaBarcodes	BASECALLS_DIR	in	tree	-
+io	ExtractIlluminaBarcodes	INPUT_PARAMS_FILE	in	path	-
+io	ExtractIlluminaBarcodes	METRICS_FILE	out	path	-
+io	ExtractIlluminaBarcodes	OUTPUT_DIR	out	dir	-
+io	ExtractIlluminaBarcodes	REFERENCE_SEQUENCE	none	path	-
+io	ExtractIlluminaBarcodes	TMP_DIR	out	tmp	-
+when	ExtractIlluminaBarcodes	INPUT_PARAMS_FILE	absent
 needs	ExtractSequences	input-regular,output-regular
 io	ExtractSequences	INTERVAL_LIST	in	path	-
 io	ExtractSequences	OUTPUT	out	path	-
@@ -476,6 +499,32 @@ io	IdentifyContaminant	INPUT	in	path	-
 io	IdentifyContaminant	OUTPUT	out	path	-
 io	IdentifyContaminant	REFERENCE_SEQUENCE	in	path	-
 io	IdentifyContaminant	TMP_DIR	out	tmp	-
+needs	IlluminaBasecallsToFastq	input-regular,output-regular
+io	IlluminaBasecallsToFastq	BARCODES_DIR	in	tree	-
+io	IlluminaBasecallsToFastq	BASECALLS_DIR	in	tree	-
+io	IlluminaBasecallsToFastq	INPUT_PARAMS_FILE	in	path	-
+io	IlluminaBasecallsToFastq	METRICS_FILE	out	path	-
+io	IlluminaBasecallsToFastq	MULTIPLEX_PARAMS	in	path	-
+io	IlluminaBasecallsToFastq	OUTPUT_PREFIX	out	prefix	-
+io	IlluminaBasecallsToFastq	REFERENCE_SEQUENCE	none	path	-
+io	IlluminaBasecallsToFastq	TMP_DIR	out	tmp	-
+when	IlluminaBasecallsToFastq	OUTPUT_PREFIX	present
+when	IlluminaBasecallsToFastq	MULTIPLEX_PARAMS	absent
+when	IlluminaBasecallsToFastq	INPUT_PARAMS_FILE	absent
+needs	IlluminaBasecallsToSam	input-regular,output-regular
+io	IlluminaBasecallsToSam	BARCODES_DIR	in	tree	-
+io	IlluminaBasecallsToSam	BARCODE_PARAMS	in	path	-
+io	IlluminaBasecallsToSam	BASECALLS_DIR	in	tree	-
+io	IlluminaBasecallsToSam	INPUT_PARAMS_FILE	in	path	-
+io	IlluminaBasecallsToSam	LIBRARY_PARAMS	in	path	-
+io	IlluminaBasecallsToSam	METRICS_FILE	out	path	-
+io	IlluminaBasecallsToSam	OUTPUT	out	path	-
+io	IlluminaBasecallsToSam	REFERENCE_SEQUENCE	in	path	-
+io	IlluminaBasecallsToSam	TMP_DIR	out	tmp	-
+when	IlluminaBasecallsToSam	OUTPUT	present
+when	IlluminaBasecallsToSam	LIBRARY_PARAMS	absent
+when	IlluminaBasecallsToSam	BARCODE_PARAMS	absent
+when	IlluminaBasecallsToSam	INPUT_PARAMS_FILE	absent
 needs	IntervalListToBed	input-regular,output-regular
 io	IntervalListToBed	INPUT	in	path	-
 io	IntervalListToBed	OUTPUT	out	path	-

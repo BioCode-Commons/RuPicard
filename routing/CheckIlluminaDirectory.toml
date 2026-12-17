@@ -1,0 +1,46 @@
+schema = "rupicard-routing/1"
+tool = "CheckIlluminaDirectory"
+
+[names]
+BASECALLS_DIR = ["B"]
+DATA_TYPES = ["DT"]
+LANES = ["L"]
+READ_STRUCTURE = ["RS"]
+
+[[rule]]
+id = "run-modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-regular"]
+require = ["BASECALLS_DIR", "LANES", "READ_STRUCTURE"]
+[rule.values]
+DATA_TYPES = ["PF"]
+LANES = ["1"]
+READ_STRUCTURE = ["25T8B25T", "125T125T"]
+[rule.count]
+DATA_TYPES = [0, 1]
+LANES = 1
+[rule.paths]
+BASECALLS_DIR = ["plain"]
+
+[[rule]]
+id = "run-legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-regular"]
+require = ["BASECALLS_DIR", "LANES", "READ_STRUCTURE"]
+[rule.values]
+DATA_TYPES = ["PF"]
+LANES = ["1"]
+READ_STRUCTURE = ["25T8B25T", "125T125T"]
+[rule.count]
+DATA_TYPES = [0, 1]
+LANES = 1
+[rule.paths]
+BASECALLS_DIR = ["plain"]

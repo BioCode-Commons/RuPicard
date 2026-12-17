@@ -135,6 +135,8 @@ pub enum Check {
     MergeOrderSorted,
     /// One named library, distinct from the lazy unknown shard.
     OneLibrary,
+    /// Bounded Picard variant-calling detail and summary files.
+    VariantMetrics,
 }
 
 impl Check {
@@ -147,6 +149,7 @@ impl Check {
             Check::OutputRegular => "output-regular",
             Check::MergeOrderSorted => "merge-order-sorted",
             Check::OneLibrary => "one-library",
+            Check::VariantMetrics => "variant-metrics",
         }
     }
 
@@ -161,9 +164,10 @@ impl Check {
                 "output-regular" => Check::OutputRegular,
                 "merge-order-sorted" => Check::MergeOrderSorted,
                 "one-library" => Check::OneLibrary,
+                "variant-metrics" => Check::VariantMetrics,
                 _ => {
                     return Err(format!(
-                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library)"
+                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library, variant-metrics)"
                     ));
                 }
             };
@@ -724,7 +728,7 @@ fn check_made(
 ) -> Result<(), String> {
     let split = || split_name(v).ok_or("does not end in a file name".to_string());
     match io.form {
-        Form::Path | Form::Tmp => Ok(()),
+        Form::Path | Form::Tmp | Form::Tree => Ok(()),
         Form::Beside => {
             let made = match parts {
                 [] => Made::Any,
@@ -761,6 +765,7 @@ fn is_list(v: &str, endings: &[String]) -> bool {
 /// identities even for names derived by the tool and names reached by links.
 #[derive(Default)]
 pub struct Targets {
+    tree: Tree,
     header_check: Option<Check>,
     headers: Vec<precheck::Header>,
     lookups: Vec<PathBuf>,
@@ -859,6 +864,274 @@ fn expand_files(
     Ok(paths)
 }
 
+// A run is a closed set of regular files. In addition to refusing links
+// inside it, retain directory identities for aliases through *outside*
+// links, including the temporary and provenance paths checked later.
+#[derive(Default)]
+struct Tree {
+    dirs: HashSet<DirId>,
+    ancestors: HashSet<DirId>,
+    implicit: Vec<Arg>,
+}
+
+impl Tree {
+    fn outside(&self, p: &Path, directory: bool) -> Result<(), String> {
+        if self.dirs.is_empty() {
+            return Ok(());
+        }
+        let mut at = p;
+        loop {
+            match locate(at) {
+                Ok(f) => {
+                    let m = f.metadata().map_err(unknown)?;
+                    let id = (m.dev(), m.ino());
+                    if self.dirs.contains(&id)
+                        || directory && at == p && self.ancestors.contains(&id)
+                    {
+                        return Err("overlaps an input tree".into());
+                    }
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    at = at.parent().ok_or("unknown output ancestor")?;
+                    if at.as_os_str().is_empty() {
+                        at = Path::new(".");
+                    }
+                }
+                Err(e) => return Err(unknown(e)),
+            }
+        }
+    }
+
+    fn output(&self, a: &Arg, form: Form) -> Result<(), String> {
+        if self.dirs.is_empty() {
+            return Ok(());
+        }
+        let p = Path::new(&a.value);
+        match form {
+            Form::Dir | Form::Beside | Form::Tmp => self.outside(p, true),
+            Form::Path | Form::Prefix => {
+                if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()) {
+                    return Err("linked output near run tree".into());
+                }
+                self.outside(p, true)?;
+                self.outside(split_name(&a.value).ok_or("invalid output name")?.0, false)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+const TREE_LIMIT: Duration = Duration::from_secs(3);
+const TREE_ENTRIES: usize = 4096;
+const TREE_FILE: usize = 1 << 20;
+
+fn read_small(path: &Path, limit: usize, cwd: Option<&Path>) -> Result<Vec<u8>, String> {
+    let resolved = resolve(path, cwd)?.ok_or("missing input")?;
+    let located = locate(path).map_err(unknown)?;
+    regular(&located, &resolved)?;
+    let file = open_located(&located, true)?;
+    let m = file.metadata().map_err(unknown)?;
+    if m.nlink() != 1 || m.len() > limit as u64 {
+        return Err("linked or oversized run file".into());
+    }
+    let mut data = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(unknown)?;
+    if data.len() != m.len() as usize {
+        return Err("run file changed".into());
+    }
+    Ok(data)
+}
+
+fn scan_tree(tool: &str, args: &[Arg], cwd: Option<&Path>) -> Result<Tree, String> {
+    use rupicard_core::helpers::hts_runfolder as run;
+    let start = Instant::now();
+    let get = |name: &str| {
+        args.iter()
+            .find(|a| a.name == name)
+            .map(|a| a.value.as_str())
+    };
+    let check = tool == "CheckIlluminaDirectory";
+    let lane_metrics = tool == "CollectIlluminaLaneMetrics";
+    let base = if lane_metrics {
+        Path::new(get("RUN_DIRECTORY").ok_or("missing RUN_DIRECTORY")?)
+    } else {
+        let name = if check { "LANES" } else { "LANE" };
+        if get(name) != Some("1") || args.iter().filter(|a| a.name == name).count() != 1 {
+            return Err("expected lane 1 only".into());
+        }
+        let base = get("BASECALLS_DIR").ok_or("missing BASECALLS_DIR")?;
+        if get("BARCODES_DIR").is_some_and(|v| v != base) {
+            return Err("separate barcode tree".into());
+        }
+        if !Path::new(base).ends_with("Intensities/BaseCalls") {
+            return Err("unsupported BaseCalls path".into());
+        }
+        Path::new(base)
+    };
+    let absolute = if base.is_absolute() {
+        base.to_owned()
+    } else {
+        cwd.ok_or("unknown run parent")?.join(base)
+    };
+    if resolve(&absolute, cwd)?.as_ref() != Some(&absolute) {
+        return Err("missing or linked run directory".into());
+    }
+    let root = if lane_metrics {
+        absolute.as_path()
+    } else if check {
+        if !absolute.ends_with("Data/Intensities/BaseCalls") {
+            return Err("unknown InterOp root".into());
+        }
+        absolute.ancestors().nth(3).ok_or("missing run root")?
+    } else {
+        absolute.parent().ok_or("missing Intensities")?
+    };
+    let mut tree = Tree::default();
+    for p in root.ancestors().skip(1) {
+        tree.ancestors.insert(directory_id(p)?);
+    }
+    let mut todo = vec![root.to_owned()];
+    let mut files = run::Files::new();
+    let mut count = 0;
+    let mut bytes = 0;
+    while let Some(dir) = todo.pop() {
+        let f = locate(&dir).map_err(unknown)?;
+        if std::fs::read_link(fd_path(&f)).map_err(unknown)? != dir
+            || !tree.dirs.insert(directory_id(&dir)?)
+        {
+            return Err("changed or repeated run directory".into());
+        }
+        let mut empty = true;
+        for entry in std::fs::read_dir(fd_path(&f)).map_err(unknown)? {
+            empty = false;
+            count += 1;
+            if count > TREE_ENTRIES || start.elapsed() > TREE_LIMIT {
+                return Err("run tree limit exceeded".into());
+            }
+            let name = entry
+                .map_err(unknown)?
+                .file_name()
+                .into_string()
+                .map_err(|_| "non-UTF8 run name")?;
+            if name.len() > 96
+                || name.starts_with('.')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return Err("unrecognised run name".into());
+            }
+            let p = dir.join(name);
+            let relative = p.strip_prefix(root).map_err(|_| "outside run")?;
+            let m = std::fs::symlink_metadata(&p).map_err(unknown)?;
+            if m.is_dir() && relative.components().count() <= 6 {
+                todo.push(p);
+            } else if m.is_file() {
+                let key = relative.to_str().ok_or("invalid run name")?.to_string();
+                let raw = read_small(&p, TREE_FILE, cwd)?;
+                let data = if key.ends_with(".gz") {
+                    run::gunzip(&raw, TREE_FILE)?
+                } else {
+                    raw
+                };
+                bytes += data.len() + m.len() as usize;
+                if bytes > 32 << 20 {
+                    return Err("run byte limit exceeded".into());
+                }
+                if files.insert(key, data).is_some() {
+                    return Err("duplicate run path".into());
+                }
+            } else {
+                return Err("link, special file or deep run directory".into());
+            }
+        }
+        if empty {
+            return Err("empty run directory".into());
+        }
+    }
+    if lane_metrics {
+        run::lane_files(files)?;
+        return Ok(tree);
+    }
+    let expected = if check {
+        let tiles = run::expected(&files.remove(run::INTEROP).ok_or("missing tile metrics")?)?;
+        files = files
+            .into_iter()
+            .map(|(p, v)| {
+                Ok::<_, String>((
+                    p.strip_prefix("Data/Intensities/")
+                        .ok_or("unexpected run path")?
+                        .to_owned(),
+                    v,
+                ))
+            })
+            .collect::<Result<_, _>>()?;
+        Some(tiles)
+    } else {
+        None
+    };
+    if let Some(path) = get("BARCODE_FILE").or_else(|| get("INPUT")) {
+        if [".gz", ".gzip", ".bfq"].iter().any(|s| path.ends_with(s)) {
+            return Err("compressed barcode sheet".into());
+        }
+        run::sheet(&read_small(Path::new(path), 16384, cwd)?)?;
+    }
+    let limit = get("MAX_RECORDS_IN_RAM")
+        .unwrap_or("500000")
+        .parse()
+        .map_err(|_| "unknown RAM limit")?;
+    let tiles = run::basecalls(
+        files,
+        tool,
+        get("READ_STRUCTURE"),
+        get("INPUT").is_some(),
+        get("FIRST_TILE"),
+        limit,
+    )?;
+    if expected.is_some_and(|numbers| numbers != tiles) {
+        return Err("InterOp tile set differs from run".into());
+    }
+    if tool == "ExtractIlluminaBarcodes" && get("OUTPUT_DIR").is_none() {
+        for tile in tiles {
+            tree.implicit.push(Arg {
+                name: "OUTPUT_DIR".into(),
+                value: format!("{}/s_1_{tile}_barcode.txt", base.display()),
+            });
+        }
+    }
+    Ok(tree)
+}
+
+fn run_tree(table: &Table, args: &[Arg], cwd: Option<&Path>) -> Result<Tree, String> {
+    if !table
+        .names
+        .iter()
+        .any(|n| n.io.as_ref().is_some_and(|i| i.form == Form::Tree))
+    {
+        return Ok(Tree::default());
+    }
+    let (tx, rx) = mpsc::channel();
+    let (tool, args, cwd) = (
+        table.tool.clone(),
+        args.to_vec(),
+        cwd.map(Path::to_path_buf),
+    );
+    // Never wait indefinitely for a directory listing, open or read.
+    let worker = std::thread::Builder::new()
+        .spawn(move || {
+            let _ = tx.send(scan_tree(&tool, &args, cwd.as_deref()));
+        })
+        .map_err(unknown)?;
+    let result = rx
+        .recv_timeout(TREE_LIMIT)
+        .map_err(|_| "run tree inspection timed out")?;
+    worker.join().map_err(|_| "run tree inspection failed")?;
+    result
+}
+
 /// A rule with no file checks still has to pass temporary-directory setup.
 fn check_files(
     table: &Table,
@@ -952,8 +1225,27 @@ fn check_files(
             dir,
         ));
     }
+    targets.tree = run_tree(table, args, cwd)?;
+    let implicit_tiles = std::mem::take(&mut targets.tree.implicit);
     let expanded = expand_files(table, args, cwd)?;
-    let given: Vec<(&Arg, &IoUse)> = args
+    if asked(Check::VariantMetrics) {
+        use rupicard_core::picard::vcf::accumulate_variant_calling_metrics as variant;
+        if table.tool != "AccumulateVariantCallingMetrics" || !(1..=8).contains(&count) {
+            return Err("variant-metrics requires one to eight variant prefixes".into());
+        }
+        let inputs: Vec<_> = expanded.iter().filter(|(_, io)| io.input).collect();
+        if inputs.len() != count * 2 {
+            return Err("missing variant metrics pair".into());
+        }
+        for (i, (a, _)) in inputs.into_iter().enumerate() {
+            let detail = i % 2 == 0;
+            let data = read_small(Path::new(&a.value), 1 << 20, cwd).map_err(|e| why(a, e))?;
+            if !a.value.ends_with(variant::suffix(detail)) || !variant::supports(&data, detail) {
+                return Err(why(a, "unsupported variant metrics".into()));
+            }
+        }
+    }
+    let mut given: Vec<(&Arg, &IoUse)> = args
         .iter()
         .filter_map(|a| {
             let def = table.names.iter().find(|d| d.canonical == a.name)?;
@@ -971,6 +1263,12 @@ fn check_files(
         .chain(made.iter().map(|(a, _)| (a, &path_out)))
         .chain(expanded.iter().map(|(a, io)| (a, io)))
         .collect();
+    for &(a, io) in &given {
+        if io.output {
+            targets.tree.output(a, io.form).map_err(|e| why(a, e))?;
+        }
+    }
+    given.extend(implicit_tiles.iter().map(|a| (a, &path_out)));
     let indexed = asked(Check::ReferenceFastaIndexed);
     if indexed
         && !given
@@ -1019,7 +1317,10 @@ fn check_files(
         files.push(Named { arg: a, io, ident });
     }
     // files that HTSJDK finds beside the inputs are inputs
-    for &(a, _) in given.iter().filter(|(_, io)| io.input) {
+    for &(a, _) in given
+        .iter()
+        .filter(|(_, io)| io.input && io.form != Form::Tree)
+    {
         let companions = found_beside(&a.value, cwd, &mut targets).map_err(|e| why(a, e))?;
         // An index beside a symlink target alone does not satisfy the
         // lookup beside the spelling that the reference reader receives.
@@ -1417,6 +1718,9 @@ impl Targets {
         if self.absent.contains(&record) {
             return Err("overlaps a tool file".into());
         }
+        if self.tree.dirs.contains(&dir) {
+            return Err("is in an input tree".into());
+        }
         if self.made.iter().any(|(id, _)| *id == dir) {
             return Err("is in a directory of generated files".into());
         }
@@ -1443,6 +1747,7 @@ impl Targets {
     fn check_tmp(&self, value: &str, inv: &Invocation<'_>) -> Result<(), String> {
         let cwd = inv.cwd;
         let p = Path::new(value);
+        self.tree.outside(p, true)?;
         if let Some(resolved) = resolve(p, cwd)? {
             let dir = locate(p).map_err(unknown)?;
             let m = dir.metadata().map_err(unknown)?;
@@ -1546,6 +1851,10 @@ pub fn run(
     }
     // Libraries can extract files under the initial property before Picard
     // visits even the first explicit TMP_DIR.
+    targets
+        .tree
+        .outside(Path::new(jvm_tmp(inv)), true)
+        .map_err(why)?;
     targets.temporary.push(jvm_tmp(inv).into());
     let mut given = false;
     for arg in args.iter().filter(|a| a.name == "TMP_DIR") {

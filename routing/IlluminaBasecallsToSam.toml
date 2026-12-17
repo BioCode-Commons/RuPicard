@@ -1,4 +1,4 @@
-# Pending run-folder preflight. See status/CMD-illumina.md.
+# Requires checked run-folder preflight. See status/CMD-runfolder.md.
 schema = "rupicard-routing/1"
 tool = "IlluminaBasecallsToSam"
 
