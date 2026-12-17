@@ -78,7 +78,7 @@ use std::path::Path;
 
 use crate::approvals::Approvals;
 use crate::argschema::{self, ArgSchema};
-use crate::ioargs::{Form, IoArgs, IoUse, MadeOutput};
+use crate::ioargs::{Condition, Files, Form, IoArgs, IoUse, MadeOutput};
 use crate::preflight::Check;
 use crate::sha256;
 use crate::toml_subset::{self, Table as TomlTable, Value, json_string};
@@ -427,6 +427,8 @@ pub fn is_dotted_path(v: &str, cwd: Option<&Path>) -> bool {
 pub struct NameDef {
     /// Barclay's long name.
     pub canonical: String,
+    /// CompareSAMs.java:91-92 declares two leading file arguments.
+    pub positional: bool,
     /// Other names (short name, aliases) the table admits.
     pub aliases: Vec<String>,
     /// A collection argument (from the schema).
@@ -542,6 +544,8 @@ pub struct Table {
     /// The outputs the tool makes when their arguments are not given, whether
     /// or not the table names them.
     pub made: Vec<MadeOutput>,
+    pub(crate) conditions: Vec<(String, Condition, Option<String>)>,
+    pub(crate) files: Vec<(Files, IoUse)>,
     /// Rules in file order.
     pub rules: Vec<Rule>,
     /// sha256 of the table file's bytes.
@@ -682,6 +686,30 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
         tool: table_tool,
         defaults: defaults(tool, ctx.schema, ctx.io),
         made: ctx.io.made(tool),
+        conditions: ctx
+            .io
+            .conditions(tool)
+            .map(|(n, c)| {
+                (
+                    n.to_string(),
+                    c.clone(),
+                    ctx.schema.arg(tool, n).and_then(|a| a.constant.clone()),
+                )
+            })
+            .collect(),
+        files: ctx
+            .io
+            .groups(tool)
+            .map(|g| {
+                (
+                    g.clone(),
+                    ctx.io
+                        .io(tool, &g.target)
+                        .expect("validated files target")
+                        .clone(),
+                )
+            })
+            .collect(),
         names,
         rules,
         sha256: sha256::hex_of(bytes),
@@ -866,8 +894,8 @@ fn rule_json(r: &Rule, s: &mut String) {
 /// state), the [names] entries the rule references (long name, aliases,
 /// collection), the argument-schema rows of those names, and the tool's `needs`
 /// row and those names' rows in the table of input and output arguments (with
-/// the rows of inputs and outputs that have a default and the tool's `made`
-/// rows: the preflight looks at them in every invocation). Other rules and
+/// the rows of inputs and outputs that have a default and the tool's `made`,
+/// `when` and `files` rows and their dependencies: the preflight looks at them in every invocation). Other rules and
 /// other names are not part of it: a rule admits an invocation by its own
 /// predicates alone (an invocation using any other name is not admitted), so
 /// editing another rule never changes what this one admits.
@@ -884,6 +912,7 @@ fn rule_envelope(
         .iter()
         .map(|n| n.canonical.as_str())
         .chain(defaults.iter().map(|(n, _)| n.as_str()))
+        .chain(io.dependencies(tool))
         .collect();
     let mut s = String::from("{\"envelope\":");
     json_string(ENVELOPE, &mut s);
@@ -982,6 +1011,7 @@ fn parse_names(v: Option<&Value>, tool: &str, ctx: &Context<'_>) -> Result<Vec<N
         }
         out.push(NameDef {
             canonical: k.clone(),
+            positional: tool == "CompareSAMs" && k == "SAM_FILES",
             aliases,
             collection: def.collection,
             java_type: def.java_type.clone(),
@@ -1450,7 +1480,7 @@ fn has_uri_scheme(def: &NameDef, v: &str) -> bool {
 /// all-legacy (`NAME=value`), exact names from the table only, no value with a
 /// control character (0x00-0x1F, 0x7F) or that Barclay would expand or reset,
 /// no URI in a path or String argument, and a non-collection argument at most
-/// once.
+/// once. CompareSAMs alone may have two leading file operands.
 /// Returns the syntax (None for no arguments) and the occurrences, or why the
 /// tokens are not recognised.
 pub fn weak_grammar(
@@ -1464,10 +1494,10 @@ pub fn weak_grammar(
                 .ok_or_else(|| format!("argument {a:?} is not UTF-8"))?,
         );
     }
-    if toks.is_empty() {
+    if toks.is_empty() && !names.iter().any(|d| d.positional) {
         return Ok((None, Vec::new()));
     }
-    let long = |n: &str| names.iter().find(|d| d.canonical == n);
+    let long = |n: &str| names.iter().find(|d| !d.positional && d.canonical == n);
     let short = |n: &str| names.iter().find(|d| d.aliases.iter().any(|x| x == n));
     let looks_legacy = |t: &str| !t.starts_with('-') && t.contains('=');
     let mut out: Vec<Arg> = Vec::new();
@@ -1510,8 +1540,22 @@ pub fn weak_grammar(
         });
         Ok(())
     };
-    let syntax = if toks[0].starts_with('-') {
-        let mut i = 0;
+    // Only this reviewed pair, followed by zero or more modern options.
+    // Reuse every ordinary collection, path, control and URI restriction.
+    let mut i = 0;
+    if let Some(pair) = names.iter().find(|d| d.positional) {
+        let [first, second, ..] = toks.as_slice() else {
+            return Err("expected two leading positional inputs".into());
+        };
+        for &path in [first, second] {
+            if path.is_empty() || path.starts_with(['-', '@']) || path.contains('=') {
+                return Err("expected two plain positional inputs".into());
+            }
+            push(pair, path, path)?;
+        }
+        i = 2;
+    }
+    let syntax = if i != 0 || toks[0].starts_with('-') {
         while i < toks.len() {
             let t = toks[i];
             let def = if let Some(n) = t.strip_prefix("--") {

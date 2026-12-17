@@ -89,3 +89,8 @@ native	VcfToAdpc	T32B
 native	MergePedIntoVcf	T32B
 native	CombineGenotypingArrayVcfs	T32B
 native	CollectArraysVariantCallingMetrics	T32B
+native	CreateSequenceDictionary	T06
+native	IntervalListTools	T06
+native	FilterSamReads	T03
+native	RevertSam	T21
+native	FixMateInformation	T03

@@ -1146,6 +1146,7 @@ arg	CompareMetrics	arguments_file	-	1	0	1	java.io.File	0
 arg	CompareMetrics	showHidden	-	0	1	1	java.lang.Boolean	1
 arg	CompareMetrics	USE_JDK_DEFLATER	use_jdk_deflater	0	1	0	java.lang.Boolean	1
 arg	CompareMetrics	USE_JDK_INFLATER	use_jdk_inflater	0	1	0	java.lang.Boolean	1
+arg	CompareSAMs	SAM_FILES	-	1	0	0	java.io.File	0
 arg	CompareSAMs	OUTPUT	O	0	0	0	java.io.File	0
 arg	CompareSAMs	LENIENT_HEADER	-	0	1	0	java.lang.Boolean	1
 arg	CompareSAMs	LENIENT_DUP	-	0	1	0	java.lang.Boolean	1
@@ -1562,7 +1563,7 @@ arg	FilterSamReads	TAG_VALUE	TV	1	0	0	java.lang.String	0
 arg	FilterSamReads	SORT_ORDER	SO	0	0	0	htsjdk.samtools.SAMFileHeader$SortOrder	0
 arg	FilterSamReads	OUTPUT	O	0	0	0	java.io.File	0
 arg	FilterSamReads	JAVASCRIPT_FILE	JS	0	0	0	java.io.File	0
-arg	FilterSamReads	WRITE_READS_FILES	-	0	1	0	java.lang.Boolean	1
+arg	FilterSamReads	WRITE_READS_FILES	-	0	1	0	java.lang.Boolean	1	false
 arg	FilterSamReads	TMP_DIR	-	1	0	0	java.io.File	0
 arg	FilterSamReads	VERBOSITY	-	0	0	0	htsjdk.samtools.util.Log$LogLevel	1
 arg	FilterSamReads	QUIET	-	0	1	0	java.lang.Boolean	1
@@ -1919,7 +1920,7 @@ arg	IntervalListTools	SORT	-	0	1	0	java.lang.Boolean	1
 arg	IntervalListTools	ACTION	-	0	0	0	picard.util.IntervalListTools$Action	1
 arg	IntervalListTools	SECOND_INPUT	SI	1	0	0	picard.nio.PicardHtsPath	0
 arg	IntervalListTools	COMMENT	-	1	0	0	java.lang.String	0
-arg	IntervalListTools	SCATTER_COUNT	-	0	0	0	java.lang.Integer	1
+arg	IntervalListTools	SCATTER_COUNT	-	0	0	0	java.lang.Integer	1	1
 arg	IntervalListTools	SCATTER_CONTENT	-	0	0	0	java.lang.Integer	0
 arg	IntervalListTools	INCLUDE_FILTERED	-	0	1	0	java.lang.Boolean	1
 arg	IntervalListTools	BREAK_BANDS_AT_MULTIPLES_OF	BRK	0	0	0	java.lang.Integer	1
@@ -2457,7 +2458,7 @@ arg	RevertOriginalBaseQualitiesAndAddMateCigar	USE_JDK_INFLATER	use_jdk_inflater
 arg	RevertSam	INPUT	I	0	0	0	picard.nio.PicardHtsPath	0
 arg	RevertSam	OUTPUT	O	0	0	0	picard.nio.PicardHtsPath	0
 arg	RevertSam	OUTPUT_MAP	OM	0	0	0	picard.nio.PicardHtsPath	0
-arg	RevertSam	OUTPUT_BY_READGROUP	OBR	0	1	0	java.lang.Boolean	1
+arg	RevertSam	OUTPUT_BY_READGROUP	OBR	0	1	0	java.lang.Boolean	1	false
 arg	RevertSam	RESTORE_HARDCLIPS	RHC	0	1	0	java.lang.Boolean	1
 arg	RevertSam	OUTPUT_BY_READGROUP_FILE_FORMAT	OBRFF	0	0	0	picard.sam.RevertSam$FileType	1
 arg	RevertSam	SORT_ORDER	SO	0	0	0	htsjdk.samtools.SAMFileHeader$SortOrder	1

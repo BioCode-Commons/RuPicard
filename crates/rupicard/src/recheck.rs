@@ -93,6 +93,7 @@ impl Recheck {
         if let Some(why) = routing::rule_mismatch(rule, &jvm, syntax, &given, inv) {
             return Err(why);
         }
+        crate::preflight::modes(table, &given)?;
         Ok(Recheck {
             rule: rule.id.clone(),
             names: table.names.clone(),

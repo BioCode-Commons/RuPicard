@@ -255,7 +255,7 @@ public final class Family1 implements Family {
     }
 
     /**
-     * PARSED: reads every named argument of the parser, in its order, and changes nothing. Answers
+     * PARSED: reads named arguments in parser order, then the CompareSAMs positional pair if present. Answers
      * i32 n, then per argument: str long name (the modern parser's, also for the legacy parser),
      * bool set on the command line, u8 shape, and the value: {@link #SCALAR} one value,
      * {@link #LIST} and {@link #COLLECTION} (no order promised) a list value, {@link #OPAQUE} the
@@ -290,6 +290,14 @@ public final class Family1 implements Family {
         final List<Held> all = new ArrayList<>();
         for (final NamedArgumentDefinition d : p.getNamedArgumentDefinitions()) {
             all.add(new Held(d.getLongName(), d.getHasBeenSet(), d.getArgumentValue()));
+        }
+        // CompareSAMs.java:91-92. Keep positional operands out of the
+        // named-option grammar but include them in the before/after recheck.
+        final var pair = p.getPositionalArgumentDefinition();
+        if (pair != null && pair.getUnderlyingField().getDeclaringClass().getName().equals("picard.sam.CompareSAMs")
+                && pair.getUnderlyingField().getName().equals("SAM_FILES")) {
+            final Object files = pair.getArgumentValue();
+            all.add(new Held("SAM_FILES", files instanceof List<?> list && !list.isEmpty(), files));
         }
         return all;
     }

@@ -52,7 +52,7 @@ ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Dia
 ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13	stock
 CreateBafRegressMetricsFile	arrays/CreateBafRegressMetricsFile.java	Genotyping Arrays Manipulation	T07	native
 CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B	stock
-CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06	stock
+CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06	native
 CreateVerifyIDIntensityContaminationMetricsFile	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	Genotyping Arrays Manipulation	T07	native
 CrosscheckFingerprints	fingerprint/CrosscheckFingerprints.java	Diagnostics and Quality Control	T24	stock
 CrosscheckReadGroupFingerprints	fingerprint/CrosscheckReadGroupFingerprints.java	Diagnostics and Quality Control	T24	stock
@@ -63,10 +63,10 @@ ExtractIlluminaBarcodes	illumina/ExtractIlluminaBarcodes.java	Base Calling	T33C	
 ExtractSequences	reference/ExtractSequences.java	Reference	T06	native
 FastqToSam	sam/FastqToSam.java	Read Data Manipulation	T04	native
 FifoBuffer	util/FifoBuffer.java	Other	T34	stock
-FilterSamReads	sam/FilterSamReads.java	Read Data Manipulation	T03	stock
+FilterSamReads	sam/FilterSamReads.java	Read Data Manipulation	T03	native
 FilterVcf	vcf/filter/FilterVcf.java	Variant Filtering	T28	native
 FindMendelianViolations	vcf/MendelianViolations/FindMendelianViolations.java	Variant Evaluation and Refinement	T28	native
-FixMateInformation	sam/FixMateInformation.java	Read Data Manipulation	T03	stock
+FixMateInformation	sam/FixMateInformation.java	Read Data Manipulation	T03	native
 FixVcfHeader	vcf/FixVcfHeader.java	Variant Manipulation	T05	stock
 GatherBamFiles	sam/GatherBamFiles.java	Read Data Manipulation	T01	native
 GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	native
@@ -76,7 +76,7 @@ IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality
 IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C	stock
 IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	stock
 IntervalListToBed	util/IntervalListToBed.java	Intervals Manipulation	T06	native
-IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06	stock
+IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06	native
 LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25	native
 LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	native
 LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23	native
@@ -98,7 +98,7 @@ RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05	native
 ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02	native
 ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01	native
 RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03	native
-RevertSam	sam/RevertSam.java	Read Data Manipulation	T21	stock
+RevertSam	sam/RevertSam.java	Read Data Manipulation	T21	native
 SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01	native
 SamToFastq	sam/SamToFastq.java	Read Data Manipulation	T04	native
 SamToFastqWithTags	sam/SamToFastqWithTags.java	Read Data Manipulation	T04	native
