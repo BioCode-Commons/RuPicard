@@ -1,5 +1,5 @@
 # MERGE-MULTI and MERGE-INTERVALS keep identity-sensitive merges on stock.
-# One local reader only, synchronous BAM writer.
+# No interval map. Multiple readers need a sorted merge, including under ASSUME_SORTED.
 schema = "rupicard-routing/1"
 tool = "MergeSamFiles"
 
@@ -29,11 +29,11 @@ syntax = "modern"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
 timezone = ["UTC"]
-preflight = ["input-cram", "output-regular"]
+preflight = ["input-cram", "output-regular", "merge-order-sorted"]
 require = ["INPUT", "OUTPUT", "USE_JDK_DEFLATER"]
 allow = ["COMMENT"]
 [rule.count]
-INPUT = 1
+INPUT = [1, 8]
 [rule.values]
 SORT_ORDER = ["coordinate", "queryname", "unsorted"]
 ASSUME_SORTED = ["true", "false"]
@@ -60,11 +60,11 @@ syntax = "legacy"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
 timezone = ["UTC"]
-preflight = ["input-cram", "output-regular"]
+preflight = ["input-cram", "output-regular", "merge-order-sorted"]
 require = ["INPUT", "OUTPUT", "USE_JDK_DEFLATER"]
 allow = ["COMMENT"]
 [rule.count]
-INPUT = 1
+INPUT = [1, 8]
 [rule.values]
 SORT_ORDER = ["coordinate", "queryname", "unsorted"]
 ASSUME_SORTED = ["true", "false"]
@@ -92,11 +92,11 @@ syntax = "modern"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
 timezone = ["UTC"]
-preflight = ["input-cram", "output-regular"]
+preflight = ["input-cram", "output-regular", "merge-order-sorted"]
 require = ["INPUT", "OUTPUT"]
 allow = ["COMMENT"]
 [rule.count]
-INPUT = 1
+INPUT = [1, 8]
 [rule.values]
 SORT_ORDER = ["coordinate", "queryname", "unsorted"]
 ASSUME_SORTED = ["true", "false"]
@@ -123,11 +123,11 @@ syntax = "legacy"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
 timezone = ["UTC"]
-preflight = ["input-cram", "output-regular"]
+preflight = ["input-cram", "output-regular", "merge-order-sorted"]
 require = ["INPUT", "OUTPUT"]
 allow = ["COMMENT"]
 [rule.count]
-INPUT = 1
+INPUT = [1, 8]
 [rule.values]
 SORT_ORDER = ["coordinate", "queryname", "unsorted"]
 ASSUME_SORTED = ["true", "false"]

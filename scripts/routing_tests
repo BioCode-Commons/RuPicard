@@ -17,7 +17,7 @@ set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: scripts/routing_tests <slug>" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 BIN="$ROOT/target/release"
-for b in rupicard rupicard-route rupicard-native; do
+for b in rupicard rupicard-route rupicard-precheck rupicard-native; do
   test -x "$BIN/$b" || { echo "routing_tests: $BIN/$b is missing: build the workspace (release) first" >&2; exit 1; }
 done
 shopt -s nullglob
@@ -36,4 +36,4 @@ else
   echo "routing_tests: no layout/io-args.tsv yet: no routing table can pass the check"
 fi
 cd "$SUITE"
-RUPICARD_ROOT="$ROOT" LAUNCH_TEST_BIN_DIR="$BIN" exec nice python3 -m unittest test_stock_default test_routing test_preflight test_stock_exec
+RUPICARD_ROOT="$ROOT" LAUNCH_TEST_BIN_DIR="$BIN" exec nice python3 -m unittest test_stock_default test_routing test_preflight test_precheck test_stock_exec

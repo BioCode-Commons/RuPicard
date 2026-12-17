@@ -645,6 +645,24 @@ pub fn parse_envelopes(bytes: &[u8], tool: &str, ctx: &Context<'_>) -> Result<Ta
     let mut rules: Vec<Rule> = Vec::new();
     for (i, t) in rules_v.iter().enumerate() {
         let r = parse_rule(t, &names, needs).map_err(|e| format!("rule {}: {e}", i + 1))?;
+        if r.preflight.contains(&Check::OneLibrary)
+            && r.preflight.contains(&Check::MergeOrderSorted)
+        {
+            return Err(format!("rule {}: conflicting header checks", i + 1));
+        }
+        // The alignment I/O inventory requires input-cram. A rule for
+        // these commands must also justify any multi-reader order.
+        if needs.contains(&Check::InputCram)
+            && matches!(tool, "MergeSamFiles" | "MarkDuplicates")
+            && r.admits("INPUT")
+            && !r.count.iter().any(|(n, _, max)| n == "INPUT" && *max <= 1)
+            && !r.preflight.contains(&Check::MergeOrderSorted)
+        {
+            return Err(format!(
+                "rule {}: multiple inputs need merge-order-sorted",
+                i + 1
+            ));
+        }
         // Both tag bodies bind an indexed, uncompressed local reference.
         if matches!(tool, "SetNmMdAndUqTags" | "SetNmAndUqTags")
             && !r.preflight.contains(&Check::ReferenceFastaIndexed)

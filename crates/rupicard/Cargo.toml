@@ -42,3 +42,8 @@ path = "src/bin/rupicard_route.rs"
 rupicard-boundary = { path = "../boundary" }
 rupicard-core = { path = "../core" }
 rupicard-spi = { path = "../spi" }
+
+# Private read-only header check, run before starting the JVM.
+[[bin]]
+name = "rupicard-precheck"
+path = "src/bin/rupicard_precheck.rs"

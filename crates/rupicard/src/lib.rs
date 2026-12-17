@@ -24,6 +24,8 @@ pub mod pins;
 #[forbid(unsafe_code)]
 pub mod platform;
 #[forbid(unsafe_code)]
+pub mod precheck;
+#[forbid(unsafe_code)]
 pub mod preflight;
 #[forbid(unsafe_code)]
 pub mod provenance;

@@ -14,6 +14,7 @@ crates/core/src/helpers/h_tile.rs	helper	T33A
 crates/core/src/helpers/hts_fastq.rs	module:helpers	T04
 crates/core/src/helpers/hts_intervals.rs	module:helpers	T06
 crates/core/src/helpers/hts_metrics2.rs	module:helpers	T10
+crates/core/src/helpers/hts_precheck.rs	module:helpers	T02
 crates/core/src/helpers/hts_records.rs	module:helpers	T01
 crates/core/src/helpers/hts_records2.rs	module:helpers	T01
 crates/core/src/helpers/hts_records3.rs	module:helpers	T03
@@ -543,6 +544,7 @@ crates/jdk/src/java/util/tree_map.rs	module:jdk	B4J
 crates/rupicard/src/approvals.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/argschema.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard.rs	module:cli	P0-LAUNCH
+crates/rupicard/src/bin/rupicard_precheck.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard_route.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/cli.rs	module:cli	P0-LAYOUT
 crates/rupicard/src/ioargs.rs	module:cli	P0-LAUNCH
@@ -553,6 +555,7 @@ crates/rupicard/src/native.rs	module:cli	S0A
 crates/rupicard/src/native_exec.rs	module:cli	S0A
 crates/rupicard/src/pins.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/platform.rs	module:cli	S0A
+crates/rupicard/src/precheck.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/preflight.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/provenance.rs	module:cli	S0A
 crates/rupicard/src/recheck.rs	module:cli	S0C
