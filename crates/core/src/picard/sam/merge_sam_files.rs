@@ -125,8 +125,7 @@ impl<T: Transport> Program<T> for MergeSamFiles {
             None
         } else {
             let header = writer
-                .bam
-                .getSharedHeader()
+                .shared_header()
                 .ok_or_else(|| Fault::Internal("missing output header".into()))?;
             Some(sort::Sorter::new(ch, header, &opts)?)
         };
@@ -146,29 +145,20 @@ impl<T: Transport> Program<T> for MergeSamFiles {
             sort::info(ch, CLASS, "Finished reading inputs.")
         })();
         if let Err(e) = result {
-            std::mem::forget(writer);
+            writer.abandon(ch)?;
             return Err(e);
         }
         let _ = reader.close();
         if let Some(sorter) = sorter {
-            writer
-                .bam
-                .setSortOrderChecking(false)
-                .map_err(|e| hts::write_error(ch, e, &output))?;
-            if let Err(e) = sorter.drain(ch, &output, |ch, rec| {
-                writer
-                    .bam
-                    .addAlignment(rec)
-                    .map_err(|e| hts::write_error(ch, e, &output))
-            }) {
-                std::mem::forget(writer);
+            writer.set_sort_order_checking(ch, false, &output)?;
+            if let Err(e) =
+                sorter.drain(ch, &output, |ch, mut rec| writer.add(ch, &mut rec, &output))
+            {
+                writer.abandon(ch)?;
                 return Err(e);
             }
         }
-        writer
-            .bam
-            .close()
-            .map_err(|e| hts::write_error(ch, e, &output))?;
+        writer.close(ch, &output)?;
         Ok(0)
     }
 }

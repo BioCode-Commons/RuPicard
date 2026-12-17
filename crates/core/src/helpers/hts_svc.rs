@@ -51,7 +51,7 @@ impl SAMWriterSink for Encoder {
 }
 
 pub(super) struct Bam {
-    writer: SAMFileWriterImpl<Encoder>,
+    pub(super) writer: SAMFileWriterImpl<Encoder>,
     stream: Option<bgzf::Stream>,
     blocks: Blocks,
     address: i64,
