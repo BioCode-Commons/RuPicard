@@ -51,3 +51,10 @@ native	SetNmMdAndUqTags	T02
 native	SetNmAndUqTags	T02
 native	CompareMetrics	T07
 native	SplitSamByLibrary	T02
+native	IntervalListToBed	T06
+native	BedToIntervalList	T06
+native	NonNFastaSize	T06
+native	NormalizeFasta	T06
+native	ExtractSequences	T06
+native	ScatterIntervalsByNs	T06
+native	LiftOverIntervalList	T06

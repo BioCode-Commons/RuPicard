@@ -1,0 +1,68 @@
+# T06. Plain indexed references, interval lists and FASTA output.
+schema = "rupicard-routing/1"
+tool = "ExtractSequences"
+
+[names]
+INTERVAL_LIST = []
+OUTPUT = ["O"]
+REFERENCE_SEQUENCE = ["R"]
+TMP_DIR = []
+LINE_LENGTH = []
+VERBOSITY = []
+QUIET = []
+VALIDATION_STRINGENCY = []
+COMPRESSION_LEVEL = []
+CREATE_INDEX = []
+CREATE_MD5_FILE = []
+USE_JDK_DEFLATER = ["use_jdk_deflater"]
+USE_JDK_INFLATER = ["use_jdk_inflater"]
+
+[[rule]]
+id = "modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC", "America/New_York"]
+preflight = ["input-regular", "output-regular"]
+require = ["INTERVAL_LIST", "OUTPUT", "REFERENCE_SEQUENCE"]
+[rule.values]
+LINE_LENGTH = ["0", "1", "2", "3", "4", "10", "40", "50", "60", "80", "100"]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["true", "false"]
+USE_JDK_INFLATER = ["true", "false"]
+[rule.paths]
+INTERVAL_LIST = ["suffix:.interval_list"]
+OUTPUT = ["suffix:.fa", "suffix:.fasta", "suffix:.fna"]
+REFERENCE_SEQUENCE = ["suffix:.fa", "suffix:.fasta", "suffix:.fna"]
+TMP_DIR = ["plain"]
+
+[[rule]]
+id = "legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC", "America/New_York"]
+preflight = ["input-regular", "output-regular"]
+require = ["INTERVAL_LIST", "OUTPUT", "REFERENCE_SEQUENCE"]
+[rule.values]
+LINE_LENGTH = ["0", "1", "2", "3", "4", "10", "40", "50", "60", "80", "100"]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["true", "false"]
+USE_JDK_INFLATER = ["true", "false"]
+[rule.paths]
+INTERVAL_LIST = ["suffix:.interval_list"]
+OUTPUT = ["suffix:.fa", "suffix:.fasta", "suffix:.fna"]
+REFERENCE_SEQUENCE = ["suffix:.fa", "suffix:.fasta", "suffix:.fna"]
+TMP_DIR = ["plain"]
