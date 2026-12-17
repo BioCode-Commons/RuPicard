@@ -4,13 +4,16 @@
 //! `$RUPICARD_PROVENANCE_NONCE`: a "begin" record after the handshake, then
 //! the "end" record, which replaces it atomically before the command ends.
 
-use crate::launch::{Artifact, write_atomically};
+use crate::launch::Artifact;
 use crate::platform::Verified;
 use crate::toml_subset::json_string;
 use rupicard_boundary::batch::{Caps, Requested};
 use rupicard_boundary::tally::{JavaTally, SourceCount, Tally};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
 
 /// The schema tag.
 pub const SCHEMA: &str = "rupicard-provenance/1";
@@ -279,10 +282,80 @@ impl Record {
         o.push_str("}\n");
         o
     }
+}
 
-    /// Writes the record to `path` (temporary name, then rename).
-    pub fn write(&self, path: &Path) -> std::io::Result<()> {
-        write_atomically(path, self.to_json().as_bytes())
+/// Publication of a first record, including a refusal, must itself be
+/// exclusive. The harness accepts an open here but no link or unlink.
+/// A short write fails the run and leaves an invalid record, never a tool.
+pub(crate) fn create(path: &Path, data: &[u8]) -> io::Result<File> {
+    let mut file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    Ok(file)
+}
+
+pub(crate) fn temporary(path: &Path) -> io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("no file name"))?;
+    let mut tmp = std::ffi::OsString::from(".");
+    tmp.push(name);
+    tmp.push(format!(".tmp.{}", std::process::id()));
+    Ok(path.with_file_name(tmp))
+}
+
+/// Keep the descriptor open until the end so its inode cannot be reused.
+pub(crate) struct Begin {
+    file: File,
+    path: PathBuf,
+    data: String,
+}
+
+fn still_named(file: &File, path: &Path) -> io::Result<bool> {
+    let held = file.metadata()?;
+    let named = fs::symlink_metadata(path)?;
+    Ok((held.dev(), held.ino()) == (named.dev(), named.ino()))
+}
+
+impl Begin {
+    pub(crate) fn publish(path: &Path, rec: &Record) -> io::Result<Self> {
+        let data = rec.to_json();
+        let file = create(path, data.as_bytes())?;
+        Ok(Self {
+            file,
+            path: path.to_owned(),
+            data,
+        })
+    }
+
+    /// A different directory entry (including a symlink to our inode) or
+    /// changed contents are not our begin record. As for the tool's opens,
+    /// this assumes no concurrent changes between the last check and use.
+    pub(crate) fn finish(self, rec: &Record) -> io::Result<()> {
+        let tmp = temporary(&self.path)?;
+        let mut f = File::options().write(true).create_new(true).open(&tmp)?;
+        let result = (|| {
+            f.write_all(rec.to_json().as_bytes())?;
+            f.sync_all()?;
+            let mut current = vec![0; self.data.len()];
+            self.file.read_exact_at(&mut current, 0)?;
+            if current != self.data.as_bytes()
+                || self.file.metadata()?.len() != self.data.len() as u64
+                || !still_named(&f, &tmp)?
+                || !still_named(&self.file, &self.path)?
+            {
+                return Err(io::Error::other("provenance record changed"));
+            }
+            fs::rename(&tmp, &self.path)
+        })();
+        if result.is_err() && still_named(&f, &tmp).unwrap_or(false) {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
     }
 }
 

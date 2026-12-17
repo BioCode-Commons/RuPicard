@@ -28,6 +28,13 @@ natively (`launch::foreign_rupicard_property`). A fourth property,
 probe. Only test
 drivers set it.
 
+The launcher passes `LD_*` through on both routes. The dynamic loader
+can print a diagnostic once for each program started. A missing object
+in `LD_PRELOAD` gives one message for direct Java and two through the
+launcher, even on the stock route. An extra helper can produce its own
+messages. The comparison assumes a working loader configuration, including
+the harness clock shim. It does not mask loader diagnostics.
+
 A run goes like this:
 
 1. `Boot.main` records the arguments, then `System.load`s the core.
@@ -1085,6 +1092,33 @@ are the preflight's part and aren't looked at again.
 A rule can't admit an argument of the type Date, Iso8601Date or ReadStructure; a
 table that tries is refused.
 
+FastqToSam has no native port. No rule may admit
+`USE_SEQUENTIAL_FASTQS=true` until the launcher checks every numbered
+file it can discover for either mate, including the lookup that ends a
+sequence. For now the table must omit that option from the rule or restrict
+it in `[rule.values]` to exactly `["false"]`. The table reader enforces this
+even for an unverified rule. Omission leaves the pinned default of false.
+
+### Conditions before a native start (L415)
+
+- A locale name alone cannot establish how path bytes will be read.
+  The presence of `LOCPATH` or `GCONV_PATH` puts the invocation outside
+  the native rules. The same conservative restriction covers the message
+  catalog and output encoding settings `LANGUAGE`, `NLSPATH` and
+  `OUTPUT_CHARSET`. An empty value counts in each case.
+- Read the soft open-file limit from `/proc/self/limits`. Below 256,
+  or if the limit cannot be established, leave the start to stock. The
+  hard limit cannot establish the current allowance. The cutoff is a
+  minimum for admission, with no guarantee against descriptor exhaustion.
+- Check the account rows up to and including the first match. Require
+  seven fields and unsigned decimal UID and GID within the 32-bit range.
+  Skip empty lines and comments. Refuse uncertain names, embedded NULs
+  and ambiguous UID spellings. Only printable ASCII, tab and LF are
+  accepted in `/etc/nsswitch.conf`, even in comments. If a lookup through
+  `getent` is needed, require success and one complete matching row with
+  its LF, at most 65,536 bytes in all. Read one extra byte to detect a
+  hidden tail. The existing timeout still applies.
+
 A family that reads private fields by reflection names them in
 `Program::reflected_fields`. CHECK_FIELDS (0.24) compares them before the tool
 object is made. A misfit is an internal error (exit 70), not a change to stock
@@ -1092,14 +1126,81 @@ object is made. A misfit is an internal error (exit 70), not a change to stock
 the pinned jar it can't happen. The launcher verifies the jar's hash before it
 starts a JVM, and the handshake does it again.
 
+### File checks before temporary-directory setup
+
+After reference conversion and before validation, Picard 3.5.0
+`CommandLineProgram.parseArgs` (345–365) visits **every** `TMP_DIR`. It tries
+`mkdirs` for a missing entry, requests read and write access for everyone on
+the final entry, and sets `java.io.tmpdir` to its absolute path. It ignores the
+boolean results. The last setting wins. The earlier file effects remain.
+This happens even for commands that never need a temporary file.
+
+With no entries, HTSJDK 5.0.0 `IOUtil.getDefaultTmpDir` (375–380) uses
+`java.io.tmpdir` if it ends in `/user.name` (the actual account name).
+Otherwise it appends that child. On the pinned Linux JVM the default base
+observed with `-XshowSettings:properties` is `/tmp`, including when `TMPDIR`
+is set. The launcher accepts one absolute plain override. It takes the name
+from the same account lookup as `user.home`. An uncertain name leaves the
+default to stock.
+
+The launcher checks this before starting Java, without making directories
+or changing modes.
+
+- A checked file may be absent only at the leaf of an identifiable directory.
+  A dangling link anywhere on the path goes to stock. This also covers default
+  outputs, potential output sidecars and index lookups beside both the given
+  input and its resolved target.
+- An existing temporary path must lead to a directory. Even a link or hard
+  link to a regular file could make that file writable. A directory missing
+  any of the `0666` bits goes to stock if it is an output parent or a place
+  where the command may generate files. This conservative test avoids having
+  to predict success of permission changes. They do not add search bits.
+- For a missing temporary path the launcher walks back to an existing
+  ancestor. A link that cannot be resolved there goes to stock, as does a
+  resolved name the JVM might decode differently. The remaining components
+  are plain names without links or `..`. Compare the first missing name by
+  the ancestor's device and inode plus that name, including possible generated
+  names. No deeper name can be a checked file or its ancestor because all
+  checked parents already exist. This argument also covers overlapping or
+  repeated temporary paths.
+
+A later replacement by another process is outside this check. Each command
+still needs its own analysis of file creation and lookup order after setup.
+
 ## Provenance (`rupicard-provenance/1`)
 
-The record goes to `$RUPICARD_PROVENANCE_OUT`, with the nonce from
-`$RUPICARD_PROVENANCE_NONCE`. The core writes it twice:
+The record goes to `$RUPICARD_PROVENANCE_OUT` with the nonce from
+`$RUPICARD_PROVENANCE_NONCE`. Supply a fresh name in a separate directory.
+The harness resets `<slot>/prov` before each side and uses
+`<slot>/prov/record.json`. Inputs, work, home and temporary files are in
+sibling directories. No change to the harness or the schema is needed.
 
-1. After the checks pass, the "begin" record.
-2. Before the outcome, the "end" record, which replaces "begin" atomically
-   (temporary file, then rename).
+For an actual run, an existing entry, including a dangling symlink, is a
+configuration error on every route. The launcher writes one diagnostic,
+returns 2 and starts no tool. A strict refusal must also leave that entry
+untouched. For native admission the new name must have a known parent.
+Compare its parent's device and inode plus the final name against tool
+files, derived outputs, possible companions and sidecars. Also exclude
+the first missing component of a startup lookup or temporary path, and
+any file in a directory of unpredictable outputs or temporary files.
+This includes the initial JVM temporary directory, explicit `TMP_DIR`
+entries and the implicit user directory when applicable. A conflict is a
+configuration error and cannot produce a refusal record at that path.
+
+A refusal or a native begin record uses exclusive creation at the final
+name. An interrupted write can leave an incomplete record, which fails
+verification. A native tool runs only after a successful begin write.
+The core retains that open file until the normal or internal-error end.
+It exclusively creates and syncs `.<name>.tmp.<pid>` beside the record,
+checks the begin bytes and length, and checks both names against the
+respective open files without following a final symlink. It then renames
+the staged end over begin. A failed check stops publication. An end
+failure can leave just begin, which also fails verification.
+
+These checks require stable paths. Another process can still change a
+directory entry between the last check and an open, rename or cleanup.
+Use a private record directory and keep tool files and their parents
+stable throughout the run. This is the same limit as for preflight (L415).
 
 The fields follow the harness's `provschema.py`. Notes:
 
@@ -1110,7 +1211,7 @@ The fields follow the harness's `provschema.py`. Notes:
 - `services` and `batch.sources` are the core's tally. `java_tally` is
   family 0 TALLY (0.2), which runs last. The core refuses (exit 70) if the
   two differ.
-- If the run fails after "begin", the end record says
+- If the run fails after "begin" and publication succeeds, the end record says
   `route: internal-error` and exit 70. If the checks fail, no record is
   written, because nothing was verified.
 

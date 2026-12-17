@@ -18,7 +18,11 @@
 //!   regular file, and no output may be the same file. It is looked for where
 //!   the value points and, as `SamFiles.findIndex` does, where links end;
 //! - an output goes to stock if it exists and is not a regular file, if it is a
-//!   dangling link, or on any error but "does not exist";
+//!   dangling link, or on any error but a missing last component;
+//! - before validation Picard creates the temporary directories and requests
+//!   read and write permission for all on each one. Check every entry (or
+//!   HTSJDK's default), even for a tool which needs no temporary files. Reject
+//!   file names it could create and output directories it could open up;
 //! - a file that stock may write beside an output under a name the launcher
 //!   knows (L170: an index, a `.md5`; see [`written_beside`]) is an output too,
 //!   whether or not the arguments ask for it: if it exists it must be a regular
@@ -82,7 +86,7 @@
 //! listed. Neither are other files a tool may find beside an argument: the
 //! names are those of [`companions`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -251,8 +255,11 @@ fn open_located(f: &File) -> Result<File, String> {
         (Ok(a), Ok(b)) => (a, b),
         _ => return Err("cannot be examined".to_string()),
     };
-    if !b.is_file() || (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+    if !b.is_file() {
         return Err("changed while it was examined".to_string());
+    }
+    if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+        return Err("changed while it was examined (different inode)".to_string());
     }
     Ok(r)
 }
@@ -360,7 +367,7 @@ pub fn companions(name: &str) -> Vec<String> {
 /// The files beside an input that exist under one of the names of
 /// [`companions`], beside the value as it is spelled and beside the file that
 /// its links lead to.
-fn found_beside(v: &str, cwd: Option<&Path>) -> Result<Vec<String>, String> {
+fn found_beside(v: &str, cwd: Option<&Path>, targets: &mut Targets) -> Result<Vec<String>, String> {
     let mut places = vec![v.to_string()];
     if let Some(real) = resolve(Path::new(v), cwd)? {
         let real = real.to_str().ok_or("leads to a name that is not UTF-8")?;
@@ -368,15 +375,20 @@ fn found_beside(v: &str, cwd: Option<&Path>) -> Result<Vec<String>, String> {
     }
     let mut out = Vec::new();
     for place in places {
-        let Some((_, name)) = split_name(&place) else {
+        let Some((parent, name)) = split_name(&place) else {
             return Err("does not end in a file name".to_string());
         };
+        let (dev, ino) = directory_id(parent)?;
         let dir = &place[..place.len() - name.len()];
         for c in companions(name) {
             let path = format!("{dir}{c}");
             match std::fs::symlink_metadata(&path) {
                 Ok(_) => out.push(path),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    // This is a possible lookup, not an existing input for
+                    // check_distinct. Temp setup must leave it absent.
+                    targets.absent.insert(Ident::New(dev, ino, c));
+                }
                 Err(e) => return Err(format!("has {c} beside it, which {}", unknown(e))),
             }
         }
@@ -414,7 +426,7 @@ fn written_beside(tool: &str, name: &str) -> Vec<String> {
 }
 
 /// Which file a path leads to, whatever its spelling.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Ident {
     /// Device and inode, after links.
     File(u64, u64),
@@ -426,30 +438,45 @@ enum Ident {
 struct Named<'a> {
     arg: &'a Arg,
     io: &'a IoUse,
-    /// None if the directory does not exist, so that nothing can be made there.
-    ident: Option<Ident>,
+    ident: Ident,
 }
 
-/// Finds out which file a value leads to; an error if that stays unclear.
-fn identify(v: &str) -> Result<Option<Ident>, String> {
-    let of = |p: &Path| -> Result<Option<(u64, u64)>, String> {
-        match locate(p) {
-            Ok(f) => f
-                .metadata()
-                .map(|m| Some((m.dev(), m.ino())))
-                .map_err(unknown),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(unknown(e)),
+type DirId = (u64, u64);
+
+fn directory_id(p: &Path) -> Result<DirId, String> {
+    let dir = match locate(p) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err("has no existing parent directory".to_string());
         }
+        Err(e) => return Err(unknown(e)),
     };
-    if let Some((dev, ino)) = of(Path::new(v))? {
-        return Ok(Some(Ident::File(dev, ino)));
+    let m = dir.metadata().map_err(unknown)?;
+    if !m.is_dir() {
+        return Err("has a parent that is not a directory".to_string());
     }
-    if std::fs::symlink_metadata(v).is_ok() {
-        return Err("is a link to nothing".to_string());
+    Ok((m.dev(), m.ino()))
+}
+
+/// A successful lookup also traversed the parent. Only a *leaf* may be
+/// absent, and only if there isn't even a dangling link in its place.
+fn identify(v: &str) -> Result<Ident, String> {
+    match locate(Path::new(v)) {
+        Ok(f) => {
+            let m = f.metadata().map_err(unknown)?;
+            return Ok(Ident::File(m.dev(), m.ino()));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unknown(e)),
+    }
+    match std::fs::symlink_metadata(v) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unknown(e)),
+        Ok(_) => return Err("is a link to nothing".to_string()),
     }
     let (dir, name) = split_name(v).ok_or("does not end in a file name")?;
-    Ok(of(dir)?.map(|(dev, ino)| Ident::New(dev, ino, name.to_string())))
+    let (dev, ino) = directory_id(dir)?;
+    Ok(Ident::New(dev, ino, name.to_string()))
 }
 
 /// Why an output goes to stock because it is the file of another argument, if
@@ -460,8 +487,7 @@ fn check_distinct(files: &[Named<'_>]) -> Result<(), String> {
         if a.io.input {
             return Err(why("is both read and written".to_string()));
         }
-        let same =
-            |(j, b): &(usize, &Named<'_>)| *j != i && a.ident.is_some() && a.ident == b.ident;
+        let same = |(j, b): &(usize, &Named<'_>)| *j != i && a.ident == b.ident;
         if let Some((_, b)) = files.iter().enumerate().find(same) {
             return Err(why(format!(
                 "is the same file as {}={}",
@@ -515,7 +541,13 @@ fn begins(name: &OsStr, prefix: &str) -> bool {
 }
 
 /// Why a tool that makes files in this directory goes to stock, if it does.
-fn check_dir(p: &Path, cwd: Option<&Path>, made: &Made, files: &[Named<'_>]) -> Result<(), String> {
+fn check_dir(
+    p: &Path,
+    cwd: Option<&Path>,
+    made: Made,
+    files: &[Named<'_>],
+    targets: &mut Targets,
+) -> Result<(), String> {
     let at = |e: String| format!("{:?} {e}", p.as_os_str());
     let Some(resolved) = resolve(p, cwd).map_err(at)? else {
         return Err(at("does not exist".to_string()));
@@ -538,10 +570,10 @@ fn check_dir(p: &Path, cwd: Option<&Path>, made: &Made, files: &[Named<'_>]) -> 
     let mut known: HashMap<(u64, u64), &Named<'_>> = HashMap::new();
     for f in files {
         match &f.ident {
-            Some(Ident::File(dev, ino)) => {
+            Ident::File(dev, ino) => {
                 known.insert((*dev, *ino), f);
             }
-            Some(Ident::New(dev, ino, name))
+            Ident::New(dev, ino, name)
                 if (*dev, *ino) == (meta.dev(), meta.ino()) && made.could_be(OsStr::new(name)) =>
             {
                 return Err(clash(f));
@@ -575,6 +607,11 @@ fn check_dir(p: &Path, cwd: Option<&Path>, made: &Made, files: &[Named<'_>]) -> 
         if matches!(made, Made::Starts(_)) && made.could_be(&name) {
             return Err(holds("which is a directory named like an output"));
         }
+    }
+    if !matches!(made, Made::Known) {
+        let id = (meta.dev(), meta.ino());
+        targets.writers.insert(id);
+        targets.made.push((id, made));
     }
     Ok(())
 }
@@ -632,6 +669,7 @@ fn check_made(
     files: &[Named<'_>],
     parts: &[String],
     has_dir: bool,
+    targets: &mut Targets,
 ) -> Result<(), String> {
     let split = || split_name(v).ok_or("does not end in a file name".to_string());
     match io.form {
@@ -641,14 +679,14 @@ fn check_made(
                 [] => Made::Any,
                 p => Made::Contains(p.to_vec()),
             };
-            check_dir(split()?.0, cwd, &made, files)
+            check_dir(split()?.0, cwd, made, files, targets)
                 .map_err(|e| format!("makes files in a directory: {e}"))
         }
-        Form::Dir => check_dir(Path::new(v), cwd, &Made::Any, files)
+        Form::Dir => check_dir(Path::new(v), cwd, Made::Any, files, targets)
             .map_err(|e| format!("is a directory to make files in: {e}")),
         Form::Prefix => {
             let (dir, name) = split()?;
-            check_dir(dir, cwd, &Made::Starts(name.to_string()), files)
+            check_dir(dir, cwd, Made::Starts(name.to_string()), files, targets)
                 .map_err(|e| format!("is a prefix in a directory: {e}"))
         }
         Form::Name if !is_name(v) => Err("is not a plain part of a file name".to_string()),
@@ -668,11 +706,28 @@ fn is_list(v: &str, endings: &[String]) -> bool {
         || (!endings.is_empty() && !endings.iter().any(|e| v.ends_with(e.as_str())))
 }
 
-/// Runs the rule's checks on the invocation's files: why it goes to stock, if
-/// it does. A rule that asks for no check gets none.
-pub fn run(table: &Table, rule: &Rule, args: &[Arg], cwd: Option<&Path>) -> Result<(), String> {
-    if rule.preflight.is_empty() {
-        return Ok(());
+/// What temporary-directory setup must leave alone. Keep the directory
+/// identities even for names derived by the tool and names reached by links.
+#[derive(Default)]
+pub struct Targets {
+    lookups: Vec<PathBuf>,
+    temporary: Vec<PathBuf>,
+    absent: HashSet<Ident>,
+    writers: HashSet<DirId>,
+    made: Vec<(DirId, Made)>,
+}
+
+/// A rule with no file checks still has to pass temporary-directory setup.
+fn check_files(
+    table: &Table,
+    rule: &Rule,
+    args: &[Arg],
+    cwd: Option<&Path>,
+    protect_record: bool,
+) -> Result<Targets, String> {
+    let mut targets = Targets::default();
+    if rule.preflight.is_empty() && !protect_record {
+        return Ok(targets);
     }
     // Every look at a file is confirmed through /proc/self/fd.
     if !Path::new("/proc/self/fd").is_dir() {
@@ -752,7 +807,7 @@ pub fn run(table: &Table, rule: &Rule, args: &[Arg], cwd: Option<&Path>) -> Resu
     }
     // files that HTSJDK finds beside the inputs are inputs
     for &(a, _) in given.iter().filter(|(_, io)| io.input) {
-        for path in found_beside(&a.value, cwd).map_err(|e| why(a, e))? {
+        for path in found_beside(&a.value, cwd, &mut targets).map_err(|e| why(a, e))? {
             check_input(Path::new(&path), cwd, false)
                 .map_err(|e| why(a, format!("has {path} beside it, which {e}")))?;
             beside.push(Arg {
@@ -767,8 +822,13 @@ pub fn run(table: &Table, rule: &Rule, args: &[Arg], cwd: Option<&Path>) -> Resu
         .iter()
         .filter(|(_, io)| io.output && matches!(io.form, Form::Path | Form::Beside));
     for &(a, _) in outputs {
-        let (_, name) = split_name(&a.value)
+        let (parent, name) = split_name(&a.value)
             .ok_or_else(|| why(a, "does not end in a file name".to_string()))?;
+        // Include the parent even if every output already exists. The tool
+        // may remove and recreate a file. Side outputs share this parent.
+        targets
+            .writers
+            .insert(directory_id(parent).map_err(|e| why(a, e))?);
         let dir = &a.value[..a.value.len() - name.len()];
         for n in written_beside(&table.tool, name) {
             let path = format!("{dir}{n}");
@@ -795,7 +855,7 @@ pub fn run(table: &Table, rule: &Rule, args: &[Arg], cwd: Option<&Path>) -> Resu
     }
     check_distinct(&files)?;
     for (a, dir) in &made {
-        check_dir(Path::new(dir), cwd, &Made::Known, &files)
+        check_dir(Path::new(dir), cwd, Made::Known, &files, &mut targets)
             .map_err(|e| why(a, format!("is made in a directory: {e}")))?;
     }
     check_places(&given)?;
@@ -813,9 +873,15 @@ pub fn run(table: &Table, rule: &Rule, args: &[Arg], cwd: Option<&Path>) -> Resu
         .iter()
         .any(|(_, io)| matches!(io.form, Form::Dir | Form::Beside));
     for &(a, io) in &given {
-        check_made(io, &a.value, cwd, &files, &parts, has_dir).map_err(|e| why(a, e))?;
+        check_made(io, &a.value, cwd, &files, &parts, has_dir, &mut targets)
+            .map_err(|e| why(a, e))?;
     }
-    Ok(())
+    for f in files {
+        if matches!(f.ident, Ident::New(..)) {
+            targets.absent.insert(f.ident);
+        }
+    }
+    Ok(targets)
 }
 
 /// Files in the working directory that make the JVM print a warning.
@@ -874,17 +940,48 @@ fn passwd_decides(nsswitch: &str) -> bool {
     sources.next() == Some("files") && !sources.next().is_some_and(|s| s.starts_with('['))
 }
 
-/// The user id and home directory of a row in the form of `/etc/passwd`, if it
-/// is plainly one: the C library accepts more than this does.
-fn passwd_row(row: &[u8]) -> Option<(&[u8], &[u8])> {
+/// Keep user.name and user.home from the same lookup, including for getent.
+struct Account {
+    name: Vec<u8>,
+    home: PathBuf,
+}
+
+struct PasswdRow<'a> {
+    id: &'a [u8],
+    name: &'a [u8],
+    dir: &'a [u8],
+}
+
+impl PasswdRow<'_> {
+    fn account(&self) -> Result<Account, String> {
+        Ok(Account {
+            name: self.name.to_vec(),
+            home: plain_directory(self.dir)?,
+        })
+    }
+}
+
+/// Only plain rows of `/etc/passwd`. The C library accepts more than this does.
+fn passwd_row(row: &[u8]) -> Option<PasswdRow<'_>> {
     let f: Vec<&[u8]> = row.split(|b| *b == b':').collect();
     let name = f[0].first()?;
+    // Linux uid_t and gid_t here are unsigned 32-bit. Reject signs,
+    // spaces and embedded NULs even where libc might consume a prefix.
+    let number = |v: &[u8]| {
+        v.iter().all(u8::is_ascii_digit)
+            && std::str::from_utf8(v).is_ok_and(|n| n.parse::<u32>().is_ok())
+    };
     let plain = f.len() == 7
+        && !row.contains(&0)
         && (name.is_ascii_alphanumeric() || *name == b'_')
-        && !f[2].is_empty()
-        && f[2].iter().all(u8::is_ascii_digit)
+        && number(f[2])
+        && number(f[3])
         && (f[2] == b"0" || f[2][0] != b'0');
-    plain.then(|| (f[2], f[5]))
+    plain.then(|| PasswdRow {
+        id: f[2],
+        name: f[0],
+        dir: f[5],
+    })
 }
 
 /// A home directory as the JVM takes it without decoding anything.
@@ -899,14 +996,14 @@ fn plain_directory(d: &[u8]) -> Result<PathBuf, String> {
 
 /// The home directory in the first row of `/etc/passwd` with the user's id, if
 /// there is one. A row before it that is not understood refuses.
-fn home_of(uid: &str, passwd: &[u8]) -> Result<Option<PathBuf>, String> {
+fn home_of(uid: &str, passwd: &[u8]) -> Result<Option<Account>, String> {
     for row in passwd.split(|b| *b == b'\n') {
         if row.is_empty() || row[0] == b'#' {
             continue;
         }
-        let (id, dir) = passwd_row(row).ok_or("/etc/passwd has a row that is not understood")?;
-        if id == uid.as_bytes() {
-            return plain_directory(dir).map(Some);
+        let entry = passwd_row(row).ok_or("/etc/passwd has a row that is not understood")?;
+        if entry.id == uid.as_bytes() {
+            return entry.account().map(Some);
         }
     }
     Ok(None)
@@ -923,7 +1020,7 @@ const GETENT_MOST: u64 = 65_536;
 /// The home directory of a user from `getent passwd <uid>`, which asks the
 /// sources of `/etc/nsswitch.conf` as the JVM will. It gets no environment, no
 /// input, and nobody sees its messages.
-fn home_from_getent(uid: &str) -> Result<PathBuf, String> {
+fn home_from_getent(uid: &str) -> Result<Account, String> {
     let asked = |e: io::Error| format!("{GETENT} cannot be asked: {e}");
     let end = Instant::now() + GETENT_LIMIT;
     let mut child = Command::new(GETENT)
@@ -939,7 +1036,7 @@ fn home_from_getent(uid: &str) -> Result<PathBuf, String> {
     // std cannot wait for a pipe with a time limit, a channel can
     std::thread::spawn(move || {
         let mut text = Vec::new();
-        let read = out.map(|o| o.take(GETENT_MOST).read_to_end(&mut text));
+        let read = out.map(|o| o.take(GETENT_MOST + 1).read_to_end(&mut text));
         let _ = tx.send(read.transpose().map(|_| text));
     });
     let text = rx.recv_timeout(GETENT_LIMIT);
@@ -963,20 +1060,30 @@ fn home_from_getent(uid: &str) -> Result<PathBuf, String> {
     if !status.success() {
         return Err(format!("{GETENT} knows no user {uid} ({status})"));
     }
+    if text.len() as u64 > GETENT_MOST {
+        return Err(format!("{GETENT} gives more than {GETENT_MOST} bytes"));
+    }
     let row = text.strip_suffix(b"\n").filter(|t| !t.contains(&b'\n'));
     match row.and_then(passwd_row) {
-        Some((id, dir)) if id == uid.as_bytes() => plain_directory(dir),
+        Some(entry) if entry.id == uid.as_bytes() => entry.account(),
         _ => Err(format!("{GETENT} does not give one row for user {uid}")),
     }
 }
 
 /// The JVM's `user.home`: that of the user's row, wherever the C library finds
 /// it. HOME has no part in it.
-fn home() -> Result<PathBuf, String> {
+fn home() -> Result<Account, String> {
     let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p} cannot be read: {e}"));
     let text = |p: &str| read(p).map(|b| String::from_utf8_lossy(&b).into_owned());
     let status = text("/proc/self/status")?;
     let uid = user_id(&status).ok_or("/proc/self/status has no user id")?;
+    let nss = text("/etc/nsswitch.conf")?;
+    if !nss
+        .bytes()
+        .all(|b| matches!(b, b' '..=b'~' | b'\t' | b'\n'))
+    {
+        return Err("/etc/nsswitch.conf has an unexpected byte".to_string());
+    }
     let Some(home) = home_of(uid, &read("/etc/passwd")?)? else {
         if !children_can_be_awaited(&status) {
             return Err(format!(
@@ -985,38 +1092,274 @@ fn home() -> Result<PathBuf, String> {
         }
         return home_from_getent(uid);
     };
-    if !passwd_decides(&text("/etc/nsswitch.conf")?) {
+    if !passwd_decides(&nss) {
         return Err("/etc/nsswitch.conf does not name /etc/passwd as the first source".to_string());
     }
     Ok(home)
 }
 
-/// The files that stock reads, or warns about, though no argument names them.
-fn surroundings(cwd: Option<&Path>) -> Result<(), String> {
+/// Check the files stock finds without an argument. Return the account name
+/// for HTSJDK's default without a second lookup or a second getent process.
+fn surroundings(cwd: Option<&Path>, targets: &mut Targets) -> Result<Vec<u8>, String> {
     let cwd = cwd.ok_or("the path of the working directory is not known")?;
     for f in HOTSPOT_FILES {
-        absent(&cwd.join(f), "the JVM prints a warning")?;
+        let p = cwd.join(f);
+        absent(&p, "the JVM prints a warning")?;
+        targets.lookups.push(p);
     }
-    let home = home().map_err(|e| format!("the JVM's home directory is not known: {e}"))?;
+    let account = home().map_err(|e| format!("the JVM's home directory is not known: {e}"))?;
     for f in CLOUD_FILES {
-        absent(&home.join(f), "stock's cloud library reads it")?;
+        let p = account.home.join(f);
+        absent(&p, "stock's cloud library reads it")?;
+        targets.lookups.push(p);
     }
-    Ok(())
+    Ok(account.name)
+}
+
+/// HTSJDK 5.0.0 IOUtil.getDefaultTmpDir (375-380). The pinned JVM reports
+/// /tmp without the option, even with TMPDIR set. Routing admits at most one
+/// such option (an absolute plain path), and no override of user.name.
+fn default_tmp(inv: &Invocation<'_>, user: &[u8]) -> Result<String, String> {
+    let user = std::str::from_utf8(user)
+        .ok()
+        .filter(|s| is_name(s) && s.bytes().all(|b| (0x20..0x7f).contains(&b)))
+        .ok_or("the JVM's user name is not a plain name in printable ASCII")?;
+    let base = jvm_tmp(inv);
+    if base.ends_with(&format!("/{user}")) {
+        Ok(base.to_string())
+    } else {
+        Ok(format!("{base}/{user}"))
+    }
+}
+
+fn jvm_tmp<'a>(inv: &'a Invocation<'_>) -> &'a str {
+    inv.jvm
+        .iter()
+        .find_map(|o| o.to_str()?.strip_prefix("-Djava.io.tmpdir="))
+        .unwrap_or("/tmp")
+}
+
+/// The first absent entry under an existing directory. A dangling link
+/// in a parent is ambiguous even when looking up the full path gives ENOENT.
+fn first_missing(p: &Path) -> Result<Option<Ident>, String> {
+    let mut absent = None;
+    for step in p.ancestors() {
+        let parent = if step.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            step
+        };
+        match std::fs::symlink_metadata(parent) {
+            Ok(_) => {
+                let Some(name) = absent else {
+                    return Ok(None);
+                };
+                let (dev, ino) = directory_id(parent)?;
+                return Ok(Some(Ident::New(dev, ino, name)));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                absent = Some(
+                    step.file_name()
+                        .and_then(OsStr::to_str)
+                        .ok_or("unknown name")?
+                        .to_owned(),
+                );
+            }
+            Err(e) => return Err(unknown(e)),
+        }
+    }
+    Err("has no existing ancestor".into())
+}
+
+impl Targets {
+    // Known files (including derived outputs and missing companions)
+    // already have an identified parent. An absent record cannot be an
+    // ancestor of those parents. Implicit lookups and temporary directories
+    // can have missing parents: compare the first absent component too.
+    fn check_record(&self, out: &OsStr, cwd: Option<&Path>) -> Result<(), String> {
+        let unknown = "does not name a new file in an identifiable directory";
+        let path = out.to_str().ok_or(unknown)?;
+        if resolve(Path::new(out), cwd).map_err(|_| unknown)?.is_some() {
+            return Err("already exists".into());
+        }
+        let record = identify(path).map_err(|_| unknown)?;
+        let Ident::New(dev, ino, _) = &record else {
+            return Err("already exists".into());
+        };
+        let dir = (*dev, *ino);
+        if self.absent.contains(&record) {
+            return Err("overlaps a tool file".into());
+        }
+        if self.made.iter().any(|(id, _)| *id == dir) {
+            return Err("is in a directory of generated files".into());
+        }
+        for p in &self.lookups {
+            if first_missing(p).map_err(|_| unknown)?.as_ref() == Some(&record) {
+                return Err("overlaps a startup lookup".into());
+            }
+        }
+        for p in &self.temporary {
+            match first_missing(p).map_err(|_| unknown)? {
+                Some(first) if first == record => return Err("overlaps a temporary path".into()),
+                None if directory_id(p).map_err(|_| unknown)? == dir => {
+                    return Err("is in a temporary directory".into());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// CommandLineProgram.parseArgs (345-365) calls mkdirs if needed, then
+    /// setReadable and setWritable on the final path, following links. Never
+    /// assume that any of those calls will fail, even on a read-only file.
+    fn check_tmp(&self, value: &str, inv: &Invocation<'_>) -> Result<(), String> {
+        let cwd = inv.cwd;
+        let p = Path::new(value);
+        if let Some(resolved) = resolve(p, cwd)? {
+            let dir = locate(p).map_err(unknown)?;
+            let m = dir.metadata().map_err(unknown)?;
+            if !m.is_dir() {
+                return Err("is not a directory".to_string());
+            }
+            if std::fs::read_link(fd_path(&dir)).map_err(unknown)? != resolved {
+                return Err("changed while it was examined".to_string());
+            }
+            if m.mode() & 0o666 != 0o666 && self.writers.contains(&(m.dev(), m.ino())) {
+                return Err("can change permissions on an output directory".to_string());
+            }
+            return Ok(());
+        }
+
+        // Walk back over absent entries only. A dangling link is an entry,
+        // even when it is in the middle of the spelling. Never shorten '..'.
+        // Once the first missing name is known, deeper names cannot clash:
+        // every protected name already has an existing parent.
+        let mut ancestor = p;
+        while !ancestor.as_os_str().is_empty() {
+            match std::fs::symlink_metadata(ancestor) {
+                Ok(_) => break,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(unknown(e)),
+            }
+            ancestor = ancestor.parent().ok_or("has no existing ancestor")?;
+        }
+        let parent = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        let real = resolve(parent, cwd)?.ok_or("has an unresolved link")?;
+        // In stock runs, mkdirs through a link to an undecodable directory
+        // created a differently spelled ancestor. Do not predict that spelling.
+        let text = real.to_str().ok_or("has a non-UTF-8 ancestor")?;
+        if !text.is_ascii() && !routing::jvm_charset_is_utf8(inv.env) {
+            return Err("has a non-ASCII ancestor outside a UTF-8 locale".to_string());
+        }
+        // Plain TMP_DIR arguments and JVM options exclude dotted components.
+        let suffix = p
+            .strip_prefix(ancestor)
+            .map_err(|_| "has no clear ancestor")?;
+        let Some(Component::Normal(first)) = suffix.components().next() else {
+            return Err("has no plain directory name".to_string());
+        };
+        let name = first.to_str().ok_or("has a non-UTF-8 directory name")?;
+        let (dev, ino) = directory_id(parent)?;
+        let candidate = Ident::New(dev, ino, name.to_string());
+        if self.absent.contains(&candidate)
+            || self
+                .made
+                .iter()
+                .any(|(dir, made)| *dir == (dev, ino) && made.could_be(first))
+        {
+            return Err(format!(
+                "can make {name} where the command looks for a file"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Linux /proc/pid/limits. Require exactly one complete descriptor row.
+/// Only the soft limit applies to this start, even when the hard one is high.
+fn enough_descriptors() -> bool {
+    let Ok(limits) = std::fs::read_to_string("/proc/self/limits") else {
+        return false;
+    };
+    let mut rows = limits
+        .lines()
+        .filter_map(|line| line.strip_prefix("Max open files "));
+    let (Some(row), None) = (rows.next(), rows.next()) else {
+        return false;
+    };
+    let mut fields = row.split_ascii_whitespace();
+    let valid = |s: &str| {
+        s == "unlimited" || (s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok())
+    };
+    matches!((fields.next(), fields.next(), fields.next(), fields.next()),
+        (Some(soft), Some(hard), Some("files"), None)
+        if valid(soft) && valid(hard) && (soft == "unlimited" || soft.parse::<u64>().is_ok_and(|n| n >= 256)))
+}
+
+/// Check the files, the surroundings and every temporary directory before
+/// handing the invocation to the JVM. Repeated entries need no simulation:
+/// they can only add the same directories or request the same permissions.
+pub fn run(
+    table: &Table,
+    rule: &Rule,
+    args: &[Arg],
+    inv: &Invocation<'_>,
+) -> Result<Targets, String> {
+    let why = |e: String| format!("preflight of rule {}: {e}", rule.id);
+    let mut targets =
+        check_files(table, rule, args, inv.cwd, record_path(inv).is_some()).map_err(why)?;
+    let user = surroundings(inv.cwd, &mut targets)?;
+    if !enough_descriptors() {
+        return Err("open-file soft limit is unknown or below 256".to_string());
+    }
+    // Libraries can extract files under the initial property before Picard
+    // visits even the first explicit TMP_DIR.
+    targets.temporary.push(jvm_tmp(inv).into());
+    let mut given = false;
+    for arg in args.iter().filter(|a| a.name == "TMP_DIR") {
+        given = true;
+        targets.temporary.push(arg.value.clone().into());
+        targets
+            .check_tmp(&arg.value, inv)
+            .map_err(|e| why(format!("TMP_DIR={} {e}", arg.value)))?;
+    }
+    if !given {
+        let temp = default_tmp(inv, &user).map_err(why)?;
+        targets
+            .check_tmp(&temp, inv)
+            .map_err(|e| why(format!("default TMP_DIR={temp} {e}")))?;
+        targets.temporary.push(temp.into());
+    }
+    Ok(targets)
+}
+
+fn record_path<'a>(inv: &'a Invocation<'_>) -> Option<&'a OsStr> {
+    inv.env
+        .iter()
+        .find(|(k, _)| k == crate::provenance::ENV_OUT)
+        .map(|(_, v)| v.as_os_str())
 }
 
 /// The launcher's whole decision on one table: the token rules, then the
-/// preflight of the rule that admits the invocation, then the files stock finds
-/// by itself. A rule whose preflight fails ends it: no later rule is tried.
-pub fn admit(table: &Table, inv: &Invocation<'_>, min_state: State) -> Evaluation {
-    match routing::evaluate(table, inv, min_state) {
-        Evaluation::Matched(rule, args) => {
-            let files = run(table, &rule, &args, inv.cwd)
-                .map_err(|e| format!("preflight of rule {}: {e}", rule.id));
-            match files.and_then(|()| surroundings(inv.cwd)) {
-                Ok(()) => Evaluation::Matched(rule, args),
-                Err(e) => Evaluation::NoMatch(e),
-            }
+/// preflight of the rule that admits the invocation, including the files
+/// stock finds by itself. Failure ends the search. No later rule is tried.
+/// A record conflict is a usage error. Treating it as a miss would write
+/// a refusal to exactly the name we must leave alone.
+pub fn admit(table: &Table, inv: &Invocation<'_>, min_state: State) -> Result<Evaluation, String> {
+    let evaluation = routing::evaluate(table, inv, min_state);
+    if let Evaluation::Matched(rule, args) = &evaluation {
+        let targets = match run(table, rule, args, inv) {
+            Ok(targets) => targets,
+            Err(e) => return Ok(Evaluation::NoMatch(e)),
+        };
+        if let Some(out) = record_path(inv) {
+            targets.check_record(out, inv.cwd)?;
         }
-        no => no,
     }
+    Ok(evaluation)
 }

@@ -274,7 +274,7 @@ fn run(args: &[OsString]) -> i32 {
                 cwd: cwd.as_deref(),
             };
             match preflight::admit(&table, &inv, o.min) {
-                Evaluation::Matched(r, _) => {
+                Ok(Evaluation::Matched(r, _)) => {
                     println!(
                         "matched {} state={} verified={} eligible={}",
                         r.id,
@@ -284,7 +284,11 @@ fn run(args: &[OsString]) -> i32 {
                     );
                     0
                 }
-                Evaluation::NoMatch(why) => {
+                Err(reason) => {
+                    println!("usage-error RUPICARD_PROVENANCE_OUT {reason}");
+                    2
+                }
+                Ok(Evaluation::NoMatch(why)) => {
                     println!("nomatch {why}");
                     1
                 }
