@@ -292,15 +292,16 @@ pub(crate) fn records<T: Transport>(
     progress: Option<Progress>,
     mut transform: impl FnMut(VariantContext) -> Result<VariantContext, Fault>,
 ) -> Result<(), Fault> {
-    encode(ch, input, it, header, out, progress, |_, vc| {
+    let next = |ch: &mut Channel<T>| it.next().transpose().map_err(|e| read_error(ch, input, e));
+    encode(ch, next, header, out, progress, |_, vc| {
         transform(vc).map(|v| (v, Ok(())))
     })
 }
 
-fn encode<T: Transport, R>(
+// MergeVcfs needs the same channel for batched queue order and emission.
+pub(crate) fn encode<T: Transport, R>(
     ch: &mut Channel<T>,
-    input: &JavaString,
-    it: &mut dyn Iterator<Item = io::Result<R>>,
+    mut next: impl FnMut(&mut Channel<T>) -> Result<Option<R>, Fault>,
     header: &VCFHeader,
     out: &mut Output<'_>,
     mut progress: Option<Progress>,
@@ -317,10 +318,9 @@ fn encode<T: Transport, R>(
         let mut rejected = None;
         let result = (|| {
             while rows.len() < 512 && writer.getPosition() < 1024 * 1024 {
-                let Some(row) = it.next() else {
+                let Some(raw) = next(ch)? else {
                     return Ok(true);
                 };
-                let raw = row.map_err(|e| read_error(ch, input, e))?;
                 let (vc, validation) = transform(ch, raw)?;
                 let q = vc.hasLog10PError().then(|| vc.getPhredScaledQual());
                 let feature = SimpleFeature::new(vc.getContig(), vc.getStart(), vc.getEnd());
@@ -838,7 +838,8 @@ pub(crate) fn ordered_records<T: Transport>(
     progress: Option<Progress>,
     mut transform: impl FnMut(VariantContext) -> Result<VariantContext, Fault>,
 ) -> Result<(), Fault> {
-    encode(ch, input, it, header, out, progress, |ch, row| {
+    let next = |ch: &mut Channel<T>| it.next().transpose().map_err(|e| read_error(ch, input, e));
+    encode(ch, next, header, out, progress, |ch, row| {
         let vc = transform(row.variant)?;
         if row.strict {
             let missing = if let Some(m) = row.missing {

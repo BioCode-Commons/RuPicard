@@ -11,7 +11,6 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_millis(250);
-pub(crate) const MAX_INPUTS: usize = 8;
 
 pub(crate) struct Header {
     name: String,
@@ -115,6 +114,8 @@ pub(crate) fn run(check: Check, tool: &str, args: &[Arg], inputs: &[Header]) -> 
         }
         _ => return Err("unsupported header check".into()),
     };
+    // One common deadline regardless of fan-in. Each descriptor must
+    // still receive a positive reply and pass the final metadata check.
     let end = Instant::now() + LIMIT;
     let helper = std::env::current_exe()
         .map_err(|e| e.to_string())?

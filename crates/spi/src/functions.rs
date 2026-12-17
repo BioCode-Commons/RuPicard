@@ -1988,3 +1988,52 @@ impl RnaOrder {
         release(ch, self.0)
     }
 }
+
+/// The JVM chooses among equal heads, preserving the same queue across batches.
+#[derive(Default)]
+pub struct PriorityOrder(i64);
+
+impl PriorityOrder {
+    /// Offer one nonempty run of keys (or none) and poll at most `limit`
+    /// stream IDs. Polling stops whenever a run needs to be replenished.
+    pub fn step<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        stream: usize,
+        keys: &[(i32, i32)],
+        limit: usize,
+    ) -> Result<Vec<usize>, Fault> {
+        let w = ch.req().count(limit)?.count(stream)?.count(keys.len())?;
+        for &(first, second) in keys {
+            w.i32(first).i32(second);
+        }
+        let mut r = ch.call_ok(SERVICE, 20, self.0)?;
+        self.0 = read_handle(&mut r, self.0)?;
+        let mut result = Vec::new();
+        while r.remaining() > 0 {
+            result.push(r.count(0)?);
+        }
+        r.end()?;
+        Ok(result)
+    }
+
+    /// Release the queue, including any remaining heads.
+    pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        release(ch, self.0)
+    }
+}
+
+/// Iterate a Java TreeSet of strings in natural order (CollectHsMetrics).
+pub fn sorted_strings<T: Transport>(
+    ch: &mut Channel<T>,
+    values: &[JavaString],
+) -> Result<Vec<JavaString>, Fault> {
+    let w = ch.req().count(values.len())?;
+    for name in values {
+        w.java(name)?;
+    }
+    let mut r = ch.call_ok(SERVICE, 21, 0)?;
+    let result = read_strings(&mut r)?;
+    r.end()?;
+    Ok(result)
+}

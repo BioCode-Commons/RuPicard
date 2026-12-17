@@ -6,73 +6,69 @@ use crate::helpers::{
     hts_vcf2::{self, header_error},
 };
 use crate::picard::cmdline::command_line_program::{Clp, Program};
-use ruhtsjdk::htsjdk::variant::{
-    variantcontext::{VariantContext, VariantContextComparator},
-    vcf::VCFHeaderLineError,
+use crate::picard::picard_exception::throwable;
+use ruhtsjdk::htsjdk::variant::variantcontext::{VariantContext, VariantContextComparator};
+use rupicard_boundary::{
+    batch,
+    channel::{Channel, Fault, Transport},
+    wire::JavaString,
 };
-use rupicard_boundary::channel::{Fault, Transport};
-use std::io;
+use rupicard_spi::{functions::PriorityOrder, runtime};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io,
+};
 
 const CLASS: &str = "picard.vcf.MergeVcfs";
 const REQUIRED: &str = "A sequence dictionary must be available (either through the input file or by setting it explicitly).";
 const UNSORTED: &str = "The elements of the input Iterators are not sorted according to the comparator htsjdk.variant.variantcontext.VariantContextComparator";
 const ARG: &str = "java.lang.IllegalArgumentException";
 
-enum MergeError {
-    Read(usize, io::Error),
-    Compare(VCFHeaderLineError),
-    Unsorted,
+// A buffer ends at EOF or at the first failed read. Report that failure
+// only when HTSJDK's PeekableIterator would advance to it.
+struct Source<'a, I> {
+    path: &'a JavaString,
+    stream: I,
+    rows: VecDeque<VariantContext>,
+    error: Option<io::Error>,
 }
 
-// Picard uses a PeekableIterator per input. In two-input stock runs a tie
-// goes to the waiting input, initially the first. In particular, a run of
-// equal positions alternates. Larger merges have a separate stock route.
-fn merge<I: Iterator<Item = io::Result<VariantContext>>>(
-    mut streams: Vec<I>,
-    cmp: VariantContextComparator,
-) -> impl Iterator<Item = Result<VariantContext, MergeError>> {
-    let mut heads = [None, None];
-    let mut first = true;
-    let mut waiting = 0;
-    let mut last = None;
-    std::iter::from_fn(move || {
-        let next = (|| {
-            if first {
-                for (i, stream) in streams.iter_mut().enumerate() {
-                    heads[i] = stream
-                        .next()
-                        .transpose()
-                        .map_err(|e| MergeError::Read(i, e))?;
+impl<I: Iterator<Item = io::Result<VariantContext>>> Source<'_, I> {
+    fn fill<T: Transport>(&mut self, ch: &mut Channel<T>, limit: usize) -> Result<(), Fault> {
+        if let Some(e) = self.error.take() {
+            return Err(read_error(ch, self.path, e));
+        }
+        for row in self.stream.by_ref().take(limit) {
+            match row {
+                Ok(vc) => self.rows.push_back(vc),
+                Err(e) => {
+                    self.error = Some(e);
+                    break;
                 }
-                first = false;
             }
-            let i = match (&heads[0], &heads[1]) {
-                (None, None) => return Ok(None),
-                (Some(_), None) => 0,
-                (None, Some(_)) => 1,
-                (Some(a), Some(b)) => match cmp.compare(a, b).map_err(MergeError::Compare)?.cmp(&0)
-                {
-                    std::cmp::Ordering::Less => 0,
-                    std::cmp::Ordering::Greater => 1,
-                    std::cmp::Ordering::Equal => waiting,
-                },
-            };
-            let vc = heads[i].take().expect("selected a nonempty stream");
-            heads[i] = streams[i]
-                .next()
-                .transpose()
-                .map_err(|e| MergeError::Read(i, e))?;
-            if let Some(prev) = &last
-                && cmp.compare(prev, &vc).map_err(MergeError::Compare)? > 0
-            {
-                return Err(MergeError::Unsorted);
-            }
-            waiting = 1 - i;
-            last = Some(vc.clone());
-            Ok(Some(vc))
-        })();
-        next.transpose()
-    })
+        }
+        if self.rows.is_empty()
+            && let Some(e) = self.error.take()
+        {
+            return Err(read_error(ch, self.path, e));
+        }
+        Ok(())
+    }
+
+    fn keys(&self, ranks: &BTreeMap<String, i32>) -> Vec<(i32, i32)> {
+        // A lone head can be returned without comparing its contig.
+        // Before accepting a choice with competitors we check the real
+        // comparator, including an unlisted contig, in Rust.
+        self.rows
+            .iter()
+            .map(|v| {
+                (
+                    ranks.get(v.getContig()).copied().unwrap_or(-1),
+                    v.getStart(),
+                )
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -81,15 +77,13 @@ impl<T: Transport> Program<T> for MergeVcfs {
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
         let progress = hts_vcf::Progress::new(clp.ch, CLASS, 10000)?;
         let inputs = hts_vcf2::inputs(clp, CLASS)?;
-        if !(1..=2).contains(&inputs.len()) {
-            return Err(Fault::Internal("unsupported input count".into()));
-        }
         let output = file(clp, CLASS, "OUTPUT")?;
         let opts = common(clp)?;
         let strict = opts.validation_stringency == "STRICT";
         let mut comments = hts_vcf2::comments(clp, CLASS, "MergeVcfs.comment")?;
         let mut dict = hts_vcf2::dictionary(clp, CLASS)?;
-        let mut readers = [None, None];
+        let mut readers = Vec::new();
+        readers.resize_with(inputs.len(), || None);
         let mut streams = Vec::new();
         let mut headers = Vec::new();
         let mut samples = Vec::new();
@@ -150,53 +144,105 @@ impl<T: Transport> Program<T> for MergeVcfs {
             ));
         }
         let mut out = crate::helpers::hts_vcfindex::writer(clp.ch, &output, &opts, dict)?;
+        let mut queue = PriorityOrder::default();
         let result = (|| {
+            let cmp = comparator.ok_or_else(|| Fault::Internal("no comparator".into()))?;
+            let ranks = headers[0]
+                .getContigLines()
+                .into_iter()
+                .map(|h| (h.getID().to_owned(), h.getContigIndex()))
+                .collect::<BTreeMap<_, _>>();
             let header = hts_vcf2::merged(clp.ch, &mut headers, samples)?;
             out.header(clp.ch, &header)?;
-            let mut failed = None;
-            let mut records = merge(
-                streams,
-                comparator.ok_or_else(|| Fault::Internal("no comparator".into()))?,
-            )
-            .map_while(|r| match r {
-                Ok(vc) => Some(Ok(vc)),
-                Err(e) => {
-                    failed = Some(e);
-                    None
+            let var = std::env::var_os(batch::ENV);
+            let req = batch::requested(&var.as_deref().into_iter().collect::<Vec<_>>())
+                .map_err(Fault::Internal)?;
+            let caps = batch::caps(req, runtime::memory(clp.ch)?.max as u64);
+            let limit = caps.records.min(512).min(caps.bytes / 16).max(1) as usize;
+            let chunk = (limit / streams.len()).clamp(1, 128);
+            let mut sources = Vec::new();
+            let mut first = None;
+            let mut active = 0;
+            for (i, stream) in streams.into_iter().enumerate() {
+                let mut src = Source {
+                    path: &inputs[i],
+                    stream,
+                    rows: VecDeque::new(),
+                    error: None,
+                };
+                src.fill(clp.ch, chunk)?;
+                if let Some(head) = src.rows.front() {
+                    if let Some(other) = &first {
+                        cmp.compare(head, other)
+                            .map_err(|e| header_error(clp.ch, e))?;
+                    } else {
+                        first = Some(head.clone());
+                    }
+                    queue.step(clp.ch, i, &src.keys(&ranks), 0)?;
+                    active += 1;
                 }
-            });
-            if strict {
-                hts_vcf2::records(
-                    clp.ch,
-                    &inputs[0],
-                    &mut records,
-                    &header,
-                    &mut out,
-                    Some(progress),
-                )?;
-            } else {
-                hts_vcf::records(
-                    clp.ch,
-                    &inputs[0],
-                    &mut records,
-                    &header,
-                    &mut out,
-                    Some(progress),
-                    Ok,
-                )?;
+                sources.push(src);
             }
-            drop(records);
-            match failed {
-                None => Ok(()),
-                Some(MergeError::Read(i, e)) => Err(read_error(clp.ch, &inputs[i], e)),
-                Some(MergeError::Compare(e)) => Err(header_error(clp.ch, e)),
-                Some(MergeError::Unsorted) => Err(exception(
-                    clp.ch,
-                    "java.lang.IllegalStateException",
-                    Some(UNSORTED.into()),
-                )),
-            }
+            drop(first);
+            let mut order = VecDeque::new();
+            let mut last = None;
+            let mut refill: Option<(usize, Vec<(i32, i32)>)> = None;
+            // MergingIterator polls, advances the winner, checks order
+            // against the previous record, then offers the winner again.
+            let next = |ch: &mut Channel<T>| {
+                if order.is_empty() {
+                    let (id, keys) = refill.take().unwrap_or_default();
+                    order = VecDeque::from(queue.step(ch, id, &keys, limit)?);
+                }
+                let Some(id) = order.pop_front() else {
+                    return Ok(None);
+                };
+                let src = sources
+                    .get_mut(id)
+                    .ok_or_else(|| Fault::Internal("invalid queue source".into()))?;
+                let row = src
+                    .rows
+                    .pop_front()
+                    .ok_or_else(|| Fault::Internal("empty queue source".into()))?;
+                if src.rows.is_empty() {
+                    src.fill(ch, chunk)?;
+                    if src.rows.is_empty() {
+                        active -= 1;
+                    } else {
+                        refill = Some((id, src.keys(&ranks)));
+                    }
+                }
+                if let Some(prev) = &last
+                    && cmp.compare(prev, &row).map_err(|e| header_error(ch, e))? > 0
+                {
+                    return Err(exception(
+                        ch,
+                        "java.lang.IllegalStateException",
+                        Some(UNSORTED.into()),
+                    ));
+                }
+                if active > 1
+                    && let Some(head) = src.rows.front()
+                    && !ranks.contains_key(head.getContig())
+                {
+                    cmp.compare(head, head).map_err(|e| header_error(ch, e))?;
+                }
+                last = Some(row.clone());
+                Ok(Some(row))
+            };
+            hts_vcf::encode(clp.ch, next, &header, &mut out, Some(progress), |ch, vc| {
+                if strict && let Some(s) = hts_vcf2::missing(&vc, &header)? {
+                    return Err(throwable(
+                        ch,
+                        "java.lang.IllegalStateException",
+                        Some(&s),
+                        None,
+                    ));
+                }
+                Ok((vc, Ok(())))
+            })
         })();
+        queue.release(clp.ch)?;
         out.finish(clp.ch, result)?;
         Ok(0)
     }

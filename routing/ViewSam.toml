@@ -1,3 +1,4 @@
+# Legacy defaults both filters to All. Modern Barclay reports missing filters during parse.
 schema = "rupicard-routing/1"
 tool = "ViewSam"
 
@@ -24,7 +25,7 @@ locale_mixed = true
 timezone_any = true
 timezone_unset = true
 preflight = ["input-cram"]
-require = ["INPUT", "ALIGNMENT_STATUS", "PF_STATUS"]
+require = ["INPUT"]
 [rule.properties]
 "user.language" = ["de", "ja", "tr", "en"]
 "user.country" = ["DE", "JP", "TR", "US"]
@@ -52,7 +53,7 @@ locale_mixed = true
 timezone_any = true
 timezone_unset = true
 preflight = ["input-cram"]
-require = ["INPUT", "ALIGNMENT_STATUS", "PF_STATUS"]
+require = ["INPUT"]
 [rule.properties]
 "user.language" = ["de", "ja", "tr", "en"]
 "user.country" = ["DE", "JP", "TR", "US"]

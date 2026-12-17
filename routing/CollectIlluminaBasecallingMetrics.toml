@@ -23,8 +23,9 @@ timezone_any = true
 timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT", "READ_STRUCTURE"]
+[rule.range]
+LANE = [1, 1]
 [rule.values]
-LANE = ["1"]
 READ_STRUCTURE = ["25T8B25T", "125T125T"]
 VERBOSITY = ["INFO", "WARNING", "ERROR"]
 QUIET = ["true", "false"]
@@ -44,8 +45,9 @@ timezone_any = true
 timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT", "READ_STRUCTURE"]
+[rule.range]
+LANE = [1, 1]
 [rule.values]
-LANE = ["1"]
 READ_STRUCTURE = ["25T8B25T", "125T125T"]
 VERBOSITY = ["INFO", "WARNING", "ERROR"]
 QUIET = ["true", "false"]
@@ -65,8 +67,9 @@ timezone_any = true
 timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT", "READ_STRUCTURE", "INPUT"]
+[rule.range]
+LANE = [1, 1]
 [rule.values]
-LANE = ["1"]
 READ_STRUCTURE = ["25T8B25T"]
 VERBOSITY = ["INFO", "WARNING", "ERROR"]
 QUIET = ["true", "false"]
@@ -87,8 +90,9 @@ timezone_any = true
 timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT", "READ_STRUCTURE", "INPUT"]
+[rule.range]
+LANE = [1, 1]
 [rule.values]
-LANE = ["1"]
 READ_STRUCTURE = ["25T8B25T"]
 VERBOSITY = ["INFO", "WARNING", "ERROR"]
 QUIET = ["true", "false"]

@@ -23,8 +23,9 @@ timezone_any = true
 timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT"]
+[rule.range]
+LANE = [1, 1]
 [rule.values]
-LANE = ["1"]
 NUM_PROCESSORS = ["1"]
 N_CYCLES = ["0", "1", "24", "25"]
 PROB_EXPLICIT_READS = ["0", "0.0"]
@@ -45,8 +46,9 @@ timezone_any = true
 timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT"]
+[rule.range]
+LANE = [1, 1]
 [rule.values]
-LANE = ["1"]
 NUM_PROCESSORS = ["1"]
 N_CYCLES = ["0", "1", "24", "25"]
 PROB_EXPLICIT_READS = ["0", "0.0"]
