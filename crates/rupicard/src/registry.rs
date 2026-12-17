@@ -44,7 +44,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "CollectQualityYieldMetricsFlow", java_path: "analysis/CollectQualityYieldMetricsFlow.java", group: "Diagnostics and Quality Control", package: "T30", route: Route::Native },
     Tool { name: "CollectQualityYieldMetricsSNVQ", java_path: "analysis/CollectQualityYieldMetricsSNVQ.java", group: "Diagnostics and Quality Control", package: "T30", route: Route::Native },
     Tool { name: "CollectRawWgsMetrics", java_path: "analysis/CollectRawWgsMetrics.java", group: "Diagnostics and Quality Control", package: "T19", route: Route::Native },
-    Tool { name: "CollectRnaSeqMetrics", java_path: "analysis/CollectRnaSeqMetrics.java", group: "Diagnostics and Quality Control", package: "T29", route: Route::Stock },
+    Tool { name: "CollectRnaSeqMetrics", java_path: "analysis/CollectRnaSeqMetrics.java", group: "Diagnostics and Quality Control", package: "T29", route: Route::Native },
     Tool { name: "CollectRrbsMetrics", java_path: "analysis/CollectRrbsMetrics.java", group: "Diagnostics and Quality Control", package: "T30", route: Route::Native },
     Tool { name: "CollectSamErrorMetrics", java_path: "sam/SamErrorMetric/CollectSamErrorMetrics.java", group: "Diagnostics and Quality Control", package: "T31", route: Route::Native },
     Tool { name: "CollectSequencingArtifactMetrics", java_path: "analysis/artifacts/CollectSequencingArtifactMetrics.java", group: "Diagnostics and Quality Control", package: "T13", route: Route::Native },

@@ -1,6 +1,6 @@
 //! Port of `picard/arrays/ArraysCallingMetricAccumulator.java` (owner: T32B).
 
-use crate::helpers::{hts_vcf::unmapped, hts_vcf2::Progress};
+use crate::helpers::hts_vcf::unmapped;
 use ruhtsjdk::htsjdk::variant::variantcontext::{VariantAttribute, VariantContext};
 use rupicard_boundary::{
     channel::{Channel, Fault, Transport},
@@ -41,6 +41,8 @@ impl Counts {
         self.autocalls += d.autocalls;
         self.known += d.known;
         self.singletons += d.singletons;
+        self.het += d.het;
+        self.hom_var += d.hom_var;
     }
 
     fn autocall_rate(&self) -> f32 {
@@ -80,40 +82,40 @@ impl Counts {
 
 pub(super) type Sites = BTreeMap<String, BTreeSet<i32>>;
 
+pub(super) enum WorkerError {
+    Read(std::io::Error),
+    Genotype(String, Option<String>),
+    Internal(&'static str),
+}
+
+impl From<std::io::Error> for WorkerError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Read(e)
+    }
+}
+
 pub(super) struct Accumulator {
     pub(super) samples: BTreeMap<String, Counts>,
-    progress: Progress,
-    sites: Sites,
 }
 
 impl Accumulator {
-    pub(super) fn new<T: Transport>(
-        ch: &mut Channel<T>,
-        names: &[String],
-        sites: Sites,
-    ) -> Result<Self, Fault> {
-        Ok(Self {
+    pub(super) fn new(names: &[String]) -> Self {
+        Self {
             samples: names
                 .iter()
                 .map(|n| (n.clone(), Counts::default()))
                 .collect(),
-            progress: Progress::new(
-                ch,
-                "picard.arrays.ArraysCallingMetricAccumulator",
-                10000,
-                "Processed",
-            )?,
-            sites,
-        })
+        }
     }
-    pub(super) fn accumulate<T: Transport>(
+
+    pub(super) fn accumulate(
         &mut self,
-        ch: &mut Channel<T>,
+        sites: &Sites,
         vc: &VariantContext,
-    ) -> Result<(), Fault> {
-        self.progress
-            .advance(ch, 1, vc.getContig(), vc.getStart())?;
-        let gs = vc.getGenotypes().getGenotypes().map_err(unmapped)?;
+    ) -> Result<(), WorkerError> {
+        let gs = vc.getGenotypes().getGenotypes().map_err(|e| {
+            WorkerError::Genotype(e.className().to_owned(), e.getMessage().map(str::to_owned))
+        })?;
         // CallingMetricAccumulator.getSingletonSample counts chromosomes
         // (a single homozygous variant already contributes two).
         let single = gs
@@ -127,11 +129,11 @@ impl Accumulator {
         for g in gs {
             let name = g
                 .getSampleName()
-                .ok_or_else(|| unmapped("unnamed genotype"))?;
+                .ok_or(WorkerError::Internal("unnamed genotype"))?;
             let d = self
                 .samples
                 .get_mut(name)
-                .ok_or_else(|| unmapped("unknown genotype sample"))?;
+                .ok_or(WorkerError::Internal("unknown genotype sample"))?;
             d.assays += 1;
             if !filters.is_empty() && !filters.contains("DUPE") {
                 d.zero += i64::from(filters.contains("ZEROED_OUT_ASSAY"));
@@ -149,7 +151,7 @@ impl Accumulator {
             if vc.isSNP() {
                 d.snps += 1;
                 d.known += i64::from(
-                    self.sites
+                    sites
                         .get(vc.getContig())
                         .is_some_and(|s| s.contains(&vc.getStart())),
                 );
@@ -166,19 +168,27 @@ impl Accumulator {
         Ok(())
     }
 
+    // Result.merge concatenates each worker's DefaultingMap.values() in
+    // submission order before grouping. Even idle workers supply a detail
+    // per sample. Compute all derived fields only after both folds.
     pub(super) fn collapse<T: Transport>(
-        &self,
+        &mut self,
         ch: &mut Channel<T>,
         names: &[String],
+        workers: &[Self],
     ) -> Result<(Counts, Vec<String>), Fault> {
         let mut summary = Counts::default();
-        let order = runtime::default_groups(ch, names)?;
+        let order = runtime::default_worker_groups(ch, names, workers.len())?;
         for name in &order {
-            summary.add(
-                self.samples
-                    .get(name)
-                    .ok_or_else(|| unmapped("unknown sample group"))?,
-            );
+            let detail = self
+                .samples
+                .get_mut(name)
+                .ok_or_else(|| unmapped("unknown sample group"))?;
+            for worker in workers {
+                let counts = &worker.samples[name];
+                detail.add(counts);
+                summary.add(counts);
+            }
         }
         Ok((summary, order))
     }

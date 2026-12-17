@@ -103,3 +103,4 @@ native	CollectSamErrorMetrics	T31
 native	CompareSAMs	T22
 native	CreateExtendedIlluminaManifest	T32B
 native	GtcToVcf	T32B
+native	CollectRnaSeqMetrics	T29

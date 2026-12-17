@@ -81,6 +81,7 @@ public final class Family0 implements Family {
     static final int DEFAULT_GROUPS = 234;
     static final int METRIC_VALUES = 235;
     static final int STRING_HISTOGRAM = 236;
+    static final int WORKER_LABELS = 237;
 
     // FILE kinds: u8 kind, str path; each on new File(path)
     static final int F_EXISTS = 0;
@@ -102,6 +103,7 @@ public final class Family0 implements Family {
     static final int A_MESSAGE_AND_CAUSE = 1;
     static final int A_CAUSE = 2;
     static final int A_SINGLE_CHILD = 3;
+    static final int A_CHILDREN = 4;
 
     // effects
     static final int E_PRINT = 0;
@@ -217,6 +219,18 @@ public final class Family0 implements Family {
             }
             case ISO_DATES:
                 return Family0Hts.isoDates(in, out);
+            case WORKER_LABELS: {
+                final int n = in.i32();
+                in.end();
+                if (n < 1 || n > Runtime.getRuntime().availableProcessors()) {
+                    throw new ProtocolError("worker count " + n);
+                }
+                final var factory = Stock.call(java.util.concurrent.Executors::defaultThreadFactory);
+                for (int i = 0; i < n; i++) {
+                    out.str(Stock.call(() -> factory.newThread(() -> {}).toString()));
+                }
+                return Status.OK;
+            }
             case DEFAULT_GROUPS:
                 return Family0Hts.defaultGroups(in, out);
             case METRIC_VALUES:
@@ -467,17 +481,25 @@ public final class Family0 implements Family {
 
     /**
      * NEW_THROWABLE: str class, u8 the constructor's arguments (A_MESSAGE, A_MESSAGE_AND_CAUSE,
-     * A_CAUSE, A_SINGLE_CHILD), then those: str message (nullable), i64 token of the cause. Answers OK with the new
+     * A_CAUSE, A_SINGLE_CHILD or A_CHILDREN), then message, cause or counted child tokens. Answers OK with the new
      * token as an EXCEPTION carries it, or EXCEPTION when the constructor itself throws.
      */
     private static int newThrowable(final In in, final Out out) throws Stock.Raised {
         final String cls = in.strNonNull();
         final int kind = in.u8();
-        if (kind > A_SINGLE_CHILD) {
+        if (kind > A_CHILDREN) {
             throw new ProtocolError("unknown constructor arguments " + kind);
         }
         final String message = kind >= A_CAUSE ? null : in.str();
-        final Throwable cause = kind == A_MESSAGE ? null : Tokens.get(in.i64());
+        final Throwable cause = kind == A_MESSAGE || kind == A_CHILDREN ? null : Tokens.get(in.i64());
+        final java.util.List<Throwable> children;
+        if (kind == A_CHILDREN) {
+            final int n = in.count(8);
+            children = new java.util.ArrayList<>(n);
+            for (int i = 0; i < n; i++) children.add(Tokens.get(in.i64()));
+        } else {
+            children = kind == A_SINGLE_CHILD ? java.util.List.of(cause) : null;
+        }
         in.end();
         final ClassLoader loader = Boot.class.getClassLoader();
         final Class<?> c = Stock.call(() -> {
@@ -496,11 +518,12 @@ public final class Family0 implements Family {
                     case A_MESSAGE:
                         if (c == AssertionError.class) return new AssertionError((Object) message);
                         return (Throwable) c.getConstructor(String.class).newInstance(message);
+                    case A_CHILDREN:
                     case A_SINGLE_CHILD:
                         // Picard's worker exception is a package-private nested class.
                         final var constructor = c.getConstructor(java.util.List.class);
                         constructor.setAccessible(true);
-                        return (Throwable) constructor.newInstance(java.util.List.of(cause));
+                        return (Throwable) constructor.newInstance(children);
                     case A_MESSAGE_AND_CAUSE:
                         return (Throwable) c.getConstructor(String.class, Throwable.class).newInstance(message, cause);
                     default:

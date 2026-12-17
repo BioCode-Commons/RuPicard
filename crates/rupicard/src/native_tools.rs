@@ -38,6 +38,7 @@ pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
         "CollectQualityYieldMetricsFlow" => Some(Box::new(rupicard_core::picard::analysis::collect_quality_yield_metrics_flow::CollectQualityYieldMetricsFlow::default())),
         "CollectQualityYieldMetricsSNVQ" => Some(Box::new(rupicard_core::picard::analysis::collect_quality_yield_metrics_snvq::CollectQualityYieldMetricsSNVQ::default())),
         "CollectRawWgsMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_raw_wgs_metrics::CollectRawWgsMetrics::default())),
+        "CollectRnaSeqMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_rna_seq_metrics::CollectRnaSeqMetrics::default())),
         "CollectRrbsMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_rrbs_metrics::CollectRrbsMetrics::default())),
         "CollectSamErrorMetrics" => Some(Box::new(rupicard_core::picard::sam::sam_error_metric::collect_sam_error_metrics::CollectSamErrorMetrics::default())),
         "CollectSequencingArtifactMetrics" => Some(Box::new(rupicard_core::picard::analysis::artifacts::collect_sequencing_artifact_metrics::CollectSequencingArtifactMetrics::default())),

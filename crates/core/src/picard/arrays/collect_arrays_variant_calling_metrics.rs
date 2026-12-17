@@ -1,15 +1,17 @@
 //! Port of `picard/arrays/CollectArraysVariantCallingMetrics.java` (owner: T32B).
 
-use super::arrays_calling_metric_accumulator::{Accumulator, Counts, SUMMARY, Sites};
+use super::arrays_calling_metric_accumulator::{Accumulator, Counts, SUMMARY, Sites, WorkerError};
 use crate::{
     helpers::{
-        hts_records::exception,
+        hts_records::{exception, field},
         hts_vcf::{file, read_error, unmapped},
+        hts_vcf2::Progress,
         hts_wgs::Metrics,
     },
     picard::{
         cmdline::command_line_program::{Clp, Program},
         picard_exception::{picard_exception, picard_exception_from},
+        vcf::processor::variant_iterator_producer as segments,
     },
 };
 use ruhtsjdk::htsjdk::{
@@ -24,6 +26,11 @@ use rupicard_boundary::{
 use rupicard_spi::{
     bytes,
     runtime::{self, Number},
+};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc,
 };
 
 const CLASS: &str = "picard.arrays.CollectArraysVariantCallingMetrics";
@@ -284,40 +291,180 @@ fn header<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<VCFHea
     Ok(h)
 }
 
-// One worker, one VCF and no interval restriction. Segments have inclusive
-// endpoints and a spanning record belongs to its first overlapping segment.
+const WORKER: &str = "picard.vcf.processor.VariantAccumulatorExecutor$MultiThreadedChunkBased";
+
+enum Event {
+    Progress(bool, String, i32),
+    Failed(WorkerError),
+    Aborted(usize),
+}
+
+// One indexed reader per active worker. The atomic index assigns dictionary
+// segments in order, as VariantIteratorProducer does. ProgressLogger is
+// shared, and only the first record and each reporting point need the JVM.
+struct Work<'a> {
+    path: String,
+    segments: Vec<(&'a str, i32, i32)>,
+    next: AtomicUsize,
+    failed: AtomicBool,
+    count: Mutex<u64>,
+    sites: &'a Sites,
+}
+
+impl Work<'_> {
+    fn visit(
+        &self,
+        id: usize,
+        a: &mut Accumulator,
+        events: &mpsc::Sender<Event>,
+    ) -> Result<(), WorkerError> {
+        let mut reader = None;
+        while let Some(&(chrom, start, end)) =
+            self.segments.get(self.next.fetch_add(1, Ordering::Relaxed))
+        {
+            let input = match &mut reader {
+                Some(r) => r,
+                None => reader.insert(VCFFileReader::new(&self.path)?),
+            };
+            let mut cursor = input.query(chrom, start, end)?;
+            for item in &mut cursor {
+                let vc = item?;
+                // A spanning variant is emitted in its first segment only.
+                if start != 1 && vc.getStart() < start {
+                    continue;
+                }
+                {
+                    let mut n = self
+                        .count
+                        .lock()
+                        .map_err(|_| WorkerError::Internal("progress lock"))?;
+                    *n += 1;
+                    if (*n == 1 || *n % 10_000 == 0)
+                        && events
+                            .send(Event::Progress(
+                                *n == 1,
+                                vc.getContig().to_owned(),
+                                vc.getStart(),
+                            ))
+                            .is_err()
+                    {
+                        return Ok(());
+                    }
+                }
+                a.accumulate(self.sites, &vc)?;
+            }
+            cursor.close();
+            if self.failed.load(Ordering::Acquire) {
+                let _ = events.send(Event::Aborted(id));
+                break;
+            }
+        }
+        if let Some(mut r) = reader {
+            r.close()?;
+        }
+        Ok(())
+    }
+}
+
 fn process<T: Transport>(
     ch: &mut Channel<T>,
     path: &JavaString,
     dict: &SAMSequenceDictionary,
-    a: &mut Accumulator,
-) -> Result<(), Fault> {
-    let mut reader =
-        VCFFileReader::new(path.to_string_lossy()).map_err(|e| read_error(ch, path, e))?;
+    names: &[String],
+    sites: &Sites,
+    threads: usize,
+    progress: &mut Progress,
+) -> Result<Vec<Accumulator>, Fault> {
+    let mut segments = vec![];
     for seq in dict.getSequences() {
         let name = seq
             .getSequenceName()
             .ok_or_else(|| unmapped("unnamed contig"))?;
-        let length = seq.getSequenceLength();
-        let mut start = 1i32;
-        while start <= length {
-            let end = start.saturating_add(100_000_000).min(length);
-            for rec in reader
-                .query(name, start, end)
-                .map_err(|e| read_error(ch, path, e))?
-            {
-                let v = rec.map_err(|e| read_error(ch, path, e))?;
-                if start == 1 || v.getStart() >= start {
-                    a.accumulate(ch, &v)?;
-                }
-            }
-            if end == length {
-                break;
-            }
-            start = end + 1;
+        let len = seq.getSequenceLength();
+        for start in (1..=len).step_by(100_000_000) {
+            segments.push((name, start, start.saturating_add(99_999_999).min(len)));
         }
     }
-    reader.close().map_err(|e| read_error(ch, path, e))
+    let work = Work {
+        path: path.to_string_lossy(),
+        segments,
+        next: AtomicUsize::new(0),
+        failed: AtomicBool::new(false),
+        count: Mutex::new(0),
+        sites,
+    };
+    let mut workers: Vec<_> = (0..threads).map(|_| Accumulator::new(names)).collect();
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel();
+        for (id, a) in workers.iter_mut().enumerate() {
+            let tx = tx.clone();
+            let work = &work;
+            scope.spawn(move || {
+                if let Err(e) = work.visit(id, a, &tx) {
+                    work.failed.store(true, Ordering::Release);
+                    let _ = tx.send(Event::Failed(e));
+                }
+            });
+        }
+        drop(tx);
+        // The caller owns the only JVM channel. Deliver effects in observed
+        // order while the other workers finish their current segments.
+        let mut children = vec![];
+        let mut labels = None;
+        for event in rx {
+            match event {
+                Event::Progress(first, chrom, pos) => {
+                    let n = if first { 1 } else { progress.remaining() };
+                    progress.advance(ch, n, &chrom, pos)?;
+                }
+                Event::Failed(error) => {
+                    let fault = match error {
+                        WorkerError::Read(e) => read_error(ch, path, e),
+                        WorkerError::Genotype(class, msg) => exception(ch, &class, msg),
+                        WorkerError::Internal(msg) => unmapped(msg),
+                    };
+                    let Fault::Thrown(child) = fault else {
+                        return Err(fault);
+                    };
+                    runtime::log(
+                        ch,
+                        WORKER,
+                        runtime::Level::Error,
+                        Some(child.id),
+                        &[Value::str(
+                            "Unexpected exception encountered in child thread.",
+                        )],
+                    )?;
+                    children.push(child.id);
+                }
+                Event::Aborted(id) => {
+                    if labels.is_none() {
+                        labels = Some(runtime::worker_labels(ch, threads)?);
+                    }
+                    let label = &labels.as_ref().unwrap()[id];
+                    runtime::log(
+                        ch,
+                        WORKER,
+                        runtime::Level::Error,
+                        None,
+                        &[Value::str(&format!(
+                            "{label} aborting: observed error in another child thread."
+                        ))],
+                    )?;
+                }
+            }
+        }
+        if !children.is_empty() {
+            let t = runtime::new_throwable(
+                ch,
+                &format!("{WORKER}$MultiException"),
+                runtime::Arguments::Children(&children),
+            )?;
+            return Err(Fault::Thrown(t));
+        }
+        Ok(())
+    })?;
+    Ok(workers)
 }
 
 fn write<T: Transport>(
@@ -347,8 +494,26 @@ fn write<T: Transport>(
 }
 
 #[derive(Default)]
-pub struct CollectArraysVariantCallingMetrics;
+pub struct CollectArraysVariantCallingMetrics {
+    workers: usize,
+}
 impl<T: Transport> Program<T> for CollectArraysVariantCallingMetrics {
+    fn custom_command_line_validation(
+        &mut self,
+        clp: &mut Clp<'_, T>,
+    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
+        let Value::Int(n) = field(clp, CLASS, "NUM_PROCESSORS")? else {
+            return Err(Fault::Internal("invalid NUM_PROCESSORS".into()));
+        };
+        // The active rules admit 0 (including the default) and 1.
+        self.workers = if n == 0 {
+            runtime::memory(clp.ch)?.processors.max(1) as usize
+        } else {
+            1
+        };
+        Ok(None)
+    }
+
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
         let input = file(clp, CLASS, "INPUT")?;
         let db = file(clp, CLASS, "DBSNP")?;
@@ -375,15 +540,26 @@ impl<T: Transport> Program<T> for CollectArraysVariantCallingMetrics {
             &[Value::str("Starting iteration of variants.")],
         )?;
         let controls = controls(ch, &h)?;
-        let segments = header(ch, &input)?
-            .getSequenceDictionary()
-            .map_err(unmapped)?
-            .ok_or_else(|| unmapped("missing array sequence dictionary"))?;
+        let segments = segments::dictionary(ch, &input)?;
         let names = h.getGenotypeSamples();
-        let mut a = Accumulator::new(ch, names, db)?;
+        let mut progress = Progress::new(
+            ch,
+            "picard.arrays.ArraysCallingMetricAccumulator",
+            10000,
+            "Processed",
+        )?;
         let metadata = Metadata::new(ch, &h)?;
-        process(ch, &input, &segments, &mut a)?;
-        let (summary, order) = a.collapse(ch, names)?;
+        let workers = process(
+            ch,
+            &input,
+            &segments,
+            names,
+            &db,
+            self.workers,
+            &mut progress,
+        )?;
+        let mut a = Accumulator::new(names);
+        let (summary, order) = a.collapse(ch, names, &workers)?;
         let details = order
             .into_iter()
             .map(|name| metadata.detail(&name, &a.samples[&name]))
