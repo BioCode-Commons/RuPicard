@@ -17,7 +17,7 @@ use rupicard_spi::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::Write;
+use std::io::{self, Write};
 
 const SAM: &str = "htsjdk.samtools.SAMException";
 
@@ -43,10 +43,17 @@ pub(crate) fn open_metrics<T: Transport>(
     }
 }
 
-pub(crate) fn write_metrics(mut file: File, data: &str) -> Result<(), Fault> {
-    file.write_all(data.as_bytes())
-        .and_then(|()| file.flush())
-        .map_err(|e| Fault::Internal(format!("writing open metrics file: {e}")))
+fn emit_metrics(mut file: File, data: &str) -> io::Result<()> {
+    file.write_all(data.as_bytes())?;
+    file.flush()
+}
+
+fn write_failure(e: io::Error) -> Fault {
+    Fault::Internal(format!("writing open metrics file: {e}"))
+}
+
+pub(crate) fn write_metrics(file: File, data: &str) -> Result<(), Fault> {
+    emit_metrics(file, data).map_err(write_failure)
 }
 
 // MultiLevelCollector assigns in fixed level order and, within a level,
@@ -378,7 +385,24 @@ impl Report {
             }
         }
         text.push('\n');
-        write_metrics(file, &text)
+        // MetricsFile.write(Writer) wraps a write failure differently
+        // from a failed open. Preserve the prefix on the original file.
+        match emit_metrics(file, &text) {
+            Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+                let cause = runtime::new_throwable(
+                    clp.ch,
+                    "java.io.IOException",
+                    runtime::Arguments::Message(Some(&JavaString::of("File too large"))),
+                )?;
+                Err(throwable(
+                    clp.ch,
+                    SAM,
+                    Some(&JavaString::of("Could not write metrics file.")),
+                    Some(&cause),
+                ))
+            }
+            result => result.map_err(write_failure),
+        }
     }
 }
 

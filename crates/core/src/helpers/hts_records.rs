@@ -207,9 +207,38 @@ pub(crate) fn log_deflater<T: Transport>(ch: &mut Channel<T>) -> Result<(), Faul
     ch.flush()
 }
 
-// RuHTSJDK sends one complete BGZF member at a time. Preserve the calls
-// of HTSJDK BlockCompressedOutputStream.writeGzipBlock into the buffer:
-// after a late exception the header can be on disk without its payload.
+/// Replay HTSJDK BlockCompressedOutputStream.writeGzipBlock's BinaryCodec
+/// calls into the file buffer. An abandoned BAM or VCF can end between any
+/// two calls (see CMD-partial's stock sweep). The terminator is separate.
+pub(super) fn write_bgzf_member(out: &mut impl Write, block: &[u8]) -> io::Result<()> {
+    if block.len() < Bgzf::BLOCK_HEADER_LENGTH + Bgzf::BLOCK_FOOTER_LENGTH {
+        return Err(io::Error::other("incomplete BGZF member"));
+    }
+    let mut start = 0;
+    let footer = block.len() - Bgzf::BLOCK_FOOTER_LENGTH;
+    for end in [
+        1,
+        2,
+        3,
+        4,
+        8,
+        9,
+        10,
+        12,
+        13,
+        14,
+        16,
+        18,
+        footer,
+        footer + 4,
+        block.len(),
+    ] {
+        out.write_all(&block[start..end])?;
+        start = end;
+    }
+    Ok(())
+}
+
 pub(super) struct Blocks {
     phase: Rc<Cell<Phase>>,
     out: BufWriter<File>,
@@ -218,9 +247,6 @@ pub(super) struct Blocks {
 
 impl Blocks {
     fn write_block(&mut self, block: &[u8]) -> io::Result<usize> {
-        if block.len() < Bgzf::BLOCK_HEADER_LENGTH + Bgzf::BLOCK_FOOTER_LENGTH {
-            return Err(io::Error::other("incomplete BGZF member"));
-        }
         if block == Bgzf::EMPTY_GZIP_BLOCK {
             self.out.write_all(block)?;
             self.out.flush()?;
@@ -229,28 +255,7 @@ impl Blocks {
                 md5.close()?;
             }
         } else {
-            let mut start = 0;
-            let footer = block.len() - Bgzf::BLOCK_FOOTER_LENGTH;
-            for end in [
-                1,
-                2,
-                3,
-                4,
-                8,
-                9,
-                10,
-                12,
-                13,
-                14,
-                16,
-                18,
-                footer,
-                footer + 4,
-                block.len(),
-            ] {
-                self.out.write_all(&block[start..end])?;
-                start = end;
-            }
+            write_bgzf_member(&mut self.out, block)?;
             if let Some(md5) = self.digest.as_mut() {
                 md5.write(block)?;
             }
