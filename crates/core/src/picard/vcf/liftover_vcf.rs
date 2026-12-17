@@ -346,6 +346,16 @@ impl std::fmt::Display for Missing {
 }
 impl std::error::Error for Missing {}
 
+impl Codec {
+    // HTSJDK VCFWriter.writeAndResetBuffer delivers one complete line to
+    // the output stream. Keep the spill codec's individual writes private.
+    fn write_record(&mut self, row: &Row, stream: &mut dyn Write) -> io::Result<()> {
+        let mut line = Vec::new();
+        self.encode(row, &mut line)?;
+        stream.write_all(&line)
+    }
+}
+
 impl SortingCollectionCodec<Row> for Codec {
     fn encode(&mut self, row: &Row, stream: &mut dyn Write) -> io::Result<()> {
         if self.strict
@@ -638,7 +648,7 @@ impl<T: Transport> Program<T> for LiftoverVcf {
                             result.map_err(|e| sort_error(ch, e))?;
                         } else {
                             codec
-                                .encode(&r, good.getOutputStream())
+                                .write_record(&r, good.getOutputStream())
                                 .map_err(|e| encode_error(ch, e))?;
                         }
                     }
@@ -714,7 +724,7 @@ impl<T: Transport> Program<T> for LiftoverVcf {
                                 .addFeature(&r.vc, good.getPosition())
                                 .map_err(unmapped)?;
                             codec
-                                .encode(&r, good.getOutputStream())
+                                .write_record(&r, good.getOutputStream())
                                 .map_err(|e| encode_error(ch, e))?;
                             written.advance(ch, 1, r.vc.getContig(), r.vc.getStart())?;
                         }
