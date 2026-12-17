@@ -6,6 +6,7 @@ pub mod h_tile;
 pub mod hts_fastq;
 pub mod hts_intervals;
 pub mod hts_metrics2;
+pub mod hts_metrics3;
 pub mod hts_records;
 pub mod hts_records2;
 pub mod hts_records3;

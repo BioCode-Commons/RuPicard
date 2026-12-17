@@ -68,3 +68,9 @@ native	GenotypeConcordance	T26
 native	FilterVcf	T28
 native	LiftoverVcf	T23
 native	SortGff	T34
+native	CollectQualityYieldMetricsFlow	T30
+native	CollectQualityYieldMetricsSNVQ	T30
+native	CollectJumpingLibraryMetrics	T30
+native	CollectOxoGMetrics	T13
+native	CollectGcBiasMetrics	T12
+native	CollectRrbsMetrics	T30

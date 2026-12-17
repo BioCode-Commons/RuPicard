@@ -75,3 +75,4 @@ module	helpers	crates/core/src/helpers/hts_wgs.rs	T19
 module	helpers	crates/core/src/helpers/hts_intervals.rs	T06
 module	helpers	crates/core/src/helpers/hts_records3.rs	T03
 module	helpers	crates/core/src/helpers/hts_vcf3.rs	T26
+module	helpers	crates/core/src/helpers/hts_metrics3.rs	T30
