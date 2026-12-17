@@ -725,6 +725,10 @@ pub enum Container {
 pub enum Key {
     /// Null, a string, or a boxed boolean, character or number.
     Value(Value),
+    /// Picard Gene, with contig, bounds, strand and name.
+    Gene(JavaString, i32, i32, bool, JavaString),
+    /// Gene.Transcript equality fields, in Picard constructor order.
+    Transcript(JavaString, [i32; 4]),
     /// The seven equality fields of a FingerprintIdDetails carrier.
     FingerprintId(Box<[Value; 7]>),
     /// An object of a Picard class that Rust holds: `id` names it (equal objects
@@ -742,6 +746,8 @@ impl Key {
         match self {
             Key::Value(v) => 1 + value_size(v),
             Key::Ticket { .. } => 9,
+            Key::Gene(seq, _, _, _, name) => 18 + 2 * (seq.0.len() + name.0.len()),
+            Key::Transcript(name, _) => 21 + 2 * name.0.len(),
             Key::FingerprintId(fields) => 5 + fields.iter().map(value_size).sum::<usize>(),
         }
     }
@@ -750,6 +756,22 @@ impl Key {
         match self {
             Key::Value(v) => v.write(w.bool(false)),
             Key::FingerprintId(fields) => Value::write_all(fields.as_ref(), w.u8(2)),
+            Key::Gene(seq, start, end, negative, name) => {
+                w.u8(3)
+                    .java(seq)?
+                    .i32(*start)
+                    .i32(*end)
+                    .bool(*negative)
+                    .java(name)?;
+                Ok(())
+            }
+            Key::Transcript(name, coords) => {
+                w.u8(4).java(name)?;
+                for c in coords {
+                    w.i32(*c);
+                }
+                Ok(())
+            }
             Key::Ticket { id, hash } => {
                 w.bool(true).i32(*id).i32(*hash);
                 Ok(())
@@ -1125,6 +1147,10 @@ pub enum Function {
     Cos = 6,
     /// Math.atan.
     Atan = 7,
+    /// Math.tan.
+    Tan = 8,
+    /// Math.sqrt.
+    Sqrt = 9,
     /// `Math.round(double)` widened to double for metrics.
     Round = 28,
 }

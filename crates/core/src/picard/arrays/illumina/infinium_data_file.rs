@@ -12,17 +12,17 @@ use rupicard_boundary::{
 use rupicard_spi::{bytes, runtime};
 use std::{fs::File, io::Read};
 
-pub(super) const PICARD: &str = "picard.PicardException";
-pub(super) const IO: &str = "java.io.IOException";
+pub(in crate::picard::arrays) const PICARD: &str = "picard.PicardException";
+pub(in crate::picard::arrays) const IO: &str = "java.io.IOException";
 
-pub(super) enum Error {
+pub(in crate::picard::arrays) enum Error {
     Eof,
     Message(&'static str, String),
     Format(&'static str, &'static str, Vec<Value>),
     BadInt(String),
     Bounds(i32, usize),
 }
-pub(super) type Parsed<T> = Result<T, Error>;
+pub(in crate::picard::arrays) type Parsed<T> = Result<T, Error>;
 
 impl Error {
     pub fn number(class: &'static str, pattern: &'static str, n: i32) -> Self {
@@ -51,7 +51,10 @@ impl Error {
     }
 }
 
-pub(super) fn read<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<Vec<u8>, Fault> {
+pub(in crate::picard::arrays) fn read<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<Vec<u8>, Fault> {
     let mut f = File::open(path.to_string_lossy())
         .map_err(|_| bytes::stream_open_error(ch, path, false))?;
     let mut data = vec![];
@@ -60,7 +63,7 @@ pub(super) fn read<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Resu
     Ok(data)
 }
 
-pub(super) fn wrap_io<T: Transport, U>(
+pub(in crate::picard::arrays) fn wrap_io<T: Transport, U>(
     ch: &mut Channel<T>,
     path: &JavaString,
     what: &str,
@@ -79,7 +82,7 @@ pub(super) fn wrap_io<T: Transport, U>(
     }
 }
 
-pub(super) struct Input<'a>(pub &'a [u8]);
+pub(in crate::picard::arrays) struct Input<'a>(pub &'a [u8]);
 
 impl<'a> Input<'a> {
     pub fn take(&mut self, n: usize) -> Parsed<&'a [u8]> {

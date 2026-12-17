@@ -15,7 +15,7 @@ use rupicard_boundary::{
 use rupicard_spi::functions::{Function, math};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) enum Field {
+pub(in crate::picard::arrays) enum Field {
     Scalar(Value),
     Integers(Vec<i32>),
     Bases(Vec<[u8; 2]>),
@@ -24,11 +24,11 @@ pub(super) enum Field {
 use Field::*;
 
 #[derive(Default)]
-pub(super) struct Gtc {
+pub(in crate::picard::arrays) struct Gtc {
     pub fields: BTreeMap<&'static str, Field>,
     transforms: Option<Vec<[f32; 6]>>,
-    snps: i32,
-    calls: i32,
+    pub snps: i32,
+    pub calls: i32,
     genotypes: [i32; 3],
 }
 
@@ -83,11 +83,13 @@ fn parse(mut f: Input<'_>) -> Parsed<Gtc> {
                     Scalar(Value::Int(offset)),
                 );
             }
-            10..=12 | 200 | 201 => {
-                f.string()?;
-            }
-            100 | 101 | 300 | 1016 => {
+            10..=12 | 100 | 101 | 200 | 201 | 300 | 1016 => {
                 let key = match tag {
+                    10 => "SampleName",
+                    11 => "SamplePlate",
+                    12 => "SampleWell",
+                    200 => "ImagingDate",
+                    201 => "AutoCallDate",
                     100 => "ClusterFile",
                     101 => "SnpManifest",
                     300 => "AutoCallVersion",
@@ -313,7 +315,7 @@ fn runtime_heap<T: Transport>(ch: &mut Channel<T>) -> Result<u64, Fault> {
     Ok(rupicard_spi::runtime::memory(ch)?.max as u64)
 }
 
-pub(super) fn load<T: Transport>(
+pub(in crate::picard::arrays) fn load<T: Transport>(
     ch: &mut Channel<T>,
     path: &JavaString,
     bpm: &JavaString,

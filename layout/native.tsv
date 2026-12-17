@@ -101,3 +101,5 @@ native	MergeBamAlignment	T20
 native	BaitDesigner	T06
 native	CollectSamErrorMetrics	T31
 native	CompareSAMs	T22
+native	CreateExtendedIlluminaManifest	T32B
+native	GtcToVcf	T32B

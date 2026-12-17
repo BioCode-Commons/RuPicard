@@ -8,6 +8,7 @@ use super::artifacts::collect_sequencing_artifact_metrics::Collector as Artifact
 use super::base_distribution_by_cycle_metrics::{self as bean, BaseDistributionByCycleMetrics};
 use super::collect_alignment_summary_metrics::CLASS as ALIGN;
 use super::collect_gc_bias_metrics::Collector as Gc;
+use super::collect_rna_seq_metrics::Collector as Rna;
 use super::directed::insert_size_metrics_collector as insert;
 use super::histogram_generator::HistogramGenerator;
 use super::single_pass_sam_program::{Metrics, ReadError, boolean};
@@ -77,6 +78,14 @@ impl<T: Transport> Program<T> for CollectMultipleMetrics {
 
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
         for name in &self.programs {
+            if name == "RnaSeqMetrics" && field(clp, CLASS, "REF_FLAT")? == Value::Null {
+                return Err(picard_exception(
+                    clp.ch,
+                    &JavaString::of(
+                        "The RnaSeqMetrics program needs a gene annotations file, please set REF_FLAT in the command line",
+                    ),
+                ));
+            }
             if matches!(
                 name.as_str(),
                 "CollectGcBiasMetrics" | "CollectSequencingArtifactMetrics"
@@ -247,6 +256,7 @@ enum Collector {
     Inserts(insert::Settings, Groups<insert::Unit>),
     Quality(Quality),
     Gc(Box<Gc>),
+    Rna(Box<Rna>),
     Artifacts(Box<Artifacts>),
 }
 
@@ -277,6 +287,7 @@ impl Files {
             "QualityScoreDistribution" => ("quality_distribution_metrics", "quality_distribution"),
             "MeanQualityByCycle" => ("quality_by_cycle_metrics", "quality_by_cycle"),
             "CollectQualityYieldMetrics" => ("quality_yield_metrics", ""),
+            "RnaSeqMetrics" => ("rna_metrics", "rna_coverage"),
             "CollectGcBiasMetrics" => ("gc_bias.detail_metrics", "gc_bias"),
             "CollectSequencingArtifactMetrics" => ("", ""),
             _ => return Err(Fault::Internal(format!("unrouted program {name}"))),
@@ -347,6 +358,12 @@ impl Files {
                 Collector::Quality(Quality::Distribution(Box::new([[0; 128]; 2])))
             }
             "CollectQualityYieldMetrics" => Collector::Quality(Quality::Yield(Default::default())),
+            "RnaSeqMetrics" => Collector::Rna(Box::new(Rna::setup_multiple(
+                clp,
+                header,
+                input,
+                chart.clone(),
+            )?)),
             "CollectGcBiasMetrics" => {
                 let mut fields = vec![(
                     "SUMMARY_OUTPUT",
@@ -395,6 +412,7 @@ impl Collector {
             Self::Inserts(settings, groups) => {
                 settings.accept(groups, r).map_err(|e| pair_error(ch, e))
             }
+            Self::Rna(rna) => rna.accept(ch, r, reference),
             Self::Gc(gc) => gc.accept(ch, r, reference),
             Self::Artifacts(art) => art.accept(ch, r, reference),
             Self::Quality(q) => q.accept(r).map_err(|e| match e {
@@ -422,6 +440,7 @@ impl Child {
             collector,
         } = self;
         let (script, failure, library) = match collector {
+            Collector::Rna(rna) => return rna.finish(clp, &output),
             Collector::Gc(gc) => return gc.finish(clp, &output),
             Collector::Artifacts(art) => return art.finish(clp, &output),
             Collector::Alignment(settings, group) => {

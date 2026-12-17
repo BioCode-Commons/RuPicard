@@ -22,6 +22,8 @@ final class Family4Math {
     static final int SIN = 5;
     static final int COS = 6;
     static final int ATAN = 7;
+    static final int TAN = 8;
+    static final int SQRT = 9;
     static final int ROUND = 28;
 
     static final int TWO_COLUMNS = 0;
@@ -30,7 +32,7 @@ final class Family4Math {
 
     static int call(final In in, final Out out) throws Stock.Raised {
         final int function = in.u8();
-        if (function > ATAN && function != ROUND) {
+        if (function > SQRT && function != ROUND) {
             throw new ProtocolError("unknown function " + function);
         }
         final int shape = function == POW ? in.u8() : CONSTANT_EXPONENT;
@@ -48,6 +50,8 @@ final class Family4Math {
                 case SIN: for (int i = 0; i < n; i++) r[i] = Math.sin(x[i]); break;
                 case COS: for (int i = 0; i < n; i++) r[i] = Math.cos(x[i]); break;
                 case ATAN: for (int i = 0; i < n; i++) r[i] = Math.atan(x[i]); break;
+                case TAN: for (int i = 0; i < n; i++) r[i] = Math.tan(x[i]); break;
+                case SQRT: for (int i = 0; i < n; i++) r[i] = Math.sqrt(x[i]); break;
                 case EXP: for (int i = 0; i < n; i++) r[i] = Math.exp(x[i]); break;
                 case LOG: for (int i = 0; i < n; i++) r[i] = Math.log(x[i]); break;
                 case LOG10: for (int i = 0; i < n; i++) r[i] = Math.log10(x[i]); break;

@@ -1,1 +1,27 @@
 //! Port of `picard/arrays/illumina/ArraysControlInfo.java` (owner: T32A).
+
+pub(in crate::picard::arrays) const CONTROLS: &[(&str, &str)] = &[
+    ("DNP(High)", "Staining"),
+    ("DNP(Bgnd)", "Staining"),
+    ("Biotin(High)", "Staining"),
+    ("Biotin(Bgnd)", "Staining"),
+    ("Extension(A)", "Extension"),
+    ("Extension(T)", "Extension"),
+    ("Extension(C)", "Extension"),
+    ("Extension(G)", "Extension"),
+    ("TargetRemoval", "TargetRemoval"),
+    ("Hyb(High)", "Hybridization"),
+    ("Hyb(Medium)", "Hybridization"),
+    ("Hyb(Low)", "Hybridization"),
+    ("String(PM)", "Stringency"),
+    ("String(MM)", "Stringency"),
+    ("NSB(Bgnd)Red", "Non-SpecificBinding"),
+    ("NSB(Bgnd)Purple", "Non-SpecificBinding"),
+    ("NSB(Bgnd)Blue", "Non-SpecificBinding"),
+    ("NSB(Bgnd)Green", "Non-SpecificBinding"),
+    ("NP(A)", "Non-Polymorphic"),
+    ("NP(T)", "Non-Polymorphic"),
+    ("NP(C)", "Non-Polymorphic"),
+    ("NP(G)", "Non-Polymorphic"),
+    ("Restore", "Restoration"),
+];
