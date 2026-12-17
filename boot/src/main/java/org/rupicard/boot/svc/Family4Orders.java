@@ -33,6 +33,8 @@ final class Family4Orders {
     private static final int PUT_ALL = 6; // container, source: addAll, or putAll of a map into a map
     private static final int REMOVE_ALL = 7; // set, source
 
+    private static final int COMPUTE_IF_ABSENT = 10; // map, key
+
     // a source: u8 and its argument
     private static final int LIST = 0; // i32 n, n x i32 key
     private static final int CONTAINER = 1; // i32
@@ -90,6 +92,12 @@ final class Family4Orders {
                     throw new ProtocolError("a key twice for a collector");
                 }
                 containers.add(Stock.call(() -> list.stream().collect(Collectors.toMap(k -> k, k -> 0))));
+                break;
+            }
+            case COMPUTE_IF_ABSENT: {
+                final Map<Object, Integer> to = map(container());
+                final Object key = key();
+                Stock.run(() -> to.computeIfAbsent(key, k -> 0));
                 break;
             }
             case PUT:

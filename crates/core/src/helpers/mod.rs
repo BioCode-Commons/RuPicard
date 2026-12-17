@@ -4,6 +4,7 @@ pub mod h_discover;
 pub mod h_fpreads;
 pub mod h_tile;
 pub mod hts_fastq;
+pub mod hts_fingerprint;
 pub mod hts_metrics2;
 pub mod hts_records;
 pub mod hts_records2;

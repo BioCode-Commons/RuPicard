@@ -49,3 +49,6 @@ native	CollectDuplicateMetrics	T15
 native	CreateBafRegressMetricsFile	T07
 native	SetNmMdAndUqTags	T02
 native	SetNmAndUqTags	T02
+native	LiftOverHaplotypeMap	T25
+native	CheckFingerprint	T25
+native	ConvertHaplotypeDatabaseToVcf	T25

@@ -72,3 +72,4 @@ module	helpers	crates/core/src/helpers/hts_metrics2.rs	T10
 module	helpers	crates/core/src/helpers/hts_records2.rs	T01
 module	helpers	crates/core/src/helpers/hts_sort.rs	T01
 module	helpers	crates/core/src/helpers/hts_wgs.rs	T19
+module	helpers	crates/core/src/helpers/hts_fingerprint.rs	T25

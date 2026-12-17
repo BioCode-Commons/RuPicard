@@ -35,6 +35,7 @@ public final class Family4 implements Family {
     static final int DIGEST = 10;
     static final int ORDERS = 11;
     static final int GAUSSIAN = 12;
+    static final int FORMAT_NUMBERS = 13;
 
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
@@ -61,6 +62,8 @@ public final class Family4 implements Family {
                 return Family4Digest.call(handle, in, out);
             case ORDERS:
                 return Family4Orders.call(in, out);
+            case FORMAT_NUMBERS:
+                return Family4Numbers.call(in, out);
             case GAUSSIAN:
                 return Family4Gaussian.next(handle, in, out);
             default:
