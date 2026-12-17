@@ -1,0 +1,46 @@
+schema = "rupicard-routing/1"
+tool = "CollectIlluminaLaneMetrics"
+
+[names]
+CREATE_MD5_FILE = []
+FILE_EXTENSION = ["EXT"]
+OUTPUT_DIRECTORY = []
+OUTPUT_PREFIX = ["O"]
+RUN_DIRECTORY = []
+VALIDATION_STRINGENCY = []
+
+[[rule]]
+id = "run-modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-regular", "output-regular"]
+require = ["RUN_DIRECTORY", "OUTPUT_DIRECTORY", "OUTPUT_PREFIX"]
+[rule.values]
+CREATE_MD5_FILE = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+[rule.paths]
+FILE_EXTENSION = ["plain"]
+OUTPUT_DIRECTORY = ["plain"]
+OUTPUT_PREFIX = ["plain"]
+RUN_DIRECTORY = ["plain"]
+
+[[rule]]
+id = "run-legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-regular", "output-regular"]
+require = ["RUN_DIRECTORY", "OUTPUT_DIRECTORY", "OUTPUT_PREFIX"]
+[rule.values]
+CREATE_MD5_FILE = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+[rule.paths]
+FILE_EXTENSION = ["plain"]
+OUTPUT_DIRECTORY = ["plain"]
+OUTPUT_PREFIX = ["plain"]
+RUN_DIRECTORY = ["plain"]

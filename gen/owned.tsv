@@ -23,6 +23,7 @@ crates/core/src/helpers/hts_precheck.rs	module:helpers	T02
 crates/core/src/helpers/hts_records.rs	module:helpers	T01
 crates/core/src/helpers/hts_records2.rs	module:helpers	T01
 crates/core/src/helpers/hts_records3.rs	module:helpers	T03
+crates/core/src/helpers/hts_runfolder.rs	module:helpers	T33C
 crates/core/src/helpers/hts_sort.rs	module:helpers	T01
 crates/core/src/helpers/hts_svc.rs	module:helpers	T01
 crates/core/src/helpers/hts_vcf.rs	module:helpers	T05

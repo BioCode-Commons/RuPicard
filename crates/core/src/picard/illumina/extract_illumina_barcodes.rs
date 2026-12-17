@@ -82,7 +82,11 @@ impl<T: Transport> Program<T> for ExtractIlluminaBarcodes {
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
         let metrics_file = JavaString::of(&file(clp, EXTRACT, "METRICS_FILE")?);
         bytes::assert_file_is_writable(clp.ch, &metrics_file)?;
-        let out = file(clp, CLASS, "OUTPUT_DIR")?;
+        let out = match field(clp, CLASS, "OUTPUT_DIR")? {
+            Value::File(path) => path.to_string_lossy(),
+            Value::Null => file(clp, EXTRACT, "BASECALLS_DIR")?,
+            _ => return Err(Fault::Internal("invalid OUTPUT_DIR".into())),
+        };
         bytes::assert_directory_is_writable(clp.ch, &JavaString::of(&out))?;
         info(
             clp.ch,

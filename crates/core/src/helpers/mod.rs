@@ -15,6 +15,7 @@ pub mod hts_precheck;
 pub mod hts_records;
 pub mod hts_records2;
 pub mod hts_records3;
+pub mod hts_runfolder;
 pub mod hts_sort;
 pub mod hts_svc;
 pub mod hts_vcf;

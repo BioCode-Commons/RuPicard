@@ -30,6 +30,7 @@
 //!   - `name`: a String that becomes part of a file name, as it is or with
 //!     characters other than letters and digits replaced by `_`, in a directory
 //!     that another argument gives (so the tool needs a `dir` or `beside` row);
+//!   - `tree`: an input run folder with a command-specific closed inventory;
 //!   - `tmp`: a directory for new temporary files;
 //!   - `derived`: only usable as a prefix described by a `files` row;
 //!
@@ -82,6 +83,8 @@ pub enum Form {
     Name,
     /// The launcher cannot tell where the files are.
     Derived,
+    /// A bounded Illumina run tree, including position files.
+    Tree,
     /// A directory for new temporary files.
     Tmp,
 }
@@ -299,10 +302,11 @@ fn parse_io(uses: &str, form: &str, endings: &str) -> Result<IoUse, String> {
         "prefix" => Form::Prefix,
         "name" => Form::Name,
         "derived" => Form::Derived,
+        "tree" => Form::Tree,
         "tmp" => Form::Tmp,
         _ => {
             return Err(format!(
-                "form {form:?} is not path, beside, dir, prefix, name, derived or tmp"
+                "form {form:?} is not path, beside, dir, prefix, name, derived, tree or tmp"
             ));
         }
     };
@@ -318,7 +322,10 @@ fn parse_io(uses: &str, form: &str, endings: &str) -> Result<IoUse, String> {
     if !input && !output && form != Form::Path {
         return Err("use none goes with form path".to_string());
     }
-    if !matches!(form, Form::Path | Form::Derived) && (input || !output) {
+    if form == Form::Tree && (!input || output) {
+        return Err("tree requires use in".into());
+    }
+    if !matches!(form, Form::Path | Form::Derived | Form::Tree) && (input || !output) {
         return Err("forms beside, dir, prefix, name and tmp go with use out".to_string());
     }
     if !endings.is_empty() && !(input && form == Form::Path) {
@@ -480,6 +487,26 @@ impl IoArgs {
                     r.tool, r.long
                 ));
             };
+            if r.io.form == Form::Tree
+                && !matches!(
+                    (r.tool.as_str(), r.long.as_str()),
+                    ("CollectIlluminaLaneMetrics", "RUN_DIRECTORY")
+                        | (
+                            "CollectIlluminaBasecallingMetrics"
+                                | "IlluminaBasecallsToSam"
+                                | "IlluminaBasecallsToFastq",
+                            "BARCODES_DIR" | "BASECALLS_DIR"
+                        )
+                        | (
+                            "CheckIlluminaDirectory"
+                                | "CollectHiSeqXPfFailMetrics"
+                                | "ExtractIlluminaBarcodes",
+                            "BASECALLS_DIR"
+                        )
+                )
+            {
+                return Err(format!("unsupported tree {} {}", r.tool, r.long));
+            }
             if d.special || !argschema::may_hold_path(&d.java_type) {
                 return Err(format!(
                     "{} {} ({}) cannot be an input or output",

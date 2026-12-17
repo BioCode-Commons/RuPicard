@@ -103,3 +103,11 @@ native	CollectSamErrorMetrics	T31
 native	CompareSAMs	T22
 native	CreateExtendedIlluminaManifest	T32B
 native	GtcToVcf	T32B
+native	ExtractIlluminaBarcodes	T33C
+native	CollectIlluminaBasecallingMetrics	T33B
+native	CollectHiSeqXPfFailMetrics	T33B
+native	IlluminaBasecallsToSam	T33C
+native	IlluminaBasecallsToFastq	T33C
+native	CollectIlluminaLaneMetrics	T33B
+native	CheckIlluminaDirectory	T33B
+native	AccumulateVariantCallingMetrics	T27
