@@ -5,8 +5,7 @@
 use crate::helpers::{hts_records as hts, hts_sort as sort};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use ruhtsjdk::htsjdk::samtools::{
-    MergingSamRecordIterator, SamFileHeaderMerger, SamInputResource, SamMergeError, SamReader,
-    SamReaderFactory, SortOrder, ValidationStringency,
+    MergingSamRecordIterator, SamFileHeaderMerger, SamMergeError, SamReader, SortOrder,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -112,24 +111,16 @@ impl<T: Transport> Program<T> for MergeSamFiles {
             header.addComment(&comment);
         }
         header.setSortOrder(order);
-        // The record writer takes a reader for its header. Supply just the
-        // merged SAM header in memory, without reopening any path. Its block
-        // sink preserves pending BAI bytes and exception causes on EFBIG.
-        let text = header.getSAMString();
-        let header_only = SamReaderFactory::makeDefault()
-            .setValidationStringency(ValidationStringency::SILENT)
-            .openResource(SamInputResource::ofInputStream(text.as_bytes()))
-            .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
-        let mut writer = hts::writer(ch, &header_only, &output, &opts)?;
-        let mut sorter = if presorted {
-            None
-        } else {
-            let header = writer
-                .shared_header()
-                .ok_or_else(|| Fault::Internal("missing output header".into()))?;
-            Some(sort::Sorter::new(ch, header, &opts)?)
-        };
+        let mut writer = hts::writer_with_header(ch, header.into(), &output, &opts)?;
         let result = (|| {
+            let mut sorter = if presorted {
+                None
+            } else {
+                let header = writer
+                    .shared_header()
+                    .ok_or_else(|| Fault::Internal("missing output header".into()))?;
+                Some(sort::Sorter::new(ch, header, &opts)?)
+            };
             let mut progress = hts::Progress::new(ch)?;
             for item in iter {
                 let rec = item.map_err(|e| merge_error(ch, e))?;
@@ -142,21 +133,20 @@ impl<T: Transport> Program<T> for MergeSamFiles {
                     progress.add(ch, CLASS, &mut writer, &output, rec)?;
                 }
             }
-            sort::info(ch, CLASS, "Finished reading inputs.")
+            sort::info(ch, CLASS, "Finished reading inputs.")?;
+            Ok(sorter)
         })();
+        let result = result.and_then(|sorter| {
+            let _ = reader.close();
+            if let Some(sorter) = sorter {
+                writer.set_sort_order_checking(ch, false, &output)?;
+                sorter.drain(ch, &output, |ch, mut rec| writer.add(ch, &mut rec, &output))?;
+            }
+            Ok(())
+        });
         if let Err(e) = result {
             writer.abandon(ch)?;
             return Err(e);
-        }
-        let _ = reader.close();
-        if let Some(sorter) = sorter {
-            writer.set_sort_order_checking(ch, false, &output)?;
-            if let Err(e) =
-                sorter.drain(ch, &output, |ch, mut rec| writer.add(ch, &mut rec, &output))
-            {
-                writer.abandon(ch)?;
-                return Err(e);
-            }
         }
         writer.close(ch, &output)?;
         Ok(0)

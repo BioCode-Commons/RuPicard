@@ -4,23 +4,25 @@ use super::umi_util::Barcodes;
 use super::util::abstract_mark_duplicates_command_line_program::{Options, Programs, caps};
 use super::util::library_id_generator::Libraries;
 use super::util::optical_duplicate_finder::{self, Progress};
-use super::util::read_ends_for_mark_duplicates::{End, size_of};
+use super::util::read_ends_for_mark_duplicates::{End, Ranges, ReadEnd, size_of};
 use super::util::read_ends_for_mark_duplicates_codec::{Codec, Member, MemberCodec};
 use crate::helpers::hts_records as hts;
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception;
 use ruhtsjdk::htsjdk::samtools::util::{SortingCollection, SortingError, SortingLongCollection};
 use ruhtsjdk::htsjdk::samtools::{
-    CoordinateSortedPairInfoMap, GroupOrder, PairInfoMapError, SAMFileWriterFactory, SAMRecord,
-    SAMRecordError, SAMTagValue, SamReader, SamReaderFactory, SamReaderFactoryOption, SortOrder,
+    CoordinateSortedPairInfoMap, GroupOrder, PairInfoMapError, SAMRecord, SAMRecordError,
+    SAMTagValue, SamReader, SamReaderFactory, SamReaderFactoryOption, SortOrder,
     ValidationStringency,
 };
 use rupicard_boundary::batch::Caps;
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{bytes, runtime};
+use rupicard_spi::{bytes, markdup_sort, runtime};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 pub(crate) const CLASS: &str = "picard.sam.markduplicates.MarkDuplicates";
 
@@ -103,7 +105,104 @@ impl<T: Transport> Program<T> for MarkDuplicates {
     }
 }
 
-type SortedEnds = SortingCollection<End, Codec, fn(&End, &End) -> i32>;
+type EndOrder = Box<dyn Fn(&End, &End) -> i32>;
+
+struct SortedEnds {
+    native: SortingCollection<End, Codec, EndOrder>,
+    replay: Rc<Cell<bool>>,
+    ranges: Ranges,
+    limit: i32,
+    dirs: Vec<String>,
+    barcodes: bool,
+    caps: Caps,
+    java: Option<markdup_sort::Sort>,
+}
+
+impl SortedEnds {
+    fn new(opts: &Options, caps: Caps, limit: i32) -> Result<Self, SortingError> {
+        let replay = Rc::new(Cell::new(false));
+        let restore = replay.clone();
+        let order: EndOrder = Box::new(move |a, b| if restore.get() { 0 } else { a.compare(b) });
+        Ok(Self {
+            native: SortingCollection::newInstanceFromPaths(Codec, order, limit, &opts.tmp)?,
+            replay,
+            ranges: Ranges::default(),
+            limit,
+            dirs: opts.tmp.clone(),
+            barcodes: opts.use_barcodes(),
+            caps,
+            java: None,
+        })
+    }
+
+    fn add<T: Transport>(&mut self, ch: &mut Channel<T>, end: End) -> Result<(), Fault> {
+        if let Some(sort) = &mut self.java {
+            return sort.add(ch, end);
+        }
+        if !self.ranges.overflow(&end) {
+            return self.native.add(end).map_err(|e| sort_error(ch, e));
+        }
+
+        // Before the first risky end, every completed run was safely sorted.
+        // With all keys equal RuHTSJDK preserves the unsorted tail and drains
+        // the runs in creation order. A stable re-sort leaves each completed
+        // run unchanged. The JVM sees the tail in insertion order, at exactly
+        // the original limit, and handles even a risk confined to the merge.
+        let mut sort =
+            markdup_sort::Sort::open(ch, &self.caps, self.barcodes, self.limit, &self.dirs)?;
+        self.replay.set(true);
+        for row in self.native.iterator().map_err(|e| sort_error(ch, e))? {
+            let row = row.map_err(|e| sort_error(ch, e))?;
+            sort.add(ch, row)?;
+        }
+        self.native.cleanup();
+        sort.add(ch, end)?;
+        self.java = Some(sort);
+        Ok(())
+    }
+
+    fn done<T: Transport>(&mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        if let Some(sort) = &mut self.java {
+            sort.done(ch)
+        } else {
+            self.native.doneAdding().map_err(|e| sort_error(ch, e))
+        }
+    }
+
+    fn drain<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        mut visit: impl FnMut(&mut Channel<T>, End) -> Result<(), Fault>,
+    ) -> Result<(), Fault> {
+        if let Some(sort) = &mut self.java {
+            loop {
+                let batch = sort.next(ch)?;
+                if batch.is_empty() {
+                    break;
+                }
+                for &end in batch {
+                    visit(ch, end)?;
+                }
+            }
+        } else {
+            for item in self.native.iterator().map_err(|e| sort_error(ch, e))? {
+                let end = item.map_err(|e| sort_error(ch, e))?;
+                visit(ch, end)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn cleanup<T: Transport>(&mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        if let Some(sort) = self.java.take() {
+            sort.cleanup(ch)
+        } else {
+            self.native.cleanup();
+            Ok(())
+        }
+    }
+}
+
 struct Ends {
     pairs: SortedEnds,
     fragments: SortedEnds,
@@ -190,13 +289,11 @@ impl Ends {
         record: Pending,
     ) -> Result<(), Fault> {
         let Pending { end, key, read_one } = record;
-        self.fragments.add(end).map_err(|e| sort_error(ch, e))?;
+        self.fragments.add(ch, end)?;
         if let Some(key) = key
             && let Some(mate) = mates.pair(key, end).map_err(|e| map_error(ch, e))?
         {
-            self.pairs
-                .add(mate.pair(end, read_one))
-                .map_err(|e| sort_error(ch, e))?;
+            self.pairs.add(ch, mate.pair(end, read_one))?;
         }
         Ok(())
     }
@@ -219,10 +316,7 @@ fn build<T: Transport>(
             s(" data points before spilling to disk."),
         ],
     )?;
-    let mut new_sort = || {
-        SortedEnds::newInstanceFromPaths(Codec, End::compare, limit, &opts.tmp)
-            .map_err(|e| sort_error(ch, e))
-    };
+    let mut new_sort = || SortedEnds::new(opts, *caps, limit).map_err(|e| sort_error(ch, e));
     let mut ends = Ends {
         pairs: new_sort()?,
         fragments: new_sort()?,
@@ -350,8 +444,8 @@ fn build<T: Transport>(
         ],
     )?;
     it.close();
-    ends.pairs.doneAdding().map_err(|e| sort_error(ch, e))?;
-    ends.fragments.doneAdding().map_err(|e| sort_error(ch, e))?;
+    ends.pairs.done(ch)?;
+    ends.fragments.done(ch)?;
     Ok((ends, libraries, pg))
 }
 
@@ -397,6 +491,9 @@ impl Ends {
         let duplicates =
             SortingLongCollection::new(limit, &opts.tmp).map_err(|e| sort_error(ch, e))?;
         let members = if opts.tag_members {
+            // Comparator.comparing(read -> read.readIndexInFile) orders the
+            // narrowed signed int directly. SortingLongCollection also compares
+            // primitive values directly, including at its spill merge.
             Some(
                 Members::newInstanceFromPaths(
                     MemberCodec,
@@ -429,8 +526,7 @@ impl Ends {
             ),
         ] {
             info(ch, &[s(message)])?;
-            for item in sort.iterator().map_err(|e| sort_error(ch, e))? {
-                let end = item.map_err(|e| sort_error(ch, e))?;
+            sort.drain(ch, |ch, end| {
                 if group
                     .first()
                     .is_some_and(|first| !end.comparable(first, pairs))
@@ -439,12 +535,13 @@ impl Ends {
                     group.clear();
                 }
                 group.push(end);
-            }
+                Ok(())
+            })?;
             if !group.is_empty() {
                 indices.mark(ch, caps, opts, libraries, &group, pairs)?;
                 group.clear();
             }
-            sort.cleanup();
+            sort.cleanup(ch)?;
         }
         info(ch, &[s("Sorting list of duplicate records.")])?;
         indices
@@ -609,24 +706,8 @@ fn write_bam<T: Transport>(
     }
     pg.chain(clp, caps, &mut output_header)?;
     let ch = &mut *clp.ch;
-    // The shared copy writer takes the original reader header. We need a
-    // clone with the new program chain, so pass it directly to the factory.
-    let mut writer = SAMFileWriterFactory::new()
-        .setCreateIndex(opts.common.create_index)
-        .setCreateMd5File(opts.common.create_md5_file)
-        .setCompressionLevel(opts.common.compression_level)
-        .makeBAMWriter(output_header, true, &opts.output)
-        .map_err(|e| {
-            if e.getMessage()
-                .is_some_and(|m| m.starts_with("Error opening file: "))
-            {
-                hts::open_error(ch, &opts.output)
-            } else {
-                hts::write_error(ch, e, &opts.output)
-            }
-        })?;
+    let mut writer = hts::writer_with_header(ch, output_header.into(), &opts.output, &opts.common)?;
     let body = (|| {
-        hts::log_deflater(ch)?;
         let mut optical = indices
             .optical
             .as_mut()
@@ -711,9 +792,7 @@ fn write_bam<T: Transport>(
             } else {
                 None
             };
-            writer
-                .addAlignment(rec)
-                .map_err(|e| hts::write_error(ch, e, &opts.output))?;
+            writer.add(ch, &mut rec, &opts.output)?;
             if progress.tick(ch)? {
                 progress.report(ch, CLASS, &last.0, last.1, report_name.as_deref())?;
             }
@@ -732,9 +811,7 @@ fn write_bam<T: Transport>(
         Ok(())
     })();
     // try-with-resources also finalizes a partial BAM on an iteration error.
-    let close = writer
-        .close()
-        .map_err(|e| hts::write_error(ch, e, &opts.output));
+    let close = writer.close(ch, &opts.output);
     if let (Err(Fault::Thrown(primary)), Err(Fault::Thrown(secondary))) = (&body, &close) {
         runtime::token_suppress(ch, primary.id, secondary.id)?;
     }

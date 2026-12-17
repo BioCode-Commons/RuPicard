@@ -117,6 +117,9 @@ impl Finder {
         Ok(flags)
     }
 
+    // OpticalDuplicateFinder uses subtraction only for the distance test
+    // (including abs(MIN_VALUE)). Its graph selects by direct x/y comparisons
+    // in cluster iteration order. Neither step sorts locations.
     fn close(&self, a: &End, b: &End) -> bool {
         a.x.wrapping_sub(b.x).wrapping_abs() <= self.distance
             && a.y.wrapping_sub(b.y).wrapping_abs() <= self.distance

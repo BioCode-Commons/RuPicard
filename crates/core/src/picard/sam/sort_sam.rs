@@ -28,7 +28,7 @@ impl<T: Transport> Program<T> for SortSam {
             .map_err(|e| hts::write_error(ch, e.into(), &output))?;
         header.setSortOrder(order);
         let header = Arc::new(header);
-        let mut writer = sort::writer(ch, header.clone(), &output, &opts)?;
+        let mut writer = hts::writer_with_header(ch, header.clone(), &output, &opts)?;
         let result = (|| {
             let mut sorter = sort::Sorter::new(ch, header, &opts)?;
             let mut wrote = Progress::new(ch, "Wrote", "records from a sorting collection")?;
@@ -47,26 +47,20 @@ impl<T: Transport> Program<T> for SortSam {
                 "Finished reading inputs, merging and writing to output now.",
             )?;
             let _ = reader.close(); // CloserUtil
-            writer
-                .setSortOrderChecking(false)
-                .map_err(|e| hts::write_error(ch, e, &output))?;
-            sorter.drain(ch, &output, |ch, rec| {
+            writer.set_sort_order_checking(ch, false, &output)?;
+            sorter.drain(ch, &output, |ch, mut rec| {
                 wrote.observe(&rec);
-                writer
-                    .addAlignment(rec)
-                    .map_err(|e| hts::write_error(ch, e, &output))?;
+                writer.add(ch, &mut rec, &output)?;
                 wrote.report(ch)
             })
         })();
         if let Err(e) = result {
             // Picard abandons unfinished BAM and BAI buffers. The separate
             // sorting collection has already dropped its temporary files.
-            std::mem::forget(writer);
+            writer.abandon(ch)?;
             return Err(e);
         }
-        writer
-            .close()
-            .map_err(|e| hts::write_error(ch, e, &output))?;
+        writer.close(ch, &output)?;
         Ok(0)
     }
 }

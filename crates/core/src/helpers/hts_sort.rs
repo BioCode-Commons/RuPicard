@@ -5,10 +5,10 @@
 
 use crate::helpers::hts_records as hts;
 use crate::picard::cmdline::command_line_program::{Clp, CommonArguments};
-use ruhtsjdk::htsjdk::samtools::util::{SortingCollection, SortingError};
+use ruhtsjdk::htsjdk::samtools::util::SortingCollection;
 use ruhtsjdk::htsjdk::samtools::{
-    BAMRecordCodec, FactorySAMFileWriter, SAMFileHeader, SAMFileWriterFactory, SAMFileWriterImpl,
-    SAMRecord, SAMRecordError, SAMWriterError, SortOrder,
+    BAMRecordCodec, SAMFileHeader, SAMFileWriterImpl, SAMRecord, SAMRecordError, SAMWriterError,
+    SortOrder,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -34,29 +34,6 @@ pub(crate) fn info<T: Transport>(ch: &mut Channel<T>, class: &str, msg: &str) ->
         &[Value::Str(JavaString::of(msg))],
     )?;
     ch.flush()
-}
-
-/// The factory owns the digest and index. Retry only the specific failure
-/// from File::create, never a failure initializing a sidecar or header.
-pub(crate) fn writer<T: Transport>(
-    ch: &mut Channel<T>,
-    header: Arc<SAMFileHeader>,
-    output: &str,
-    opts: &CommonArguments,
-) -> Result<FactorySAMFileWriter<'static>, Fault> {
-    let result = SAMFileWriterFactory::new()
-        .setUseAsyncIo(false)
-        .setCreateIndex(opts.create_index)
-        .setCreateMd5File(opts.create_md5_file)
-        .setCompressionLevel(opts.compression_level)
-        .makeBAMWriter(header, true, output);
-    if let Err(SAMWriterError::Sorting(SortingError::RuntimeIOException(e))) = &result
-        && e.to_string().starts_with("Error opening file: ")
-    {
-        return Err(hts::open_error(ch, output));
-    }
-    hts::log_deflater(ch)?;
-    result.map_err(|e| hts::write_error(ch, e, output))
 }
 
 type Compare = Box<dyn Fn(&SAMRecord, &SAMRecord) -> i32>;
