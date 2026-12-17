@@ -1,8 +1,8 @@
 //! Port of `picard/sam/ReorderSam.java` (owner: T02).
 
 use ruhtsjdk::htsjdk::samtools::{
-    FactorySAMFileWriter, SAMException, SAMFileHeader, SAMHeaderError, SAMRecord,
-    SAMSequenceDictionary, SAMTag, SamReadIterator, SamReader,
+    SAMException, SAMFileHeader, SAMHeaderError, SAMRecord, SAMSequenceDictionary, SAMTag,
+    SamReadIterator, SamReader,
 };
 use ruhtsjdk::htsjdk::variant::utils::DictionaryType;
 use rupicard_boundary::channel::{Channel, Fault, Transport};
@@ -145,7 +145,7 @@ fn new_index<T: Transport>(
 struct Output<'a> {
     path: &'a str,
     header: Arc<SAMFileHeader>,
-    writer: FactorySAMFileWriter<'static>,
+    writer: hts::Writer,
     order: Vec<i32>,
 }
 
@@ -187,9 +187,7 @@ impl Output<'_> {
             }
             read.setMateReferenceIndex(new_mate)
                 .map_err(|e| bam::record_error(ch, e))?;
-            self.writer
-                .addAlignment(read)
-                .map_err(|e| hts::write_error(ch, e, self.path))?;
+            self.writer.add(ch, &mut read, self.path)?;
         }
         iter.close();
         let msg = runtime::format(ch, "Wrote %d reads", &[Value::Long(count)])?;
@@ -251,7 +249,7 @@ impl<T: Transport> Program<T> for ReorderSam {
         let header = Arc::new(header);
         log(ch, Level::Info, "Writing reads...")?;
         let indexed = reader.hasIndex();
-        let writer = bam::writer(ch, header.clone(), &output, &opts, false, true)?;
+        let writer = hts::configured_writer(ch, header.clone(), &output, &opts, false, true, None)?;
         let mut out = Output {
             path: &output,
             header,
@@ -276,10 +274,7 @@ impl<T: Transport> Program<T> for ReorderSam {
             }
         })();
         // try-with-resources drains the sort even after an input error.
-        let close = out
-            .writer
-            .close()
-            .map_err(|e| hts::write_error(ch, e, &output));
+        let close = out.writer.close(ch, &output);
         let _ = reader.close();
         if let (Err(Fault::Thrown(first)), Err(Fault::Thrown(second))) = (&result, &close) {
             runtime::token_suppress(ch, first.id, second.id)?;

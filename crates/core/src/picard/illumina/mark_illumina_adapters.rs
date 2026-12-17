@@ -1,6 +1,4 @@
 //! Port of `picard/illumina/MarkIlluminaAdapters.java` (owner: T04).
-//! Only thresholds 0 and 1 are admitted. The former skips pruning, and
-//! the latter selects the sole observed adapter at its first match.
 
 use std::borrow::Cow;
 use std::fs::File;
@@ -11,6 +9,7 @@ use ruhtsjdk::htsjdk::samtools::{SAMRecord, SAMTagValue, SamReader, SortOrder};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
+use rupicard_spi::functions::{Container, Key, Order, Step};
 use rupicard_spi::{bytes, runtime};
 
 use crate::helpers::{hts_fastq as fq, hts_records as hts};
@@ -35,7 +34,8 @@ const FIVE: &str = "CTCTTTCCCTACACGACGCTCTTCCGATCT";
 struct Marker {
     adapters: Vec<&'static [u8]>,
     five: String,
-    select: bool,
+    threshold: usize,
+    hits: Vec<usize>,
 }
 
 fn bases(rec: &SAMRecord) -> Cow<'_, [u8]> {
@@ -80,11 +80,51 @@ fn mark<T: Transport>(
 }
 
 impl Marker {
-    fn matched(&mut self, adapter: &'static [u8]) {
-        if self.select {
-            self.adapters = vec![adapter];
-            self.select = false;
+    // Picard's reverse TreeMap overwrites a tie with the last key
+    // visited in seenCounts. Only one adapter is kept on these routes.
+    fn retained<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        adapter: &[u8],
+    ) -> Result<bool, Fault> {
+        if self.threshold == 0 {
+            return Ok(true);
         }
+        let id = usize::from(adapter == THREE[1]);
+        self.hits.push(id);
+        if self.hits.len() < self.threshold {
+            return Ok(true);
+        }
+
+        // Picard 3.5.0 TruncatedAdapterPair.hashCode(), observed for
+        // exactly THREE and FIVE with rust-tests/cmds/fastq/AdapterKeys.java.
+        const HASH: [i32; 2] = [-1_612_455_250, -1_304_105_748];
+        let mut counts = [0; 2];
+        let steps: Vec<_> = self
+            .hits
+            .iter()
+            .map(|&i| {
+                counts[i] += 1;
+                Step::Put(Key::Ticket {
+                    id: i as i32,
+                    hash: HASH[i],
+                })
+            })
+            .collect();
+        let caps = hts::order_caps(ch)?;
+        let mut map = Order::new(Container::DefaultingMap);
+        let answer = map.after(ch, &caps, &steps);
+        map.release(ch)?;
+        let winner = answer?
+            .into_iter()
+            .map(|i| self.hits[i as usize])
+            .max_by_key(|&i| counts[i])
+            .ok_or_else(|| Fault::Internal("empty adapter order".into()))?;
+        self.adapters = vec![THREE[winner]];
+        self.threshold = 0;
+        // fixAlreadySeenReads only affects the current record or pair.
+        // Prior records have already been written and counted synchronously.
+        Ok(id == winner)
     }
 
     fn single<T: Transport>(
@@ -100,7 +140,9 @@ impl Marker {
         };
         if let Some((adapter, i)) = hit {
             mark(ch, read, Some(i))?;
-            self.matched(adapter);
+            if !self.retained(ch, adapter)? {
+                mark(ch, read, None)?;
+            }
         }
         Ok(())
     }
@@ -142,8 +184,11 @@ impl Marker {
                 _ => (),
             }
         }
-        if let Some(adapter) = matched {
-            self.matched(adapter);
+        if let Some(adapter) = matched
+            && !self.retained(ch, adapter)?
+        {
+            mark(ch, first, None)?;
+            mark(ch, second, None)?;
         }
         Ok(())
     }
@@ -222,11 +267,10 @@ impl<T: Transport> Program<T> for MarkIlluminaAdapters {
         let mut marker = Marker {
             adapters: THREE.to_vec(),
             five: SequenceUtil::reverseComplement(FIVE),
-            select: match fq::number(clp, CLASS, THRESHOLD)? {
-                Some(0) => false,
-                Some(1) => true,
-                _ => return Err(Fault::Internal("unrouted pruning threshold".into())),
-            },
+            threshold: fq::number(clp, CLASS, THRESHOLD)?
+                .ok_or_else(|| Fault::Internal("missing pruning threshold".into()))?
+                as usize,
+            hits: Vec::new(),
         };
         let ch = &mut *clp.ch;
         bytes::assert_file_is_writable(ch, &path)?;

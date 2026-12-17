@@ -2,10 +2,11 @@
 
 use super::alignment_summary_metrics::COLUMNS;
 use super::alignment_summary_metrics_collector::{Group, Settings};
-use crate::helpers::hts_metrics2::{Groups, Pass, Report, pair_error, run};
+use crate::helpers::hts_metrics2::{Groups, Pass, Plot, Report, pair_error, run};
 use crate::picard::cmdline::argumentcollections::reference_argument_collection::default_hts_path;
-use crate::picard::cmdline::command_line_program::{Clp, Program};
+use crate::picard::cmdline::command_line_program::{Clp, Program, check_r_installation};
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
+use crate::picard::util::r_executor::{self, Process};
 use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -15,6 +16,7 @@ use rupicard_spi::{
     bytes, runtime,
 };
 
+const HISTOGRAM: &str = "HISTOGRAM_FILE";
 pub(super) const CLASS: &str = "picard.analysis.CollectAlignmentSummaryMetrics";
 #[derive(Default)]
 pub struct CollectAlignmentSummaryMetrics;
@@ -37,11 +39,30 @@ impl<T: Transport> Program<T> for CollectAlignmentSummaryMetrics {
             _ => Err(Fault::Internal("non-file reference".into())),
         }
     }
+    fn custom_command_line_validation(
+        &mut self,
+        clp: &mut Clp<'_, T>,
+    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
+        if Plot::path(clp, CLASS, HISTOGRAM)?.is_some() {
+            if r_executor::running_in_gatk_lite_docker(clp.ch)? {
+                return Ok(Some(vec![Some(JavaString::of(
+                    "The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image.",
+                ))]));
+            }
+            if !check_r_installation(clp.ch, &mut Process, true)? {
+                return Ok(Some(vec![Some(JavaString::of(
+                    "R is not installed on this machine. It is required for creating the chart.",
+                ))]));
+            }
+        }
+        Ok(None)
+    }
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
         run::<Collector, _>(clp)
     }
 }
 struct Collector {
+    plot: Option<Plot>,
     settings: Settings,
     groups: Groups<Group>,
 }
@@ -53,6 +74,8 @@ impl Pass for Collector {
         output: &JavaString,
     ) -> Result<Self, Fault> {
         bytes::assert_file_is_writable(clp.ch, output)?;
+        // Routing admits only ALL_READS.
+        let plot = Plot::setup(clp, CLASS, HISTOGRAM, input)?;
         if header.getSequenceDictionary().isEmpty() {
             let path = runtime::file_absolute_path(clp.ch, input)?;
             runtime::log(
@@ -78,6 +101,7 @@ impl Pass for Collector {
             )?;
         }
         Ok(Self {
+            plot,
             settings,
             groups: Groups::new(clp, CLASS, header)?,
         })
@@ -110,6 +134,25 @@ impl Pass for Collector {
             "picard.analysis.AlignmentSummaryMetrics",
             COLUMNS,
             "READ_LENGTH",
-        )
+        )?;
+        if let Some(plot) = self.plot {
+            if report.histograms.iter().all(|(_, h)| h.isEmpty()) {
+                runtime::log(
+                    clp.ch,
+                    CLASS,
+                    runtime::Level::Warning,
+                    None,
+                    &[Value::str("No Read length histograms to plot.")],
+                )?;
+            } else {
+                plot.draw(
+                    clp.ch,
+                    "picard/analysis/readLengthDistribution.R",
+                    output,
+                    None,
+                )?;
+            }
+        }
+        Ok(())
     }
 }

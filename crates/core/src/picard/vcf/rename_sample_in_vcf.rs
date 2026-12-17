@@ -1,6 +1,6 @@
 //! Port of `picard/vcf/RenameSampleInVcf.java` (owner: T05).
 
-use ruhtsjdk::htsjdk::variant::vcf::{VCFFileReader, VCFHeader, VCFReader};
+use ruhtsjdk::htsjdk::variant::vcf::VCFHeader;
 use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
@@ -21,9 +21,10 @@ impl<T: Transport> Program<T> for RenameSampleInVcf {
         let input = file(clp, CLASS, "INPUT")?;
         let output = file(clp, CLASS, "OUTPUT")?;
         bytes::assert_file_is_writable(clp.ch, &output)?;
-        let mut reader = VCFFileReader::withRequirement(input.to_string_lossy(), false)
-            .map_err(|e| read_error(clp.ch, &input, e))?;
-        let header = reader.getFileHeader();
+        let mut reader = hts_vcf::input(clp, &input, false, false)?;
+        let header = reader
+            .getHeader()
+            .ok_or_else(|| Fault::Internal("missing VCF header".into()))?;
         let samples = header.getGenotypeSamples();
         if samples.len() > 1 {
             return Err(throwable(
@@ -77,7 +78,7 @@ impl<T: Transport> Program<T> for RenameSampleInVcf {
             let mut it = reader
                 .iterator()
                 .map_err(|e| read_error(clp.ch, &input, e))?;
-            hts_vcf::records(clp.ch, &input, &mut it, &renamed, &mut out, None, Ok)
+            hts_vcf::ordered_records(clp.ch, &input, &mut it, &renamed, &mut out, None, Ok)
         })();
         out.finish(clp.ch, result)?;
         reader.close().map_err(|e| read_error(clp.ch, &input, e))?;

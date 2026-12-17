@@ -4,15 +4,15 @@
 //! deflater factory. Drain before indexing the record or reporting progress.
 use ruhtsjdk::htsjdk::samtools::{
     BAMFileSpan, BAMFileWriter, BAMIndexer, BAMRecordCodec, Chunk, SAMFileHeader, SAMFileSource,
-    SAMFileWriterImpl, SAMRecord, SAMWriterError, SAMWriterSink, SortOrder,
+    SAMFileWriterImpl, SAMRecord, SAMRecordError, SAMWriterError, SAMWriterSink, SortOrder,
     util::{
         BinaryCodec, BlockCompressedFilePointerUtil as Pointer,
-        BlockCompressedStreamConstants as Bgzf,
+        BlockCompressedStreamConstants as Bgzf, SortingCollection,
     },
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_spi::bgzf;
-use std::{io::Write, path::Path, sync::Arc};
+use std::{cell::OnceCell, io::Write, path::Path, rc::Rc, sync::Arc};
 
 use super::hts_records::{self as hts, Blocks};
 use crate::picard::cmdline::command_line_program::CommonArguments;
@@ -50,7 +50,48 @@ impl SAMWriterSink for Encoder {
     }
 }
 
+// SAMFileWriterImpl drains a sorter inside close(), where its sink has
+// no access to the service channel. Drive the same library collection
+// here so each sorted record reaches the compressor and index in order.
+// This also bounds the raw byte buffer when records spill to disk.
+type Compare = Box<dyn Fn(&SAMRecord, &SAMRecord) -> i32>;
+struct Sort {
+    records: SortingCollection<SAMRecord, BAMRecordCodec<'static>, Compare>,
+    error: Rc<OnceCell<SAMRecordError>>,
+}
+
+impl Sort {
+    fn new(
+        header: Arc<SAMFileHeader>,
+        limit: i32,
+        directory: Option<&Path>,
+    ) -> Result<Option<Self>, SAMWriterError> {
+        let Some(comparator) = header.getSortOrder().getComparatorInstance() else {
+            // Unsorted emits immediately. Leave unknown to the library writer.
+            return Ok(None);
+        };
+        let error = Rc::new(OnceCell::new());
+        let saved = error.clone();
+        let compare: Compare = Box::new(move |left, right| {
+            if saved.get().is_some() {
+                return 0;
+            }
+            comparator.compare(left, right).unwrap_or_else(|e| {
+                let _ = saved.set(e);
+                0
+            })
+        });
+        let codec = BAMRecordCodec::new(header);
+        let records = match directory {
+            Some(path) => SortingCollection::newInstanceFromPaths(codec, compare, limit, [path])?,
+            None => SortingCollection::newInstance(codec, compare, limit)?,
+        };
+        Ok(Some(Self { records, error }))
+    }
+}
+
 pub(super) struct Bam {
+    sort: Option<Sort>,
     writer: SAMFileWriterImpl<Encoder>,
     stream: Option<bgzf::Stream>,
     blocks: Blocks,
@@ -65,6 +106,8 @@ impl Bam {
         output: &str,
         opts: &CommonArguments,
         blocks: Blocks,
+        presorted: bool,
+        directory: Option<&Path>,
     ) -> Result<Self, Fault> {
         let stream = bgzf::Stream::open(ch, opts.compression_level)?;
         let writer = SAMFileWriterImpl::withSink(Encoder {
@@ -75,6 +118,7 @@ impl Bam {
         });
         let order = header.getSortOrder();
         let mut bam = Self {
+            sort: None,
             writer,
             stream: Some(stream),
             blocks,
@@ -82,10 +126,22 @@ impl Bam {
             index: None,
         };
         let setup = (|| {
+            if !presorted {
+                let limit = opts
+                    .max_records_in_ram
+                    .unwrap_or_else(SAMFileWriterImpl::getDefaultMaxRecordsInRam);
+                bam.sort = Sort::new(header.clone(), limit, directory)
+                    .map_err(|e| hts::write_error(ch, e, output))?;
+            }
             bam.writer
-                .setSortOrder(order, true)
+                .setSortOrder(order, presorted || bam.sort.is_some())
                 .and_then(|()| bam.writer.setSharedHeader(header))
                 .map_err(|e| hts::write_error(ch, e, output))?;
+            if bam.sort.is_some() {
+                bam.writer
+                    .setSortOrderChecking(false)
+                    .map_err(|e| hts::write_error(ch, e, output))?;
+            }
             bam.drain(ch, output, false)?;
             if opts.create_index && order == SortOrder::coordinate {
                 let path = Path::new(output).with_extension("bai");
@@ -142,7 +198,7 @@ impl Bam {
                     return Err(Fault::Internal("truncated BGZF member".into()));
                 };
                 if let Err(e) = self.blocks.write_all(member) {
-                    return Err(hts::write_error(ch, e.into(), output));
+                    return Err(hts::binary_error(ch, e.into(), output));
                 }
                 self.address += n as i64;
                 bytes = &bytes[n..];
@@ -166,6 +222,15 @@ impl Bam {
         rec: &mut SAMRecord,
         output: &str,
     ) -> Result<(), Fault> {
+        if let Some(sort) = &mut self.sort {
+            rec.setHeaderStrict(self.writer.getWriter().header.clone())
+                .map_err(|e| hts::write_error(ch, e.into(), output))?;
+            let result = sort.records.add(rec.clone());
+            if let Some(e) = sort.error.get() {
+                return Err(hts::write_error(ch, e.clone().into(), output));
+            }
+            return result.map_err(|e| hts::write_error(ch, e.into(), output));
+        }
         let start = if self.index.is_some() {
             self.pointer()?
         } else {
@@ -199,6 +264,27 @@ impl Bam {
         ch: &mut Channel<T>,
         output: &str,
     ) -> Result<(), Fault> {
+        if let Some(mut sort) = self.sort.take() {
+            let result = (|| {
+                let iter = sort
+                    .records
+                    .iterator()
+                    .map_err(|e| hts::write_error(ch, e.into(), output))?;
+                for item in iter {
+                    if let Some(e) = sort.error.get() {
+                        return Err(hts::write_error(ch, e.clone().into(), output));
+                    }
+                    let mut rec = item.map_err(|e| hts::write_error(ch, e.into(), output))?;
+                    self.add(ch, &mut rec, output)?;
+                }
+                Ok(())
+            })();
+            sort.records.cleanup();
+            if let Err(error) = result {
+                self.release(ch)?;
+                return Err(error);
+            }
+        }
         let result = self
             .writer
             .close()
@@ -233,12 +319,12 @@ pub(crate) fn reheader<T: Transport>(
     opts: &CommonArguments,
 ) -> Result<(), Fault> {
     use ruhtsjdk::htsjdk::samtools::{
-        SAMUtils, SamReaderFactory, StreamInflatingIndexingOutputStream,
+        SamReaderFactory, StreamInflatingIndexingOutputStream,
         util::{BlockCompressedInputStream as Input, Md5CalculatingOutputStream},
     };
     use rupicard_boundary::wire::JavaString;
     use std::fs::File;
-    use std::io::{self, Read, Seek, SeekFrom};
+    use std::io::{self, Seek, SeekFrom};
 
     // HTSJDK checks writability of the *input* before checking termination.
     rupicard_spi::bytes::assert_file_is_writable(ch, &JavaString::of(input))?;
@@ -265,33 +351,14 @@ pub(crate) fn reheader<T: Transport>(
         let mut raw = Vec::new();
         BAMFileWriter::writeBinaryHeader(&mut BinaryCodec::fromOutputStream(&mut raw), header)
             .map_err(|e| hts::write_error(ch, e, output))?;
-        let mut compress = |ch: &mut Channel<T>, bytes: &[u8]| -> Result<(), Fault> {
-            let mut stream = bgzf::Stream::open(ch, opts.compression_level)?;
-            let result = bytes.chunks(BLOCK).try_for_each(|block| {
-                dest.write_all(stream.compress(ch, block)?)
-                    .map_err(|e| hts::write_error(ch, e.into(), output))
-            });
-            if let Err(error) = result {
-                stream.release(ch)?;
-                return Err(error);
-            }
-            stream.close(ch)
-        };
-        compress(ch, &raw)?;
+        compress(ch, opts.compression_level, dest, &raw, |ch, e| {
+            hts::write_error(ch, e.into(), output)
+        })?;
         let mut copy = File::open(input).map_err(|e| hts::read_error(ch, e.into()))?;
-        let offset = SAMUtils::findVirtualOffsetOfFirstRecordInBamPath(input)
-            .map_err(|e| hts::exception(ch, e.className(), Some(e.getMessage())))?;
-        let mut read = || -> io::Result<u64> {
-            let mut block = Input::fromFile(input)?;
-            block.seek(offset)?;
-            raw.resize(block.available()? as usize, 0);
-            block.read_exact(&mut raw)?;
-            let pos = Pointer::getBlockAddress(block.getFilePointer());
-            block.close()?;
-            Ok(pos as u64)
-        };
-        let pos = read().map_err(|e| hts::read_error(ch, e.into()))?;
-        compress(ch, &raw)?;
+        let (tail, pos) = header_tail(ch, input)?;
+        compress(ch, opts.compression_level, dest, &tail, |ch, e| {
+            hts::write_error(ch, e.into(), output)
+        })?;
         copy.seek(SeekFrom::Start(pos))
             .map_err(|e| hts::read_error(ch, e.into()))?;
         io::copy(&mut copy, dest).map_err(|e| hts::write_error(ch, e.into(), output))?;
@@ -319,4 +386,48 @@ pub(crate) fn reheader<T: Transport>(
     } else {
         indexed(ch, &mut file)
     }
+}
+
+/// The first record can begin in the member containing the end of the header.
+/// Return its uncompressed suffix and the address of the next complete member.
+pub(crate) fn header_tail<T: Transport>(
+    ch: &mut Channel<T>,
+    input: &str,
+) -> Result<(Vec<u8>, u64), Fault> {
+    use ruhtsjdk::htsjdk::samtools::{SAMUtils, util::BlockCompressedInputStream as Input};
+    use std::io::{self, Read};
+    let mut raw = Vec::new();
+    let offset = SAMUtils::findVirtualOffsetOfFirstRecordInBamPath(input)
+        .map_err(|e| hts::exception(ch, e.className(), Some(e.getMessage())))?;
+    let mut read = || -> io::Result<u64> {
+        let mut block = Input::fromFile(input)?;
+        block.seek(offset)?;
+        raw.resize(block.available()? as usize, 0);
+        block.read_exact(&mut raw)?;
+        let pos = Pointer::getBlockAddress(block.getFilePointer());
+        block.close()?;
+        Ok(pos as u64)
+    };
+    let pos = read().map_err(|e| hts::read_error(ch, e.into()))?;
+    Ok((raw, pos))
+}
+
+/// Reheader and gather both start a fresh stream for a partial member.
+pub(crate) fn compress<T: Transport>(
+    ch: &mut Channel<T>,
+    level: i32,
+    dest: &mut dyn Write,
+    bytes: &[u8],
+    failure: impl Fn(&mut Channel<T>, std::io::Error) -> Fault,
+) -> Result<(), Fault> {
+    let mut stream = bgzf::Stream::open(ch, level)?;
+    let result = bytes.chunks(BLOCK).try_for_each(|block| {
+        dest.write_all(stream.compress(ch, block)?)
+            .map_err(|e| failure(ch, e))
+    });
+    if let Err(error) = result {
+        stream.release(ch)?;
+        return Err(error);
+    }
+    stream.close(ch)
 }

@@ -1,6 +1,6 @@
 //! Port of `picard/vcf/VcfFormatConverter.java` (owner: T05).
 
-use ruhtsjdk::htsjdk::variant::vcf::{VCFFileReader, VCFHeader, VCFReader};
+use ruhtsjdk::htsjdk::variant::vcf::VCFHeader;
 use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_spi::arguments::{self, Target};
@@ -25,9 +25,12 @@ impl<T: Transport> Program<T> for VcfFormatConverter {
         else {
             return Err(Fault::Internal("REQUIRE_INDEX missing".into()));
         };
-        let mut reader = VCFFileReader::withRequirement(input.to_string_lossy(), require)
-            .map_err(|e| read_error(clp.ch, &input, e))?;
-        let header = VCFHeader::copy(reader.getFileHeader());
+        let mut reader = hts_vcf::input(clp, &input, require, false)?;
+        let header = VCFHeader::copy(
+            reader
+                .getHeader()
+                .ok_or_else(|| Fault::Internal("missing VCF header".into()))?,
+        );
         // CREATE_INDEX=false is required by the route, independently of
         // whether a Tribble index was required beside the input.
         header.getSequenceDictionary().map_err(unmapped)?;
@@ -37,7 +40,7 @@ impl<T: Transport> Program<T> for VcfFormatConverter {
             let mut it = reader
                 .iterator()
                 .map_err(|e| read_error(clp.ch, &input, e))?;
-            hts_vcf::records(
+            hts_vcf::ordered_records(
                 clp.ch,
                 &input,
                 &mut it,

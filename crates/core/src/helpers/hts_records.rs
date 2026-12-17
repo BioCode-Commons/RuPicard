@@ -1,6 +1,6 @@
 //! Shared SAM/BAM plumbing for the record commands. The launcher's
 //! input-cram check has already opened the local input for reading.
-//! Both writers are synchronous and presorted. The default uses family 8
+//! Both writers are synchronous. The default uses family 8
 //! for compression. Explicit USE_JDK_DEFLATER keeps the libdeflate path.
 
 use ruhtsjdk::htsjdk::samtools::util::{
@@ -22,6 +22,21 @@ use std::{cell::Cell, rc::Rc};
 
 use crate::picard::cmdline::command_line_program::{Clp, CommonArguments};
 use crate::picard::picard_exception::throwable;
+
+/// Clp has no caps field. Use the same environment and max heap as the
+/// launcher when batching a command's container histories.
+pub(crate) fn order_caps<T: Transport>(
+    ch: &mut Channel<T>,
+) -> Result<rupicard_boundary::batch::Caps, Fault> {
+    use rupicard_boundary::batch;
+    let value = std::env::var_os(batch::ENV);
+    let requested = batch::requested(&value.as_deref().into_iter().collect::<Vec<_>>())
+        .map_err(Fault::Internal)?;
+    Ok(batch::caps(
+        requested,
+        runtime::memory(ch)?.max.max(0) as u64,
+    ))
+}
 
 pub(crate) fn field<T: Transport>(
     clp: &mut Clp<'_, T>,
@@ -108,6 +123,42 @@ pub(crate) fn write_error<T: Transport>(
         }
     }
     exception(ch, e.className(), message)
+}
+
+// The sorted writer emits records during close. Preserve the cause seen on
+// FastqToSam/file-limit when BinaryCodec hits the file size limit there.
+pub(super) fn binary_error<T: Transport>(
+    ch: &mut Channel<T>,
+    e: SAMWriterError,
+    output: &str,
+) -> Fault {
+    let mut cause: &dyn std::error::Error = &e;
+    while let Some(inner) = cause.source() {
+        if let Some(io) = inner.downcast_ref::<io::Error>()
+            && io.kind() == io::ErrorKind::FileTooLarge
+        {
+            let token = match runtime::new_throwable(
+                ch,
+                "java.io.IOException",
+                runtime::Arguments::Message(Some(&JavaString::of("File too large"))),
+            ) {
+                Ok(t) => t,
+                Err(f) => return f,
+            };
+            let msg = JavaString::of(
+                "Write error; BinaryCodec in writemode; streamed file (filename not available)",
+            );
+            let fault = throwable(
+                ch,
+                "htsjdk.samtools.util.RuntimeIOException",
+                Some(&msg),
+                Some(&token),
+            );
+            return runtime::token_release(ch, token.id).err().unwrap_or(fault);
+        }
+        cause = inner;
+    }
+    write_error(ch, e, output)
 }
 
 pub(crate) fn open<T: Transport>(
@@ -250,7 +301,7 @@ impl Writer {
         output: &str,
     ) -> Result<(), Fault> {
         match &mut self.bam {
-            Backend::Libdeflate(bam) => bam.close().map_err(|e| write_error(ch, e, output)),
+            Backend::Libdeflate(bam) => bam.close().map_err(|e| binary_error(ch, e, output)),
             Backend::Factory(bam) => bam.close(ch, output),
         }
     }
@@ -356,6 +407,20 @@ pub(crate) fn writer_with_header<T: Transport>(
     output: &str,
     opts: &CommonArguments,
 ) -> Result<Writer, Fault> {
+    configured_writer(ch, header, output, opts, true, true, None)
+}
+
+/// Use the same file, digest and error handling for presorted and sorting
+/// writers. Only the first libdeflate stream in a command logs its selection.
+pub(crate) fn configured_writer<T: Transport>(
+    ch: &mut Channel<T>,
+    header: std::sync::Arc<ruhtsjdk::htsjdk::samtools::SAMFileHeader>,
+    output: &str,
+    opts: &CommonArguments,
+    presorted: bool,
+    first: bool,
+    directory: Option<&Path>,
+) -> Result<Writer, Fault> {
     let file = File::create(output).map_err(|_| open_error(ch, output))?;
     let out = BufWriter::with_capacity(Defaults::BUFFER_SIZE as usize, file);
     let digest = opts.create_md5_file.then(|| {
@@ -370,7 +435,8 @@ pub(crate) fn writer_with_header<T: Transport>(
         phase: phase.clone(),
     };
     if !opts.use_jdk_deflater {
-        let bam = super::hts_svc::Bam::open(ch, header, output, opts, blocks)?;
+        let bam =
+            super::hts_svc::Bam::open(ch, header, output, opts, blocks, presorted, directory)?;
         return Ok(Writer {
             bam: Backend::Factory(Box::new(bam)),
             phase,
@@ -378,7 +444,9 @@ pub(crate) fn writer_with_header<T: Transport>(
             order,
         });
     }
-    log_deflater(ch)?;
+    if first {
+        log_deflater(ch)?;
+    }
     let fail = |e| write_error(ch, e, output);
     let mut writer = BAMFileWriter::withCompressionLevel(
         blocks,
@@ -387,7 +455,11 @@ pub(crate) fn writer_with_header<T: Transport>(
     )
     .map_err(fail)?;
     let init = (|| {
-        writer.setSortOrder(header.getSortOrder(), true)?;
+        if let Some(limit) = opts.max_records_in_ram {
+            writer.setMaxRecordsInRam(limit)?;
+        }
+        writer.setTempDirectory(directory);
+        writer.setSortOrder(header.getSortOrder(), presorted)?;
         writer.setSharedHeader(header)?;
         if opts.create_index && writer.getSortOrder() == Some(SortOrder::coordinate) {
             writer.enableBamIndexConstruction()?;
