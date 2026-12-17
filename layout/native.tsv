@@ -15,3 +15,7 @@ native	SamFormatConverter	T01
 native	CleanSam	T02
 native	AddCommentsToBam	T01
 native	SplitSamByNumberOfReads	T02
+native	VcfToIntervalList	T05
+native	MakeSitesOnlyVcf	T05
+native	VcfFormatConverter	T05
+native	RenameSampleInVcf	T05

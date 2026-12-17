@@ -18,10 +18,14 @@ pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
         "CleanSam" => Some(Box::new(rupicard_core::picard::sam::clean_sam::CleanSam::default())),
         "CollectBaseDistributionByCycle" => Some(Box::new(rupicard_core::picard::analysis::collect_base_distribution_by_cycle::CollectBaseDistributionByCycle::default())),
         "CollectQualityYieldMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_quality_yield_metrics::CollectQualityYieldMetrics::default())),
+        "MakeSitesOnlyVcf" => Some(Box::new(rupicard_core::picard::vcf::make_sites_only_vcf::MakeSitesOnlyVcf::default())),
         "MeanQualityByCycle" => Some(Box::new(rupicard_core::picard::analysis::mean_quality_by_cycle::MeanQualityByCycle::default())),
         "QualityScoreDistribution" => Some(Box::new(rupicard_core::picard::analysis::quality_score_distribution::QualityScoreDistribution::default())),
+        "RenameSampleInVcf" => Some(Box::new(rupicard_core::picard::vcf::rename_sample_in_vcf::RenameSampleInVcf::default())),
         "SamFormatConverter" => Some(Box::new(rupicard_core::picard::sam::sam_format_converter::SamFormatConverter::default())),
         "SplitSamByNumberOfReads" => Some(Box::new(rupicard_core::picard::sam::split_sam_by_number_of_reads::SplitSamByNumberOfReads::default())),
+        "VcfFormatConverter" => Some(Box::new(rupicard_core::picard::vcf::vcf_format_converter::VcfFormatConverter::default())),
+        "VcfToIntervalList" => Some(Box::new(rupicard_core::picard::vcf::vcf_to_interval_list::VcfToIntervalList::default())),
         _ => None,
     }
 }
