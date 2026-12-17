@@ -83,9 +83,13 @@ impl<T: Transport> Program<T> for CollectSamErrorMetrics {
                     &JavaString::of("Input BAM must be sorted by coordinate"),
                 ));
             }
-            let dict = walker
-                .getSequenceDictionary()
-                .ok_or_else(|| Fault::Internal("missing reference dictionary".into()))?;
+            let dict = walker.getSequenceDictionary().ok_or_else(|| {
+                crate::helpers::hts_intervals::no_dictionary(
+                    ch,
+                    "assertSameDictionary(htsjdk.samtools.SAMSequenceDictionary)",
+                    "this.sequenceDictionary",
+                )
+            })?;
             dict.assertSameDictionary(header.getSequenceDictionary())
                 .map_err(|e| hts::exception(ch, "java.lang.AssertionError", Some(e)))?;
             info(ch, CLASS, "Getting SamLocusIterator")?;

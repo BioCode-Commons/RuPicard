@@ -166,10 +166,16 @@ pub(super) fn run<T: Transport>(clp: &mut Clp<'_, T>, report: Report) -> Result<
             .get(info.getSequenceIndex())
             .map_err(|e| ref_error(clp.ch, e))?;
         let offset = (info.getPosition() - 1) as usize;
-        let base = seq
-            .getBases()
-            .get(offset)
-            .ok_or_else(|| Fault::Internal("reference shorter than dictionary".into()))?;
+        let bases = seq.getBases();
+        // A reference can be shorter than its dictionary says.
+        let base = bases.get(offset).ok_or_else(|| {
+            let message = format!("Index {offset} out of bounds for length {}", bases.len());
+            exception(
+                clp.ch,
+                "java.lang.ArrayIndexOutOfBoundsException",
+                Some(message),
+            )
+        })?;
         if SequenceUtil::isNoCall(*base) {
             continue;
         }

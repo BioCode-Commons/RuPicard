@@ -12,4 +12,4 @@ workspace = true
 rupicard-boundary = { path = "../boundary" }
 rupicard-jdk = { path = "../jdk" }
 rupicard-spi = { path = "../spi" }
-ruhtsjdk = { git = "https://github.com/BioCode-Commons/RuHTSJDK.git", rev = "36907bfa78a42bfd94570a7872968cf68007dae9" }
+ruhtsjdk = { git = "https://github.com/BioCode-Commons/RuHTSJDK.git", rev = "8ff85f6d0d8b5c5dfd6583f095c679f06c9dd6fe" }

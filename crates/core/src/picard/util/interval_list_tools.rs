@@ -82,7 +82,7 @@ fn open_lists<T: Transport>(
             )?;
         }
         let list = IntervalList::fromPath(path)
-            .map_err(unmapped)?
+            .map_err(|e| crate::helpers::hts_intervals::input_error(clp.ch, e))?
             .padded(padding)
             .map_err(unmapped)?;
         reduced = Some(match reduced {

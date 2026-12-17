@@ -132,7 +132,7 @@ fn create<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<BufWri
 fn run<T: Transport>(ch: &mut Channel<T>, o: &Options) -> Result<i32, Fault> {
     let path = o.reference.to_string_lossy();
     let dict = SAMSequenceDictionaryExtractor::extractDictionary(&path)
-        .map_err(unmapped)?
+        .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?
         .ok_or_else(|| unmapped("missing reference dictionary"))?;
     let mut progress = Progress::new(ch, CLASS, 10_000, "Processed")?;
     let mut reference =

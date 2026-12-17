@@ -335,7 +335,7 @@ impl<T: Transport> Program<T> for CollectOxoGMetrics {
         let intervals = match field(clp, CLASS, "INTERVALS")? {
             Value::File(p) => Some(
                 IntervalList::fromFile(p.to_string_lossy())
-                    .map_err(|e| Fault::Internal(e.to_string()))?
+                    .map_err(|e| crate::helpers::hts_intervals::input_error(clp.ch, e))?
                     .uniqued()
                     .map_err(Fault::Internal)?,
             ),

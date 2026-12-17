@@ -111,7 +111,7 @@ impl Collector {
         )?;
         let ribosomal = if let Some(path) = intervals {
             let list = IntervalList::fromFile(path.to_string_lossy())
-                .map_err(|e| Fault::Internal(e.to_string()))?;
+                .map_err(|e| crate::helpers::hts_intervals::input_error(clp.ch, e))?;
             if list.size() == 0 {
                 let abs = runtime::file_absolute_path(clp.ch, &path)?;
                 runtime::log(

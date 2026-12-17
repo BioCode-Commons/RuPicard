@@ -40,7 +40,7 @@ impl<T: Transport> Program<T> for LiftOverHaplotypeMap {
         let lift = LiftOver::new(chain.to_string_lossy()).map_err(|e| chain_error(ch, e))?;
         let from = HaplotypeMap::read(ch, &input)?;
         let dictionary = SAMSequenceDictionaryExtractor::extractDictionary(dict.to_string_lossy())
-            .map_err(|e| Fault::Internal(format!("extracting dictionary: {e}")))?
+            .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?
             .ok_or_else(|| Fault::Internal("missing dictionary".into()))?;
         lift.validateToSequences(&dictionary)
             .map_err(|e| chain_error(ch, e))?;

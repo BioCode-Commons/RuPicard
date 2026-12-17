@@ -599,6 +599,7 @@ pub fn to_string<T: Transport>(ch: &mut Channel<T>, value: &Value) -> Result<Jav
 const Q_INDEX_MD5_DEFAULTS: u8 = 0;
 const Q_USING_INTEL: u8 = 1;
 const Q_PATH_PROVIDERS: u8 = 2;
+const Q_BGZF_MEMBER: u8 = 3;
 
 fn two_bools<T: Transport>(ch: &mut Channel<T>, q: u8) -> Result<(bool, bool), Fault> {
     ch.req().u8(q);
@@ -617,6 +618,17 @@ pub fn index_md5_defaults<T: Transport>(ch: &mut Channel<T>) -> Result<(bool, bo
 /// The banner's "using Intel deflater / inflater" tests.
 pub fn using_intel<T: Transport>(ch: &mut Channel<T>) -> Result<(bool, bool), Fault> {
     two_bools(ch, Q_USING_INTEL)
+}
+
+/// Reads one BGZF member with the installed inflater factory: the exception
+/// that stock throws for a member which the decoder here refused, or its
+/// first byte (-1 for none).
+pub fn bgzf_member<T: Transport>(ch: &mut Channel<T>, member: &[u8]) -> Result<i32, Fault> {
+    ch.req().u8(Q_BGZF_MEMBER).bytes(member);
+    let mut r = ch.call_ok(SERVICE, OP_HTS_QUERY, 0)?;
+    let v = r.i32()?;
+    r.end()?;
+    Ok(v)
 }
 
 /// `PathProvider.values()` as (name, isAvailable); initializes the enum as

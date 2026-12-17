@@ -233,5 +233,5 @@ fn reader_fault<T: Transport>(ch: &mut Channel<T>, error: BAMFileReaderError) ->
             Some(&token),
         );
     }
-    throwable(ch, error.className(), message.as_ref(), None)
+    crate::helpers::hts_records::exception(ch, error.className(), error.getMessage())
 }

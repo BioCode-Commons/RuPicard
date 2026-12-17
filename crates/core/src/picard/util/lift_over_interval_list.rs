@@ -137,7 +137,8 @@ impl<T: Transport> Program<T> for LiftOverIntervalList {
         let mut lift = LiftOver::fromChains(chains);
         lift.setShouldLogFailedIntervalsBelowThreshold(false);
         lift.setLiftOverMinMatch(min);
-        let source = IntervalList::fromFile(input).map_err(unmapped)?;
+        let source = IntervalList::fromFile(input)
+            .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?;
         let mut rejects = IntervalList::new(source.getHeader().tryClone().map_err(unmapped)?);
         let bases = source.getBaseCount();
         let total = source.size();
@@ -148,7 +149,7 @@ impl<T: Transport> Program<T> for LiftOverIntervalList {
             &format!("Lifting over {total} intervals, encompassing {bases} bases."),
         )?;
         let dict = SAMSequenceDictionaryExtractor::extractDictionary(&sd)
-            .map_err(unmapped)?
+            .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?
             .ok_or_else(|| unmapped("missing dictionary"))?;
         let header = SAMFileHeader::withSequenceDictionary(dict);
         lift.validateToSequences(header.getSequenceDictionary())

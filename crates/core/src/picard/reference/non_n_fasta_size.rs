@@ -37,9 +37,10 @@ impl<T: Transport> Program<T> for NonNFastaSize {
             .map_err(|e| sam_error(ch, &e))?;
         let list = match intervals {
             Value::Null => None,
-            Value::File(path) => {
-                Some(IntervalList::fromFile(path.to_string_lossy()).map_err(unmapped)?)
-            }
+            Value::File(path) => Some(
+                IntervalList::fromFile(path.to_string_lossy())
+                    .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?,
+            ),
             _ => return Err(unmapped("INTERVALS")),
         };
         let selected = list
