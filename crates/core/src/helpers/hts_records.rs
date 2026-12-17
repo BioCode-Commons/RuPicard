@@ -1,0 +1,469 @@
+//! Shared SAM/BAM plumbing for the record commands. The launcher's
+//! input-cram check has already opened the local input for reading.
+//! The writer is synchronous and presorted. Only the libdeflate route
+//! reaches it, so no Java record or compression service is involved.
+
+use ruhtsjdk::htsjdk::samtools::util::{
+    BlockCompressedStreamConstants as Bgzf, Md5CalculatingOutputStream,
+};
+use ruhtsjdk::htsjdk::samtools::{
+    BAMFileWriter, Defaults, FactorySamReader, SAMRecord, SAMWriterError, SamReader,
+    SamReaderError, SamReaderFactory, SortOrder, ValidationStringency,
+};
+use rupicard_boundary::channel::{Channel, Fault, Transport};
+use rupicard_boundary::value::Value;
+use rupicard_boundary::wire::JavaString;
+use rupicard_spi::arguments::{self, Target};
+use rupicard_spi::{bytes, runtime};
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+use std::{cell::Cell, rc::Rc};
+
+use crate::picard::cmdline::command_line_program::{Clp, CommonArguments};
+use crate::picard::picard_exception::throwable;
+
+pub(crate) fn field<T: Transport>(
+    clp: &mut Clp<'_, T>,
+    class: &str,
+    key: &str,
+) -> Result<Value, Fault> {
+    arguments::field_get(clp.ch, Target::Object(clp.carrier), class, key)
+}
+
+pub(crate) fn file<T: Transport>(
+    clp: &mut Clp<'_, T>,
+    class: &str,
+    key: &str,
+) -> Result<String, Fault> {
+    if let Value::File(path) = field(clp, class, key)? {
+        return path
+            .to_string_exact()
+            .ok_or_else(|| Fault::Internal(format!("invalid {key} path")));
+    }
+    Err(Fault::Internal(format!("missing {key} file")))
+}
+
+pub(crate) fn common<T: Transport>(clp: &Clp<'_, T>) -> Result<CommonArguments, Fault> {
+    clp.common
+        .clone()
+        .ok_or_else(|| Fault::Internal("missing common arguments".into()))
+}
+
+pub(crate) fn exception<T: Transport>(
+    ch: &mut Channel<T>,
+    class: &str,
+    message: Option<String>,
+) -> Fault {
+    throwable(
+        ch,
+        class,
+        message.as_deref().map(JavaString::of).as_ref(),
+        None,
+    )
+}
+
+pub(crate) fn read_error<T: Transport>(ch: &mut Channel<T>, e: SamReaderError) -> Fault {
+    // BinaryCodec wraps the BGZF short block. Java propagates the
+    // FileTruncatedException directly (SamFormatConverter/truncated).
+    let mut cause: &dyn std::error::Error = &e;
+    while let Some(inner) = cause.source() {
+        if let Some(io) = inner.downcast_ref::<io::Error>()
+            && io.kind() == io::ErrorKind::UnexpectedEof
+            && io.to_string().starts_with("Premature end of file: ")
+        {
+            return exception(
+                ch,
+                "htsjdk.samtools.FileTruncatedException",
+                Some(io.to_string()),
+            );
+        }
+        cause = inner;
+    }
+    exception(ch, e.className(), e.getMessage())
+}
+
+pub(crate) fn write_error<T: Transport>(
+    ch: &mut Channel<T>,
+    e: SAMWriterError,
+    output: &str,
+) -> Fault {
+    let mut message = e.getMessage();
+    // HTSJDK's BAMFileWriter is constructed with Path.toUri() as its
+    // display name, while the library uses a path (writer census W05).
+    if let Some(text) = &mut message
+        && text.starts_with("Alignments added out of order in SAMFileWriterImpl.addAlignment for ")
+    {
+        let Some((_, tail)) = text.split_once(". Sort order is ") else {
+            return exception(ch, e.className(), message);
+        };
+        match runtime::hts_path_uri_string(ch, &JavaString::of(output)) {
+            Ok(Some(uri)) => {
+                *text = format!(
+                    "Alignments added out of order in SAMFileWriterImpl.addAlignment for {uri}. Sort order is {tail}"
+                )
+            }
+            Ok(None) => (),
+            Err(f) => return f,
+        }
+    }
+    exception(ch, e.className(), message)
+}
+
+pub(crate) fn open<T: Transport>(
+    ch: &mut Channel<T>,
+    input: &str,
+    policy: &str,
+) -> Result<FactorySamReader<'static>, Fault> {
+    let policy = ValidationStringency::valueOf(policy).map_err(Fault::Internal)?;
+    SamReaderFactory::makeDefault()
+        .setValidationStringency(policy)
+        .open(input)
+        .map_err(|e| exception(ch, e.className(), e.getMessage()))
+}
+
+/// HTSJDK's DeflaterFactory logs once on the first use in the JVM.
+/// The native writer uses the same libdeflate on the pinned platform.
+pub(crate) fn log_deflater<T: Transport>(ch: &mut Channel<T>) -> Result<(), Fault> {
+    runtime::log(
+        ch,
+        "htsjdk.samtools.util.zip.DeflaterFactory",
+        runtime::Level::Info,
+        None,
+        &[Value::Str(JavaString::of(
+            "libdeflate is available; using libdeflate for DEFLATE compression.",
+        ))],
+    )?;
+    ch.flush()
+}
+
+// RuHTSJDK sends one complete BGZF member at a time. Preserve the calls
+// of HTSJDK BlockCompressedOutputStream.writeGzipBlock into the buffer:
+// after a late exception the header can be on disk without its payload.
+struct Blocks {
+    phase: Rc<Cell<Phase>>,
+    out: BufWriter<File>,
+    digest: Option<Md5CalculatingOutputStream<io::Sink>>,
+}
+
+impl Blocks {
+    fn write_block(&mut self, block: &[u8]) -> io::Result<usize> {
+        if block.len() < Bgzf::BLOCK_HEADER_LENGTH + Bgzf::BLOCK_FOOTER_LENGTH {
+            return Err(io::Error::other("incomplete BGZF member"));
+        }
+        if block == Bgzf::EMPTY_GZIP_BLOCK {
+            self.out.write_all(block)?;
+            self.out.flush()?;
+            if let Some(md5) = self.digest.as_mut() {
+                md5.write(block)?;
+                md5.close()?;
+            }
+        } else {
+            let mut start = 0;
+            let footer = block.len() - Bgzf::BLOCK_FOOTER_LENGTH;
+            for end in [
+                1,
+                2,
+                3,
+                4,
+                8,
+                9,
+                10,
+                12,
+                13,
+                14,
+                16,
+                18,
+                footer,
+                footer + 4,
+                block.len(),
+            ] {
+                self.out.write_all(&block[start..end])?;
+                start = end;
+            }
+            if let Some(md5) = self.digest.as_mut() {
+                md5.write(block)?;
+            }
+        }
+        Ok(block.len())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Direct,
+    IndexedRecord,
+    FileLimit,
+}
+
+impl Write for Blocks {
+    fn write(&mut self, block: &[u8]) -> io::Result<usize> {
+        // Defer EFBIG to the end of *this* addAlignment, before progress
+        // or another record. Returning it through RuHTSJDK would drop the
+        // index, flushing its buffered header, and lose the original cause.
+        if self.phase.get() == Phase::FileLimit {
+            return Ok(block.len());
+        }
+        match self.write_block(block) {
+            Err(e)
+                if e.kind() == io::ErrorKind::FileTooLarge
+                    && self.phase.get() == Phase::IndexedRecord =>
+            {
+                self.phase.set(Phase::FileLimit);
+                Ok(block.len())
+            }
+            r => r,
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+pub(crate) struct Writer {
+    pub(crate) bam: BAMFileWriter<'static>,
+    indexed: bool,
+    phase: Rc<Cell<Phase>>,
+}
+
+impl Writer {
+    fn add<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        rec: &mut SAMRecord,
+        output: &str,
+    ) -> Result<(), Fault> {
+        if self.indexed {
+            self.phase.set(Phase::IndexedRecord);
+        }
+        let result = self.bam.addAlignmentMut(rec);
+        if self.phase.replace(Phase::Direct) == Phase::FileLimit {
+            // Observed with SamFormatConverter/file-limit and libdeflate.
+            let io = runtime::new_throwable(
+                ch,
+                "java.io.IOException",
+                runtime::Arguments::Message(Some(&JavaString::of("File too large"))),
+            )?;
+            let codec = runtime::new_throwable(
+                ch,
+                "htsjdk.samtools.util.RuntimeIOException",
+                runtime::Arguments::MessageAndCause(
+                    Some(&JavaString::of(
+                        "Write error; BinaryCodec in writemode; streamed file (filename not available)",
+                    )),
+                    io.id,
+                ),
+            )?;
+            runtime::token_release(ch, io.id)?;
+            let text = rec.toString().map_err(|e| {
+                exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
+            })?;
+            let message = JavaString::of(&format!(
+                "Exception when processing alignment for BAM index {text}"
+            ));
+            let fault = throwable(
+                ch,
+                "htsjdk.samtools.SAMException",
+                Some(&message),
+                Some(&codec),
+            );
+            runtime::token_release(ch, codec.id)?;
+            return Err(fault);
+        }
+        result.map_err(|e| write_error(ch, e, output))
+    }
+}
+
+/// Only after a failed native create. On pinned Temurin 17 the BufferedWriter
+/// operation calls Files.newOutputStream(path) (observed on both a directory
+/// and a denied file). This supplies the original FileSystemException token
+/// without reopening an output on any successful path.
+pub(crate) fn open_error<T: Transport>(ch: &mut Channel<T>, output: &str) -> Fault {
+    let path = JavaString::of(output);
+    match bytes::write_text(ch, bytes::Write::BufferedWriter, &path, &[]) {
+        Err(Fault::Thrown(cause)) => {
+            let uri = match runtime::hts_path_uri_string(ch, &path) {
+                Ok(Some(uri)) => uri,
+                Ok(None) => return Fault::Internal("missing output URI".into()),
+                Err(f) => return f,
+            };
+            let message = JavaString::of(&format!("Error opening file: {uri}"));
+            let fault = throwable(
+                ch,
+                "htsjdk.samtools.util.RuntimeIOException",
+                Some(&message),
+                Some(&cause),
+            );
+            if let Err(f) = runtime::token_release(ch, cause.id) {
+                return f;
+            }
+            fault
+        }
+        Err(f) => f,
+        Ok(()) => Fault::Internal("failed output open succeeded on retry".into()),
+    }
+}
+
+pub(crate) fn writer<T: Transport>(
+    ch: &mut Channel<T>,
+    reader: &FactorySamReader<'_>,
+    output: &str,
+    opts: &CommonArguments,
+) -> Result<Writer, Fault> {
+    let header = reader
+        .getSharedFileHeader()
+        .ok_or_else(|| Fault::Internal("missing SAM header".into()))?;
+    let file = File::create(output).map_err(|_| open_error(ch, output))?;
+    let out = BufWriter::with_capacity(Defaults::BUFFER_SIZE as usize, file);
+    let digest = opts.create_md5_file.then(|| {
+        Md5CalculatingOutputStream::new(io::sink(), Some(Path::new(&format!("{output}.md5"))))
+    });
+    log_deflater(ch)?;
+    let phase = Rc::new(Cell::new(Phase::Direct));
+    let fail = |e| write_error(ch, e, output);
+    let mut writer = BAMFileWriter::withCompressionLevel(
+        Blocks {
+            out,
+            digest,
+            phase: phase.clone(),
+        },
+        Some(Path::new(output)),
+        opts.compression_level,
+    )
+    .map_err(fail)?;
+    let init = (|| {
+        writer.setSortOrder(header.getSortOrder(), true)?;
+        writer.setSharedHeader(header)?;
+        if opts.create_index && writer.getSortOrder() == Some(SortOrder::coordinate) {
+            writer.enableBamIndexConstruction()?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = init {
+        std::mem::forget(writer);
+        return Err(write_error(ch, e, output));
+    }
+    let indexed = opts.create_index && writer.getSortOrder() == Some(SortOrder::coordinate);
+    Ok(Writer {
+        bam: writer,
+        phase,
+        indexed,
+    })
+}
+
+/// Mirror the two checks preceding the reader factory. INPUT readability
+/// is enforced at launch. IOUtil checks OUTPUT even on a bad input header.
+pub(crate) fn paths<T: Transport>(
+    clp: &mut Clp<'_, T>,
+    class: &str,
+) -> Result<(String, String), Fault> {
+    let input = file(clp, class, "INPUT")?;
+    let output = file(clp, class, "OUTPUT")?;
+    bytes::assert_file_is_writable(clp.ch, &JavaString::of(&output))?;
+    Ok((input, output))
+}
+
+/// AbstractProgressLogger counts backwards steps on one contig, cumulatively.
+/// Save just the location and the name needed at the reporting boundary.
+/// All JVM formatting and logging takes place once per million records.
+pub(crate) struct Progress {
+    start: i64,
+    last: Option<i64>,
+    pub(crate) count: i64,
+    backwards: i64,
+    chrom: String,
+    pos: i32,
+}
+
+impl Progress {
+    pub(crate) fn new<T: Transport>(ch: &mut Channel<T>) -> Result<Self, Fault> {
+        Ok(Self {
+            start: runtime::now(ch)?.0,
+            last: None,
+            count: 0,
+            backwards: 0,
+            chrom: String::new(),
+            pos: 0,
+        })
+    }
+
+    pub(crate) fn add<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        class: &str,
+        writer: &mut Writer,
+        output: &str,
+        mut rec: SAMRecord,
+    ) -> Result<(), Fault> {
+        writer.add(ch, &mut rec, output)?;
+        self.record(ch, class, "Processed", &rec)
+    }
+
+    pub(crate) fn record<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        class: &str,
+        verb: &str,
+        rec: &SAMRecord,
+    ) -> Result<(), Fault> {
+        const N: i64 = 1_000_000;
+        let chrom = rec.getReferenceName();
+        let pos = rec.getAlignmentStart();
+        if chrom != self.chrom {
+            self.chrom.clear();
+            self.chrom.push_str(chrom);
+        } else if chrom != "*" && pos < self.pos {
+            self.backwards += 1;
+        }
+        self.pos = pos;
+        let report = self.count % N == N - 1;
+        let name = if report && self.backwards > 1000 {
+            rec.getReadName().map(str::to_owned)
+        } else {
+            None
+        };
+        if self.last.is_none() {
+            self.last = Some(runtime::now(ch)?.0);
+        }
+        self.count = self.count.wrapping_add(1);
+        if report {
+            let now = runtime::now(ch)?.0;
+            let period = (now - self.last.replace(now).unwrap_or(now)) / 1000;
+            let sec = (now - self.start) / 1000;
+            let elapsed = runtime::format(
+                ch,
+                "%02d:%02d:%02d",
+                &[
+                    Value::Long(sec / 3600),
+                    Value::Long(sec / 60 % 60),
+                    Value::Long(sec % 60),
+                ],
+            )?;
+            let mut number = |v| runtime::decimal_format(ch, "#,###", v as f64);
+            let mut location = if self.chrom == "*" {
+                "*/*".to_string()
+            } else {
+                format!("{}:{}", self.chrom, number(i64::from(self.pos))?)
+            };
+            if let Some(name) = name {
+                location.push_str(".  Last read name: ");
+                location.push_str(&name);
+            }
+            let msg = format!(
+                "{verb} {:>13} records.  Elapsed time: {elapsed}s.  Time for last {}: {:>4}s.  Last read position: {location}",
+                number(self.count)?.to_string_lossy(),
+                number(N)?,
+                number(period)?.to_string_lossy()
+            );
+            runtime::log(
+                ch,
+                class,
+                runtime::Level::Info,
+                None,
+                &[Value::Str(JavaString::of(&msg))],
+            )?;
+            ch.flush()?;
+        }
+        Ok(())
+    }
+}

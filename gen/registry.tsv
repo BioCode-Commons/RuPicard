@@ -1,6 +1,6 @@
 AccumulateQualityYieldMetrics	util/AccumulateQualityYieldMetrics.java	Diagnostics and Quality Control	T10	stock
 AccumulateVariantCallingMetrics	vcf/AccumulateVariantCallingMetrics.java	Diagnostics and Quality Control	T27	stock
-AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01	stock
+AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01	native
 AddOATag	sam/AddOATag.java	Read Data Manipulation	T02	stock
 AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T02	stock
 BaitDesigner	util/BaitDesigner.java	Reference	T06	stock
@@ -15,7 +15,7 @@ CheckDuplicateMarking	sam/markduplicates/CheckDuplicateMarking.java	Diagnostics 
 CheckFingerprint	fingerprint/CheckFingerprint.java	Diagnostics and Quality Control	T25	stock
 CheckIlluminaDirectory	illumina/CheckIlluminaDirectory.java	Base Calling	T33B	stock
 CheckTerminatorBlock	sam/CheckTerminatorBlock.java	Diagnostics and Quality Control	T01	stock
-CleanSam	sam/CleanSam.java	Read Data Manipulation	T02	stock
+CleanSam	sam/CleanSam.java	Read Data Manipulation	T02	native
 ClusterCrosscheckMetrics	fingerprint/ClusterCrosscheckMetrics.java	Diagnostics and Quality Control	T07	stock
 CollectAlignmentSummaryMetrics	analysis/CollectAlignmentSummaryMetrics.java	Diagnostics and Quality Control	T11	stock
 CollectArraysVariantCallingMetrics	arrays/CollectArraysVariantCallingMetrics.java	Diagnostics and Quality Control	T32B	stock
@@ -99,7 +99,7 @@ ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02	stock
 ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01	stock
 RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03	stock
 RevertSam	sam/RevertSam.java	Read Data Manipulation	T21	stock
-SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01	stock
+SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01	native
 SamToFastq	sam/SamToFastq.java	Read Data Manipulation	T04	stock
 SamToFastqWithTags	sam/SamToFastqWithTags.java	Read Data Manipulation	T04	stock
 ScatterIntervalsByNs	util/ScatterIntervalsByNs.java	Reference	T06	stock
@@ -110,7 +110,7 @@ SortGff	annotation/SortGff.java	Other	T34	stock
 SortSam	sam/SortSam.java	Read Data Manipulation	T01	stock
 SortVcf	vcf/SortVcf.java	Variant Manipulation	T05	stock
 SplitSamByLibrary	sam/SplitSamByLibrary.java	Read Data Manipulation	T02	stock
-SplitSamByNumberOfReads	sam/SplitSamByNumberOfReads.java	Read Data Manipulation	T02	stock
+SplitSamByNumberOfReads	sam/SplitSamByNumberOfReads.java	Read Data Manipulation	T02	native
 SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05	stock
 UmiAwareMarkDuplicatesWithMateCigar	sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock
 UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05	stock
