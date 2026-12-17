@@ -14,7 +14,8 @@ type = the Java type Barclay parses each value into (the element type of a colle
 default = 1 if the argument has a value when it is not given (a non-null default, or a collection that
 is not empty); special = 1 for Barclay's SpecialArgumentsCollection (arguments_file, help, version, showHidden).
 The optional last column is a literal from a reviewed scalar initializer in this jar.
-Positional arguments are not listed: the weak grammar never recognises one.
+CompareSAMs.SAM_FILES denotes exactly two leading positional files, never a named option.
+All other positional arguments are outside the weak grammar.
 """
 import hashlib
 import json
@@ -33,6 +34,10 @@ SPECIAL = "org.broadinstitute.barclay.argparser.SpecialArgumentsCollection#"
 # and AddOrReplaceReadGroups.RGID. In particular, do not generalize the
 # CREATE_INDEX override to tools that inherit Defaults.CREATE_INDEX.
 CONSTANTS = {
+    # File modes reviewed in the respective command field initializers.
+    "SCATTER_COUNT": ("1", {"IntervalListTools"}),
+    "WRITE_READS_FILES": ("false", {"FilterSamReads"}),
+    "OUTPUT_BY_READGROUP": ("false", {"RevertSam"}),
     "USE_JDK_DEFLATER": ("false", {
         "AddCommentsToBam", "AddOrReplaceReadGroups", "CleanSam", "FastqToSam",
         "GatherBamFiles", "MarkIlluminaAdapters", "ReorderSam", "ReplaceSamHeader",
@@ -67,6 +72,11 @@ def generate(src):
     for line in lines[1:]:
         t = json.loads(line)
         tools += 1
+        if t["tool"] == "CompareSAMs":
+            # CompareSAMs.java:91-92. The oracle gives positional fields separately.
+            if t["positional"] != {"field": "picard.sam.CompareSAMs#SAM_FILES", "type": "java.io.File"}:
+                raise SystemExit("review CompareSAMs positional inputs")
+            out.append("arg\tCompareSAMs\tSAM_FILES\t-\t1\t0\t0\tjava.io.File\t0")
         for a in t["args"]:
             aliases = [x for x in dict.fromkeys(a["aliases"]) if x != a["long"]]
             default = a.get("default") not in (None, "null") or bool(a.get("defaultElements"))

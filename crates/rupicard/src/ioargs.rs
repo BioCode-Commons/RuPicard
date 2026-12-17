@@ -9,12 +9,14 @@
 //! else, and any duplicate, makes the whole file invalid):
 //!
 //! ```text
-//! schema             rupicard-io-args/2
+//! schema             rupicard-io-args/3
 //! source_sha256      <the dump-args file: the one layout/args-schema.tsv was made from>
 //! picard_jar_sha256  <the jar; must equal the pins>
 //! routes_sha256      <the stock_routes.tsv it was generated from>
 //! needs  <Tool>  <checks, comma separated, or ->
 //! io     <Tool>  <long name>  <use>  <form>  <list endings, comma separated, or ->
+//! when   <Tool>  <argument>  absent|present|<values>  [<other values>  <fresh output>]
+//! files  <Tool>  <argument>  <prefix arguments or ->  <suffixes>  <extension argument or ->
 //! made   <Tool>  <output long name>  <input long name>  <directory>  <ending cut, or ->  <ending added>
 //! ```
 //!
@@ -29,7 +31,7 @@
 //!     characters other than letters and digits replaced by `_`, in a directory
 //!     that another argument gives (so the tool needs a `dir` or `beside` row);
 //!   - `tmp`: a directory for new temporary files;
-//!   - `derived`: the launcher cannot tell where the files are;
+//!   - `derived`: only usable as a prefix described by a `files` row;
 //!
 //!   `beside`, `dir`, `prefix`, `name` and `tmp` go with use `out`;
 //! - list endings: for an argument that goes through `IOUtil.unrollPaths`, the
@@ -38,7 +40,18 @@
 //! A `made` row names an output that the tool makes when its argument is not
 //! given (L99): the last component of the input, without the ending cut if it
 //! has it, and with the ending added, in the `input`'s directory or in the
-//! `work`ing directory.
+//! `work`ing directory. A comma-separated list of cuts requires a match.
+//!
+//! Every `when` must hold. Presence refers to explicit occurrences. Value
+//! lists apply to the canonical scalar or its reviewed schema constant. The
+//! optional second list admits a mode that creates a whole tree, but only
+//! under an absent output with an existing parent.
+//!
+//! `files` expands each occurrence of a derived prefix (prefix arguments
+//! column `-`) into exact paths with the same role. For a path argument
+//! it instead supplies its omitted value from the first given prefix in
+//! the list. A trailing `+` on a suffix appends the optional String extension.
+//! Lists use commas. No substitution, path separator or expansion in suffixes.
 //!
 //! Every tool that may have a routing table needs a `needs` row, and each such
 //! tool an `io` row for every path-typed argument that is not one of Barclay's
@@ -52,7 +65,7 @@ use crate::preflight::Check;
 use crate::sha256;
 
 /// Schema tag of the file.
-pub const SCHEMA: &str = "rupicard-io-args/2";
+pub const SCHEMA: &str = "rupicard-io-args/3";
 
 /// What an argument's value is to the file system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,8 +118,8 @@ pub struct MadeOutput {
     pub input: String,
     /// Where it is put.
     pub directory: MadeIn,
-    /// The ending cut off the input's name, if it has it.
-    pub cut: Option<String>,
+    /// A single optional cut, or several alternatives requiring a match.
+    pub cuts: Vec<String>,
     /// The ending added.
     pub add: String,
 }
@@ -133,6 +146,92 @@ struct Needs {
     line: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Condition {
+    Absent,
+    Present,
+    Values {
+        allowed: Vec<String>,
+        fresh: Option<(Vec<String>, String)>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Files {
+    pub target: String,
+    pub sources: Vec<String>,
+    pub suffixes: Vec<String>,
+    pub extension: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Extra<T> {
+    tool: String,
+    long: String,
+    value: T,
+    line: String,
+}
+
+fn distinct(list: &str) -> Result<Vec<String>, String> {
+    let mut seen = HashSet::new();
+    list.split(',')
+        .map(|s| {
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_graphic()) || !seen.insert(s) {
+                return Err(format!("bad or repeated item {s:?} in {list:?}"));
+            }
+            Ok(s.to_string())
+        })
+        .collect()
+}
+
+fn condition(word: &str, extra: &[&str]) -> Result<Condition, String> {
+    match (word, extra) {
+        ("absent", []) => Ok(Condition::Absent),
+        ("present", []) => Ok(Condition::Present),
+        ("absent" | "present", _) => Err("presence takes no other values".into()),
+        _ => {
+            let allowed = distinct(word)?;
+            let fresh = match extra {
+                [] => None,
+                [other, output] => {
+                    let values = distinct(other)?;
+                    if values.iter().any(|v| allowed.contains(v)) {
+                        return Err("overlapping when values".into());
+                    }
+                    Some((values, output.to_string()))
+                }
+                _ => return Err("expected values and a fresh output".into()),
+            };
+            Ok(Condition::Values { allowed, fresh })
+        }
+    }
+}
+
+fn files(target: &str, bases: &str, list: &str, ext: &str) -> Result<Files, String> {
+    let sources = if bases == "-" {
+        vec![]
+    } else {
+        distinct(bases)?
+    };
+    let suffixes = distinct(list)?;
+    let extension = (ext != "-").then(|| ext.to_string());
+    if extension.is_some() != suffixes.iter().any(|s| s.ends_with('+')) {
+        return Err("extension needs a suffix ending in + and conversely".into());
+    }
+    for suffix in &suffixes {
+        let stem = suffix.strip_suffix('+').unwrap_or(suffix);
+        if !is_ending(stem) || stem.contains('+') {
+            return Err(format!("bad suffix {suffix:?}"));
+        }
+    }
+    Ok(Files {
+        target: target.into(),
+        sources,
+        suffixes,
+        extension,
+    })
+}
+
 /// The parsed table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IoArgs {
@@ -145,6 +244,8 @@ pub struct IoArgs {
     needs: Vec<Needs>,
     rows: Vec<Row>,
     made: Vec<MadeRow>,
+    conditions: Vec<Extra<Condition>>,
+    files: Vec<Extra<Files>>,
 }
 
 /// Path of the table in the checkout this binary was built from.
@@ -165,8 +266,12 @@ fn parse_made(cells: [&str; 5]) -> Result<MadeOutput, String> {
         "work" => MadeIn::Work,
         _ => return Err(format!("directory {directory:?} is not input or work")),
     };
-    for e in [cut, add] {
-        if !is_ending(e) && !(e == cut && e == "-") {
+    if !is_ending(add) {
+        return Err(format!("bad ending {add:?}"));
+    }
+    let cuts = if cut == "-" { vec![] } else { distinct(cut)? };
+    for (i, e) in cuts.iter().enumerate() {
+        if !is_ending(e) || cuts[..i].iter().any(|c| c.ends_with(e) || e.ends_with(c)) {
             return Err(format!("bad ending {e:?}"));
         }
     }
@@ -174,7 +279,7 @@ fn parse_made(cells: [&str; 5]) -> Result<MadeOutput, String> {
         output: output.to_string(),
         input: input.to_string(),
         directory,
-        cut: (cut != "-").then(|| cut.to_string()),
+        cuts,
         add: add.to_string(),
     })
 }
@@ -245,6 +350,8 @@ impl IoArgs {
         let mut needs: Vec<Needs> = Vec::new();
         let mut rows: Vec<Row> = Vec::new();
         let mut made: Vec<MadeRow> = Vec::new();
+        let mut conditions = Vec::new();
+        let mut groups = Vec::new();
         // the rows so far: kind, tool, argument
         let mut seen: HashSet<(&str, &str, &str)> = HashSet::new();
         for (n, line) in text.split_terminator('\n').enumerate() {
@@ -296,6 +403,28 @@ impl IoArgs {
                         line: line.to_string(),
                     });
                 }
+                ["when", tool, long, word, extra @ ..] => {
+                    if !seen.insert(("when", tool, long)) {
+                        return Err(at(format!("{tool} {long} has two when rows")));
+                    }
+                    conditions.push(Extra {
+                        tool: tool.to_string(),
+                        long: long.to_string(),
+                        value: condition(word, extra).map_err(at)?,
+                        line: line.to_string(),
+                    });
+                }
+                ["files", tool, long, sources, suffixes, extension] => {
+                    if !seen.insert(("files", tool, long)) {
+                        return Err(at(format!("{tool} {long} has two files rows")));
+                    }
+                    groups.push(Extra {
+                        tool: tool.to_string(),
+                        long: long.to_string(),
+                        value: files(long, sources, suffixes, extension).map_err(at)?,
+                        line: line.to_string(),
+                    });
+                }
                 ["made", tool, output, input, directory, cut, add] => {
                     if !seen.insert(("made", tool, output)) {
                         return Err(at(format!("{tool} {output} has two made rows")));
@@ -320,6 +449,8 @@ impl IoArgs {
             needs,
             rows,
             made,
+            conditions,
+            files: groups,
         })
     }
 
@@ -391,6 +522,7 @@ impl IoArgs {
                 ));
             }
         }
+        self.validate_extras(schema)?;
         for n in &self.needs {
             if !schema.has_tool(&n.tool) {
                 return Err(format!("{} is not a tool of the pinned jar", n.tool));
@@ -408,6 +540,128 @@ impl IoArgs {
             }
         }
         Ok(())
+    }
+
+    fn validate_extras(&self, schema: &ArgSchema) -> Result<(), String> {
+        for row in &self.conditions {
+            let (t, n) = (&row.tool, &row.long);
+            let Some(arg) = schema
+                .arg(t, n)
+                .filter(|a| !a.special && self.needs(t).is_some())
+            else {
+                return Err(format!("unknown when argument {t} {n}"));
+            };
+            if let Condition::Values { fresh, .. } = &row.value {
+                if arg.collection || (arg.has_default && arg.constant.is_none()) {
+                    return Err(format!(
+                        "when {t} {n} needs a scalar with no unreviewed default"
+                    ));
+                }
+                if let Some((_, out)) = fresh
+                    && !(self
+                        .io(t, out)
+                        .is_some_and(|i| i.form == Form::Path && i.output && !i.input)
+                        && schema
+                            .arg(t, out)
+                            .is_some_and(|a| !a.collection && !a.has_default)
+                        && self
+                            .needs(t)
+                            .is_some_and(|c| c.contains(&Check::OutputRegular)))
+                {
+                    return Err(format!(
+                        "when {t} {n} needs a single checked output for {out}"
+                    ));
+                }
+            }
+        }
+        for row in &self.files {
+            let (t, n, g) = (&row.tool, &row.long, &row.value);
+            let bad = || format!("invalid files row for {t} {n}");
+            let io = self.io(t, n).ok_or_else(bad)?;
+            let checks = self.needs(t).ok_or_else(bad)?;
+            let arg = schema.arg(t, n).ok_or_else(bad)?;
+            if io.input == io.output
+                || (io.input
+                    && !checks
+                        .iter()
+                        .any(|c| matches!(c, Check::InputRegular | Check::InputCram)))
+                || (io.output && !checks.contains(&Check::OutputRegular))
+                || arg.has_default
+                || self
+                    .made
+                    .iter()
+                    .any(|m| m.tool == *t && m.made.output == *n)
+            {
+                return Err(bad());
+            }
+            if g.sources.is_empty() {
+                if io.form != Form::Derived {
+                    return Err(bad());
+                }
+            } else if io.form != Form::Path
+                || g.suffixes.len() != 1
+                || arg.collection
+                || !g.sources.iter().all(|b| {
+                    self.io(t, b).is_some_and(|i| {
+                        i.form == Form::Derived
+                            && (!io.input || i.input)
+                            && (!io.output || i.output)
+                    }) && schema
+                        .arg(t, b)
+                        .is_some_and(|a| !a.collection && !a.has_default)
+                })
+            {
+                return Err(bad());
+            }
+            if let Some(ext) = &g.extension
+                && (io.input
+                    || self.io(t, ext).is_some()
+                    || !schema.arg(t, ext).is_some_and(|a| {
+                        !a.special
+                            && !a.collection
+                            && !a.has_default
+                            && a.java_type == "java.lang.String"
+                    }))
+            {
+                return Err(format!("files {t} {n} needs an optional String extension"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn conditions(&self, tool: &str) -> impl Iterator<Item = (&str, &Condition)> {
+        self.conditions
+            .iter()
+            .filter(move |r| r.tool == tool)
+            .map(|r| (r.long.as_str(), &r.value))
+    }
+
+    pub(crate) fn groups(&self, tool: &str) -> impl Iterator<Item = &Files> {
+        self.files
+            .iter()
+            .filter(move |r| r.tool == tool)
+            .map(|r| &r.value)
+    }
+
+    /// Dependencies of the preflight even when the rule does not name them.
+    pub(crate) fn dependencies(&self, tool: &str) -> Vec<&str> {
+        let mut names = vec![];
+        for (n, c) in self.conditions(tool) {
+            names.push(n);
+            if let Condition::Values {
+                fresh: Some((_, out)),
+                ..
+            } = c
+            {
+                names.push(out);
+            }
+        }
+        for g in self.groups(tool) {
+            names.push(&g.target);
+            names.extend(g.sources.iter().map(String::as_str));
+            names.extend(g.extension.as_deref());
+        }
+        names
     }
 
     /// The checks the tool's stock routes need, or None for a tool that the
@@ -453,6 +707,18 @@ impl IoArgs {
             .map(|n| &n.line)
             .chain(rows.map(|r| &r.line))
             .chain(made.map(|r| &r.line))
+            .chain(
+                self.conditions
+                    .iter()
+                    .filter(|r| r.tool == tool)
+                    .map(|r| &r.line),
+            )
+            .chain(
+                self.files
+                    .iter()
+                    .filter(|r| r.tool == tool)
+                    .map(|r| &r.line),
+            )
         {
             h.update(l.as_bytes());
             h.update(b"\n");

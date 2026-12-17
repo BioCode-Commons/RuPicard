@@ -101,7 +101,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::ioargs::{Form, IoUse, MadeIn, MadeOutput};
+use crate::ioargs::{Condition, Form, IoUse, MadeIn, MadeOutput};
 use crate::routing::{self, Arg, Evaluation, Invocation, Rule, State, Table};
 
 /// `CramHeader.MAGIC`: what `SamStreams.isCRAMFile` compares the first bytes
@@ -685,7 +685,10 @@ fn check_places(given: &[(&Arg, &IoUse)]) -> Result<(), String> {
 /// launcher cannot work it out.
 fn made_path(m: &MadeOutput, input: &str) -> Option<(String, String)> {
     let (_, name) = split_name(input)?;
-    let cut = m.cut.as_deref().and_then(|c| name.strip_suffix(c));
+    let cut = m.cuts.iter().find_map(|c| name.strip_suffix(c));
+    if m.cuts.len() > 1 && cut.is_none() {
+        return None;
+    }
     let made = format!("{}{}", cut.unwrap_or(name), m.add);
     let dir = match m.directory {
         MadeIn::Work => "",
@@ -753,6 +756,95 @@ pub struct Targets {
     made: Vec<(DirId, Made)>,
 }
 
+/// Canonical arguments only. Explicit tokens win over reviewed defaults.
+/// Return the output roots that must be absent for the selected modes.
+pub(crate) fn modes<'a>(table: &'a Table, args: &[Arg]) -> Result<Vec<&'a str>, String> {
+    let mut roots = Vec::new();
+    for (name, condition, default) in &table.conditions {
+        let arg = args.iter().find(|a| &a.name == name);
+        let allowed = match condition {
+            Condition::Absent => arg.is_none(),
+            Condition::Present => arg.is_some(),
+            Condition::Values { allowed, fresh } => {
+                let value = arg.map(|a| &a.value).or(default.as_ref());
+                if let (Some(v), Some((other, root))) = (value, fresh)
+                    && other.contains(v)
+                {
+                    if !args.iter().any(|a| &a.name == root) {
+                        return Err(format!("{name}={v} needs a fresh {root}"));
+                    }
+                    roots.push(root.as_str());
+                    continue;
+                }
+                value.is_some_and(|v| allowed.contains(v))
+            }
+        };
+        if !allowed {
+            return Err(format!("{name} is outside the reviewed file modes"));
+        }
+    }
+    Ok(roots)
+}
+
+/// Expand before inspecting any file. A base is a spelling, not a file.
+/// Every resulting path joins the same alias, sidecar, TMP and record checks
+/// as an explicit argument. Leave unknown derived arguments to check_made.
+fn expand_files(
+    table: &Table,
+    args: &[Arg],
+    cwd: Option<&Path>,
+) -> Result<Vec<(Arg, IoUse)>, String> {
+    let mut paths = Vec::new();
+    for (group, role) in &table.files {
+        let given = |name: &str| args.iter().find(|a| a.name == name);
+        let target = &group.target;
+        let mut expand = |base: &Arg| -> Result<(), String> {
+            if !routing::is_plain_path(&base.value, cwd) {
+                return Err(format!("{} is not a plain prefix", base.name));
+            }
+            let ext = group
+                .extension
+                .as_deref()
+                .and_then(given)
+                .map_or("", |a| a.value.as_str());
+            if !ext.is_empty() && !is_name(ext) {
+                return Err(format!("{target} has a non-component extension"));
+            }
+            for suffix in &group.suffixes {
+                let (ending, tail) = match suffix.strip_suffix('+') {
+                    Some(s) => (s, ext),
+                    None => (suffix.as_str(), ""),
+                };
+                let value = format!("{}{ending}{tail}", base.value);
+                paths.push((
+                    Arg {
+                        name: target.clone(),
+                        value,
+                    },
+                    IoUse {
+                        form: Form::Path,
+                        ..role.clone()
+                    },
+                ));
+            }
+            Ok(())
+        };
+        if group.sources.is_empty() {
+            for base in args.iter().filter(|a| &a.name == target) {
+                expand(base)?;
+            }
+        } else if given(target).is_none() {
+            let base = group
+                .sources
+                .iter()
+                .find_map(|s| given(s))
+                .ok_or_else(|| format!("{target} has no prefix"))?;
+            expand(base)?;
+        }
+    }
+    Ok(paths)
+}
+
 /// A rule with no file checks still has to pass temporary-directory setup.
 fn check_files(
     table: &Table,
@@ -761,6 +853,7 @@ fn check_files(
     cwd: Option<&Path>,
     protect_record: bool,
 ) -> Result<Targets, String> {
+    let roots = modes(table, args)?;
     let mut targets = Targets::default();
     if rule.preflight.is_empty() && !protect_record {
         return Ok(targets);
@@ -805,13 +898,24 @@ fn check_files(
             dir,
         ));
     }
+    let expanded = expand_files(table, args, cwd)?;
     let given: Vec<(&Arg, &IoUse)> = args
         .iter()
         .filter_map(|a| {
             let def = table.names.iter().find(|d| d.canonical == a.name)?;
-            Some((a, def.io.as_ref().filter(|io| used(io))?))
+            let io = def.io.as_ref().filter(|io| used(io))?;
+            if io.form == Form::Derived
+                && table
+                    .files
+                    .iter()
+                    .any(|(g, _)| g.target == a.name || g.sources.contains(&a.name))
+            {
+                return None;
+            }
+            Some((a, io))
         })
         .chain(made.iter().map(|(a, _)| (a, &path_out)))
+        .chain(expanded.iter().map(|(a, io)| (a, io)))
         .collect();
     let indexed = asked(Check::ReferenceFastaIndexed);
     if indexed
@@ -848,11 +952,14 @@ fn check_files(
         if io.output && asked(Check::OutputRegular) {
             check_output(p, cwd).map_err(|e| why(a, e))?;
         }
-        files.push(Named {
-            arg: a,
-            io,
-            ident: identify(&a.value).map_err(|e| why(a, e))?,
-        });
+        let ident = identify(&a.value).map_err(|e| why(a, e))?;
+        // A fresh tree can contain no existing link or file. identify
+        // requires its parent to exist, as it does for every other output.
+        // The root participates in check_distinct and targets.absent below.
+        if roots.contains(&a.name.as_str()) && !matches!(ident, Ident::New(..)) {
+            return Err(why(a, "must be a new output directory".into()));
+        }
+        files.push(Named { arg: a, io, ident });
     }
     // files that HTSJDK finds beside the inputs are inputs
     for &(a, _) in given.iter().filter(|(_, io)| io.input) {
