@@ -345,4 +345,30 @@ final class Family0Hts {
         in.end();
         return Status.OK;
     }
+
+    /** HTSJDK string histogram, including its key order and formatted counts. */
+    static int stringHistogram(final In in, final Out out) throws Stock.Raised {
+        final String bin = in.strNonNull();
+        final String count = in.strNonNull();
+        final int n = in.count(12);
+        final String[] keys = new String[n];
+        final double[] values = new double[n];
+        for (int i = 0; i < n; ++i) {
+            keys[i] = in.strNonNull();
+            values[i] = Double.longBitsToDouble(in.i64());
+        }
+        in.end();
+        out.str(Stock.call(() -> {
+            final htsjdk.samtools.util.Histogram<String> histogram =
+                    new htsjdk.samtools.util.Histogram<>(bin, count);
+            for (int i = 0; i < n; ++i) histogram.increment(keys[i], values[i]);
+            final htsjdk.samtools.metrics.MetricsFile<htsjdk.samtools.metrics.MetricBase, String> file =
+                    new htsjdk.samtools.metrics.MetricsFile<>();
+            file.setHistogram(histogram);
+            final java.io.StringWriter writer = new java.io.StringWriter();
+            file.write(writer);
+            return writer.toString();
+        }));
+        return Status.OK;
+    }
 }

@@ -89,3 +89,5 @@ native	VcfToAdpc	T32B
 native	MergePedIntoVcf	T32B
 native	CombineGenotypingArrayVcfs	T32B
 native	CollectArraysVariantCallingMetrics	T32B
+native	ValidateSamFile	T22
+native	CompareSAMs	T22
