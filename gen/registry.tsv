@@ -3,7 +3,7 @@ AccumulateVariantCallingMetrics	vcf/AccumulateVariantCallingMetrics.java	Diagnos
 AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01	native
 AddOATag	sam/AddOATag.java	Read Data Manipulation	T02	stock
 AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T02	native
-BaitDesigner	util/BaitDesigner.java	Reference	T06	stock
+BaitDesigner	util/BaitDesigner.java	Reference	T06	native
 BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01	native
 BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04	stock
 BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06	native
@@ -37,7 +37,7 @@ CollectQualityYieldMetricsSNVQ	analysis/CollectQualityYieldMetricsSNVQ.java	Diag
 CollectRawWgsMetrics	analysis/CollectRawWgsMetrics.java	Diagnostics and Quality Control	T19	native
 CollectRnaSeqMetrics	analysis/CollectRnaSeqMetrics.java	Diagnostics and Quality Control	T29	stock
 CollectRrbsMetrics	analysis/CollectRrbsMetrics.java	Diagnostics and Quality Control	T30	native
-CollectSamErrorMetrics	sam/SamErrorMetric/CollectSamErrorMetrics.java	Diagnostics and Quality Control	T31	stock
+CollectSamErrorMetrics	sam/SamErrorMetric/CollectSamErrorMetrics.java	Diagnostics and Quality Control	T31	native
 CollectSequencingArtifactMetrics	analysis/artifacts/CollectSequencingArtifactMetrics.java	Diagnostics and Quality Control	T13	native
 CollectTargetedPcrMetrics	analysis/directed/CollectTargetedPcrMetrics.java	Diagnostics and Quality Control	T18	native
 CollectUmiPrevalenceMetrics	analysis/CollectUmiPrevalenceMetrics.java	Diagnostics and Quality Control	T30	native
@@ -86,7 +86,7 @@ MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15
 MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	native
 MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04	native
 MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Control	T10	native
-MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20	stock
+MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20	native
 MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B	native
 MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02	native
 MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	native

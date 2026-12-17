@@ -97,3 +97,6 @@ native	FixMateInformation	T03
 native	ConvertSequencingArtifactToOxoG	T13
 native	CollectSequencingArtifactMetrics	T13
 native	CollectMultipleMetrics	T14
+native	MergeBamAlignment	T20
+native	BaitDesigner	T06
+native	CollectSamErrorMetrics	T31

@@ -87,13 +87,8 @@ impl<T: Transport> Program<T> for CollectSamErrorMetrics {
             let dict = walker
                 .getSequenceDictionary()
                 .ok_or_else(|| Fault::Internal("missing reference dictionary".into()))?;
-            // NEW_THROWABLE cannot construct AssertionError(Object), and its
-            // two-argument form requires a live cause. Do not send an invalid
-            // constructor request or manufacture another exception.
             dict.assertSameDictionary(header.getSequenceDictionary())
-                .map_err(|e| {
-                    Fault::Internal(format!("unsupported java.lang.AssertionError: {e}"))
-                })?;
+                .map_err(|e| hts::exception(ch, "java.lang.AssertionError", Some(e)))?;
             info(ch, CLASS, "Getting SamLocusIterator")?;
             {
                 let log = LocusLog::new();
