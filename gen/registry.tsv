@@ -2,7 +2,7 @@ AccumulateQualityYieldMetrics	util/AccumulateQualityYieldMetrics.java	Diagnostic
 AccumulateVariantCallingMetrics	vcf/AccumulateVariantCallingMetrics.java	Diagnostics and Quality Control	T27	stock
 AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01	native
 AddOATag	sam/AddOATag.java	Read Data Manipulation	T02	stock
-AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T02	stock
+AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T02	native
 BaitDesigner	util/BaitDesigner.java	Reference	T06	stock
 BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01	native
 BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04	stock
@@ -68,7 +68,7 @@ FilterVcf	vcf/filter/FilterVcf.java	Variant Filtering	T28	stock
 FindMendelianViolations	vcf/MendelianViolations/FindMendelianViolations.java	Variant Evaluation and Refinement	T28	stock
 FixMateInformation	sam/FixMateInformation.java	Read Data Manipulation	T03	stock
 FixVcfHeader	vcf/FixVcfHeader.java	Variant Manipulation	T05	stock
-GatherBamFiles	sam/GatherBamFiles.java	Read Data Manipulation	T01	stock
+GatherBamFiles	sam/GatherBamFiles.java	Read Data Manipulation	T01	native
 GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	stock
 GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26	stock
 GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	stock
@@ -95,8 +95,8 @@ NormalizeFasta	reference/NormalizeFasta.java	Reference	T06	stock
 PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03	stock
 QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10	native
 RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05	native
-ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02	stock
-ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01	stock
+ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02	native
+ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01	native
 RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03	stock
 RevertSam	sam/RevertSam.java	Read Data Manipulation	T21	stock
 SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01	native

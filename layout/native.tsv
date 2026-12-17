@@ -19,3 +19,7 @@ native	VcfToIntervalList	T05
 native	MakeSitesOnlyVcf	T05
 native	VcfFormatConverter	T05
 native	RenameSampleInVcf	T05
+native	ReplaceSamHeader	T01
+native	AddOrReplaceReadGroups	T02
+native	GatherBamFiles	T01
+native	ReorderSam	T02

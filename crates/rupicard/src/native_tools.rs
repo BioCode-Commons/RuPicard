@@ -11,6 +11,7 @@ use rupicard_core::picard::cmdline::command_line_program::Program;
 pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
     match tool {
         "AddCommentsToBam" => Some(Box::new(rupicard_core::picard::sam::add_comments_to_bam::AddCommentsToBam::default())),
+        "AddOrReplaceReadGroups" => Some(Box::new(rupicard_core::picard::sam::add_or_replace_read_groups::AddOrReplaceReadGroups::default())),
         "BamIndexStats" => Some(Box::new(rupicard_core::picard::sam::bam_index_stats::BamIndexStats::default())),
         "BuildBamIndex" => Some(Box::new(rupicard_core::picard::sam::build_bam_index::BuildBamIndex::default())),
         "CalculateReadGroupChecksum" => Some(Box::new(rupicard_core::picard::sam::calculate_read_group_checksum::CalculateReadGroupChecksum::default())),
@@ -18,10 +19,13 @@ pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
         "CleanSam" => Some(Box::new(rupicard_core::picard::sam::clean_sam::CleanSam::default())),
         "CollectBaseDistributionByCycle" => Some(Box::new(rupicard_core::picard::analysis::collect_base_distribution_by_cycle::CollectBaseDistributionByCycle::default())),
         "CollectQualityYieldMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_quality_yield_metrics::CollectQualityYieldMetrics::default())),
+        "GatherBamFiles" => Some(Box::new(rupicard_core::picard::sam::gather_bam_files::GatherBamFiles::default())),
         "MakeSitesOnlyVcf" => Some(Box::new(rupicard_core::picard::vcf::make_sites_only_vcf::MakeSitesOnlyVcf::default())),
         "MeanQualityByCycle" => Some(Box::new(rupicard_core::picard::analysis::mean_quality_by_cycle::MeanQualityByCycle::default())),
         "QualityScoreDistribution" => Some(Box::new(rupicard_core::picard::analysis::quality_score_distribution::QualityScoreDistribution::default())),
         "RenameSampleInVcf" => Some(Box::new(rupicard_core::picard::vcf::rename_sample_in_vcf::RenameSampleInVcf::default())),
+        "ReorderSam" => Some(Box::new(rupicard_core::picard::sam::reorder_sam::ReorderSam::default())),
+        "ReplaceSamHeader" => Some(Box::new(rupicard_core::picard::sam::replace_sam_header::ReplaceSamHeader::default())),
         "SamFormatConverter" => Some(Box::new(rupicard_core::picard::sam::sam_format_converter::SamFormatConverter::default())),
         "SplitSamByNumberOfReads" => Some(Box::new(rupicard_core::picard::sam::split_sam_by_number_of_reads::SplitSamByNumberOfReads::default())),
         "VcfFormatConverter" => Some(Box::new(rupicard_core::picard::vcf::vcf_format_converter::VcfFormatConverter::default())),
