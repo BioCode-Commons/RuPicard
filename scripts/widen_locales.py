@@ -27,15 +27,15 @@ SamFormatConverter CleanSam AddCommentsToBam SplitSamByNumberOfReads
 ReplaceSamHeader AddOrReplaceReadGroups GatherBamFiles ReorderSam SortSam MergeSamFiles
 MarkIlluminaAdapters DownsampleSam PositionBasedDownsampleSam
 RevertOriginalBaseQualitiesAndAddMateCigar FixMateInformation
-RenameSampleInVcf
 ExtractIlluminaBarcodes CollectIlluminaBasecallingMetrics CollectHiSeqXPfFailMetrics
 IlluminaBasecallsToSam IlluminaBasecallsToFastq CollectIlluminaLaneMetrics
 CheckIlluminaDirectory AccumulateVariantCallingMetrics
 """.split())
-# The seven CMD-46 VCF readers below depend on the default input charset
+# The seven CMD-46 VCF readers and RenameSampleInVcf below depend on the default input charset
 # in stock, including sample validation before GatherVcfs copies blocks.
 UTF8_ONLY = set("""
 SortVcf MergeVcfs GatherVcfs SplitVcfs MakeSitesOnlyVcf VcfFormatConverter FilterVcf
+RenameSampleInVcf
 VcfToIntervalList UpdateVcfSequenceDictionary MakeVcfSampleNameMap
 SamToFastq FastqToSam SamToFastqWithTags CollectAlignmentSummaryMetrics CollectInsertSizeMetrics
 CreateVerifyIDIntensityContaminationMetricsFile MarkDuplicates CollectHsMetrics CollectTargetedPcrMetrics
