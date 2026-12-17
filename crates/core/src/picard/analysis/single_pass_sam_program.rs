@@ -442,40 +442,55 @@ impl<'a, T: Transport> Metrics<'a, T> {
         self.out.flush().map_err(write_error)
     }
 
-    /// FormatUtil requests six fractional places and HALF_DOWN. For an
-    /// exactly representable halfway value x = (2k+1)/(2*10^6), 128*x is
-    /// an odd integer (cancel 5^6). Ask DecimalFormat for the lower side
-    /// at those ties. These collectors only emit nonnegative finite values.
-    fn decimal(&mut self, value: f64) -> Result<JavaString, Fault> {
-        let key = value.to_bits();
-        if let Some(text) = self.decimals.get(&key) {
-            return Ok(text.clone());
+    // Distinct doubles in this FORMAT chunk go to the JVM together.
+    // Keep first-use order and retain the formatted values across flushes.
+    fn format_decimals(&mut self) -> Result<(), Fault> {
+        let mut pending = Vec::new();
+        for value in &self.args {
+            if let Value::Double(bits) = value
+                && let std::collections::btree_map::Entry::Vacant(entry) =
+                    self.decimals.entry(*bits)
+            {
+                entry.insert(JavaString::default());
+                pending.push(*bits);
+            }
         }
-        let number = if (value * 128.0) % 2.0 == 1.0 {
-            value.next_down()
-        } else {
-            value
-        };
-        let text = runtime::decimal_format(self.ch, "0.######", number)?;
-        self.decimals.insert(key, text.clone());
-        Ok(text)
+        if !pending.is_empty() {
+            // Same HALF_DOWN tie adjustment as the scalar requests. At an
+            // exactly representable six-place tie, 128*x is an odd integer.
+            let numbers: Vec<_> = pending
+                .iter()
+                .map(|&bits| {
+                    let x = f64::from_bits(bits);
+                    if (x * 128.0) % 2.0 == 1.0 {
+                        x.next_down()
+                    } else {
+                        x
+                    }
+                })
+                .collect();
+            let texts = runtime::decimal_batch(self.ch, "0.######", &numbers)?;
+            self.decimals.extend(pending.into_iter().zip(texts));
+        }
+        for value in &mut self.args {
+            if let Value::Double(bits) = value {
+                *value = Value::Str(self.decimals[bits].clone());
+            }
+        }
+        Ok(())
     }
 
-    // Group numeric rows into FORMAT requests. Only distinct decimal
-    // values need the JVM's separate DECIMAL_FORMAT operation.
     pub(super) fn row(&mut self, values: impl IntoIterator<Item = Value>) -> Result<(), Fault> {
         for (i, value) in values.into_iter().enumerate() {
             if i != 0 {
                 self.pattern.push('\t');
             }
-            if let Value::Double(bits) = value {
-                let text = self.decimal(f64::from_bits(bits))?;
-                self.pattern.push_str("%s");
-                self.args.push(Value::Str(text));
+            self.pattern.push_str(if matches!(value, Value::Double(_)) {
+                "%s"
             } else {
-                self.pattern.push_str("%d");
-                self.args.push(value);
-            }
+                "%d"
+            });
+            self.args.push(value);
         }
         self.pattern.push('\n');
         if self.args.len() >= 512 {
@@ -486,6 +501,7 @@ impl<'a, T: Transport> Metrics<'a, T> {
 
     fn flush_rows(&mut self) -> Result<(), Fault> {
         if !self.args.is_empty() {
+            self.format_decimals()?;
             let text = runtime::format(self.ch, &self.pattern, &self.args)?;
             self.out
                 .write_all(text.to_string_lossy().as_bytes())
