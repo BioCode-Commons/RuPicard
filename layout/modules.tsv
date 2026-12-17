@@ -54,6 +54,7 @@ module	spi	crates/spi/src/reads.rs	S0B
 module	spi	crates/spi/src/bytes.rs	S0B
 module	spi	crates/spi/src/functions.rs	U-BASE
 module	spi	crates/spi/src/bgzf.rs	B8
+module	spi	crates/spi/src/markdup_sort.rs	T15
 module	spi	crates/spi/src/process.rs	B9
 module	spi	crates/spi/src/pull.rs	S0P
 module	cli	crates/rupicard/src/native.rs	S0A

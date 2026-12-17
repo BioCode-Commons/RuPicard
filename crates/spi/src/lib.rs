@@ -6,6 +6,7 @@ pub mod arguments;
 pub mod bgzf;
 pub mod bytes;
 pub mod functions;
+pub mod markdup_sort;
 pub mod process;
 pub mod pull;
 pub mod reads;
