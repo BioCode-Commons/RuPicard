@@ -50,13 +50,17 @@ pub(crate) fn file<T: Transport>(
 // The unindexed Tribble path uses gzip even for a BGZF file. Header
 // decoding can wrap the same I/O failure as a VCFCodecError. Match only
 // observed decoder diagnostics. Tabix has its own reader and CRC policy.
-fn gzip_exception(e: &(dyn Error + 'static)) -> Option<(&'static str, &'static str)> {
+fn gzip_exception(
+    e: &(dyn Error + 'static),
+    input: &JavaString,
+) -> Option<(&'static str, &'static str)> {
     const TRAILER: &str = "corrupt gzip stream does not have a matching checksum";
     const SHORT: &str = "incomplete deflate stream";
-    if let Some(err) = e.downcast_ref::<io::Error>() {
-        match (err.kind(), err.to_string().as_str()) {
-            (io::ErrorKind::InvalidInput, TRAILER) => (),
-            (io::ErrorKind::UnexpectedEof, SHORT) => {
+    const DAMAGED: &str = "corrupt deflate stream";
+    let diagnostic = if let Some(err) = e.downcast_ref::<io::Error>() {
+        match err.kind() {
+            io::ErrorKind::InvalidInput => err.to_string(),
+            io::ErrorKind::UnexpectedEof if err.to_string() == SHORT => {
                 return Some((
                     "java.io.EOFException",
                     "Unexpected end of ZLIB input stream",
@@ -64,12 +68,23 @@ fn gzip_exception(e: &(dyn Error + 'static)) -> Option<(&'static str, &'static s
             }
             _ => return None,
         }
-    } else if !e.downcast_ref::<VCFCodecError>().is_some_and(|codec| {
-        codec.className() == "java.io.IOException" && codec.getMessage() == Some(TRAILER)
-    }) {
-        return None;
+    } else {
+        let codec = e.downcast_ref::<VCFCodecError>()?;
+        if codec.className() != "java.io.IOException" {
+            return None;
+        }
+        codec.getMessage()?.to_owned()
+    };
+    match diagnostic.as_str() {
+        TRAILER => Some(("java.util.zip.ZipException", "Corrupt GZIP trailer")),
+        DAMAGED => {
+            let mut file = std::fs::File::open(input.to_string_exact()?).ok()?;
+            VcfBlocks::reserved_block_type(&mut file)
+                .ok()?
+                .then_some(("java.util.zip.ZipException", "invalid block type"))
+        }
+        _ => None,
     }
-    Some(("java.util.zip.ZipException", "Corrupt GZIP trailer"))
 }
 
 fn header_error<T: Transport>(ch: &mut Channel<T>, input: &JavaString, wrapped: Fault) -> Fault {
@@ -127,8 +142,8 @@ pub(crate) fn read_error<T: Transport>(
     let mut cause: Option<&dyn Error> = Some(&error);
     let mut header = false;
     while let Some(e) = cause {
-        if let Some((class, message)) = gzip_exception(e)
-            && input.to_string_lossy().ends_with(".vcf.gz")
+        if input.to_string_lossy().ends_with(".vcf.gz")
+            && let Some((class, message)) = gzip_exception(e, input)
         {
             let zip = throwable(ch, class, Some(&JavaString::of(message)), None);
             let Fault::Thrown(zip) = zip else { return zip };
@@ -143,6 +158,18 @@ pub(crate) fn read_error<T: Transport>(
                 && t.getMessage()
                     .starts_with("Unable to parse header with error: ")
         });
+        // InvalidHeader(String) itself adds the initial description.
+        // TribbleIndexedFeatureReader.readHeader wraps this exception.
+        if header
+            && let Some(codec) = e.downcast_ref::<VCFCodecError>()
+            && codec.className() == "htsjdk.tribble.TribbleException$InvalidHeader"
+            && let Some(text) = codec
+                .getMessage()
+                .and_then(|s| s.strip_prefix("Your input file has a malformed header: "))
+        {
+            let cause = throwable(ch, codec.className(), Some(&JavaString::of(text)), None);
+            return header_error(ch, input, cause);
+        }
         if let Some(codec) = e.downcast_ref::<VCFCodecError>()
             && codec.className() == TRIBBLE
             && let Some(message) = codec.getMessage()

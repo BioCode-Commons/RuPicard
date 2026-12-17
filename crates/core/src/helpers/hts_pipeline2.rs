@@ -47,7 +47,7 @@ pub fn open_file<T: Transport>(
     }
     factory
         .openResource(resource)
-        .map_err(|e| hts_records::exception(ch, e.className(), e.getMessage()))
+        .map_err(|e| hts_records::factory_error(ch, e))
 }
 
 const IO: &str = "java.io.IOException";
@@ -182,6 +182,18 @@ pub fn bam_sort_error<T: Transport>(ch: &mut Channel<T>, e: SortingError) -> Fau
 pub fn filter_error<T: Transport>(ch: &mut Channel<T>, e: FilteringIteratorError) -> Fault {
     match e {
         FilteringIteratorError::Reader(e) => hts_records::read_error(ch, *e),
+        e => hts_records::exception(ch, e.className(), e.getMessage()),
+    }
+}
+
+/// The locus iterator hands on the failure of the reader below it.
+pub(crate) fn locus_error<T: Transport>(
+    ch: &mut Channel<T>,
+    err: ruhtsjdk::htsjdk::samtools::util::LocusIteratorError,
+) -> Fault {
+    use ruhtsjdk::htsjdk::samtools::util::LocusIteratorError as E;
+    match err {
+        E::Input(e) => filter_error(ch, e),
         e => hts_records::exception(ch, e.className(), e.getMessage()),
     }
 }

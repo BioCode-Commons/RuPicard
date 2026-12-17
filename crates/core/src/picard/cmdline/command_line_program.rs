@@ -657,6 +657,11 @@ impl<T: Transport> Clp<'_, T> {
         )?;
         // before the banner's try block
         ch.flush()?;
+        // GKL's inflater reports the actual length, LibdeflateInflater the
+        // requested one. IntelInflaterFactory falls back to the latter.
+        if !c.use_jdk_inflater && runtime::using_intel(ch)?.1 {
+            crate::helpers::hts_records::use_intel_inflater()?;
+        }
         Ok(defaults)
     }
 

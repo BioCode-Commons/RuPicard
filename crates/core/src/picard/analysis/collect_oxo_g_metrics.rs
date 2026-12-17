@@ -3,6 +3,7 @@
 use super::single_pass_sam_program::boolean;
 use crate::helpers::hts_metrics2::{Report, pair_error};
 use crate::helpers::hts_metrics3::{bounds, check_dictionary, integer, null, set_order};
+use crate::helpers::hts_pipeline2::locus_error;
 use crate::helpers::hts_records::{self as hts, exception, field};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception;
@@ -11,9 +12,7 @@ use ruhtsjdk::htsjdk::samtools::filter::{
     DuplicateReadFilter, InsertSizeFilter, SamRecordFilter, SecondaryAlignmentFilter,
 };
 use ruhtsjdk::htsjdk::samtools::reference::ReferenceSequenceFileWalker;
-use ruhtsjdk::htsjdk::samtools::util::{
-    IntervalList, LocusInfo, LocusIteratorError, SamLocusIterator, SequenceUtil,
-};
+use ruhtsjdk::htsjdk::samtools::util::{IntervalList, LocusInfo, SamLocusIterator, SequenceUtil};
 use ruhtsjdk::htsjdk::samtools::{SamReader, ValidationStringency};
 use rupicard_boundary::batch::Caps;
 use rupicard_boundary::channel::{Channel, Fault, Transport};
@@ -245,10 +244,6 @@ impl Calculators {
     }
 }
 
-fn locus_error<T: Transport>(ch: &mut Channel<T>, e: LocusIteratorError) -> Fault {
-    exception(ch, e.className(), e.getMessage())
-}
-
 impl<T: Transport> Program<T> for CollectOxoGMetrics {
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
         let input = JavaString::of(&hts::file(clp, CLASS, "INPUT")?);
@@ -340,7 +335,7 @@ impl<T: Transport> Program<T> for CollectOxoGMetrics {
         let intervals = match field(clp, CLASS, "INTERVALS")? {
             Value::File(p) => Some(
                 IntervalList::fromFile(p.to_string_lossy())
-                    .map_err(|e| Fault::Internal(e.to_string()))?
+                    .map_err(|e| crate::helpers::hts_intervals::input_error(clp.ch, e))?
                     .uniqued()
                     .map_err(Fault::Internal)?,
             ),

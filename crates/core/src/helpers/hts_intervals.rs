@@ -2,7 +2,9 @@
 //! in call order, including a close exception suppressed on a failed write.
 use super::hts_records::exception;
 use crate::picard::picard_exception::{picard_exception_from, throwable};
+use ruhtsjdk::htsjdk::samtools::SAMException;
 use ruhtsjdk::htsjdk::samtools::util::{IntervalList, IntervalListWriter};
+use ruhtsjdk::htsjdk::tribble::TribbleException;
 use rupicard_boundary::{
     channel::{Channel, Fault, Transport},
     value::Value,
@@ -13,6 +15,43 @@ use std::io;
 
 pub(crate) fn unmapped(e: impl std::fmt::Display) -> Fault {
     Fault::Internal(format!("unmapped interval/reference error: {e}"))
+}
+
+/// An interval list or a dictionary that cannot be read: the typed
+/// exceptions of the library, without a cause.
+pub(crate) fn input_error<T: Transport>(ch: &mut Channel<T>, e: io::Error) -> Fault {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+    while let Some(inner) = cause {
+        if let Some(t) = inner.downcast_ref::<TribbleException>()
+            && t.getCause().is_none()
+        {
+            return exception(ch, t.getClassName(), Some(t.getMessage().to_string()));
+        }
+        if let Some(t) = inner.downcast_ref::<SAMException>()
+            && t.getCause().is_none()
+        {
+            return exception(ch, t.getClassName(), t.getMessage().map(str::to_owned));
+        }
+        cause = match inner
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+        {
+            Some(wrapped) => Some(wrapped),
+            None => inner.source(),
+        };
+    }
+    unmapped(e)
+}
+
+/// `sequenceDictionary.method(..)` on the null dictionary of a reference.
+pub(crate) fn no_dictionary<T: Transport>(ch: &mut Channel<T>, call: &str, name: &str) -> Fault {
+    exception(
+        ch,
+        "java.lang.NullPointerException",
+        Some(format!(
+            "Cannot invoke \"htsjdk.samtools.SAMSequenceDictionary.{call}\" because \"{name}\" is null"
+        )),
+    )
 }
 
 pub(crate) fn log<T: Transport>(

@@ -67,7 +67,7 @@ impl<T: Transport> Program<T> for BedToIntervalList {
         let unique = flag(clp, CLASS, "UNIQUE")?;
         let ch = &mut *clp.ch;
         let dict = SAMSequenceDictionaryExtractor::extractDictionary(&sd)
-            .map_err(unmapped)?
+            .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?
             .ok_or_else(|| unmapped("missing dictionary"))?;
         let mut header = SAMFileHeader::withSequenceDictionary(dict);
         header.setSortOrder(SortOrder::coordinate);

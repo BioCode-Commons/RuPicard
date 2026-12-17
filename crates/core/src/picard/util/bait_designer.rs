@@ -443,7 +443,8 @@ impl<T: Transport> Program<T> for BaitDesigner {
         bytes::assert_file_is_readable(ch, &JavaString::of(&input))?;
         bytes::assert_file_is_readable(ch, &reference)?;
         bytes::assert_directory_is_writable(ch, &JavaString::of(&dir))?;
-        let original = IntervalList::fromFile(&input).map_err(unmapped)?;
+        let original = IntervalList::fromFile(&input)
+            .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?;
         let padded = original.padded(padding).map_err(unmapped)?;
         log(
             ch,

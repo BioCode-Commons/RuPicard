@@ -350,6 +350,27 @@ impl VcfBlocks {
         Ok(size)
     }
 
+    // flate2 collapses multiple distinct failures to "corrupt deflate
+    // stream". Only on that failure, check which member first fails in
+    // the damaged local file. RFC 1951 §3.2.3 reserves BTYPE=11. Do not
+    // label a different bit error, a short member or a bad CRC that way.
+    pub(super) fn reserved_block_type(file: &mut impl Read) -> io::Result<bool> {
+        let mut blocks = Self::new();
+        blocks.gunzip.setCheckCrcs(true);
+        loop {
+            let size = blocks.frame(file)?;
+            if size == 0 {
+                return Ok(false);
+            }
+            if blocks.member[Bgzf::BLOCK_HEADER_LENGTH] & 6 == 6 {
+                return Ok(true);
+            }
+            blocks
+                .gunzip
+                .decompressInto(&blocks.member[..size], &mut blocks.decoded)?;
+        }
+    }
+
     // The Tabix data reader, unlike precheck, ignores CRCs and accepts
     // unused deflate payload bytes. Both must check the actual ISIZE.
     pub(super) fn tabix(&mut self, file: &mut impl Read) -> io::Result<&[u8]> {

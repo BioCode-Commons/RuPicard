@@ -8,6 +8,7 @@ import htsjdk.samtools.SAMFileWriterImpl;
 import htsjdk.samtools.SamReaderFactory;
 import htsjdk.samtools.ValidationStringency;
 import htsjdk.samtools.metrics.StringHeader;
+import htsjdk.samtools.util.BlockCompressedInputStream;
 import htsjdk.samtools.util.BlockCompressedOutputStream;
 import htsjdk.samtools.util.BlockGunzipper;
 import htsjdk.samtools.util.CollectionUtil;
@@ -15,6 +16,7 @@ import htsjdk.samtools.util.IOUtil;
 import htsjdk.samtools.util.Log;
 import htsjdk.variant.variantcontext.writer.Options;
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder;
+import java.io.ByteArrayInputStream;
 import java.util.Arrays;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
@@ -54,6 +56,7 @@ final class Family0Hts {
     static final int Q_INDEX_MD5_DEFAULTS = 0;
     static final int Q_USING_INTEL = 1;
     static final int Q_PATH_PROVIDERS = 2;
+    static final int Q_BGZF_MEMBER = 3;
 
     // JOIN methods: u8 method
     static final int J_COLLECTION_UTIL = 0;
@@ -173,12 +176,21 @@ final class Family0Hts {
      * Q_USING_INTEL answers bool deflater, bool inflater (stock's banner test: the default
      * factory is a GKL factory that reports the Intel library in use); Q_PATH_PROVIDERS
      * initializes {@code PathProvider} as stock's banner does and answers i32 n, then n x (str
-     * name, bool available), in {@code values()} order.
+     * name, bool available), in {@code values()} order. Q_BGZF_MEMBER has the bytes of one BGZF
+     * member as its argument: {@code BlockCompressedInputStream} reads it with the default inflater
+     * factory. EXCEPTION, or the first byte as an i32 (-1 for an empty member).
      */
     static int query(final In in, final Out out) throws Stock.Raised {
         final int q = in.u8();
+        final byte[] member = q == Q_BGZF_MEMBER ? in.rest() : null;
         in.end();
         switch (q) {
+            case Q_BGZF_MEMBER: {
+                final int first = Stock.call(() ->
+                    new BlockCompressedInputStream(new ByteArrayInputStream(member), false).read());
+                out.i32(first);
+                return Status.OK;
+            }
             case Q_INDEX_MD5_DEFAULTS: {
                 final boolean[] b = Stock.call(() -> new boolean[] {
                     SAMFileWriterFactory.getDefaultCreateIndexWhileWriting(),

@@ -5,11 +5,12 @@
 
 use crate::helpers::hts_pipeline2::{Codec as SpillCodec, spill};
 use ruhtsjdk::htsjdk::samtools::util::{
-    BlockCompressedStreamConstants as Bgzf, Md5CalculatingOutputStream,
+    BlockCompressedStreamConstants as Bgzf, BlockGunzipper, Md5CalculatingOutputStream,
+    zip::InflaterFactory,
 };
 use ruhtsjdk::htsjdk::samtools::{
     BAMFileWriter, Defaults, FactorySamReader, SAMRecord, SAMWriterError, SamReader,
-    SamReaderError, SamReaderFactory, SortOrder, ValidationStringency,
+    SamReaderError, SamReaderFactory, SamReaderFactoryError, SortOrder, ValidationStringency,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -19,6 +20,7 @@ use rupicard_spi::{bytes, runtime};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
+use std::sync::Mutex;
 
 use crate::picard::cmdline::command_line_program::{Clp, CommonArguments};
 use crate::picard::picard_exception::throwable;
@@ -65,11 +67,42 @@ pub(crate) fn common<T: Transport>(clp: &Clp<'_, T>) -> Result<CommonArguments, 
         .ok_or_else(|| Fault::Internal("missing common arguments".into()))
 }
 
+// Members that the decoder refused. A reader stops at the first one, so
+// that there is at most one for each open file.
+static REFUSED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+const REFUSED_MEMBER: &str = "java.util.zip.DataFormatException: rupicard member ";
+
+fn refuse(member: &[u8]) -> String {
+    let mut all = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    all.push(member.to_vec());
+    format!("rupicard member {}", all.len() - 1)
+}
+
+fn refused_member(message: &str) -> Option<Vec<u8>> {
+    let i: usize = message.split_once(REFUSED_MEMBER)?.1.parse().ok()?;
+    let all = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(i).cloned()
+}
+
+/// Stock's default inflater for BGZF is the one of the Intel GKL.
+pub(crate) fn use_intel_inflater() -> Result<(), Fault> {
+    BlockGunzipper::setDefaultInflaterFactory(InflaterFactory::new().reportingActualLength(refuse))
+        .map_err(|e| Fault::Internal(e.into()))
+}
+
 pub(crate) fn exception<T: Transport>(
     ch: &mut Channel<T>,
     class: &str,
     message: Option<String>,
 ) -> Fault {
+    // Several cursors only expose class and message here. The installed
+    // inflater reads the refused member again and throws its own exception.
+    if let Some(member) = message.as_deref().and_then(refused_member) {
+        return match runtime::bgzf_member(ch, &member) {
+            Err(fault) => fault,
+            Ok(_) => Fault::Internal("only the JVM's inflater reads a BGZF member".into()),
+        };
+    }
     throwable(
         ch,
         class,
@@ -78,33 +111,29 @@ pub(crate) fn exception<T: Transport>(
     )
 }
 
-pub(crate) fn read_error<T: Transport>(ch: &mut Channel<T>, e: SamReaderError) -> Fault {
-    // Stock GKL reports the corrupt DEFLATE payload directly. Query
-    // the installed factory only on this error, after the foreground
-    // iterator has reached the broken member. Keep other inflaters apart.
-    if e.className() == "htsjdk.samtools.util.RuntimeIOException"
-        && e.getMessage().as_deref()
-            == Some("java.util.zip.DataFormatException: Invalid or corrupt compressed data")
-    {
-        match runtime::using_intel(ch) {
-            Ok((_, true)) => {
-                return exception(
-                    ch,
-                    "java.lang.RuntimeException",
-                    Some("Invalid deflate block found.".into()),
-                );
-            }
-            Ok((_, false)) => (),
-            Err(f) => return f,
-        }
+// Opening can traverse several BGZF members before the header is complete.
+pub(crate) fn factory_error<T: Transport>(ch: &mut Channel<T>, e: SamReaderFactoryError) -> Fault {
+    match e {
+        SamReaderFactoryError::Reader(e) => read_error(ch, e),
+        e => exception(ch, e.className(), e.getMessage()),
     }
+}
+
+pub(crate) fn read_error<T: Transport>(ch: &mut Channel<T>, e: SamReaderError) -> Fault {
+    read_fault(ch, &e)
+}
+
+const RUNTIME_IO: &str = "htsjdk.samtools.util.RuntimeIOException";
+
+pub(crate) fn read_fault<T: Transport>(ch: &mut Channel<T>, e: &SamReaderError) -> Fault {
+    use ruhtsjdk::htsjdk::samtools::util::BlockCompressedInputStream as Stream;
     // BinaryCodec wraps the BGZF short block. Java propagates the
     // FileTruncatedException directly (SamFormatConverter/truncated).
-    let mut cause: &dyn std::error::Error = &e;
+    let mut cause: &dyn std::error::Error = e;
     while let Some(inner) = cause.source() {
         if let Some(io) = inner.downcast_ref::<io::Error>()
             && io.kind() == io::ErrorKind::UnexpectedEof
-            && io.to_string().starts_with("Premature end of file: ")
+            && io.to_string().starts_with(Stream::PREMATURE_END_MSG)
         {
             return exception(
                 ch,
@@ -112,14 +141,33 @@ pub(crate) fn read_error<T: Transport>(ch: &mut Channel<T>, e: SamReaderError) -
                 Some(io.to_string()),
             );
         }
-        // BAMFileReader.advance wraps a failed BAI seek with the
-        // IOException as its cause (replicate metrics, chunk past EOF).
+        // BlockCompressedInputStream.processNextBlock throws IOException
+        // for a partial header. BinaryCodec keeps its own outer message.
+        // BAMFileReader.advance also wraps a failed BAI seek, using the
+        // IOException's message verbatim in that case.
         if let Some(io) = inner.downcast_ref::<io::Error>()
-            && io.kind() == io::ErrorKind::InvalidInput
-            && e.className() == "htsjdk.samtools.util.RuntimeIOException"
-            && io.to_string().starts_with("Invalid file pointer: ")
+            && matches!(
+                e.className(),
+                RUNTIME_IO | "htsjdk.samtools.util.RuntimeEOFException"
+            )
         {
-            let message = JavaString::of(&io.to_string());
+            // The partial header is no end of file for BinaryCodec.
+            let text = io.to_string();
+            let outer = match io.kind() {
+                io::ErrorKind::UnexpectedEof
+                    if text.starts_with(Stream::INCORRECT_HEADER_SIZE_MSG) =>
+                {
+                    e.getMessage()
+                }
+                io::ErrorKind::InvalidInput if text.starts_with("Invalid file pointer: ") => {
+                    Some(text.clone())
+                }
+                _ => {
+                    cause = inner;
+                    continue;
+                }
+            };
+            let message = JavaString::of(&text);
             let token = match runtime::new_throwable(
                 ch,
                 "java.io.IOException",
@@ -128,7 +176,12 @@ pub(crate) fn read_error<T: Transport>(ch: &mut Channel<T>, e: SamReaderError) -
                 Ok(t) => t,
                 Err(f) => return f,
             };
-            let fault = throwable(ch, e.className(), Some(&message), Some(&token));
+            let fault = throwable(
+                ch,
+                RUNTIME_IO,
+                outer.as_deref().map(JavaString::of).as_ref(),
+                Some(&token),
+            );
             return runtime::token_release(ch, token.id).err().unwrap_or(fault);
         }
         cause = inner;
@@ -260,7 +313,7 @@ pub(crate) fn open<T: Transport>(
     SamReaderFactory::makeDefault()
         .setValidationStringency(policy)
         .open(input)
-        .map_err(|e| exception(ch, e.className(), e.getMessage()))
+        .map_err(|e| factory_error(ch, e))
 }
 
 /// HTSJDK's DeflaterFactory logs once on the first use in the JVM.

@@ -221,7 +221,7 @@ pub(crate) fn run<C: Pass, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, Fa
     }
     let mut reader = factory
         .open(input.to_string_lossy())
-        .map_err(|e| exception(clp.ch, e.className(), e.getMessage()))?;
+        .map_err(|e| hts_records::factory_error(clp.ch, e))?;
     let header = reader
         .getFileHeader()
         .ok_or_else(|| Fault::Internal("missing header".into()))?;

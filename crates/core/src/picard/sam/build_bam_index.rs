@@ -1,10 +1,9 @@
 //! Port of `picard/sam/BuildBamIndex.java` (owner: T01).
 
-use std::error::Error;
 use std::io;
 use std::path::Path;
 
-use ruhtsjdk::htsjdk::samtools::util::{BlockCompressedInputStream, FileExtensions};
+use ruhtsjdk::htsjdk::samtools::util::FileExtensions;
 use ruhtsjdk::htsjdk::samtools::{
     BAMIndexer, SAMException, SamInputResource, SamReader, SamReaderError, SamReaderFactoryError,
     SamReaderFactoryOption, SamReaderType, SortOrder, ValidationStringency,
@@ -16,6 +15,7 @@ use rupicard_spi::arguments::{self, Target};
 use rupicard_spi::bytes;
 use rupicard_spi::runtime::{self, Arguments, Level};
 
+use crate::helpers::hts_records;
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
 use crate::picard::picard_exception::throwable;
@@ -64,7 +64,7 @@ impl<T: Transport> Program<T> for BuildBamIndex {
             })
             .map_err(|e| match e {
                 // A short member can also occur during BAM header decoding.
-                SamReaderFactoryError::Reader(error) => reader_fault(ch, &error),
+                SamReaderFactoryError::Reader(error) => hts_records::read_fault(ch, &error),
                 other => throwable(
                     ch,
                     other.className(),
@@ -72,7 +72,7 @@ impl<T: Transport> Program<T> for BuildBamIndex {
                     None,
                 ),
             })?;
-        let kind = bam.r#type().map_err(|e| reader_fault(ch, &e))?;
+        let kind = bam.r#type().map_err(|e| hts_records::read_fault(ch, &e))?;
         if !matches!(kind, SamReaderType::BAM_TYPE | SamReaderType::BAM_CSI_TYPE) {
             return Err(throwable(
                 ch,
@@ -181,27 +181,5 @@ fn create_index<T: Transport>(
         runtime::token_release(ch, cause.id)?;
         return Err(fault);
     }
-    Err(reader_fault(ch, &error))
-}
-
-fn reader_fault<T: Transport>(ch: &mut Channel<T>, error: &SamReaderError) -> Fault {
-    // HTSJDK throws FileTruncatedException directly for a short BGZF body.
-    // RuHTSJDK's BinaryCodec nests the original block failure in an I/O error.
-    for cause in std::iter::successors(Some(error as &dyn Error), |&e| e.source()) {
-        if let Some(io) = cause.downcast_ref::<io::Error>()
-            && io.kind() == io::ErrorKind::UnexpectedEof
-            && io
-                .to_string()
-                .starts_with(BlockCompressedInputStream::PREMATURE_END_MSG)
-        {
-            return throwable(
-                ch,
-                "htsjdk.samtools.FileTruncatedException",
-                Some(&JavaString::of(&io.to_string())),
-                None,
-            );
-        }
-    }
-    let message = error.getMessage().as_deref().map(JavaString::of);
-    throwable(ch, error.className(), message.as_ref(), None)
+    Err(hts_records::read_fault(ch, &error))
 }

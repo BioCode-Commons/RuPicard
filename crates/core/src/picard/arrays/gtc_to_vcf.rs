@@ -102,9 +102,13 @@ impl<T: Transport> Program<T> for GtcToVcf {
         let fasta =
             ReferenceSequenceFileFactory::getReferenceSequenceFile(reference.to_string_lossy())
                 .map_err(unmapped)?;
-        let dict = fasta
-            .getSequenceDictionary()
-            .ok_or_else(|| unmapped("missing dictionary"))?;
+        let dict = fasta.getSequenceDictionary().ok_or_else(|| {
+            crate::helpers::hts_intervals::no_dictionary(
+                clp.ch,
+                "getSequence(int)",
+                "sequenceDictionary",
+            )
+        })?;
         let message = match dict.getSequenceByIndex(0).and_then(|s| s.getAssembly()) {
             Some("GRCh37") => None,
             None => Some("Assembly tag ('AS') is required in the sequence dictionary).".into()),

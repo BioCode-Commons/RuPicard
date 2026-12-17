@@ -42,7 +42,8 @@ impl<T: Transport> Program<T> for ExtractSequences {
             .unsigned_abs() as usize;
         let ch = &mut *clp.ch;
         bytes::assert_file_is_writable(ch, &JavaString::of(&output))?;
-        let list = IntervalList::fromFile(&input).map_err(unmapped)?;
+        let list = IntervalList::fromFile(&input)
+            .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?;
         let mut reference =
             ReferenceSequenceFileFactory::getReferenceSequenceFile(fasta.to_string_lossy())
                 .map_err(|e| sam_error(ch, &e))?;
