@@ -2,6 +2,8 @@ package org.rupicard.boot.svc;
 
 import htsjdk.samtools.util.IOUtil;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.Writer;
 import java.nio.file.Files;
@@ -31,6 +33,10 @@ public final class Family5 implements Family {
     static final int C_READABLE = 1;
     static final int C_OPEN_READ = 2;
     static final int C_OPEN_WRITE = 3;
+    // Only after the corresponding native open has failed.
+    static final int C_INPUT_OPEN = 4;
+    static final int C_OUTPUT_OPEN = 5;
+    static final int C_NIO_OUTPUT_OPEN = 6;
 
     // PATH kinds
     static final int P_NAME = 0;
@@ -75,6 +81,15 @@ public final class Family5 implements Family {
             // Only after a failed native open. No data is transferred.
             case C_OPEN_READ: Stock.run(() -> IOUtil.openFileForReading(file).close()); break;
             case C_OPEN_WRITE: Stock.run(() -> IOUtil.openFileForWriting(file).close()); break;
+            case C_INPUT_OPEN:
+                Stock.run(() -> new FileInputStream(new File(path)).close());
+                break;
+            case C_NIO_OUTPUT_OPEN:
+                Stock.run(() -> Files.newOutputStream(new File(path).toPath()).close());
+                break;
+            case C_OUTPUT_OPEN:
+                Stock.run(() -> new FileOutputStream(new File(path)).close());
+                break;
             default: throw new ProtocolError("unknown file check " + kind);
         }
         return Status.OK;

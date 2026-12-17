@@ -121,3 +121,28 @@ pub fn failed_io_util_open<T: Transport>(
         Ok(()) => Fault::Internal("IOUtil open succeeded after failed native open".into()),
     }
 }
+
+/// Ask for the actual FileInputStream or FileOutputStream exception only
+/// when opening that path in Rust has failed.
+pub fn stream_open_error<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+    output: bool,
+) -> Fault {
+    open_error(ch, path, if output { 5 } else { 4 })
+}
+
+/// Files.newOutputStream exception after a failed native create.
+pub fn nio_output_open_error<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Fault {
+    open_error(ch, path, 6)
+}
+
+fn open_error<T: Transport>(ch: &mut Channel<T>, path: &JavaString, kind: u8) -> Fault {
+    if let Err(e) = ch.req().u8(kind).java(path) {
+        return e.into();
+    }
+    match ch.call_ok(SERVICE, OP_CHECK, 0) {
+        Err(e) => e,
+        Ok(_) => Fault::Internal("stream opened after native open failed".into()),
+    }
+}

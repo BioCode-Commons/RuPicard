@@ -7,7 +7,7 @@ BaitDesigner	util/BaitDesigner.java	Reference	T06	stock
 BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01	native
 BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04	stock
 BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06	native
-BpmToNormalizationManifestCsv	arrays/illumina/BpmToNormalizationManifestCsv.java	Genotyping Arrays Manipulation	T32B	stock
+BpmToNormalizationManifestCsv	arrays/illumina/BpmToNormalizationManifestCsv.java	Genotyping Arrays Manipulation	T32B	native
 BuildBamIndex	sam/BuildBamIndex.java	Read Data Manipulation	T01	native
 CalculateFingerprintMetrics	fingerprint/CalculateFingerprintMetrics.java	Diagnostics and Quality Control	T25	stock
 CalculateReadGroupChecksum	sam/CalculateReadGroupChecksum.java	Diagnostics and Quality Control	S0B	native
@@ -18,7 +18,7 @@ CheckTerminatorBlock	sam/CheckTerminatorBlock.java	Diagnostics and Quality Contr
 CleanSam	sam/CleanSam.java	Read Data Manipulation	T02	native
 ClusterCrosscheckMetrics	fingerprint/ClusterCrosscheckMetrics.java	Diagnostics and Quality Control	T07	stock
 CollectAlignmentSummaryMetrics	analysis/CollectAlignmentSummaryMetrics.java	Diagnostics and Quality Control	T11	native
-CollectArraysVariantCallingMetrics	arrays/CollectArraysVariantCallingMetrics.java	Diagnostics and Quality Control	T32B	stock
+CollectArraysVariantCallingMetrics	arrays/CollectArraysVariantCallingMetrics.java	Diagnostics and Quality Control	T32B	native
 CollectBaseDistributionByCycle	analysis/CollectBaseDistributionByCycle.java	Diagnostics and Quality Control	T10	native
 CollectDuplicateMetrics	sam/markduplicates/CollectDuplicateMetrics.java	Read Data Manipulation	T15	native
 CollectGcBiasMetrics	analysis/CollectGcBiasMetrics.java	Diagnostics and Quality Control	T12	native
@@ -44,7 +44,7 @@ CollectUmiPrevalenceMetrics	analysis/CollectUmiPrevalenceMetrics.java	Diagnostic
 CollectVariantCallingMetrics	vcf/CollectVariantCallingMetrics.java	Diagnostics and Quality Control	T27	native
 CollectWgsMetrics	analysis/CollectWgsMetrics.java	Diagnostics and Quality Control	T19	native
 CollectWgsMetricsWithNonZeroCoverage	analysis/CollectWgsMetricsWithNonZeroCoverage.java	Diagnostics and Quality Control	T19	native
-CombineGenotypingArrayVcfs	arrays/CombineGenotypingArrayVcfs.java	Genotyping Arrays Manipulation	T32B	stock
+CombineGenotypingArrayVcfs	arrays/CombineGenotypingArrayVcfs.java	Genotyping Arrays Manipulation	T32B	native
 CompareGtcFiles	arrays/illumina/CompareGtcFiles.java	Genotyping Arrays Manipulation	T32B	stock
 CompareMetrics	analysis/CompareMetrics.java	Diagnostics and Quality Control	T07	native
 CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22	stock
@@ -87,7 +87,7 @@ MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	
 MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04	native
 MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Control	T10	native
 MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20	stock
-MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B	stock
+MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B	native
 MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02	native
 MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	native
 NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	native
@@ -116,6 +116,6 @@ UmiAwareMarkDuplicatesWithMateCigar	sam/markduplicates/UmiAwareMarkDuplicatesWit
 UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05	native
 ValidateSamFile	sam/ValidateSamFile.java	Diagnostics and Quality Control	T22	stock
 VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05	native
-VcfToAdpc	arrays/VcfToAdpc.java	Genotyping Arrays Manipulation	T32B	stock
+VcfToAdpc	arrays/VcfToAdpc.java	Genotyping Arrays Manipulation	T32B	native
 VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05	native
 ViewSam	sam/ViewSam.java	Diagnostics and Quality Control	T01	native

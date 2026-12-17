@@ -294,4 +294,55 @@ final class Family0Hts {
         out.str(s);
         return Status.OK;
     }
+
+    /** Batched SimpleDateFormat parse and ISO output. A null marks a parse failure. */
+    static int isoDates(final In in, final Out out) throws Stock.Raised {
+        final int n = in.count(12);
+        for (int i = 0; i < n; i++) {
+            final String pattern = in.strNonNull();
+            final String zone = in.strNonNull();
+            final String text = in.strNonNull();
+            final String value = Stock.call(() -> {
+                final java.text.SimpleDateFormat f = new java.text.SimpleDateFormat(pattern);
+                if (!zone.isEmpty()) f.setTimeZone(java.util.TimeZone.getTimeZone(zone));
+                try {
+                    return new htsjdk.samtools.util.Iso8601Date(f.parse(text)).toString();
+                } catch (final java.text.ParseException e) {
+                    return null;
+                }
+            });
+            out.str(value);
+        }
+        in.end();
+        return Status.OK;
+    }
+
+    /** Inject on get, then group the values by the original string key. */
+    static int defaultGroups(final In in, final Out out) throws Stock.Raised {
+        final int n = in.count(4);
+        final String[] keys = new String[n];
+        for (int i = 0; i < n; i++) keys[i] = in.strNonNull();
+        in.end();
+        final String[] order = Stock.call(() -> {
+            final CollectionUtil.DefaultingMap<String, String> map =
+                    new CollectionUtil.DefaultingMap<>(key -> key, true);
+            for (final String key : keys) map.get(key);
+            return map.values().stream().collect(Collectors.groupingBy(key -> key))
+                    .values().stream().map(group -> group.get(0)).toArray(String[]::new);
+        });
+        for (final String key : order) out.str(key);
+        return Status.OK;
+    }
+
+    /** One HTSJDK FormatUtil for a batch of nullable scalar metric values. */
+    static int metricValues(final In in, final Out out) throws Stock.Raised {
+        final int n = in.count(1);
+        final htsjdk.samtools.util.FormatUtil f = Stock.call(htsjdk.samtools.util.FormatUtil::new);
+        for (int i = 0; i < n; i++) {
+            final Object v = Values.read(in);
+            out.str(Stock.call(() -> f.format(v)));
+        }
+        in.end();
+        return Status.OK;
+    }
 }

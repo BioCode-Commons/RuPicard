@@ -74,6 +74,12 @@ public final class Family0 implements Family {
     static final int NOT_BLANK = 28;
     static final int JOIN = 29;
     static final int PACKAGE_NAME = 30;
+    static final int DECIMAL_BATCH = 230;
+    static final int ZERO_ARG_METHODS = 231;
+    static final int SCALE_DOWN = 232;
+    static final int ISO_DATES = 233;
+    static final int DEFAULT_GROUPS = 234;
+    static final int METRIC_VALUES = 235;
 
     // FILE kinds: u8 kind, str path; each on new File(path)
     static final int F_EXISTS = 0;
@@ -102,6 +108,7 @@ public final class Family0 implements Family {
     static final int E_LOG = 2;
     static final int E_SET_PROPERTY = 3;
     static final int E_HTS_GLOBAL = 4;
+    static final int E_STACK_TRACE = 230;
 
     static final int OUT = 1;
     static final int ERR = 2;
@@ -184,6 +191,44 @@ public final class Family0 implements Family {
                 in.end();
                 final String s = Stock.call(() -> String.format(format, args));
                 out.str(s);
+                return Status.OK;
+            }
+            case ZERO_ARG_METHODS: {
+                final String name = in.strNonNull();
+                in.end();
+                final java.lang.reflect.Method[] methods = Stock.call(() ->
+                    Class.forName(name, false, Boot.class.getClassLoader()).getMethods());
+                for (final java.lang.reflect.Method method : methods) {
+                    if (method.getParameterCount() == 0) out.str(method.getName());
+                }
+                return Status.OK;
+            }
+            case SCALE_DOWN: {
+                final int places = in.i32();
+                final int size = in.count(8);
+                for (int i = 0; i < size; i++) {
+                    final double value = Double.longBitsToDouble(in.i64());
+                    out.str(Stock.call(() -> java.math.BigDecimal.valueOf(value)
+                        .setScale(places, java.math.RoundingMode.DOWN).toString()));
+                }
+                in.end();
+                return Status.OK;
+            }
+            case ISO_DATES:
+                return Family0Hts.isoDates(in, out);
+            case DEFAULT_GROUPS:
+                return Family0Hts.defaultGroups(in, out);
+            case METRIC_VALUES:
+                return Family0Hts.metricValues(in, out);
+            case DECIMAL_BATCH: {
+                final String pattern = in.strNonNull();
+                final int size = in.count(8);
+                final DecimalFormat formatter = Stock.call(() -> new DecimalFormat(pattern));
+                for (int i = 0; i < size; i++) {
+                    final double value = Double.longBitsToDouble(in.i64());
+                    out.str(Stock.call(() -> formatter.format(value)));
+                }
+                in.end();
                 return Status.OK;
             }
             case DECIMAL_FORMAT: {
@@ -504,6 +549,10 @@ public final class Family0 implements Family {
                         System.setProperty(key, value);
                     }
                 });
+            }
+            case E_STACK_TRACE: {
+                final Throwable error = Tokens.get(p.i64());
+                return () -> Stock.run(error::printStackTrace);
             }
             case E_HTS_GLOBAL:
                 return Family0Hts.globalEffect(p);

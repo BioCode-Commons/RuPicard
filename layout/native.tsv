@@ -84,3 +84,8 @@ native	MarkDuplicatesWithMateCigar	T17
 native	UmiAwareMarkDuplicatesWithMateCigar	T17
 native	CollectIndependentReplicateMetrics	T30
 native	EstimateLibraryComplexity	T16
+native	BpmToNormalizationManifestCsv	T32B
+native	VcfToAdpc	T32B
+native	MergePedIntoVcf	T32B
+native	CombineGenotypingArrayVcfs	T32B
+native	CollectArraysVariantCallingMetrics	T32B
