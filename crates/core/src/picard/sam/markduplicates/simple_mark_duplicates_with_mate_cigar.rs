@@ -178,6 +178,7 @@ pub(super) fn run<T: Transport>(
     };
     let mut reader = SamReaderFactory::makeDefault()
         .setValidationStringency(policy)
+        .setUseAsyncIo(hts::threads() > 1)
         .enable([SamReaderFactoryOption::EAGERLY_DECODE])
         .open(input)
         .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
@@ -266,8 +267,10 @@ pub(super) fn run<T: Transport>(
             u.close(ch, &caps)?;
         }
         writer.set_sort_order_checking(ch, false, &opts.output)?;
-        output.drain(ch, &opts.output, |ch, mut rec| {
-            writer.add(ch, &mut rec, &opts.output)
+        writer.pipeline(ch, &opts.output, &opts.common, |ch, writer| {
+            output.drain(ch, &opts.output, |ch, mut rec| {
+                writer.add(ch, &mut rec, &opts.output)
+            })
         })?;
         Ok(mark)
     })();

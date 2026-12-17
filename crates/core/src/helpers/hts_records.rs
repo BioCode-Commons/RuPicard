@@ -1,6 +1,6 @@
 //! Shared SAM/BAM plumbing for the record commands. The launcher's
 //! input-cram check has already opened the local input for reading.
-//! Both writers are synchronous. The default uses family 8
+//! Only explicitly scoped traversals may overlap compression. The default uses family 8
 //! for compression. Explicit USE_JDK_DEFLATER keeps the libdeflate path.
 
 use ruhtsjdk::htsjdk::samtools::util::{
@@ -161,6 +161,25 @@ pub(super) fn binary_error<T: Transport>(
     write_error(ch, e, output)
 }
 
+/// The caller owns the foreground thread. Reserve one more for RuHTSJDK's
+/// two-block BAM reader and at most two for the pinned compressor.
+pub(crate) fn threads() -> u8 {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(4) as u8)
+}
+
+pub(crate) fn pipeline_reader<T: Transport>(
+    ch: &mut Channel<T>,
+    input: &str,
+    policy: &str,
+) -> Result<FactorySamReader<'static>, Fault> {
+    let policy = ValidationStringency::valueOf(policy).map_err(Fault::Internal)?;
+    SamReaderFactory::makeDefault()
+        .setValidationStringency(policy)
+        .setUseAsyncIo(threads() > 1)
+        .open(input)
+        .map_err(|e| exception(ch, e.className(), e.getMessage()))
+}
+
 pub(crate) fn open<T: Transport>(
     ch: &mut Channel<T>,
     input: &str,
@@ -284,6 +303,46 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
+    /// Only for a single stream with no interleaved writes or warnings.
+    /// The caller fences progress reports with sync. On a later read, sort
+    /// or encode failure, an earlier output failure still takes precedence.
+    pub(crate) fn pipeline<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        output: &str,
+        opts: &CommonArguments,
+        run: impl FnOnce(&mut Channel<T>, &mut Self) -> Result<(), Fault>,
+    ) -> Result<(), Fault> {
+        if let Backend::Factory(bam) = &mut self.bam
+            && opts.validation_stringency != "LENIENT"
+        {
+            bam.enable_pipeline(threads().saturating_sub(2));
+        }
+        let result = run(ch, self);
+        if let Backend::Factory(bam) = &mut self.bam
+            && let Err(prior) = bam.end_pipeline(ch, output)
+        {
+            match result {
+                Err(Fault::Thrown(token)) => runtime::token_release(ch, token.id)?,
+                Err(f @ Fault::Internal(_)) => return Err(f),
+                Ok(()) => (),
+            }
+            return Err(prior);
+        }
+        result
+    }
+
+    pub(crate) fn sync<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        output: &str,
+    ) -> Result<(), Fault> {
+        if let Backend::Factory(bam) = &mut self.bam {
+            bam.sync(ch, output)?;
+        }
+        Ok(())
+    }
+
     /// Picard skips close after a failed copy. Drop the Java reference,
     /// but leave the unfinished file and index buffers untouched.
     pub(crate) fn abandon<T: Transport>(mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
@@ -546,6 +605,9 @@ impl Progress {
         mut rec: SAMRecord,
     ) -> Result<(), Fault> {
         writer.add(ch, &mut rec, output)?;
+        if self.last.is_none() || self.count % 1_000_000 == 999_999 {
+            writer.sync(ch, output)?;
+        }
         self.record(ch, class, "Processed", &rec)
     }
 

@@ -25,7 +25,7 @@ impl<T: Transport> Program<T> for FixMateInformation {
         let [Value::File(input)] = inputs.as_slice() else {
             return Err(Fault::Internal("expected one INPUT".into()));
         };
-        let mut reader = hts::open(
+        let mut reader = hts::pipeline_reader(
             clp.ch,
             &input.to_string_lossy(),
             &opts.validation_stringency,
@@ -50,6 +50,7 @@ impl<T: Transport> Program<T> for FixMateInformation {
             _ => original.getSortOrder(),
         };
         let ch = &mut *clp.ch;
+        let overlap = direct && reader.isAsynchronous();
         let mut it = reader.iterator().map_err(|e| hts::read_error(ch, e))?;
         // PeekableIterator primes the first element before writer creation.
         let mut first = None;
@@ -94,20 +95,33 @@ impl<T: Transport> Program<T> for FixMateInformation {
                 "Traversing query name sorted records and fixing up mate pair information.",
             )?;
             let mut progress = hts::Progress::new(ch)?;
-            let mut emit = |ch: &mut Channel<T>, rec: SAMRecord| {
-                records::add(ch, &mut writer, &output, &mut sorted, rec.clone())?;
-                progress.record(ch, CLASS, "Processed", &rec)
-            };
-            if let Some(names) = names {
-                names.drain(ch, &output, |ch, rec| mates.push(ch, Some(rec), &mut emit))?;
-            } else {
-                mates.push(ch, first, &mut emit)?;
-                for item in it.by_ref() {
-                    let rec = item.map_err(|e| hts::read_error(ch, e))?;
-                    mates.push(ch, Some(rec), &mut emit)?;
+            // A query-ordered BAM can stream directly from the mate grouper.
+            // Only the progress logger can publish effects during this traversal.
+            let stream = sorted.is_none();
+            let fix = |ch: &mut Channel<T>, writer: &mut hts::Writer| {
+                let mut emit = |ch: &mut Channel<T>, rec: SAMRecord| {
+                    if stream {
+                        return progress.add(ch, CLASS, writer, &output, rec);
+                    }
+                    records::add(ch, writer, &output, &mut sorted, rec.clone())?;
+                    progress.record(ch, CLASS, "Processed", &rec)
+                };
+                if let Some(names) = names {
+                    names.drain(ch, &output, |ch, rec| mates.push(ch, Some(rec), &mut emit))?;
+                } else {
+                    mates.push(ch, first, &mut emit)?;
+                    for item in it.by_ref() {
+                        let rec = item.map_err(|e| hts::read_error(ch, e))?;
+                        mates.push(ch, Some(rec), &mut emit)?;
+                    }
                 }
+                mates.push(ch, None, emit)
+            };
+            if overlap && stream {
+                writer.pipeline(ch, &output, &opts, fix)?;
+            } else {
+                fix(ch, &mut writer)?;
             }
-            mates.push(ch, None, emit)?;
             it.close();
             info(
                 ch,
@@ -118,7 +132,9 @@ impl<T: Transport> Program<T> for FixMateInformation {
                     "Finished processing reads; re-sorting output file."
                 },
             )?;
-            records::drain(ch, &mut writer, &output, sorted)?;
+            writer.pipeline(ch, &output, &opts, |ch, writer| {
+                records::drain(ch, writer, &output, sorted)
+            })?;
             writer.close(ch, &output)
         })();
         if let Err(error) = result {

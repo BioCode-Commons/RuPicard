@@ -18,7 +18,7 @@ impl<T: Transport> Program<T> for SamFormatConverter {
         let opts = hts::common(clp)?;
         let (input, output) = hts::paths(clp, CLASS)?;
         let ch = &mut *clp.ch;
-        let mut reader = hts::open(ch, &input, &opts.validation_stringency)?;
+        let mut reader = hts::pipeline_reader(ch, &input, &opts.validation_stringency)?;
         let mut writer = hts::writer(ch, &reader, &output, &opts)?;
         // Picard has no finally here. On an exception the buffers and the
         // unfinished index must be abandoned, even for an existing output.
@@ -30,11 +30,20 @@ impl<T: Transport> Program<T> for SamFormatConverter {
                 ));
             }
             let mut progress = hts::Progress::new(ch)?;
-            for record in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
-                let record = record.map_err(|e| hts::read_error(ch, e))?;
-                progress.add(ch, CLASS, &mut writer, &output, record)?;
+            let overlap = reader.isAsynchronous();
+            let mut records = reader.iterator().map_err(|e| hts::read_error(ch, e))?;
+            let mut copy = |ch: &mut _, writer: &mut hts::Writer| {
+                for record in records.by_ref() {
+                    let record = record.map_err(|e| hts::read_error(ch, e))?;
+                    progress.add(ch, CLASS, writer, &output, record)?;
+                }
+                Ok(())
+            };
+            if overlap {
+                writer.pipeline(ch, &output, &opts, copy)
+            } else {
+                copy(ch, &mut writer)
             }
-            Ok(())
         })();
         if let Err(e) = copy {
             writer.abandon(ch)?;
