@@ -29,7 +29,7 @@ CollectIlluminaLaneMetrics	illumina/CollectIlluminaLaneMetrics.java	Base Calling
 CollectIndependentReplicateMetrics	analysis/replicates/CollectIndependentReplicateMetrics.java	Diagnostics and Quality Control	T30	native
 CollectInsertSizeMetrics	analysis/CollectInsertSizeMetrics.java	Diagnostics and Quality Control	T10	native
 CollectJumpingLibraryMetrics	analysis/CollectJumpingLibraryMetrics.java	Diagnostics and Quality Control	T30	native
-CollectMultipleMetrics	analysis/CollectMultipleMetrics.java	Diagnostics and Quality Control	T14	stock
+CollectMultipleMetrics	analysis/CollectMultipleMetrics.java	Diagnostics and Quality Control	T14	native
 CollectOxoGMetrics	analysis/CollectOxoGMetrics.java	Diagnostics and Quality Control	T13	native
 CollectQualityYieldMetrics	analysis/CollectQualityYieldMetrics.java	Diagnostics and Quality Control	T10	native
 CollectQualityYieldMetricsFlow	analysis/CollectQualityYieldMetricsFlow.java	Diagnostics and Quality Control	T30	native
@@ -38,7 +38,7 @@ CollectRawWgsMetrics	analysis/CollectRawWgsMetrics.java	Diagnostics and Quality 
 CollectRnaSeqMetrics	analysis/CollectRnaSeqMetrics.java	Diagnostics and Quality Control	T29	stock
 CollectRrbsMetrics	analysis/CollectRrbsMetrics.java	Diagnostics and Quality Control	T30	native
 CollectSamErrorMetrics	sam/SamErrorMetric/CollectSamErrorMetrics.java	Diagnostics and Quality Control	T31	stock
-CollectSequencingArtifactMetrics	analysis/artifacts/CollectSequencingArtifactMetrics.java	Diagnostics and Quality Control	T13	stock
+CollectSequencingArtifactMetrics	analysis/artifacts/CollectSequencingArtifactMetrics.java	Diagnostics and Quality Control	T13	native
 CollectTargetedPcrMetrics	analysis/directed/CollectTargetedPcrMetrics.java	Diagnostics and Quality Control	T18	native
 CollectUmiPrevalenceMetrics	analysis/CollectUmiPrevalenceMetrics.java	Diagnostics and Quality Control	T30	native
 CollectVariantCallingMetrics	vcf/CollectVariantCallingMetrics.java	Diagnostics and Quality Control	T27	native
@@ -49,7 +49,7 @@ CompareGtcFiles	arrays/illumina/CompareGtcFiles.java	Genotyping Arrays Manipulat
 CompareMetrics	analysis/CompareMetrics.java	Diagnostics and Quality Control	T07	native
 CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22	stock
 ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Diagnostics and Quality Control	T25	native
-ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13	stock
+ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13	native
 CreateBafRegressMetricsFile	arrays/CreateBafRegressMetricsFile.java	Genotyping Arrays Manipulation	T07	native
 CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B	stock
 CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06	native
