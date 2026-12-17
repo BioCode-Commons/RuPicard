@@ -12,6 +12,7 @@ pub mod hts_illumina;
 pub mod hts_intervals;
 pub mod hts_metrics2;
 pub mod hts_metrics3;
+pub mod hts_pipeline2;
 pub mod hts_precheck;
 pub mod hts_records;
 pub mod hts_records2;
