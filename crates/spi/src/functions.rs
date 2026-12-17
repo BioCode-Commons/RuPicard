@@ -1989,6 +1989,58 @@ impl RnaOrder {
     }
 }
 
+const OP_PRIORITY_ORDER: u8 = 20;
+const OP_SORTED_STRINGS: u8 = 21;
+
+/// The JVM chooses among equal heads, preserving the same queue across batches.
+#[derive(Default)]
+pub struct PriorityOrder(i64);
+
+impl PriorityOrder {
+    /// Offer one nonempty run of keys (or none) and poll at most `limit`
+    /// stream IDs. Polling stops whenever a run needs to be replenished.
+    pub fn step<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        stream: usize,
+        keys: &[(i32, i32)],
+        limit: usize,
+    ) -> Result<Vec<usize>, Fault> {
+        let w = ch.req().count(limit)?.count(stream)?.count(keys.len())?;
+        for &(first, second) in keys {
+            w.i32(first).i32(second);
+        }
+        let mut r = ch.call_ok(SERVICE, OP_PRIORITY_ORDER, self.0)?;
+        self.0 = read_handle(&mut r, self.0)?;
+        let mut result = Vec::new();
+        while r.remaining() > 0 {
+            result.push(r.count(0)?);
+        }
+        r.end()?;
+        Ok(result)
+    }
+
+    /// Release the queue, including any remaining heads.
+    pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        release(ch, self.0)
+    }
+}
+
+/// Iterate a Java TreeSet of strings in natural order (CollectHsMetrics).
+pub fn sorted_strings<T: Transport>(
+    ch: &mut Channel<T>,
+    values: &[JavaString],
+) -> Result<Vec<JavaString>, Fault> {
+    let w = ch.req().count(values.len())?;
+    for name in values {
+        w.java(name)?;
+    }
+    let mut r = ch.call_ok(SERVICE, OP_SORTED_STRINGS, 0)?;
+    let result = read_strings(&mut r)?;
+    r.end()?;
+    Ok(result)
+}
+
 /// A reusable HashMap, with paged key traversal and optional clear or set copy.
 /// Unlike ORDER it never needs to retain a step number or historic keys.
 #[derive(Default)]
@@ -1998,7 +2050,7 @@ pub struct MapKeys {
     bytes: usize,
 }
 
-const OP_MAP_KEYS: u8 = 20;
+const OP_MAP_KEYS: u8 = 22;
 
 impl MapKeys {
     /// Queue a put or remove, flushing at the request caps.

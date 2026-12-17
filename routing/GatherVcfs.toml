@@ -1,4 +1,4 @@
-# See CMD-vcfindex for file checks and index selection.
+# See CMD-vcfplain for file checks and index selection.
 schema = "rupicard-routing/1"
 tool = "GatherVcfs"
 
@@ -23,10 +23,16 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC", "America/New_York"]
-preflight = ["input-regular", "output-regular"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular", "vcf"]
 require = ["INPUT", "OUTPUT", "CREATE_INDEX"]
+allow = ["COMMENT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 VERBOSITY = ["ERROR", "WARNING", "INFO", "DEBUG"]
 QUIET = ["true", "false"]
@@ -37,11 +43,8 @@ CREATE_MD5_FILE = ["true", "false"]
 USE_JDK_DEFLATER = ["true", "false"]
 USE_JDK_INFLATER = ["true", "false"]
 REORDER_INPUT_BY_FIRST_VARIANT = ["true", "false"]
-[rule.count]
-INPUT = [1, 16]
-COMMENT = [0, 8]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 OUTPUT = ["suffix:.vcf"]
 REFERENCE_SEQUENCE = ["suffix:.fasta", "suffix:.fa", "suffix:.fna", "suffix:.fasta.gz", "suffix:.fa.gz", "suffix:.fna.gz"]
 TMP_DIR = ["plain"]
@@ -51,10 +54,15 @@ id = "bgzf-modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC", "America/New_York"]
-preflight = ["input-regular", "output-regular"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular", "vcf"]
 require = ["INPUT", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 VERBOSITY = ["ERROR", "WARNING", "INFO", "DEBUG"]
 QUIET = ["true", "false"]
@@ -69,7 +77,7 @@ REORDER_INPUT_BY_FIRST_VARIANT = ["true", "false"]
 INPUT = [1, 16]
 COMMENT = [0, 8]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 OUTPUT = ["suffix:.vcf.gz"]
 REFERENCE_SEQUENCE = ["suffix:.fasta", "suffix:.fa", "suffix:.fna", "suffix:.fasta.gz", "suffix:.fa.gz", "suffix:.fna.gz"]
 TMP_DIR = ["plain"]
@@ -79,10 +87,16 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC", "America/New_York"]
-preflight = ["input-regular", "output-regular"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular", "vcf"]
 require = ["INPUT", "OUTPUT", "CREATE_INDEX"]
+allow = ["COMMENT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 VERBOSITY = ["ERROR", "WARNING", "INFO", "DEBUG"]
 QUIET = ["true", "false"]
@@ -93,11 +107,8 @@ CREATE_MD5_FILE = ["true", "false"]
 USE_JDK_DEFLATER = ["true", "false"]
 USE_JDK_INFLATER = ["true", "false"]
 REORDER_INPUT_BY_FIRST_VARIANT = ["true", "false"]
-[rule.count]
-INPUT = [1, 16]
-COMMENT = [0, 8]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 OUTPUT = ["suffix:.vcf"]
 REFERENCE_SEQUENCE = ["suffix:.fasta", "suffix:.fa", "suffix:.fna", "suffix:.fasta.gz", "suffix:.fa.gz", "suffix:.fna.gz"]
 TMP_DIR = ["plain"]
@@ -106,10 +117,15 @@ id = "bgzf-legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC", "America/New_York"]
-preflight = ["input-regular", "output-regular"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular", "vcf"]
 require = ["INPUT", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 VERBOSITY = ["ERROR", "WARNING", "INFO", "DEBUG"]
 QUIET = ["true", "false"]
@@ -124,7 +140,7 @@ REORDER_INPUT_BY_FIRST_VARIANT = ["true", "false"]
 INPUT = [1, 16]
 COMMENT = [0, 8]
 [rule.paths]
-INPUT = ["suffix:.vcf"]
+INPUT = ["suffix:.vcf", "suffix:.vcf.gz"]
 OUTPUT = ["suffix:.vcf.gz"]
 REFERENCE_SEQUENCE = ["suffix:.fasta", "suffix:.fa", "suffix:.fna", "suffix:.fasta.gz", "suffix:.fa.gz", "suffix:.fna.gz"]
 TMP_DIR = ["plain"]

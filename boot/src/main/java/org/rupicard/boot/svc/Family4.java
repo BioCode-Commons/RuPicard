@@ -42,7 +42,9 @@ public final class Family4 implements Family {
     static final int INTEGER_TEXT = 17;
     static final int PROGRAM_HASH = 18;
     static final int RNA_ORDER = 19;
-    static final int MAP_KEYS = 20;
+    static final int PRIORITY_ORDER = 20;
+    static final int SORTED_STRINGS = 21;
+    static final int MAP_KEYS = 22;
 
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
@@ -67,6 +69,16 @@ public final class Family4 implements Family {
                 return Family4Cigar.softClipEnd(in, out);
             case DIGEST:
                 return Family4Digest.call(handle, in, out);
+            case SORTED_STRINGS: {
+                final var sorted = new java.util.TreeSet<String>();
+                for (final String s : in.strings(false)) sorted.add(s);
+                in.end();
+                out.i32(sorted.size());
+                for (final String s : sorted) out.str(s);
+                return org.rupicard.boot.Status.OK;
+            }
+            case PRIORITY_ORDER:
+                return Family4PriorityOrder.call(handle, in, out);
             case RNA_ORDER:
                 return Family4RnaOrder.call(handle, in, out);
             case MAP_KEYS:

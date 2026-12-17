@@ -20,7 +20,7 @@ impl<T: Transport> Program<T> for SortSam {
         let (input, output) = hts::paths(clp, CLASS)?;
         let order = sort::order(clp, CLASS)?;
         let ch = &mut *clp.ch;
-        let mut reader = hts::open(ch, &input, &opts.validation_stringency)?;
+        let mut reader = hts::pipeline_reader(ch, &input, &opts.validation_stringency)?;
         let mut header = reader
             .getFileHeader()
             .ok_or_else(|| Fault::Internal("missing SAM header".into()))?
@@ -48,10 +48,15 @@ impl<T: Transport> Program<T> for SortSam {
             )?;
             let _ = reader.close(); // CloserUtil
             writer.set_sort_order_checking(ch, false, &output)?;
-            sorter.drain(ch, &output, |ch, mut rec| {
-                wrote.observe(&rec);
-                writer.add(ch, &mut rec, &output)?;
-                wrote.report(ch)
+            writer.pipeline(ch, &output, &opts, |ch, writer| {
+                sorter.drain(ch, &output, |ch, mut rec| {
+                    wrote.observe(&rec);
+                    writer.add(ch, &mut rec, &output)?;
+                    if wrote.last.is_none() || wrote.count % FREQUENCY == 0 {
+                        writer.sync(ch, &output)?;
+                    }
+                    wrote.report(ch)
+                })
             })
         })();
         if let Err(e) = result {

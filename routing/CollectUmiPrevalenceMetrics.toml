@@ -26,18 +26,24 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+MINIMUM_MQ = [0, 2147483647]
+MINIMUM_BARCODE_BQ = [0, 2147483647]
+PROGRESS_STEP_INTERVAL = [1, 2147483647]
 [rule.values]
-MINIMUM_MQ = ["0", "1", "10", "20", "25", "30", "40", "60", "255"]
-MINIMUM_BARCODE_BQ = ["0", "1", "10", "20", "25", "30", "40", "60", "255"]
 BARCODE_TAG = ["RX", "BC", "MI"]
 BARCODE_BQ = ["BQ", "QT", "QX"]
 FILTER_UNPAIRED_READS = ["true", "false"]
-PROGRESS_STEP_INTERVAL = ["1", "2", "7", "100000", "1000000"]
-MAX_RECORDS_IN_RAM = ["1", "2", "7", "50", "500000"]
 VERBOSITY = ["INFO", "WARNING", "ERROR"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT"]
@@ -56,18 +62,24 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+MINIMUM_MQ = [0, 2147483647]
+MINIMUM_BARCODE_BQ = [0, 2147483647]
+PROGRESS_STEP_INTERVAL = [1, 2147483647]
 [rule.values]
-MINIMUM_MQ = ["0", "1", "10", "20", "25", "30", "40", "60", "255"]
-MINIMUM_BARCODE_BQ = ["0", "1", "10", "20", "25", "30", "40", "60", "255"]
 BARCODE_TAG = ["RX", "BC", "MI"]
 BARCODE_BQ = ["BQ", "QT", "QX"]
 FILTER_UNPAIRED_READS = ["true", "false"]
-PROGRESS_STEP_INTERVAL = ["1", "2", "7", "100000", "1000000"]
-MAX_RECORDS_IN_RAM = ["1", "2", "7", "50", "500000"]
 VERBOSITY = ["INFO", "WARNING", "ERROR"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT"]

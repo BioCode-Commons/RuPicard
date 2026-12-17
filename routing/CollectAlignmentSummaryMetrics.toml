@@ -31,19 +31,25 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 allow = ["ADAPTER_SEQUENCE"]
 require = ["INPUT", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+STOP_AFTER = [0, 9223372036854775807]
+MAX_INSERT_SIZE = [0, 2147483647]
 [rule.values]
 ASSUME_SORTED = ["true", "false"]
 METRIC_ACCUMULATION_LEVEL = ["ALL_READS"]
-MAX_INSERT_SIZE = ["0", "1", "10", "100", "400", "500", "1000", "100000"]
 EXPECTED_PAIR_ORIENTATIONS = ["FR", "RF", "TANDEM"]
 IS_BISULFITE_SEQUENCED = ["true", "false"]
 COLLECT_ALIGNMENT_INFORMATION = ["true", "false"]
-STOP_AFTER = ["0", "1", "2", "3", "5", "7", "10", "100", "1000", "4096", "1000000"]
 VERBOSITY = ["ERROR", "WARNING", "INFO", "DEBUG"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
@@ -64,19 +70,25 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 allow = ["ADAPTER_SEQUENCE"]
 require = ["INPUT", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+STOP_AFTER = [0, 9223372036854775807]
+MAX_INSERT_SIZE = [0, 2147483647]
 [rule.values]
 ASSUME_SORTED = ["true", "false"]
 METRIC_ACCUMULATION_LEVEL = ["ALL_READS"]
-MAX_INSERT_SIZE = ["0", "1", "10", "100", "400", "500", "1000", "100000"]
 EXPECTED_PAIR_ORIENTATIONS = ["FR", "RF", "TANDEM"]
 IS_BISULFITE_SEQUENCED = ["true", "false"]
 COLLECT_ALIGNMENT_INFORMATION = ["true", "false"]
-STOP_AFTER = ["0", "1", "2", "3", "5", "7", "10", "100", "1000", "4096", "1000000"]
 VERBOSITY = ["ERROR", "WARNING", "INFO", "DEBUG"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]

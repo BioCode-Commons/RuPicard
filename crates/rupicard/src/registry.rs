@@ -123,7 +123,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "SplitVcfs", java_path: "vcf/SplitVcfs.java", group: "Variant Manipulation", package: "T05", route: Route::Native },
     Tool { name: "UmiAwareMarkDuplicatesWithMateCigar", java_path: "sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java", group: "Read Data Manipulation", package: "T17", route: Route::Native },
     Tool { name: "UpdateVcfSequenceDictionary", java_path: "vcf/UpdateVcfSequenceDictionary.java", group: "Variant Manipulation", package: "T05", route: Route::Native },
-    Tool { name: "ValidateSamFile", java_path: "sam/ValidateSamFile.java", group: "Diagnostics and Quality Control", package: "T22", route: Route::Native },
+    Tool { name: "ValidateSamFile", java_path: "sam/ValidateSamFile.java", group: "Diagnostics and Quality Control", package: "T22", route: Route::Stock },
     Tool { name: "VcfFormatConverter", java_path: "vcf/VcfFormatConverter.java", group: "Variant Manipulation", package: "T05", route: Route::Native },
     Tool { name: "VcfToAdpc", java_path: "arrays/VcfToAdpc.java", group: "Genotyping Arrays Manipulation", package: "T32B", route: Route::Native },
     Tool { name: "VcfToIntervalList", java_path: "vcf/VcfToIntervalList.java", group: "Variant Manipulation", package: "T05", route: Route::Native },

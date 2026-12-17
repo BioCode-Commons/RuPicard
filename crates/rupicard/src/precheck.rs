@@ -12,7 +12,6 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_millis(250);
-pub(crate) const MAX_INPUTS: usize = 8;
 
 pub(crate) struct Header {
     name: String,
@@ -116,6 +115,7 @@ pub(crate) fn run(check: Check, tool: &str, args: &[Arg], inputs: &[Header]) -> 
     // With intervals, iteration starts in a HashMap's order. Never admit it.
     // openInputs uses the first header unless an assumption replaces it.
     let mut request = match check {
+        Check::Vcf => "vcf",
         Check::IndexedBamOutput if (tool == "GatherBamFiles" || replacement) && count == 1 => {
             "indexed-bam"
         }
@@ -142,6 +142,8 @@ pub(crate) fn run(check: Check, tool: &str, args: &[Arg], inputs: &[Header]) -> 
         }
         _ => return Err("unsupported header check".into()),
     };
+    // One common deadline regardless of fan-in. Each descriptor must
+    // still receive a positive reply and pass the final metadata check.
     let end = Instant::now() + LIMIT;
     let helper = std::env::current_exe()
         .map_err(|e| e.to_string())?
@@ -150,6 +152,8 @@ pub(crate) fn run(check: Check, tool: &str, args: &[Arg], inputs: &[Header]) -> 
     for input in inputs {
         let operation = if replacement && value("HEADER") == Some(input.name.as_str()) {
             "indexed-header"
+        } else if check == Check::Vcf && input.name.ends_with(".vcf.gz") {
+            "vcf-bgzf"
         } else {
             request
         };

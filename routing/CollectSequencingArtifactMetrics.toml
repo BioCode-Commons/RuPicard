@@ -33,17 +33,23 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "REFERENCE_SEQUENCE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+STOP_AFTER = [0, 9223372036854775807]
+MINIMUM_INSERT_SIZE = [0, 2147483647]
+MAXIMUM_INSERT_SIZE = [0, 2147483647]
+MINIMUM_MAPPING_QUALITY = [0, 2147483647]
+MINIMUM_QUALITY_SCORE = [0, 2147483647]
 [rule.values]
 ASSUME_SORTED = ["true", "false"]
-STOP_AFTER = ["0", "1", "2", "3", "5", "7", "10", "100", "1000", "4096", "1000000"]
-MINIMUM_QUALITY_SCORE = ["0", "5", "10", "15", "20", "25", "30", "40"]
-MINIMUM_MAPPING_QUALITY = ["0", "1", "5", "10", "20", "30", "40", "60"]
-MINIMUM_INSERT_SIZE = ["0", "1", "10", "30", "60"]
-MAXIMUM_INSERT_SIZE = ["0", "100", "200", "500", "600", "1000"]
 INCLUDE_NON_PF_READS = ["true", "false"]
 USE_OQ = ["true", "false"]
 CONTEXT_SIZE = ["1", "2"]
@@ -70,17 +76,23 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "REFERENCE_SEQUENCE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+STOP_AFTER = [0, 9223372036854775807]
+MINIMUM_INSERT_SIZE = [0, 2147483647]
+MAXIMUM_INSERT_SIZE = [0, 2147483647]
+MINIMUM_MAPPING_QUALITY = [0, 2147483647]
+MINIMUM_QUALITY_SCORE = [0, 2147483647]
 [rule.values]
 ASSUME_SORTED = ["true", "false"]
-STOP_AFTER = ["0", "1", "2", "3", "5", "7", "10", "100", "1000", "4096", "1000000"]
-MINIMUM_QUALITY_SCORE = ["0", "5", "10", "15", "20", "25", "30", "40"]
-MINIMUM_MAPPING_QUALITY = ["0", "1", "5", "10", "20", "30", "40", "60"]
-MINIMUM_INSERT_SIZE = ["0", "1", "10", "30", "60"]
-MAXIMUM_INSERT_SIZE = ["0", "100", "200", "500", "600", "1000"]
 INCLUDE_NON_PF_READS = ["true", "false"]
 USE_OQ = ["true", "false"]
 CONTEXT_SIZE = ["1", "2"]

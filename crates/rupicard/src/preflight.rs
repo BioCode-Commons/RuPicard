@@ -139,6 +139,8 @@ pub enum Check {
     IndexedBamOutput,
     /// Bounded Picard variant-calling detail and summary files.
     VariantMetrics,
+    /// Check VCF magic, compression and final BGZF terminator in the child.
+    Vcf,
 }
 
 impl Check {
@@ -153,6 +155,7 @@ impl Check {
             Check::OneLibrary => "one-library",
             Check::IndexedBamOutput => "indexed-bam-output",
             Check::VariantMetrics => "variant-metrics",
+            Check::Vcf => "vcf",
         }
     }
 
@@ -169,9 +172,10 @@ impl Check {
                 "one-library" => Check::OneLibrary,
                 "indexed-bam-output" => Check::IndexedBamOutput,
                 "variant-metrics" => Check::VariantMetrics,
+                "vcf" => Check::Vcf,
                 _ => {
                     return Err(format!(
-                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library, indexed-bam-output, variant-metrics)"
+                        "{n:?} is not a preflight check (input-regular, input-cram, output-regular, reference-fasta-indexed, merge-order-sorted, one-library, indexed-bam-output, variant-metrics, vcf)"
                     ));
                 }
             };
@@ -963,7 +967,9 @@ fn scan_tree(tool: &str, args: &[Arg], cwd: Option<&Path>) -> Result<Tree, Strin
         Path::new(get("RUN_DIRECTORY").ok_or("missing RUN_DIRECTORY")?)
     } else {
         let name = if check { "LANES" } else { "LANE" };
-        if get(name) != Some("1") || args.iter().filter(|a| a.name == name).count() != 1 {
+        if !get(name).is_some_and(|s| s.trim_start_matches('0') == "1")
+            || args.iter().filter(|a| a.name == name).count() != 1
+        {
             return Err("expected lane 1 only".into());
         }
         let base = get("BASECALLS_DIR").ok_or("missing BASECALLS_DIR")?;
@@ -1177,14 +1183,13 @@ fn check_files(
             return Err("indexed block copy requires a single BAM".into());
         }
         targets.header_check = Some(Check::IndexedBamOutput);
+    } else if asked(Check::Vcf) {
+        targets.header_check = Some(Check::Vcf);
     } else if asked(Check::OneLibrary) {
         targets.header_check = Some(Check::OneLibrary);
     } else if asked(Check::MergeOrderSorted) && count != 1 {
         // A single reader is never compared, even when re-sorting.
         targets.header_check = Some(Check::MergeOrderSorted);
-    }
-    if targets.header_check.is_some() && count > precheck::MAX_INPUTS {
-        return Err("too many inputs for header check".into());
     }
     let used = |io: &IoUse| (io.input || io.output) && io.form != Form::Tmp;
     // SplitSamByLibrary initializes OUTPUT to new File(".").getAbsoluteFile().
@@ -1213,6 +1218,23 @@ fn check_files(
     };
     for (n, io) in &table.defaults {
         if used(io) && !args.iter().any(|a| &a.name == n) {
+            // SplitSamByNumberOfReads.java initializes OUT_PREFIX to
+            // "shard", a single safe component. Form::Dir below checks
+            // *every* entry against inputs, independent of the prefix.
+            if table.tool == "SplitSamByNumberOfReads"
+                && n == "OUT_PREFIX"
+                && io.output
+                && io.form == Form::Name
+                && args.iter().any(|a| a.name == "OUTPUT")
+                && table.names.iter().any(|d| {
+                    d.canonical == "OUTPUT"
+                        && d.io
+                            .as_ref()
+                            .is_some_and(|o| o.output && o.form == Form::Dir)
+                })
+            {
+                continue;
+            }
             return Err(format!("{n} is not given and has a default"));
         }
     }
@@ -1249,16 +1271,21 @@ fn check_files(
     let expanded = expand_files(table, args, cwd)?;
     if asked(Check::VariantMetrics) {
         use rupicard_core::picard::vcf::accumulate_variant_calling_metrics as variant;
-        if table.tool != "AccumulateVariantCallingMetrics" || !(1..=8).contains(&count) {
-            return Err("variant-metrics requires one to eight variant prefixes".into());
+        if table.tool != "AccumulateVariantCallingMetrics" || count == 0 {
+            return Err("variant-metrics requires at least one variant prefix".into());
         }
         let inputs: Vec<_> = expanded.iter().filter(|(_, io)| io.input).collect();
         if inputs.len() != count * 2 {
             return Err("missing variant metrics pair".into());
         }
+        // Keep the former total budget (eight pairs of 1 MiB files)
+        // while allowing more shards of smaller reports.
+        let mut remaining = 16 << 20;
         for (i, (a, _)) in inputs.into_iter().enumerate() {
             let detail = i % 2 == 0;
-            let data = read_small(Path::new(&a.value), 1 << 20, cwd).map_err(|e| why(a, e))?;
+            let data = read_small(Path::new(&a.value), remaining.min(1 << 20), cwd)
+                .map_err(|e| why(a, e))?;
+            remaining -= data.len();
             if !a.value.ends_with(variant::suffix(detail)) || !variant::supports(&data, detail) {
                 return Err(why(a, "unsupported variant metrics".into()));
             }
@@ -1883,6 +1910,27 @@ fn enough_descriptors() -> bool {
         if valid(soft) && valid(hard) && (soft == "unlimited" || soft.parse::<u64>().is_ok_and(|n| n >= 256)))
 }
 
+/// Ask the system locale utility, without PATH lookup or private locale
+/// data. A charmap alone is insufficient: glibc can print UTF-8 and also
+/// diagnose a failed LC_ALL, in which case the pinned JVM starts in ASCII.
+/// Only the launcher does this installation check, never the in-JVM recheck.
+fn installed_utf8(inv: &Invocation<'_>) -> bool {
+    if !std::fs::read_to_string("/proc/self/status").is_ok_and(|s| children_can_be_awaited(&s)) {
+        return false;
+    }
+    let mut probe = Command::new("/usr/bin/locale");
+    probe.env_clear();
+    for (key, value) in inv.env {
+        if key == "LANG" || key.as_encoded_bytes().starts_with(b"LC_") {
+            probe.env(key, value);
+        }
+    }
+    probe
+        .arg("charmap")
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stderr.is_empty() && out.stdout == b"UTF-8\n")
+}
+
 /// Check the files, the surroundings and every temporary directory before
 /// handing the invocation to the JVM. Repeated entries need no simulation:
 /// they can only add the same directories or request the same permissions.
@@ -1898,6 +1946,11 @@ pub fn run(
     let user = surroundings(inv.cwd, &mut targets)?;
     if !enough_descriptors() {
         return Err("open-file soft limit is unknown or below 256".to_string());
+    }
+    if routing::needs_utf8_probe(rule, inv.env) && !installed_utf8(inv) {
+        return Err(why(
+            "cannot establish an installed UTF-8 locale for text I/O".into(),
+        ));
     }
     // Libraries can extract files under the initial property before Picard
     // visits even the first explicit TMP_DIR.

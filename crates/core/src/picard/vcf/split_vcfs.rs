@@ -4,7 +4,6 @@ use crate::helpers::{hts_records, hts_vcf, hts_vcf2, hts_vcfindex};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
 use crate::picard::picard_exception::throwable;
-use ruhtsjdk::htsjdk::variant::vcf::{VCFFileReader, VCFReader};
 use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
@@ -26,9 +25,8 @@ impl<T: Transport> Program<T> for SplitVcfs {
             return Err(Fault::Internal("missing STRICT".into()));
         };
         let mut progress = hts_vcf2::Progress::new(clp.ch, CLASS, 10000, "Processed")?;
-        let mut reader = VCFFileReader::withRequirement(input.to_string_lossy(), false)
-            .map_err(|e| hts_vcf::read_error(clp.ch, &input, e))?;
-        let header = &reader.getFileHeader().clone();
+        let mut reader = hts_vcf::Variants::open(clp.ch, &input)?;
+        let header = &reader.header().clone();
         // The reference dictionary is read even without indexing. Neither
         // output header is replaced with it.
         let opts = hts_records::common(clp)?;

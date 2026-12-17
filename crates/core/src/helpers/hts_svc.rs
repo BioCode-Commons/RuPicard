@@ -90,12 +90,24 @@ impl Sort {
     }
 }
 
+fn checked_member(member: &[u8]) -> Result<&[u8], Fault> {
+    let Some(size) = member.get(Bgzf::BLOCK_LENGTH_OFFSET..Bgzf::BLOCK_HEADER_LENGTH) else {
+        return Err(Fault::Internal("short BGZF response".into()));
+    };
+    let n = usize::from(u16::from_le_bytes([size[0], size[1]])) + 1;
+    if member.len() != n {
+        return Err(Fault::Internal("wrong BGZF member size".into()));
+    }
+    Ok(member)
+}
+
 pub(super) struct Bam {
     sort: Option<Sort>,
     writer: SAMFileWriterImpl<Encoder>,
     stream: Option<bgzf::Stream>,
     blocks: Blocks,
     address: i64,
+    lanes: u8,
     index: Option<BAMIndexer<'static>>,
 }
 
@@ -123,6 +135,7 @@ impl Bam {
             stream: Some(stream),
             blocks,
             address: 0,
+            lanes: 0,
             index: None,
         };
         let setup = (|| {
@@ -164,6 +177,26 @@ impl Bam {
         Ok(bam)
     }
 
+    // Opt in only inside an effect-free traversal. An index consumes the
+    // current compressed offset on every record. Oversized references may
+    // produce a warning in BAMRecordCodec before the next writer call.
+    pub(super) fn enable_pipeline(&mut self, lanes: u8) {
+        use ruhtsjdk::htsjdk::samtools::GenomicIndexUtil;
+        if self.index.is_none()
+            && self.sort.is_none()
+            && self
+                .writer
+                .getWriter()
+                .header
+                .getSequenceDictionary()
+                .getSequences()
+                .iter()
+                .all(|seq| seq.getSequenceLength() <= GenomicIndexUtil::BIN_GENOMIC_SPAN)
+        {
+            self.lanes = lanes;
+        }
+    }
+
     fn drain<T: Transport>(
         &mut self,
         ch: &mut Channel<T>,
@@ -172,13 +205,10 @@ impl Bam {
         finish: bool,
     ) -> Result<(), Fault> {
         let raw = &mut self.writer.getWriter().raw;
-        // Do not defer a completed member across addAlignment calls. Its
-        // byte length and any I/O error belong to the current record.
-        let batch = BLOCK;
         let len = if finish {
             raw.len()
         } else {
-            raw.len() / batch * batch
+            raw.len() / BLOCK * BLOCK
         };
         if len == 0 {
             return Ok(());
@@ -187,47 +217,73 @@ impl Bam {
             .stream
             .as_mut()
             .ok_or_else(|| Fault::Internal("BGZF stream closed".into()))?;
-        for group in raw[..len].chunks(batch) {
-            let mut bytes = stream.compress(ch, group)?;
-            for _ in group.chunks(BLOCK) {
-                let Some(size) = bytes.get(Bgzf::BLOCK_LENGTH_OFFSET..Bgzf::BLOCK_HEADER_LENGTH)
-                else {
-                    return Err(Fault::Internal("short BGZF response".into()));
-                };
-                let n = usize::from(u16::from_le_bytes([size[0], size[1]])) + 1;
-                let Some(member) = bytes.get(..n) else {
-                    return Err(Fault::Internal("truncated BGZF member".into()));
-                };
-                if let Err(e) = self.blocks.write_all(member) {
-                    // The factory sink writes outside BAMFileWriter. Supply
-                    // the record context here, only for the indexed data pass.
-                    if e.kind() == std::io::ErrorKind::FileTooLarge
-                        && let Some(rec) = indexed_record
-                    {
-                        let text = rec.toString().map_err(|e| {
-                            hts::exception(
-                                ch,
-                                e.className(),
-                                e.getMessageOrNull().map(str::to_owned),
-                            )
-                        })?;
-                        let cause = hts::binary_error(ch, e.into(), output);
-                        return Err(hts::index_failure(
-                            ch,
-                            &format!("Exception when processing alignment for BAM index {text}"),
-                            cause,
-                        ));
-                    }
-                    return Err(hts::binary_error(ch, e.into(), output));
+        // A failed write or worker result poisons the queue. The surrounding
+        // scope must discard later results, never retry a partially written block.
+        let lanes = std::mem::take(&mut self.lanes);
+        for block in raw[..len].chunks(BLOCK) {
+            let member = if lanes == 0 || self.address == 0 {
+                stream.compress(ch, block)?
+            } else if let Some(member) = stream.exchange(ch, lanes, block)? {
+                member
+            } else {
+                continue;
+            };
+            let n = member.len();
+            if let Err(e) = self.blocks.write_all(checked_member(member)?) {
+                // The factory sink writes outside BAMFileWriter. Supply
+                // the record context here, only for the indexed data pass.
+                if e.kind() == std::io::ErrorKind::FileTooLarge
+                    && let Some(rec) = indexed_record
+                {
+                    let text = rec.toString().map_err(|e| {
+                        hts::exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
+                    })?;
+                    let cause = hts::binary_error(ch, e.into(), output);
+                    return Err(hts::index_failure(
+                        ch,
+                        &format!("Exception when processing alignment for BAM index {text}"),
+                        cause,
+                    ));
                 }
-                self.address += n as i64;
-                bytes = &bytes[n..];
+                return Err(hts::binary_error(ch, e.into(), output));
             }
-            if !bytes.is_empty() {
-                return Err(Fault::Internal("extra BGZF member".into()));
-            }
+            self.address += n as i64;
         }
+        self.lanes = lanes;
         raw.drain(..len);
+        Ok(())
+    }
+
+    pub(super) fn sync<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        output: &str,
+    ) -> Result<(), Fault> {
+        let lanes = std::mem::take(&mut self.lanes);
+        if lanes != 0 {
+            let stream = self
+                .stream
+                .as_mut()
+                .ok_or_else(|| Fault::Internal("BGZF stream closed".into()))?;
+            while let Some(member) = stream.take(ch)? {
+                let n = member.len();
+                self.blocks
+                    .write_all(checked_member(member)?)
+                    .map_err(|e| hts::binary_error(ch, e.into(), output))?;
+                self.address += n as i64;
+            }
+            self.lanes = lanes;
+        }
+        Ok(())
+    }
+
+    pub(super) fn end_pipeline<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        output: &str,
+    ) -> Result<(), Fault> {
+        self.sync(ch, output)?;
+        self.lanes = 0;
         Ok(())
     }
 

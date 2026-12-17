@@ -1,6 +1,6 @@
 //! Shared SAM/BAM plumbing for the record commands. The launcher's
 //! input-cram check has already opened the local input for reading.
-//! Both writers are synchronous. The default uses family 8
+//! Only explicitly scoped traversals may overlap compression. The default uses family 8
 //! for compression. Explicit USE_JDK_DEFLATER keeps the libdeflate path.
 
 use ruhtsjdk::htsjdk::samtools::util::{
@@ -187,6 +187,25 @@ pub(super) fn index_failure<T: Transport>(
     runtime::token_release(ch, token.id).err().unwrap_or(fault)
 }
 
+/// The caller owns the foreground thread. Reserve one more for RuHTSJDK's
+/// two-block BAM reader and at most two for the pinned compressor.
+pub(crate) fn threads() -> u8 {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(4) as u8)
+}
+
+pub(crate) fn pipeline_reader<T: Transport>(
+    ch: &mut Channel<T>,
+    input: &str,
+    policy: &str,
+) -> Result<FactorySamReader<'static>, Fault> {
+    let policy = ValidationStringency::valueOf(policy).map_err(Fault::Internal)?;
+    SamReaderFactory::makeDefault()
+        .setValidationStringency(policy)
+        .setUseAsyncIo(threads() > 1)
+        .open(input)
+        .map_err(|e| exception(ch, e.className(), e.getMessage()))
+}
+
 pub(crate) fn open<T: Transport>(
     ch: &mut Channel<T>,
     input: &str,
@@ -214,9 +233,38 @@ pub(crate) fn log_deflater<T: Transport>(ch: &mut Channel<T>) -> Result<(), Faul
     ch.flush()
 }
 
-// RuHTSJDK sends one complete BGZF member at a time. Preserve the calls
-// of HTSJDK BlockCompressedOutputStream.writeGzipBlock into the buffer:
-// after a late exception the header can be on disk without its payload.
+/// Replay HTSJDK BlockCompressedOutputStream.writeGzipBlock's BinaryCodec
+/// calls into the file buffer. An abandoned BAM or VCF can end between any
+/// two calls (see CMD-partial's stock sweep). The terminator is separate.
+pub(super) fn write_bgzf_member(out: &mut impl Write, block: &[u8]) -> io::Result<()> {
+    if block.len() < Bgzf::BLOCK_HEADER_LENGTH + Bgzf::BLOCK_FOOTER_LENGTH {
+        return Err(io::Error::other("incomplete BGZF member"));
+    }
+    let mut start = 0;
+    let footer = block.len() - Bgzf::BLOCK_FOOTER_LENGTH;
+    for end in [
+        1,
+        2,
+        3,
+        4,
+        8,
+        9,
+        10,
+        12,
+        13,
+        14,
+        16,
+        18,
+        footer,
+        footer + 4,
+        block.len(),
+    ] {
+        out.write_all(&block[start..end])?;
+        start = end;
+    }
+    Ok(())
+}
+
 pub(super) struct Blocks {
     out: BufWriter<File>,
     digest: Option<Md5CalculatingOutputStream<io::Sink>>,
@@ -224,9 +272,6 @@ pub(super) struct Blocks {
 
 impl Write for Blocks {
     fn write(&mut self, block: &[u8]) -> io::Result<usize> {
-        if block.len() < Bgzf::BLOCK_HEADER_LENGTH + Bgzf::BLOCK_FOOTER_LENGTH {
-            return Err(io::Error::other("incomplete BGZF member"));
-        }
         if block == Bgzf::EMPTY_GZIP_BLOCK {
             self.out.write_all(block)?;
             self.out.flush()?;
@@ -235,28 +280,7 @@ impl Write for Blocks {
                 md5.close()?;
             }
         } else {
-            let mut start = 0;
-            let footer = block.len() - Bgzf::BLOCK_FOOTER_LENGTH;
-            for end in [
-                1,
-                2,
-                3,
-                4,
-                8,
-                9,
-                10,
-                12,
-                13,
-                14,
-                16,
-                18,
-                footer,
-                footer + 4,
-                block.len(),
-            ] {
-                self.out.write_all(&block[start..end])?;
-                start = end;
-            }
+            write_bgzf_member(&mut self.out, block)?;
             if let Some(md5) = self.digest.as_mut() {
                 md5.write(block)?;
             }
@@ -280,6 +304,46 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
+    /// Only for a single stream with no interleaved writes or warnings.
+    /// The caller fences progress reports with sync. On a later read, sort
+    /// or encode failure, an earlier output failure still takes precedence.
+    pub(crate) fn pipeline<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        output: &str,
+        opts: &CommonArguments,
+        run: impl FnOnce(&mut Channel<T>, &mut Self) -> Result<(), Fault>,
+    ) -> Result<(), Fault> {
+        if let Backend::Factory(bam) = &mut self.bam
+            && opts.validation_stringency != "LENIENT"
+        {
+            bam.enable_pipeline(threads().saturating_sub(2));
+        }
+        let result = run(ch, self);
+        if let Backend::Factory(bam) = &mut self.bam
+            && let Err(prior) = bam.end_pipeline(ch, output)
+        {
+            match result {
+                Err(Fault::Thrown(token)) => runtime::token_release(ch, token.id)?,
+                Err(f @ Fault::Internal(_)) => return Err(f),
+                Ok(()) => (),
+            }
+            return Err(prior);
+        }
+        result
+    }
+
+    pub(crate) fn sync<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        output: &str,
+    ) -> Result<(), Fault> {
+        if let Backend::Factory(bam) = &mut self.bam {
+            bam.sync(ch, output)?;
+        }
+        Ok(())
+    }
+
     /// Picard skips close after a failed copy. Drop the Java reference,
     /// but leave the unfinished file and index buffers untouched.
     pub(crate) fn abandon<T: Transport>(mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
@@ -495,6 +559,9 @@ impl Progress {
         mut rec: SAMRecord,
     ) -> Result<(), Fault> {
         writer.add(ch, &mut rec, output)?;
+        if self.last.is_none() || self.count % 1_000_000 == 999_999 {
+            writer.sync(ch, output)?;
+        }
         self.record(ch, class, "Processed", &rec)
     }
 
@@ -505,7 +572,13 @@ impl Progress {
         verb: &str,
         rec: &SAMRecord,
     ) -> Result<(), Fault> {
-        const N: i64 = 1_000_000;
+        let name = self.observe(rec);
+        self.advance(ch, class, verb, name)
+    }
+
+    /// Keep just the progress fields when the sorter takes ownership.
+    /// Call advance only after a successful add, in the original log order.
+    pub(crate) fn observe(&mut self, rec: &SAMRecord) -> Option<String> {
         let chrom = rec.getReferenceName();
         let pos = rec.getAlignmentStart();
         if chrom != self.chrom {
@@ -515,12 +588,22 @@ impl Progress {
             self.backwards += 1;
         }
         self.pos = pos;
-        let report = self.count % N == N - 1;
-        let name = if report && self.backwards > 1000 {
+        if self.count % 1_000_000 == 999_999 && self.backwards > 1000 {
             rec.getReadName().map(str::to_owned)
         } else {
             None
-        };
+        }
+    }
+
+    pub(crate) fn advance<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        class: &str,
+        verb: &str,
+        name: Option<String>,
+    ) -> Result<(), Fault> {
+        const N: i64 = 1_000_000;
+        let report = self.count % N == N - 1;
         if self.last.is_none() {
             self.last = Some(runtime::now(ch)?.0);
         }

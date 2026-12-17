@@ -85,3 +85,4 @@ module	helpers	crates/core/src/helpers/hts_precheck.rs	T02
 module	helpers	crates/core/src/helpers/hts_illumina.rs	T33C
 module	helpers	crates/core/src/helpers/hts_vcfindex.rs	T05
 module	helpers	crates/core/src/helpers/hts_runfolder.rs	T33C
+module	helpers	crates/core/src/helpers/hts_batch.rs	T10

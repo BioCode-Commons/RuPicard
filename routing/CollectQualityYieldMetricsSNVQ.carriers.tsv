@@ -1,0 +1,29 @@
+#rupicard-carriers/1	CollectQualityYieldMetricsSNVQ
+class	method	descriptor	kind	reason
+picard/analysis/CollectQualityYieldMetricsSNVQ	<init>	()V	init	Construction and field defaults of the command object for Barclay.
+picard/analysis/SinglePassSamProgram	<clinit>	()V	init	Superclass of the argument carrier. Its constructor obtains the output argument collection.
+picard/analysis/SinglePassSamProgram	<init>	()V	init	Superclass of the argument carrier. Its constructor obtains the output argument collection.
+picard/analysis/SinglePassSamProgram	getOutputArgumentCollection	()Lpicard/cmdline/argumentcollections/OutputArgumentCollection;	factory	Called during construction to choose the output argument collection for Barclay.
+picard/cmdline/CommandLineDefaults	<clinit>	()V	init	PicardCommandLine.initializeColor reads COLOR_STATUS
+picard/cmdline/CommandLineDefaults	getBooleanProperty	(Ljava/lang/String;Z)Z	startup	called by CommandLineDefaults.<clinit>
+picard/cmdline/CommandLineDefaults	getStringProperty	(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;	startup	called by getBooleanProperty
+picard/cmdline/CommandLineProgram	<clinit>	()V	init	superclass of the carrier
+picard/cmdline/CommandLineProgram	<init>	()V	init	superclass of the carrier
+picard/cmdline/CommandLineProgram	makeReferenceArgumentCollection	()Lpicard/cmdline/argumentcollections/ReferenceArgumentCollection;	factory	called by CommandLineProgram.<init>
+picard/cmdline/CommandLineProgram	requiresReference	()Z	accessor	called by makeReferenceArgumentCollection
+picard/cmdline/CommandLineProgram	useLegacyParser	()Z	accessor	called by CommandLineProgram.<init> for specialArgumentsCollection
+picard/cmdline/PicardCommandLine	<clinit>	()V	init	initialized as in stock's start-up: the colours of its messages
+picard/cmdline/PicardCommandLine	initializeColor	(Ljava/lang/String;)Ljava/lang/String;	startup	called by PicardCommandLine.<clinit>
+picard/cmdline/argumentcollections/OptionalReferenceArgumentCollection	<clinit>	()V	init	holds REFERENCE_SEQUENCE for Barclay
+picard/cmdline/argumentcollections/OptionalReferenceArgumentCollection	<init>	()V	init	holds REFERENCE_SEQUENCE for Barclay
+picard/cmdline/argumentcollections/RequiredOutputArgumentCollection	<init>	()V	init	SinglePassSamProgram creates the required output argument collection.
+picard/nio/GoogleStorageUtils	getCloudStorageConfiguration	(ILjava/lang/String;)Lcom/google/cloud/storage/contrib/nio/CloudStorageConfiguration;	startup	stock start-up: the banner names the GCS provider
+picard/nio/GoogleStorageUtils	initialize	()V	startup	stock start-up: the banner names the GCS provider
+picard/nio/GoogleStorageUtils	setGenerousTimeouts	(Lcom/google/cloud/storage/StorageOptions$Builder;)Lcom/google/cloud/storage/StorageOptions$Builder;	startup	stock start-up: the banner names the GCS provider
+picard/nio/PathProvider	$values	()[Lpicard/nio/PathProvider;	startup	stock start-up: the banner names the GCS provider
+picard/nio/PathProvider	<clinit>	()V	init	stock start-up: the banner names the GCS provider
+picard/nio/PathProvider	<init>	(Ljava/lang/String;I)V	init	stock start-up: the banner names the GCS provider
+picard/nio/PathProvider	values	()[Lpicard/nio/PathProvider;	startup	stock start-up: the banner names the GCS provider
+picard/nio/PathProvider$1	<init>	(Ljava/lang/String;I)V	init	stock start-up: the banner names the GCS provider
+picard/nio/PathProvider$1	initialize	()Z	startup	stock start-up: the banner names the GCS provider
+picard/nio/PicardHtsPath	<init>	(Ljava/lang/String;)V	init	Barclay builds the value of REFERENCE_SEQUENCE

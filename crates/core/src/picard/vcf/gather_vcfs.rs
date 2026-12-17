@@ -8,7 +8,7 @@ use crate::helpers::{
 use crate::picard::cmdline::command_line_program::{Clp, CommonArguments, Program};
 use ruhtsjdk::htsjdk::variant::{
     variantcontext::{VariantContext, VariantContextComparator},
-    vcf::{VCFFileReader, VCFHeader, VCFHeaderLine, VCFReader},
+    vcf::{VCFHeader, VCFHeaderLine},
 };
 use rupicard_boundary::{
     channel::{Channel, Fault, Transport},
@@ -30,14 +30,13 @@ fn log<T: Transport>(ch: &mut Channel<T>, level: Level, text: &str) -> Result<()
     ch.flush()
 }
 
-fn open<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<VCFFileReader, Fault> {
-    VCFFileReader::withRequirement(path.to_string_lossy(), false)
-        .map_err(|e| read_error(ch, path, e))
+fn open<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<hts_vcf::Variants, Fault> {
+    hts_vcf::Variants::open(ch, path)
 }
 
 fn first<T: Transport>(
     ch: &mut Channel<T>,
-    r: &mut VCFFileReader,
+    r: &mut hts_vcf::Variants,
     path: &JavaString,
 ) -> Result<Option<VariantContext>, Fault> {
     r.iterator()
@@ -63,7 +62,7 @@ fn check<T: Transport>(
     reorder: bool,
 ) -> Result<(), Fault> {
     let mut reader = open(ch, &paths[0])?;
-    let header = reader.getFileHeader().clone();
+    let header = reader.header().clone();
     reader.close().map_err(unmapped)?;
     let Some(dict) = header.getSequenceDictionary().map_err(unmapped)? else {
         return Err(exception(ch, NPE, Some(NO_DICT.into())));
@@ -109,7 +108,7 @@ fn check<T: Transport>(
     for path in paths.iter() {
         let name = path.to_string_lossy();
         let mut r = open(ch, path)?;
-        let other = r.getFileHeader();
+        let other = r.header();
         let Some(d) = other.getSequenceDictionary().map_err(unmapped)? else {
             return Err(exception(
                 ch,
@@ -170,9 +169,7 @@ fn gather<T: Transport>(
             let name = path.to_string_lossy();
             log(ch, Level::Debug, &format!("Gathering from file: {name}"))?;
             let mut reader = open(ch, path)?;
-            let new_header = first_header
-                .is_none()
-                .then(|| reader.getFileHeader().clone());
+            let new_header = first_header.is_none().then(|| reader.header().clone());
             let mut it = reader.iterator().map_err(|e| read_error(ch, path, e))?;
             let mut head = it.next().transpose().map_err(|e| read_error(ch, path, e))?;
             if let Some(mut h) = new_header {
@@ -255,8 +252,9 @@ impl<T: Transport> Program<T> for GatherVcfs {
             .first()
             .ok_or_else(|| Fault::Internal("empty INPUT".into()))?;
         let opts = common(clp)?;
-        let dict = VCFFileReader::getSequenceDictionary(input.to_string_lossy())
-            .map_err(|e| read_error(clp.ch, input, e))?;
+        let mut first = open(clp.ch, input)?;
+        let dict = first.header().getSequenceDictionary().map_err(unmapped)?;
+        first.close().map_err(unmapped)?;
         if opts.create_index && dict.is_none() {
             return Err(exception(
                 clp.ch,

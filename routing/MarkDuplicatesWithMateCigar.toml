@@ -30,22 +30,28 @@ id = "jdk-modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "METRICS_FILE", "USE_JDK_DEFLATER"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.count]
 INPUT = 1
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+OPTICAL_DUPLICATE_PIXEL_DISTANCE = [0, 2147483647]
+MAX_OPTICAL_DUPLICATE_SET_SIZE = [0, 9223372036854775807]
+MINIMUM_DISTANCE = [1, 2147483647]
 [rule.values]
-MINIMUM_DISTANCE = ["1", "10", "100", "200", "500", "1000"]
 SKIP_PAIRS_WITH_NO_MATE_CIGAR = ["true", "false"]
 BLOCK_SIZE = ["1", "2", "10", "100000"]
 ADD_PG_TAG_TO_READS = ["true", "false"]
 DUPLICATE_SCORING_STRATEGY = ["SUM_OF_BASE_QUALITIES", "TOTAL_MAPPED_REFERENCE_LENGTH"]
 REMOVE_DUPLICATES = ["true", "false"]
-OPTICAL_DUPLICATE_PIXEL_DISTANCE = ["0", "1", "10", "100", "2500"]
-MAX_OPTICAL_DUPLICATE_SET_SIZE = ["0", "1", "2", "3", "1000", "300000"]
-MAX_RECORDS_IN_RAM = ["1", "2", "7", "10", "50", "80", "100", "500000"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT"]
@@ -65,22 +71,28 @@ id = "jdk-legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "METRICS_FILE", "USE_JDK_DEFLATER"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.count]
 INPUT = 1
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+OPTICAL_DUPLICATE_PIXEL_DISTANCE = [0, 2147483647]
+MAX_OPTICAL_DUPLICATE_SET_SIZE = [0, 9223372036854775807]
+MINIMUM_DISTANCE = [1, 2147483647]
 [rule.values]
-MINIMUM_DISTANCE = ["1", "10", "100", "200", "500", "1000"]
 SKIP_PAIRS_WITH_NO_MATE_CIGAR = ["true", "false"]
 BLOCK_SIZE = ["1", "2", "10", "100000"]
 ADD_PG_TAG_TO_READS = ["true", "false"]
 DUPLICATE_SCORING_STRATEGY = ["SUM_OF_BASE_QUALITIES", "TOTAL_MAPPED_REFERENCE_LENGTH"]
 REMOVE_DUPLICATES = ["true", "false"]
-OPTICAL_DUPLICATE_PIXEL_DISTANCE = ["0", "1", "10", "100", "2500"]
-MAX_OPTICAL_DUPLICATE_SET_SIZE = ["0", "1", "2", "3", "1000", "300000"]
-MAX_RECORDS_IN_RAM = ["1", "2", "7", "10", "50", "80", "100", "500000"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT"]
@@ -101,22 +113,28 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "METRICS_FILE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.count]
 INPUT = 1
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+OPTICAL_DUPLICATE_PIXEL_DISTANCE = [0, 2147483647]
+MAX_OPTICAL_DUPLICATE_SET_SIZE = [0, 9223372036854775807]
+MINIMUM_DISTANCE = [1, 2147483647]
 [rule.values]
-MINIMUM_DISTANCE = ["1", "10", "100", "200", "500", "1000"]
 SKIP_PAIRS_WITH_NO_MATE_CIGAR = ["true", "false"]
 BLOCK_SIZE = ["1", "2", "10", "100000"]
 ADD_PG_TAG_TO_READS = ["true", "false"]
 DUPLICATE_SCORING_STRATEGY = ["SUM_OF_BASE_QUALITIES", "TOTAL_MAPPED_REFERENCE_LENGTH"]
 REMOVE_DUPLICATES = ["true", "false"]
-OPTICAL_DUPLICATE_PIXEL_DISTANCE = ["0", "1", "10", "100", "2500"]
-MAX_OPTICAL_DUPLICATE_SET_SIZE = ["0", "1", "2", "3", "1000", "300000"]
-MAX_RECORDS_IN_RAM = ["1", "2", "7", "10", "50", "80", "100", "500000"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT"]
@@ -136,22 +154,28 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "METRICS_FILE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.count]
 INPUT = 1
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+OPTICAL_DUPLICATE_PIXEL_DISTANCE = [0, 2147483647]
+MAX_OPTICAL_DUPLICATE_SET_SIZE = [0, 9223372036854775807]
+MINIMUM_DISTANCE = [1, 2147483647]
 [rule.values]
-MINIMUM_DISTANCE = ["1", "10", "100", "200", "500", "1000"]
 SKIP_PAIRS_WITH_NO_MATE_CIGAR = ["true", "false"]
 BLOCK_SIZE = ["1", "2", "10", "100000"]
 ADD_PG_TAG_TO_READS = ["true", "false"]
 DUPLICATE_SCORING_STRATEGY = ["SUM_OF_BASE_QUALITIES", "TOTAL_MAPPED_REFERENCE_LENGTH"]
 REMOVE_DUPLICATES = ["true", "false"]
-OPTICAL_DUPLICATE_PIXEL_DISTANCE = ["0", "1", "10", "100", "2500"]
-MAX_OPTICAL_DUPLICATE_SET_SIZE = ["0", "1", "2", "3", "1000", "300000"]
-MAX_RECORDS_IN_RAM = ["1", "2", "7", "10", "50", "80", "100", "500000"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT"]

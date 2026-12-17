@@ -34,6 +34,19 @@ struct Cycle {
     count: i64,
 }
 
+// HistogramGenerator.baseToInt. The fifth counter includes every other
+// symbol, including ambiguous bases. Fold case once when building the table.
+const BASE_INDEX: [u8; 256] = {
+    let mut index = [4; 256];
+    let mut i = 0;
+    while i < 4 {
+        index[b"ACGT"[i] as usize] = i as u8;
+        index[b"acgt"[i] as usize] = i as u8;
+        i += 1;
+    }
+    index
+};
+
 struct BaseCounts {
     filters: Filters,
     ends: [Vec<Cycle>; 2],
@@ -75,22 +88,16 @@ impl Collector for BaseCounts {
         if end.len() < bases.len() {
             end.resize(bases.len(), Cycle::default());
         }
-        for (i, &base) in bases.iter().enumerate() {
-            let pos = if rec.getReadNegativeStrandFlag() {
-                bases.len() - 1 - i
-            } else {
-                i
-            };
-            let cycle = &mut end[pos];
-            let index = match base {
-                b'A' | b'a' => 0,
-                b'C' | b'c' => 1,
-                b'G' | b'g' => 2,
-                b'T' | b't' => 3,
-                _ => 4,
-            };
+        let read = &mut end[..bases.len()];
+        let add = |(cycle, &base): (&mut Cycle, &u8)| {
+            let index = usize::from(BASE_INDEX[usize::from(base)]);
             cycle.bases[index] = cycle.bases[index].wrapping_add(1);
             cycle.count = cycle.count.wrapping_add(1);
+        };
+        if rec.getReadNegativeStrandFlag() {
+            read.iter_mut().rev().zip(bases).for_each(add);
+        } else {
+            read.iter_mut().zip(bases).for_each(add);
         }
         Ok(())
     }

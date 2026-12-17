@@ -31,17 +31,23 @@ id = "prefix-modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT_PREFIX", "READ_STRUCTURE", "RUN_BARCODE", "NUM_PROCESSORS"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+LANE = [1, 1]
 [rule.values]
-LANE = ["1"]
 READ_STRUCTURE = ["25T8B25T", "25T8M25T"]
 MACHINE_NAME = ["machine1", "instrument"]
 FLOWCELL_BARCODE = ["abcdeACXX", "FC1"]
 READ_NAME_FORMAT = ["CASAVA_1_8", "ILLUMINA"]
-MAX_RECORDS_IN_RAM = ["100", "500000"]
 FIVE_PRIME_ADAPTER = ["CGGCC"]
 THREE_PRIME_ADAPTER = ["TGGGC"]
 TRIMMING_QUALITY = ["10", "20", "30"]
@@ -67,17 +73,23 @@ id = "prefix-legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT_PREFIX", "READ_STRUCTURE", "RUN_BARCODE", "NUM_PROCESSORS"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+LANE = [1, 1]
 [rule.values]
-LANE = ["1"]
 READ_STRUCTURE = ["25T8B25T", "25T8M25T"]
 MACHINE_NAME = ["machine1", "instrument"]
 FLOWCELL_BARCODE = ["abcdeACXX", "FC1"]
 READ_NAME_FORMAT = ["CASAVA_1_8", "ILLUMINA"]
-MAX_RECORDS_IN_RAM = ["100", "500000"]
 FIVE_PRIME_ADAPTER = ["CGGCC"]
 THREE_PRIME_ADAPTER = ["TGGGC"]
 TRIMMING_QUALITY = ["10", "20", "30"]

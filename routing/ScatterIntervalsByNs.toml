@@ -22,13 +22,19 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC", "America/New_York"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["REFERENCE", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+MAX_TO_MERGE = [0, 2147483647]
 [rule.values]
 OUTPUT_TYPE = ["BOTH", "ACGT", "N"]
-MAX_TO_MERGE = ["0", "1", "2", "3", "5", "10", "100"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
@@ -47,13 +53,19 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC", "America/New_York"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["REFERENCE", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+MAX_TO_MERGE = [0, 2147483647]
 [rule.values]
 OUTPUT_TYPE = ["BOTH", "ACGT", "N"]
-MAX_TO_MERGE = ["0", "1", "2", "3", "5", "10", "100"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]

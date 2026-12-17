@@ -24,18 +24,58 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["SAM_FILES"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+LOW_MQ_THRESHOLD = [0, 2147483647]
 [rule.values]
 LENIENT_HEADER = ["true", "false"]
 LENIENT_DUP = ["true", "false"]
 LENIENT_LOW_MQ_ALIGNMENT = ["true", "false"]
 LENIENT_UNKNOWN_MQ_ALIGNMENT = ["true", "false"]
-LOW_MQ_THRESHOLD = ["0", "1", "2", "3", "5", "10", "20", "30", "60", "255"]
 COMPARE_MQ = ["true", "false"]
-MAX_RECORDS_IN_RAM = ["1", "5", "50", "100", "1000", "500000"]
+CREATE_MD5_FILE = ["true", "false"]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT"]
+USE_JDK_DEFLATER = ["true", "false"]
+USE_JDK_INFLATER = ["false"]
+[rule.paths]
+SAM_FILES = ["suffix:.sam", "suffix:.bam"]
+OUTPUT = ["suffix:.txt", "suffix:.tsv"]
+TMP_DIR = ["plain"]
+
+[[rule]]
+id = "legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-cram", "output-regular"]
+require = ["SAM_FILES"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+LOW_MQ_THRESHOLD = [0, 2147483647]
+[rule.values]
+LENIENT_HEADER = ["true", "false"]
+LENIENT_DUP = ["true", "false"]
+LENIENT_LOW_MQ_ALIGNMENT = ["true", "false"]
+LENIENT_UNKNOWN_MQ_ALIGNMENT = ["true", "false"]
+COMPARE_MQ = ["true", "false"]
 CREATE_MD5_FILE = ["true", "false"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]

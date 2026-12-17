@@ -34,12 +34,19 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular", "reference-fasta-indexed"]
 require = ["UNMAPPED_BAM", "ALIGNED_BAM", "OUTPUT", "REFERENCE_SEQUENCE", "USE_JDK_DEFLATER"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.count]
 ALIGNED_BAM = 1
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
 [rule.values]
 SORT_ORDER = ["coordinate"]
 PAIRED_RUN = ["true", "false"]
@@ -53,7 +60,6 @@ ADD_MATE_CIGAR = ["true", "false"]
 ALIGNED_READS_ONLY = ["true", "false"]
 IS_BISULFITE_SEQUENCE = ["true", "false"]
 ATTRIBUTES_TO_RETAIN = ["RG", "XT", "XA"]
-MAX_RECORDS_IN_RAM = ["1", "2", "3", "5", "7", "8", "10", "20", "50", "59", "60", "100", "500", "1000", "2000", "4096", "10000", "50000", "100000", "250000", "500000", "1000000"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
@@ -74,12 +80,19 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular", "reference-fasta-indexed"]
 require = ["UNMAPPED_BAM", "ALIGNED_BAM", "OUTPUT", "REFERENCE_SEQUENCE", "USE_JDK_DEFLATER"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.count]
 ALIGNED_BAM = 1
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
 [rule.values]
 SORT_ORDER = ["coordinate"]
 PAIRED_RUN = ["true", "false"]
@@ -93,7 +106,6 @@ ADD_MATE_CIGAR = ["true", "false"]
 ALIGNED_READS_ONLY = ["true", "false"]
 IS_BISULFITE_SEQUENCE = ["true", "false"]
 ATTRIBUTES_TO_RETAIN = ["RG", "XT", "XA"]
-MAX_RECORDS_IN_RAM = ["1", "2", "3", "5", "7", "8", "10", "20", "50", "59", "60", "100", "500", "1000", "2000", "4096", "10000", "50000", "100000", "250000", "500000", "1000000"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
@@ -115,12 +127,19 @@ id = "factory-modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular", "reference-fasta-indexed"]
 require = ["UNMAPPED_BAM", "ALIGNED_BAM", "OUTPUT", "REFERENCE_SEQUENCE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.count]
 ALIGNED_BAM = 1
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
 [rule.values]
 SORT_ORDER = ["coordinate"]
 PAIRED_RUN = ["true", "false"]
@@ -134,7 +153,6 @@ ADD_MATE_CIGAR = ["true", "false"]
 ALIGNED_READS_ONLY = ["true", "false"]
 IS_BISULFITE_SEQUENCE = ["true", "false"]
 ATTRIBUTES_TO_RETAIN = ["RG", "XT", "XA"]
-MAX_RECORDS_IN_RAM = ["1", "2", "3", "5", "7", "8", "10", "20", "50", "59", "60", "100", "500", "1000", "2000", "4096", "10000", "50000", "100000", "250000", "500000", "1000000"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
@@ -155,12 +173,19 @@ id = "factory-legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular", "reference-fasta-indexed"]
 require = ["UNMAPPED_BAM", "ALIGNED_BAM", "OUTPUT", "REFERENCE_SEQUENCE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.count]
 ALIGNED_BAM = 1
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
 [rule.values]
 SORT_ORDER = ["coordinate"]
 PAIRED_RUN = ["true", "false"]
@@ -174,7 +199,6 @@ ADD_MATE_CIGAR = ["true", "false"]
 ALIGNED_READS_ONLY = ["true", "false"]
 IS_BISULFITE_SEQUENCE = ["true", "false"]
 ATTRIBUTES_TO_RETAIN = ["RG", "XT", "XA"]
-MAX_RECORDS_IN_RAM = ["1", "2", "3", "5", "7", "8", "10", "20", "50", "59", "60", "100", "500", "1000", "2000", "4096", "10000", "50000", "100000", "250000", "500000", "1000000"]
 VERBOSITY = ["ERROR", "WARNING", "INFO"]
 QUIET = ["true", "false"]
 VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]

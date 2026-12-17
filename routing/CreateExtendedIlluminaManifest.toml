@@ -26,10 +26,15 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "REPORT_FILE", "REFERENCE_SEQUENCE", "FLAG_DUPLICATES"]
+[rule.properties]
+"user.language" = ["de", "ja", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 FLAG_DUPLICATES = ["false"]
 TARGET_BUILD = ["37"]
@@ -56,10 +61,15 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "REPORT_FILE", "REFERENCE_SEQUENCE", "FLAG_DUPLICATES"]
+[rule.properties]
+"user.language" = ["de", "ja", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 FLAG_DUPLICATES = ["false"]
 TARGET_BUILD = ["37"]
@@ -86,10 +96,15 @@ id = "modern-cluster"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "REPORT_FILE", "REFERENCE_SEQUENCE", "CLUSTER_FILE"]
+[rule.properties]
+"user.language" = ["de", "ja", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 FLAG_DUPLICATES = ["true", "false"]
 TARGET_BUILD = ["37"]
@@ -117,10 +132,15 @@ id = "legacy-cluster"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "REPORT_FILE", "REFERENCE_SEQUENCE", "CLUSTER_FILE"]
+[rule.properties]
+"user.language" = ["de", "ja", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 FLAG_DUPLICATES = ["true", "false"]
 TARGET_BUILD = ["37"]

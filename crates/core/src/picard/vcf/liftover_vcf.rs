@@ -319,7 +319,7 @@ fn prepare<T: Transport>(ch: &mut Channel<T>, rows: &mut [Row]) -> Result<(), Fa
         .map(|r| Value::Double(r.vc.getPhredScaledQual().to_bits()))
         .collect();
     if !args.is_empty() {
-        let text = runtime::format(ch, &"%.2f\t".repeat(args.len()), &args)?.to_string_lossy();
+        let text = runtime::format_us(ch, &"%.2f\t".repeat(args.len()), &args)?.to_string_lossy();
         let mut fields = text.split_terminator('\t');
         for row in rows.iter_mut().filter(|r| needs(r)) {
             let q = fields
@@ -345,6 +345,16 @@ impl std::fmt::Display for Missing {
     }
 }
 impl std::error::Error for Missing {}
+
+impl Codec {
+    // HTSJDK VCFWriter.writeAndResetBuffer delivers one complete line to
+    // the output stream. Keep the spill codec's individual writes private.
+    fn write_record(&mut self, row: &Row, stream: &mut dyn Write) -> io::Result<()> {
+        let mut line = Vec::new();
+        self.encode(row, &mut line)?;
+        stream.write_all(&line)
+    }
+}
 
 impl SortingCollectionCodec<Row> for Codec {
     fn encode(&mut self, row: &Row, stream: &mut dyn Write) -> io::Result<()> {
@@ -638,7 +648,7 @@ impl<T: Transport> Program<T> for LiftoverVcf {
                             result.map_err(|e| sort_error(ch, e))?;
                         } else {
                             codec
-                                .encode(&r, good.getOutputStream())
+                                .write_record(&r, good.getOutputStream())
                                 .map_err(|e| encode_error(ch, e))?;
                         }
                     }
@@ -714,7 +724,7 @@ impl<T: Transport> Program<T> for LiftoverVcf {
                                 .addFeature(&r.vc, good.getPosition())
                                 .map_err(unmapped)?;
                             codec
-                                .encode(&r, good.getOutputStream())
+                                .write_record(&r, good.getOutputStream())
                                 .map_err(|e| encode_error(ch, e))?;
                             written.advance(ch, 1, r.vc.getContig(), r.vc.getStart())?;
                         }
