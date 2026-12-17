@@ -11,8 +11,11 @@ use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::{picard_exception, picard_exception_from};
 use crate::picard::sam::markduplicates::util::optical_duplicate_finder::Progress;
 use ruhtsjdk::htsjdk::samtools::{
-    DuplicateSet, QueryInterval, SAMRecord, SAMUtils, SamReader, SamReaderFactory,
-    SamReaderFactoryOption, util::SequenceUtil,
+    BAMFileReaderError, BAMFileSpan, BAMIndexError, BAMIteratorFilter,
+    BAMQueryMultipleIntervalsIteratorFilter, DuplicateSet, FactorySamReader,
+    FilteringIteratorState, QueryInterval, SAMRecord, SAMUtils, SamReadIterator, SamReader,
+    SamReaderError, SamReaderFactory, SamReaderFactoryOption, SamReaderIndexing,
+    util::PeekableIterator, util::SequenceUtil,
 };
 use ruhtsjdk::htsjdk::variant::{
     variantcontext::Allele,
@@ -31,6 +34,63 @@ const ARG: &str = "java.lang.IllegalArgumentException";
 
 #[derive(Default)]
 pub struct CollectIndependentReplicateMetrics;
+
+// The cache loads a whole reference. Its last linear entry can be
+// truncated even when all queried entries are intact. Only on underflow
+// while filling the cache, ask the same open BAI for the narrow ranges
+// that stock reads. No BAM iterator has started yet.
+fn with_query<R>(
+    reader: &mut FactorySamReader<'_>,
+    intervals: &[QueryInterval],
+    consume: impl FnOnce(SamReadIterator<'_>) -> R,
+) -> Result<R, SamReaderError> {
+    // An error opening the index itself must propagate without a retry.
+    reader.getIndex()?;
+    let failure = match reader.query(intervals, false) {
+        Ok(rows) => return Ok(consume(rows)),
+        Err(e @ SamReaderError::Bam(BAMFileReaderError::Index(_)))
+            if e.className() == "java.nio.BufferUnderflowException" =>
+        {
+            e
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(bai) = reader.getBrowseableIndex()?.asCachedBAI() else {
+        return Err(failure);
+    };
+    let mut spans = Vec::with_capacity(intervals.len());
+    for q in intervals {
+        let chunks = match bai.query(q.referenceIndex, q.start, q.end)? {
+            Some(content) => content
+                .getChunksOverlapping(q.start, q.end)
+                .map_err(BAMIndexError::Index)?,
+            None => None,
+        };
+        spans.push(chunks.map(BAMFileSpan::fromChunks));
+    }
+    let mut rows = reader.iteratorForSpan(&BAMFileSpan::merge(&mut spans))?;
+    let mut filter = BAMQueryMultipleIntervalsIteratorFilter::new(intervals, false);
+    let matches = std::iter::from_fn(move || {
+        loop {
+            let row = match rows.next()? {
+                Ok(row) => row,
+                Err(e) => return Some(Err(e)),
+            };
+            match filter.compareToFilter(&row) {
+                Ok(FilteringIteratorState::MATCHES_FILTER) => return Some(Ok(row)),
+                Ok(FilteringIteratorState::CONTINUE_ITERATION) => continue,
+                Ok(FilteringIteratorState::STOP_ITERATION) => {
+                    rows.close();
+                    return None;
+                }
+                Err(e) => return Some(Err(e.into())),
+            }
+        }
+    });
+    Ok(consume(SamReadIterator::new(PeekableIterator::new(
+        matches,
+    ))))
+}
 
 struct Options {
     bq: i32,
@@ -496,9 +556,7 @@ impl<T: Transport> Program<T> for CollectIndependentReplicateMetrics {
             &format!("Found {} heterozygous sites in VCF.", sites.len()),
         )?;
         info(ch, CLASS, "Querying BAM for sites.")?;
-        let it = reader
-            .query(&QueryInterval::optimizeIntervals(&mut intervals), false)
-            .map_err(|e| hts::read_error(ch, e))?;
+        let intervals = QueryInterval::optimizeIntervals(&mut intervals);
         let mut collector = Collector {
             options: Options {
                 bq,
@@ -517,23 +575,26 @@ impl<T: Transport> Program<T> for CollectIndependentReplicateMetrics {
             progress: None,
             step,
         };
-        DuplicateSort {
+        let sort = DuplicateSort {
             class: CLASS,
             start: "Starting iteration on reads",
             max: common.max_records_in_ram,
-        }
-        .run(
-            ch,
-            header,
-            it,
-            |r| {
-                Ok(!r.getReadUnmappedFlag()
-                    && !r.isSecondaryOrSupplementary()
-                    && r.getMappingQuality() >= mq
-                    && (!paired || (r.getReadPairedFlag() && !r.getMateUnmappedFlag()?)))
-            },
-            |ch, set| collector.accept(ch, set),
-        )?;
+        };
+        with_query(&mut reader, &intervals, |it| {
+            sort.run(
+                ch,
+                header,
+                it,
+                |r| {
+                    Ok(!r.getReadUnmappedFlag()
+                        && !r.isSecondaryOrSupplementary()
+                        && r.getMappingQuality() >= mq
+                        && (!paired || (r.getReadPairedFlag() && !r.getMateUnmappedFlag()?)))
+                },
+                |ch, set| collector.accept(ch, set),
+            )
+        })
+        .map_err(|e| hts::read_error(ch, e))??;
         if collector.usable && collector.new_locus {
             collector.report.counts.merge(&collector.locus);
         } else {

@@ -1,6 +1,10 @@
 //! VariantContextWriterBuilder's file sinks. Index offsets are taken before
-//! each formatted row. Only complete BGZF blocks leave Rust before close.
-use super::{hts_records::exception, hts_vcf::unmapped, hts_vcf2};
+//! each formatted row. A partial file can end inside a compressed member.
+use super::{
+    hts_records::{exception, write_bgzf_member},
+    hts_vcf::unmapped,
+    hts_vcf2,
+};
 use crate::picard::{cmdline::command_line_program::CommonArguments, picard_exception::throwable};
 use ruhtsjdk::htsjdk::{
     samtools::{
@@ -58,7 +62,7 @@ impl Blocks {
     ) -> Result<(), Fault> {
         if !self.pending.is_empty() {
             let bytes = self.stream.compress(ch, &self.pending)?;
-            file.write_all(bytes).map_err(unmapped)?;
+            write_bgzf_member(file, bytes).map_err(unmapped)?;
             self.address += bytes.len() as i64;
             self.pending.clear();
         }
@@ -106,6 +110,7 @@ pub(crate) struct Output<'a> {
     blocks: Option<Blocks>,
     tabix: Option<Box<TabixIndexCreator<'static>>>,
     tribble: Option<Box<Tribble>>,
+    pub(super) encoder: Option<Box<super::hts_vcf::Encoder>>,
 }
 
 pub(crate) fn output(path: &JavaString) -> Result<Output<'_>, Fault> {
@@ -116,6 +121,7 @@ pub(crate) fn output(path: &JavaString) -> Result<Output<'_>, Fault> {
         blocks: None,
         tabix: None,
         tribble: None,
+        encoder: None,
     })
 }
 
@@ -156,6 +162,7 @@ impl Output<'_> {
         ch: &mut Channel<T>,
         header: &VCFHeader,
     ) -> Result<(), Fault> {
+        self.encoder = None;
         let mut buf = Vec::new();
         {
             let mut writer = VCFWriter::new(None, &mut buf, None, false, false, true, false)

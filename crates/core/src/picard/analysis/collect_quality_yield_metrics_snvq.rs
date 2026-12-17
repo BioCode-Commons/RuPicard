@@ -167,7 +167,11 @@ impl Pass for Collector {
             for (&base, values) in b"ACGT".iter().zip(tags) {
                 if bases[i] != base {
                     let &byte = values.get(i).ok_or_else(|| bounds(ch, i, values.len()))?;
-                    let score = SAMUtils::fastqToPhredChar(char::from(byte))
+                    // Picard casts the signed byte directly to char here. The
+                    // alternate-quality array conversion above masks it first.
+                    let symbol = char::from_u32(u32::from(byte as i8 as u16))
+                        .expect("sign-extended bytes cannot be surrogates");
+                    let score = SAMUtils::fastqToPhredChar(symbol)
                         .map_err(|e| exception(ch, e.className(), Some(e.getMessage())))?;
                     self.snv.add(score, i, pf, self.histogram);
                 }

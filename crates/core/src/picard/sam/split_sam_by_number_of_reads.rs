@@ -210,8 +210,18 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
             let output = bytes::file_child(ch, Some(&parent), &name)?
                 .to_string_exact()
                 .ok_or_else(|| Fault::Internal("invalid shard path".into()))?;
-            if !opts.use_jdk_deflater && extension == "bam" {
-                let mut writer = hts::writer_with_header(ch, header.clone(), &output, &opts)?;
+            // Both compressors need the shared BAM sink so an abandoned
+            // shard can end inside a member, e.g. just after its header.
+            if extension == "bam" {
+                let mut writer = hts::configured_writer(
+                    ch,
+                    header.clone(),
+                    &output,
+                    &opts,
+                    true,
+                    index == 1,
+                    None,
+                )?;
                 writer.begin_pipeline(&opts);
                 return Ok((Shard::Bgzf(writer), output));
             }
@@ -228,9 +238,6 @@ impl<T: Transport> Program<T> for SplitSamByNumberOfReads {
                         hts::write_error(ch, e, &output)
                     }
                 })?;
-            if index == 1 && extension == "bam" {
-                hts::log_deflater(ch)?;
-            }
             Ok::<_, Fault>((Shard::Path(Box::new(writer)), output))
         };
 

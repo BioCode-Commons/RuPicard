@@ -28,7 +28,7 @@ use rupicard_boundary::{
     wire::JavaString,
 };
 use rupicard_spi::{bytes, runtime};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs::File, io::Read};
 
 const CLASS: &str = "picard.arrays.MergePedIntoVcf";
 type Pairs = BTreeMap<String, [String; 2]>;
@@ -38,7 +38,15 @@ pub struct MergePedIntoVcf;
 
 fn thresholds<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<Pairs, Fault> {
     let mut values = Pairs::new();
-    let rows: Vec<_> = ped::text(ch, path)?.lines().map(JavaString::of).collect();
+    // Thresholds use Files.lines (strict UTF-8). The PED and MAP use IOUtil.
+    let mut data = Vec::new();
+    File::open(path.to_string_lossy())
+        .map_err(|_| bytes::stream_open_error(ch, path, false))?
+        .read_to_end(&mut data)
+        .map_err(unmapped)?;
+    let text = std::str::from_utf8(&data)
+        .map_err(|e| bytes::utf8_lines_error(ch, &data[e.valid_up_to()..]))?;
+    let rows: Vec<_> = text.lines().map(JavaString::of).collect();
     for block in rows.chunks(512) {
         for fields in runtime::split(ch, "\t", 0, block)? {
             let x = at(ch, &fields, 1)?;

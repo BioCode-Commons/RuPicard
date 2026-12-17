@@ -7,8 +7,8 @@ use std::path::Path;
 
 use ruhtsjdk::htsjdk::samtools::util::{BlockCompressedInputStream, FileExtensions};
 use ruhtsjdk::htsjdk::samtools::{
-    BAMIndexer, Defaults, SamInputResource, SamReader, SamReaderError, SamReaderFactoryOption,
-    SamReaderType, SortOrder, ValidationStringency,
+    BAMIndexer, Defaults, SAMException, SamInputResource, SamReader, SamReaderError,
+    SamReaderFactoryError, SamReaderFactoryOption, SamReaderType, SortOrder, ValidationStringency,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -63,13 +63,15 @@ impl<T: Transport> Program<T> for BuildBamIndex {
                     .enable([SamReaderFactoryOption::INCLUDE_SOURCE_IN_RECORDS])
                     .openResource(SamInputResource::ofPath(&input_path))
             })
-            .map_err(|e| {
-                throwable(
+            .map_err(|e| match e {
+                // A short member can also occur during BAM header decoding.
+                SamReaderFactoryError::Reader(error) => reader_fault(ch, &error),
+                other => throwable(
                     ch,
-                    e.className(),
-                    e.getMessage().as_deref().map(JavaString::of).as_ref(),
+                    other.className(),
+                    other.getMessage().as_deref().map(JavaString::of).as_ref(),
                     None,
-                )
+                ),
             })?;
         let kind = bam.r#type().map_err(|e| reader_fault(ch, &e))?;
         if !matches!(kind, SamReaderType::BAM_TYPE | SamReaderType::BAM_CSI_TYPE) {
@@ -155,18 +157,33 @@ fn create_index<T: Transport>(
             "java.io.IOException",
             Arguments::Message(Some(&JavaString::of("File too large"))),
         )?;
-        let mut detail = JavaString::of("Write error; BinaryCodec in writemode; file: ");
-        detail.0.extend(bytes::file_name(ch, output)?.0);
-        let codec = runtime::new_throwable(
-            ch,
-            "htsjdk.samtools.util.RuntimeIOException",
-            Arguments::MessageAndCause(Some(&detail), io.id),
-        )?;
+        // BinaryBAMIndexWriter.writeReference flushes the output stream
+        // directly. Preserve its reference-specific SAMException when
+        // BAMIndexer.processAlignment wraps it. A failed codec write
+        // instead has the BinaryCodec diagnostic and file name.
+        let cause = if let Some(flush) = e.getCause().and_then(|c| c.downcast_ref::<SAMException>())
+            && let Some(message) = flush.getMessage()
+            && message.starts_with("IOException in BinaryBAMIndexWriter reference ")
+        {
+            runtime::new_throwable(
+                ch,
+                SAM_EXCEPTION,
+                Arguments::MessageAndCause(Some(&JavaString::of(message)), io.id),
+            )?
+        } else {
+            let mut detail = JavaString::of("Write error; BinaryCodec in writemode; file: ");
+            detail.0.extend(bytes::file_name(ch, output)?.0);
+            runtime::new_throwable(
+                ch,
+                "htsjdk.samtools.util.RuntimeIOException",
+                Arguments::MessageAndCause(Some(&detail), io.id),
+            )?
+        };
         return Err(throwable(
             ch,
             SAM_EXCEPTION,
             e.getMessage().map(JavaString::of).as_ref(),
-            Some(&codec),
+            Some(&cause),
         ));
     }
     Err(reader_fault(ch, &error))

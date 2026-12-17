@@ -95,6 +95,11 @@ impl Filters {
         if variant && !passed {
             sites.push("AllGtsFiltered");
         }
+        // All filter checks have run. A PASS site with no calls needs
+        // neither replacement genotypes nor a copy of its INFO fields.
+        if calls.is_empty() && sites.is_empty() && v.filtersWereApplied() && !v.isFiltered() {
+            return Ok(v);
+        }
         let mut builder = VariantContextBuilder::fromVariant(&v);
         if sites.is_empty() {
             builder.passFilters();

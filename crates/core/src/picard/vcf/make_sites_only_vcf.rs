@@ -67,6 +67,11 @@ impl<T: Transport> Program<T> for MakeSitesOnlyVcf {
                 &mut out,
                 Some(progress),
                 |vc| {
+                    // An already sites-only record has the original annotations
+                    // and an empty subset. Keep the owned, validated record.
+                    if !vc.hasGenotypes() && !vc.getGenotypes().isLazyWithData() {
+                        return Ok(vc);
+                    }
                     let mut builder = VariantContextBuilder::fromVariant(&vc);
                     let kept = vc
                         .getGenotypes()
