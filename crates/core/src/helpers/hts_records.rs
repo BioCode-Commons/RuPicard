@@ -260,7 +260,7 @@ impl Writer {
     ) -> Option<std::sync::Arc<ruhtsjdk::htsjdk::samtools::SAMFileHeader>> {
         match &self.bam {
             Backend::Libdeflate(bam) => bam.getSharedHeader(),
-            Backend::Factory(bam) => bam.writer.getSharedHeader(),
+            Backend::Factory(bam) => bam.shared_header(),
         }
     }
 
@@ -273,7 +273,7 @@ impl Writer {
     ) -> Result<(), Fault> {
         match &mut self.bam {
             Backend::Libdeflate(bam) => bam.setSortOrderChecking(check),
-            Backend::Factory(bam) => bam.writer.setSortOrderChecking(check),
+            Backend::Factory(bam) => bam.set_sort_order_checking(check),
         }
         .map_err(|e| write_error(ch, e, output))
     }

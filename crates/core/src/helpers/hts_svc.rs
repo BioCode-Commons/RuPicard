@@ -51,7 +51,7 @@ impl SAMWriterSink for Encoder {
 }
 
 pub(super) struct Bam {
-    pub(super) writer: SAMFileWriterImpl<Encoder>,
+    writer: SAMFileWriterImpl<Encoder>,
     stream: Option<bgzf::Stream>,
     blocks: Blocks,
     address: i64,
@@ -158,6 +158,14 @@ impl Bam {
     fn pointer(&mut self) -> Result<i64, Fault> {
         Pointer::makeFilePointer(self.address, self.writer.getWriter().raw.len() as i32)
             .map_err(Fault::Internal)
+    }
+
+    pub(super) fn shared_header(&self) -> Option<Arc<SAMFileHeader>> {
+        self.writer.getSharedHeader()
+    }
+
+    pub(super) fn set_sort_order_checking(&mut self, check: bool) -> Result<(), SAMWriterError> {
+        self.writer.setSortOrderChecking(check)
     }
 
     pub(super) fn add<T: Transport>(
