@@ -387,7 +387,7 @@ fn frequencies<T: Transport>(
             args.push(Value::Double(maf.to_bits()));
         }
     }
-    Ok(runtime::format(ch, &pattern, &args)?
+    Ok(runtime::format_us(ch, &pattern, &args)?
         .to_string_lossy()
         .lines()
         .map(str::to_owned)

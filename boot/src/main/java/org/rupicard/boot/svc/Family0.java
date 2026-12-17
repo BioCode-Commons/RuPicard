@@ -82,6 +82,7 @@ public final class Family0 implements Family {
     static final int METRIC_VALUES = 235;
     static final int STRING_HISTOGRAM = 236;
     static final int WORKER_LABELS = 237;
+    static final int FORMAT_US = 238;
 
     // FILE kinds: u8 kind, str path; each on new File(path)
     static final int F_EXISTS = 0;
@@ -188,11 +189,14 @@ public final class Family0 implements Family {
                 out.i32(r.availableProcessors());
                 return Status.OK;
             }
+            case FORMAT_US:
             case FORMAT: {
                 final String format = in.strNonNull();
                 final Object[] args = Values.readArray(in);
                 in.end();
-                final String s = Stock.call(() -> String.format(format, args));
+                final String s = Stock.call(() -> op == FORMAT_US
+                        ? String.format(java.util.Locale.US, format, args)
+                        : String.format(format, args));
                 out.str(s);
                 return Status.OK;
             }

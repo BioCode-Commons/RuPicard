@@ -19,7 +19,8 @@ state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
-timezone = ["UTC"]
+timezone_any = true
+timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT", "READ_STRUCTURE"]
 [rule.values]
@@ -39,7 +40,8 @@ state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
-timezone = ["UTC"]
+timezone_any = true
+timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT", "READ_STRUCTURE"]
 [rule.values]
@@ -59,7 +61,8 @@ state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
-timezone = ["UTC"]
+timezone_any = true
+timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT", "READ_STRUCTURE", "INPUT"]
 [rule.values]
@@ -80,7 +83,8 @@ state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
 locale = ["C.UTF-8"]
-timezone = ["UTC"]
+timezone_any = true
+timezone_unset = true
 preflight = ["input-regular", "output-regular"]
 require = ["BASECALLS_DIR", "LANE", "OUTPUT", "READ_STRUCTURE", "INPUT"]
 [rule.values]

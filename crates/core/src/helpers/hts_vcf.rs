@@ -140,7 +140,7 @@ impl Progress {
 
 // Plain text VCF keeps INFO and extended FORMAT values as text (HTSJDK
 // AbstractVCFCodec). For QUAL use VCFEncoder.java's %.2f and trim only .00.
-// Routes exclude locales with a different decimal separator.
+// HTSJDK uses Locale.US independently of the default FORMAT locale.
 fn emit<T: Transport>(
     ch: &mut Channel<T>,
     out: &mut Output<'_>,
@@ -155,7 +155,7 @@ fn emit<T: Transport>(
     let qualities = if args.is_empty() {
         String::new()
     } else {
-        runtime::format(ch, &"%.2f\t".repeat(args.len()), &args)?.to_string_lossy()
+        runtime::format_us(ch, &"%.2f\t".repeat(args.len()), &args)?.to_string_lossy()
     };
     let mut fields = qualities.split_terminator('\t');
     let mut start = 0;

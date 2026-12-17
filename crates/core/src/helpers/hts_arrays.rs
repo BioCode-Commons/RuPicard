@@ -153,7 +153,7 @@ fn numbers<T: Transport>(
         }
         pattern.push('\n');
     }
-    let result = runtime::format(ch, &pattern, &args)?.to_string_lossy();
+    let result = runtime::format_us(ch, &pattern, &args)?.to_string_lossy();
     Ok(result.lines().map(str::to_owned).collect())
 }
 

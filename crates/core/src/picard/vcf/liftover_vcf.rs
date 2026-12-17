@@ -319,7 +319,7 @@ fn prepare<T: Transport>(ch: &mut Channel<T>, rows: &mut [Row]) -> Result<(), Fa
         .map(|r| Value::Double(r.vc.getPhredScaledQual().to_bits()))
         .collect();
     if !args.is_empty() {
-        let text = runtime::format(ch, &"%.2f\t".repeat(args.len()), &args)?.to_string_lossy();
+        let text = runtime::format_us(ch, &"%.2f\t".repeat(args.len()), &args)?.to_string_lossy();
         let mut fields = text.split_terminator('\t');
         for row in rows.iter_mut().filter(|r| needs(r)) {
             let q = fields
