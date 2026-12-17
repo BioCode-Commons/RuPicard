@@ -36,6 +36,7 @@ const LABELS: [&str; 11] = [
 pub(crate) struct Annotation {
     pub genes: Vec<Gene>,
     pub transcripts: Vec<Transcript>,
+    pub gene_count: usize,
     pub detector: OverlapDetector<usize>,
 }
 fn debug<T: Transport>(ch: &mut Channel<T>, message: String) -> Result<(), Fault> {
@@ -72,7 +73,6 @@ pub(crate) fn load<T: Transport>(
                 )),
             ));
         }
-        // The proposed precheck admits only complete ASCII rows.
         let fields: Vec<_> = row
             .fields
             .into_iter()
@@ -97,24 +97,27 @@ pub(crate) fn load<T: Transport>(
     let mut data = Annotation {
         genes: vec![],
         transcripts: vec![],
+        gene_count: 0,
         detector: OverlapDetector::new(0, 0),
     };
+    let mut spans = BTreeSet::new();
     let mut longest = 0;
     let mut large = 0;
     let keys = groups.iter().map(|g| Key::Value(Value::str(&g[0][0])));
     for i in iteration(ch, caps, Container::HashMap(None), keys)? {
-        match gene(
-            ch,
-            caps,
-            &groups[i],
-            data.genes.len(),
-            data.transcripts.len(),
-        ) {
+        match gene(ch, &groups[i], data.genes.len(), data.transcripts.len()) {
             Ok((gene, tx)) => {
                 let interval = Interval::new(gene.chr.as_str(), gene.start, gene.end);
-                data.detector
-                    .addLhs(data.genes.len(), &interval)
-                    .map_err(Fault::Internal)?;
+                // Gene.equals ignores the name. For an equal span and strand
+                // HTSJDK keeps the first object added to the interval node.
+                if gene.start <= gene.end
+                    && spans.insert((gene.chr.clone(), gene.start, gene.end, gene.negative))
+                {
+                    data.detector
+                        .addLhs(data.genes.len(), &interval)
+                        .map_err(Fault::Internal)?;
+                    data.gene_count += 1;
+                }
                 longest = longest.max(interval.length());
                 if interval.length() > 1_000_000 {
                     large += 1;
@@ -157,7 +160,6 @@ fn number<T: Transport>(ch: &mut Channel<T>, s: &str) -> Result<i32, Fault> {
 
 fn gene<T: Transport>(
     ch: &mut Channel<T>,
-    caps: &Caps,
     rows: &[Vec<String>],
     gene_index: usize,
     base: usize,
@@ -237,11 +239,9 @@ fn gene<T: Transport>(
             length,
         });
     }
-    let keys = tx.iter().map(|t| Key::Value(Value::str(&t.name)));
-    let transcripts = iteration(ch, caps, Container::HashMap(None), keys)?
-        .into_iter()
-        .map(|i| base + i)
-        .collect();
+    // Keep refFlat insertion order. Only reached isoforms are sent to
+    // Gene.addTranscript, at finish, to recover Gene.iterator() order.
+    let transcripts = (base..base + tx.len()).collect();
     Ok((
         Gene {
             name: name.clone(),

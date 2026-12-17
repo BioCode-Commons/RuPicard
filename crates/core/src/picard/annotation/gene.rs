@@ -38,13 +38,6 @@ pub(crate) struct Transcript {
     pub length: usize,
 }
 impl Transcript {
-    pub fn key(&self) -> Key {
-        Key::Transcript(
-            JavaString::of(&self.name),
-            [self.start, self.end, self.coding_start, self.coding_end],
-        )
-    }
-
     pub fn add_block(&self, start: i32, functions: &mut [LocusFunction], coverage: &mut [i32]) {
         use LocusFunction::*;
         let end = start + functions.len() as i32 - 1;

@@ -366,6 +366,8 @@ pub enum Arguments<'a> {
     Cause(i64),
     /// `(List<Throwable>)` with a single child token.
     SingleChild(i64),
+    /// Worker failures in observation order.
+    Children(&'a [i64]),
 }
 
 /// NEW_THROWABLE: `new <class>(arguments)`; answers the new token. A constructor
@@ -382,6 +384,13 @@ pub fn new_throwable<T: Transport>(
         Arguments::MessageAndCause(m, cause) => w.u8(1).java_opt(m)?.i64(cause),
         Arguments::Cause(cause) => w.u8(2).i64(cause),
         Arguments::SingleChild(child) => w.u8(3).i64(child),
+        Arguments::Children(children) => {
+            w.u8(4).count(children.len())?;
+            for &id in children {
+                w.i64(id);
+            }
+            w
+        }
     };
     let mut r = ch.call_ok(SERVICE, OP_NEW_THROWABLE, 0)?;
     Ok(Token::read(&mut r)?)
@@ -936,10 +945,22 @@ pub fn default_groups<T: Transport>(
     ch: &mut Channel<T>,
     keys: &[String],
 ) -> Result<Vec<String>, Fault> {
+    default_worker_groups(ch, keys, 1)
+}
+
+/// Concatenate one DefaultingMap.values() collection per worker before grouping.
+pub fn default_worker_groups<T: Transport>(
+    ch: &mut Channel<T>,
+    keys: &[String],
+    workers: usize,
+) -> Result<Vec<String>, Fault> {
     let w = ch.req();
     w.count(keys.len())?;
     for key in keys {
         w.str(key)?;
+    }
+    if workers != 1 {
+        w.count(workers)?;
     }
     let mut r = ch.call_ok(SERVICE, 234, 0)?;
     let mut out = vec![];
@@ -981,4 +1002,16 @@ pub fn string_histogram<T: Transport>(
     let text = r.str()?;
     r.end()?;
     Ok(text)
+}
+
+/// Render the JVM's fixed-pool thread descriptions for worker abort logs.
+pub fn worker_labels<T: Transport>(
+    ch: &mut Channel<T>,
+    workers: usize,
+) -> Result<Vec<String>, Fault> {
+    ch.req().count(workers)?;
+    let mut r = ch.call_ok(SERVICE, 237, 0)?;
+    let labels = (0..workers).map(|_| r.str()).collect::<Result<_, _>>()?;
+    r.end()?;
+    Ok(labels)
 }

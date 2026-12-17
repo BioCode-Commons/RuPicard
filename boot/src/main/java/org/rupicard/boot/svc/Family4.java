@@ -41,6 +41,7 @@ public final class Family4 implements Family {
     static final int RANDOM = 16;
     static final int INTEGER_TEXT = 17;
     static final int PROGRAM_HASH = 18;
+    static final int RNA_ORDER = 19;
 
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
@@ -65,6 +66,8 @@ public final class Family4 implements Family {
                 return Family4Cigar.softClipEnd(in, out);
             case DIGEST:
                 return Family4Digest.call(handle, in, out);
+            case RNA_ORDER:
+                return Family4RnaOrder.call(handle, in, out);
             case ORDERS:
                 return Family4Orders.call(in, out);
             case PERCENT_RATIOS: {

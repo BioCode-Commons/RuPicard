@@ -322,12 +322,20 @@ final class Family0Hts {
         final int n = in.count(4);
         final String[] keys = new String[n];
         for (int i = 0; i < n; i++) keys[i] = in.strNonNull();
+        final int workers = in.remaining() == 0 ? 1 : in.i32();
         in.end();
+        if (workers < 1 || workers > Runtime.getRuntime().availableProcessors()) {
+            throw new ProtocolError("grouping worker count " + workers);
+        }
         final String[] order = Stock.call(() -> {
-            final CollectionUtil.DefaultingMap<String, String> map =
-                    new CollectionUtil.DefaultingMap<>(key -> key, true);
-            for (final String key : keys) map.get(key);
-            return map.values().stream().collect(Collectors.groupingBy(key -> key))
+            final var details = new java.util.ArrayList<String>();
+            for (int i = 0; i < workers; i++) {
+                final CollectionUtil.DefaultingMap<String, String> map =
+                        new CollectionUtil.DefaultingMap<>(key -> key, true);
+                for (final String key : keys) map.get(key);
+                details.addAll(map.values());
+            }
+            return details.stream().collect(Collectors.groupingBy(key -> key))
                     .values().stream().map(group -> group.get(0)).toArray(String[]::new);
         });
         for (final String key : order) out.str(key);

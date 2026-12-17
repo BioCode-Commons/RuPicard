@@ -97,7 +97,7 @@ impl Collector {
             None,
             &[Value::str(&format!(
                 "Loaded {} genes.",
-                annotation.genes.len()
+                annotation.gene_count
             ))],
         )?;
         let intervals = Plot::path(
@@ -191,7 +191,6 @@ impl Collector {
             end_bias,
             fraction,
             first_agrees,
-            overlap_order: Default::default(),
         };
         let groups = Groups::new(clp, class, header)?;
         let subtitle = JavaString::of(match header.getReadGroups() {

@@ -1,11 +1,10 @@
-# Pending CMD-24. Activation requires refflat-hash-unique on REF_FLAT
-# in addition to both checks below. No registration until that exists.
 schema = "rupicard-routing/1"
 tool = "CollectRnaSeqMetrics"
 
 [names]
 INPUT = ["I"]
 OUTPUT = ["O"]
+CHART_OUTPUT = ["CHART"]
 REFERENCE_SEQUENCE = ["R"]
 ASSUME_SORTED = ["AS"]
 STOP_AFTER = []
@@ -58,6 +57,7 @@ REF_FLAT = ["suffix:.refFlat", "suffix:.txt"]
 RIBOSOMAL_INTERVALS = ["suffix:.interval_list"]
 INPUT = ["plain"]
 OUTPUT = ["plain"]
+CHART_OUTPUT = ["plain"]
 REFERENCE_SEQUENCE = ["suffix:.fa", "suffix:.fasta", "suffix:.fna"]
 TMP_DIR = ["plain"]
 
@@ -92,5 +92,6 @@ REF_FLAT = ["suffix:.refFlat", "suffix:.txt"]
 RIBOSOMAL_INTERVALS = ["suffix:.interval_list"]
 INPUT = ["plain"]
 OUTPUT = ["plain"]
+CHART_OUTPUT = ["plain"]
 REFERENCE_SEQUENCE = ["suffix:.fa", "suffix:.fasta", "suffix:.fna"]
 TMP_DIR = ["plain"]

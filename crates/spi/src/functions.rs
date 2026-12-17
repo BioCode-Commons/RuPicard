@@ -1835,3 +1835,156 @@ pub fn program_hash<T: Transport>(
     r.end()?;
     Ok(hash)
 }
+/// Batched key operations on one collector's Gene and Transcript objects.
+/// The transcript id is also the id of a newly allocated coverage array.
+pub enum RnaStep<'a> {
+    /// Gene key in detector insertion order.
+    Gene(Key),
+    /// One reached isoform of the preceding gene, in refFlat order.
+    Transcript(usize, JavaString, [i32; 4], &'a [(i32, i32)]),
+    /// The initial getAll for the loaded-gene count.
+    Loaded,
+    /// Representative gene index, range, block count and run length.
+    Overlaps(usize, i32, i32, usize, i32),
+    /// Traverse the coverage keys and build the set of candidate genes.
+    Candidates,
+    /// One decision per candidate gene, in set order.
+    Best(Option<(usize, f64)>),
+    /// Traverse best values, then entries.
+    Rank,
+    /// Insert a qualifying transcript into the last map.
+    Select(usize),
+    /// Traverse the last map.
+    Selected,
+}
+
+impl RnaStep<'_> {
+    fn size(&self) -> usize {
+        match self {
+            Self::Gene(k) => 1 + k.size(),
+            Self::Transcript(_, name, _, exons) => 30 + 2 * name.len() + 8 * exons.len(),
+            Self::Overlaps(..) => 21,
+            Self::Best(_) => 13,
+            Self::Select(_) => 5,
+            _ => 1,
+        }
+    }
+
+    fn write(&self, w: &mut Writer) -> Result<(), WireError> {
+        match self {
+            Self::Gene(k) => k.write(w.u8(0))?,
+            Self::Transcript(id, name, coords, exons) => {
+                w.u8(1).count(*id)?.java(name)?;
+                for c in coords {
+                    w.i32(*c);
+                }
+                w.count(exons.len())?;
+                for &(lo, hi) in *exons {
+                    w.i32(lo).i32(hi);
+                }
+            }
+            Self::Loaded => {
+                w.u8(2);
+            }
+            Self::Overlaps(gene, start, end, blocks, repeats) => {
+                w.u8(3)
+                    .count(*gene)?
+                    .i32(*start)
+                    .i32(*end)
+                    .count(*blocks)?
+                    .i32(*repeats);
+            }
+            Self::Candidates => {
+                w.u8(4);
+            }
+            Self::Best(choice) => {
+                w.u8(5);
+                if let Some((id, mean)) = choice {
+                    put_f64(w.count(*id)?, *mean);
+                } else {
+                    put_f64(w.i32(-1), 0.);
+                }
+            }
+            Self::Rank => {
+                w.u8(6);
+            }
+            Self::Select(id) => {
+                w.u8(7).count(*id)?;
+            }
+            Self::Selected => {
+                w.u8(8);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A single handle preserves key identity across all three maps and all batches.
+#[derive(Default)]
+pub struct RnaOrder(i64);
+
+/// Results of one phase of the RNA order service.
+#[derive(Default)]
+pub struct RnaResult {
+    /// Equal keys mapped to the same coverage array (Candidates), or final
+    /// (transcript, coverage) entries in iteration order (Selected).
+    pub owners: Vec<(usize, usize)>,
+    /// Candidate transcripts in nested gene/isoform order, or best-map keys.
+    pub ids: Vec<usize>,
+    /// Best-map values, before sorting.
+    pub means: Vec<f64>,
+}
+
+impl RnaOrder {
+    /// Only the last step of a phase asks for a response.
+    pub fn apply<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        caps: &Caps,
+        mut steps: &[RnaStep<'_>],
+    ) -> Result<RnaResult, Fault> {
+        let mut result = RnaResult::default();
+        while !steps.is_empty() {
+            let (batch, rest) = steps.split_at(cut(caps, steps, RnaStep::size));
+            steps = rest;
+            let w = ch.req().count(batch.len())?;
+            for step in batch {
+                step.write(w)?;
+            }
+            let mut r = ch.call_ok(SERVICE, 19, self.0)?;
+            self.0 = read_handle(&mut r, self.0)?;
+            match batch.last() {
+                Some(RnaStep::Candidates) => {
+                    for _ in 0..r.count(8)? {
+                        result.owners.push((r.count(0)?, r.count(0)?));
+                    }
+                    while r.remaining() != 0 {
+                        result.ids.push(r.count(0)?);
+                    }
+                }
+                Some(RnaStep::Rank) => {
+                    let n = r.count(12)?;
+                    for _ in 0..n {
+                        result.means.push(read_f64(&mut r)?);
+                    }
+                    for _ in 0..n {
+                        result.ids.push(r.count(0)?);
+                    }
+                }
+                Some(RnaStep::Selected) => {
+                    while r.remaining() != 0 {
+                        result.owners.push((r.count(0)?, r.count(0)?));
+                    }
+                }
+                _ => {}
+            }
+            r.end()?;
+        }
+        Ok(result)
+    }
+
+    /// Free all keys and containers together.
+    pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        release(ch, self.0)
+    }
+}
