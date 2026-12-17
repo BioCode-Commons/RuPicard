@@ -1,0 +1,72 @@
+# Pending launcher preflight requiring a plain FASTA with a readable .fai. Keep stock until that check exists.
+schema = "rupicard-routing/1"
+tool = "SetNmAndUqTags"
+
+[names]
+INPUT = ["I"]
+OUTPUT = ["O"]
+TMP_DIR = []
+VERBOSITY = []
+QUIET = []
+VALIDATION_STRINGENCY = []
+COMPRESSION_LEVEL = []
+CREATE_INDEX = []
+CREATE_MD5_FILE = []
+USE_JDK_DEFLATER = ["use_jdk_deflater"]
+USE_JDK_INFLATER = ["use_jdk_inflater"]
+
+REFERENCE_SEQUENCE = ["R"]
+IS_BISULFITE_SEQUENCE = []
+SET_ONLY_UQ = []
+
+[[rule]]
+id = "modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-cram", "output-regular"]
+require = ["INPUT", "OUTPUT", "USE_JDK_DEFLATER", "REFERENCE_SEQUENCE"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["true"]
+USE_JDK_INFLATER = ["false"]
+IS_BISULFITE_SEQUENCE = ["true", "false"]
+SET_ONLY_UQ = ["true", "false"]
+[rule.paths]
+INPUT = ["suffix:.sam", "suffix:.bam"]
+OUTPUT = ["suffix:.bam"]
+TMP_DIR = ["plain"]
+REFERENCE_SEQUENCE = ["suffix:.fa", "suffix:.fasta"]
+
+[[rule]]
+id = "legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-cram", "output-regular"]
+require = ["INPUT", "OUTPUT", "USE_JDK_DEFLATER", "REFERENCE_SEQUENCE"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["true"]
+USE_JDK_INFLATER = ["false"]
+IS_BISULFITE_SEQUENCE = ["true", "false"]
+SET_ONLY_UQ = ["true", "false"]
+[rule.paths]
+INPUT = ["suffix:.sam", "suffix:.bam"]
+OUTPUT = ["suffix:.bam"]
+TMP_DIR = ["plain"]
+REFERENCE_SEQUENCE = ["suffix:.fa", "suffix:.fasta"]

@@ -33,3 +33,7 @@ native	AccumulateQualityYieldMetrics	T10
 native	CollectAlignmentSummaryMetrics	T11
 native	CollectInsertSizeMetrics	T10
 native	CreateVerifyIDIntensityContaminationMetricsFile	T07
+native	ReplaceSamHeader	T01
+native	AddOrReplaceReadGroups	T02
+native	GatherBamFiles	T01
+native	ReorderSam	T02
