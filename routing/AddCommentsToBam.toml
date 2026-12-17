@@ -1,0 +1,66 @@
+# AddCommentsToBam: libdeflate only (verify/ruhtsjdk-write, comments at levels 0, 1, 2, 5, 9).
+# SAM text output depends on floating tag values unavailable at preflight.
+# input-cram excludes CRAM by content even when the suffix is misleading.
+# DEBUG also logs each underlying BlockCompressedOutputStream.
+schema = "rupicard-routing/1"
+tool = "AddCommentsToBam"
+
+[names]
+INPUT = ["I"]
+OUTPUT = ["O"]
+COMMENT = ["C"]
+TMP_DIR = []
+VERBOSITY = []
+QUIET = []
+VALIDATION_STRINGENCY = []
+COMPRESSION_LEVEL = []
+CREATE_INDEX = []
+CREATE_MD5_FILE = []
+USE_JDK_DEFLATER = ["use_jdk_deflater"]
+USE_JDK_INFLATER = ["use_jdk_inflater"]
+
+[[rule]]
+id = "modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-cram", "output-regular"]
+require = ["INPUT", "OUTPUT", "USE_JDK_DEFLATER", "COMMENT"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "1", "2", "5", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["true"]
+USE_JDK_INFLATER = ["false"]
+[rule.paths]
+INPUT = ["suffix:.sam", "suffix:.bam"]
+OUTPUT = ["suffix:.bam"]
+TMP_DIR = ["plain"]
+
+[[rule]]
+id = "legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-cram", "output-regular"]
+require = ["INPUT", "OUTPUT", "USE_JDK_DEFLATER", "COMMENT"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "1", "2", "5", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["true"]
+USE_JDK_INFLATER = ["false"]
+[rule.paths]
+INPUT = ["suffix:.sam", "suffix:.bam"]
+OUTPUT = ["suffix:.bam"]
+TMP_DIR = ["plain"]

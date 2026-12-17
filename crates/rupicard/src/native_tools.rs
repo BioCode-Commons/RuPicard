@@ -10,14 +10,18 @@ use rupicard_core::picard::cmdline::command_line_program::Program;
 #[rustfmt::skip]
 pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
     match tool {
+        "AddCommentsToBam" => Some(Box::new(rupicard_core::picard::sam::add_comments_to_bam::AddCommentsToBam::default())),
         "BamIndexStats" => Some(Box::new(rupicard_core::picard::sam::bam_index_stats::BamIndexStats::default())),
         "BuildBamIndex" => Some(Box::new(rupicard_core::picard::sam::build_bam_index::BuildBamIndex::default())),
         "CalculateReadGroupChecksum" => Some(Box::new(rupicard_core::picard::sam::calculate_read_group_checksum::CalculateReadGroupChecksum::default())),
         "CheckTerminatorBlock" => Some(Box::new(rupicard_core::picard::sam::check_terminator_block::CheckTerminatorBlock::default())),
+        "CleanSam" => Some(Box::new(rupicard_core::picard::sam::clean_sam::CleanSam::default())),
         "CollectBaseDistributionByCycle" => Some(Box::new(rupicard_core::picard::analysis::collect_base_distribution_by_cycle::CollectBaseDistributionByCycle::default())),
         "CollectQualityYieldMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_quality_yield_metrics::CollectQualityYieldMetrics::default())),
         "MeanQualityByCycle" => Some(Box::new(rupicard_core::picard::analysis::mean_quality_by_cycle::MeanQualityByCycle::default())),
         "QualityScoreDistribution" => Some(Box::new(rupicard_core::picard::analysis::quality_score_distribution::QualityScoreDistribution::default())),
+        "SamFormatConverter" => Some(Box::new(rupicard_core::picard::sam::sam_format_converter::SamFormatConverter::default())),
+        "SplitSamByNumberOfReads" => Some(Box::new(rupicard_core::picard::sam::split_sam_by_number_of_reads::SplitSamByNumberOfReads::default())),
         _ => None,
     }
 }

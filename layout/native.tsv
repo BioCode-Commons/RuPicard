@@ -11,3 +11,7 @@ native	MeanQualityByCycle	T10
 native	QualityScoreDistribution	T10
 native	CollectQualityYieldMetrics	T10
 native	CollectBaseDistributionByCycle	T10
+native	SamFormatConverter	T01
+native	CleanSam	T02
+native	AddCommentsToBam	T01
+native	SplitSamByNumberOfReads	T02
