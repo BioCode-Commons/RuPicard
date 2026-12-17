@@ -51,7 +51,7 @@ CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22	stock
 ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Diagnostics and Quality Control	T25	native
 ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13	stock
 CreateBafRegressMetricsFile	arrays/CreateBafRegressMetricsFile.java	Genotyping Arrays Manipulation	T07	native
-CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B	stock
+CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B	native
 CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06	stock
 CreateVerifyIDIntensityContaminationMetricsFile	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	Genotyping Arrays Manipulation	T07	native
 CrosscheckFingerprints	fingerprint/CrosscheckFingerprints.java	Diagnostics and Quality Control	T24	stock
@@ -71,7 +71,7 @@ FixVcfHeader	vcf/FixVcfHeader.java	Variant Manipulation	T05	stock
 GatherBamFiles	sam/GatherBamFiles.java	Read Data Manipulation	T01	native
 GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	native
 GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26	native
-GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	stock
+GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	native
 IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality Control	T25	stock
 IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C	stock
 IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	stock

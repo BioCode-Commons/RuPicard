@@ -14,6 +14,7 @@ import org.rupicard.boot.ProtocolError;
 import org.rupicard.boot.Status;
 import org.rupicard.boot.Stock;
 import org.rupicard.boot.Values;
+import picard.annotation.Gene;
 import picard.fingerprint.FingerprintIdDetails;
 
 /**
@@ -104,6 +105,10 @@ final class Family4Order {
             case 0: return Family4Hash.hashable(Values.read(in));
             case 1: return new Ticket(in.i32(), in.i32());
             case 2: return fingerprintKey(Values.readArray(in));
+            case 3: return new Gene(in.strNonNull(), in.i32(), in.i32(), in.bool(), in.strNonNull());
+            // Neither the enclosing gene nor exons participate in Transcript equality or hashing.
+            case 4: return new Gene("", 1, 1, false, "").new Transcript(
+                    in.strNonNull(), in.i32(), in.i32(), in.i32(), in.i32(), 0);
             default: throw new ProtocolError("unknown order key");
         }
     }
