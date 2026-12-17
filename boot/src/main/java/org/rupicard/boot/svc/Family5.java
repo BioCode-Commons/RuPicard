@@ -31,6 +31,7 @@ public final class Family5 implements Family {
     static final int C_READABLE = 1;
     static final int C_OPEN_READ = 2;
     static final int C_OPEN_WRITE = 3;
+    static final int C_DIR_WRITABLE = 4;
 
     // PATH kinds
     static final int P_NAME = 0;
@@ -72,6 +73,7 @@ public final class Family5 implements Family {
         switch (kind) {
             case C_WRITABLE: Stock.run(() -> IOUtil.assertFileIsWritable(file)); break;
             case C_READABLE: Stock.run(() -> IOUtil.assertFileIsReadable(file)); break;
+            case C_DIR_WRITABLE: Stock.run(() -> IOUtil.assertDirectoryIsWritable(file)); break;
             // Only after a failed native open. No data is transferred.
             case C_OPEN_READ: Stock.run(() -> IOUtil.openFileForReading(file).close()); break;
             case C_OPEN_WRITE: Stock.run(() -> IOUtil.openFileForWriting(file).close()); break;

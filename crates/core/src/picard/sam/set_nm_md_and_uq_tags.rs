@@ -25,7 +25,7 @@ fn sequence_error<T: Transport>(ch: &mut Channel<T>, error: SequenceUtilError) -
 
 // AbstractAlignmentMerger.fixNmMdAndUq and fixUq. Do not touch a reference
 // for unmapped records or for UQ alone when the qualities are missing.
-fn fix_record<T: Transport>(
+pub(super) fn fix_record<T: Transport>(
     ch: &mut Channel<T>,
     read: &mut SAMRecord,
     walker: &mut ReferenceSequenceFileWalker<'_>,

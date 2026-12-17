@@ -121,3 +121,12 @@ pub fn failed_io_util_open<T: Transport>(
         Ok(()) => Fault::Internal("IOUtil open succeeded after failed native open".into()),
     }
 }
+
+/// CHECK: IOUtil.assertDirectoryIsWritable.
+pub fn assert_directory_is_writable<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<(), Fault> {
+    ch.req().u8(4).java(path)?;
+    Ok(ch.call_ok(SERVICE, OP_CHECK, 0)?.end()?)
+}

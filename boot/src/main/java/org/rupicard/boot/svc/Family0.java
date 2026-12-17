@@ -446,6 +446,7 @@ public final class Family0 implements Family {
             try {
                 switch (kind) {
                     case A_MESSAGE:
+                        if (c == AssertionError.class) return new AssertionError((Object) message);
                         return (Throwable) c.getConstructor(String.class).newInstance(message);
                     case A_SINGLE_CHILD:
                         // Picard's worker exception is a package-private nested class.

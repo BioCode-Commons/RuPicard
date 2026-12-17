@@ -38,6 +38,9 @@ public final class Family4 implements Family {
     static final int METRIC_RATIOS = 13;
     static final int PERCENT_RATIOS = 14;
     static final int FORMAT_NUMBERS = 15;
+    static final int RANDOM = 16;
+    static final int INTEGER_TEXT = 17;
+    static final int PROGRAM_HASH = 18;
 
     @Override
     public int call(final int op, final long handle, final In in, final Out out) throws Stock.Raised {
@@ -89,6 +92,37 @@ public final class Family4 implements Family {
             }
             case FORMAT_NUMBERS:
                 return Family4Numbers.call(in, out);
+            case PROGRAM_HASH: {
+                final String id = in.strNonNull();
+                final String[] keys = in.strings(false);
+                final String[] values = in.strings(false);
+                in.end();
+                if (keys.length != values.length) throw new ProtocolError("unequal PG columns");
+                out.i32(Stock.call(() -> {
+                    final var pg = new htsjdk.samtools.SAMProgramRecord(id);
+                    for (int i = 0; i < keys.length; ++i) pg.setAttribute(keys[i], values[i]);
+                    return pg.hashCode();
+                }));
+                return org.rupicard.boot.Status.OK;
+            }
+            case INTEGER_TEXT: {
+                final String pattern = in.str();
+                final int n = items(in, 4);
+                final int[] values = new int[n];
+                for (int i = 0; i < n; i++) values[i] = in.i32();
+                in.end();
+                final String[] strings = new String[n];
+                final int[] at = {0};
+                each(at, () -> {
+                    final java.text.NumberFormat fmt = pattern == null
+                            ? java.text.NumberFormat.getIntegerInstance() : new java.text.DecimalFormat(pattern);
+                    for (; at[0] < n; at[0]++) strings[at[0]] = fmt.format(values[at[0]]);
+                });
+                for (final String value : strings) out.str(value);
+                return org.rupicard.boot.Status.OK;
+            }
+            case RANDOM:
+                return Family4Random.next(handle, in, out);
             case GAUSSIAN:
                 return Family4Gaussian.next(handle, in, out);
             default:

@@ -1634,3 +1634,170 @@ pub fn format_numbers<T: Transport>(
     )?
     .all()
 }
+
+/// Ordered draws from one seeded java.util.Random, including Collections.shuffle.
+pub const OP_RANDOM: u8 = 16;
+
+/// State lives in Java until release. A shuffle is never split into sub-shuffles.
+#[derive(Debug)]
+pub struct JavaRandom {
+    seed: i64,
+    handle: i64,
+    batch: usize,
+}
+
+impl JavaRandom {
+    /// Create the generator lazily on the first call.
+    pub fn new(seed: i64, caps: &Caps) -> Self {
+        Self {
+            seed,
+            handle: 0,
+            batch: (caps.records as usize).min(caps.bytes as usize / 8).max(1),
+        }
+    }
+
+    fn draw<T: Transport, R>(
+        &mut self,
+        ch: &mut Channel<T>,
+        method: u8,
+        count: usize,
+        bounds: &[i32],
+        decode: impl Fn(i64) -> R,
+    ) -> Result<Vec<R>, Fault> {
+        let mut values = Vec::with_capacity(count);
+        while values.len() < count {
+            let start = values.len();
+            let n = self.batch.min(count - start);
+            let w = ch.req();
+            if self.handle == 0 {
+                w.i64(self.seed);
+            }
+            let op = if method == 6 && start != 0 { 7 } else { method };
+            w.u8(op).count(n)?;
+            if op == 6 {
+                w.count(count)?;
+            }
+            if op == 1 {
+                for &bound in &bounds[start..start + n] {
+                    w.i32(bound);
+                }
+            }
+            let mut r = ch.call_ok(SERVICE, OP_RANDOM, self.handle)?;
+            self.handle = read_handle(&mut r, self.handle)?;
+            for _ in 0..n {
+                values.push(decode(r.i64()?));
+            }
+            r.end()?;
+        }
+        Ok(values)
+    }
+
+    /// nextInt().
+    pub fn ints<T: Transport>(&mut self, ch: &mut Channel<T>, n: usize) -> Result<Vec<i32>, Fault> {
+        self.draw(ch, 0, n, &[], |v| v as i32)
+    }
+    /// nextInt(bound), in the order supplied.
+    pub fn bounded<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        bounds: &[i32],
+    ) -> Result<Vec<i32>, Fault> {
+        self.draw(ch, 1, bounds.len(), bounds, |v| v as i32)
+    }
+    /// nextDouble().
+    pub fn doubles<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        n: usize,
+    ) -> Result<Vec<f64>, Fault> {
+        self.draw(ch, 2, n, &[], |v| f64::from_bits(v as u64))
+    }
+    /// nextFloat().
+    pub fn floats<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        n: usize,
+    ) -> Result<Vec<f32>, Fault> {
+        self.draw(ch, 3, n, &[], |v| f32::from_bits(v as u32))
+    }
+    /// nextLong().
+    pub fn longs<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        n: usize,
+    ) -> Result<Vec<i64>, Fault> {
+        self.draw(ch, 4, n, &[], |v| v)
+    }
+    /// nextBoolean().
+    pub fn booleans<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        n: usize,
+    ) -> Result<Vec<bool>, Fault> {
+        self.draw(ch, 5, n, &[], |v| v != 0)
+    }
+    /// Collections.shuffle on positions 0..n.
+    pub fn shuffle<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        n: usize,
+    ) -> Result<Vec<usize>, Fault> {
+        self.draw(ch, 6, n, &[], |v| v as usize)
+    }
+    /// Release the Java handle, if used.
+    pub fn release<T: Transport>(self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        release(ch, self.handle)
+    }
+}
+
+/// Integer text via NumberFormat.getIntegerInstance or a specified DecimalFormat.
+pub const OP_INTEGER_TEXT: u8 = 17;
+
+/// Format whole integer columns with the front JVM's locale.
+pub fn integer_text<T: Transport>(
+    ch: &mut Channel<T>,
+    caps: &Caps,
+    pattern: Option<&str>,
+    items: &[i32],
+) -> Result<Vec<String>, Fault> {
+    list(
+        ch,
+        caps,
+        OP_INTEGER_TEXT,
+        items,
+        |_| 32,
+        |w, part| {
+            w.str_opt(pattern)?.count(part.len())?;
+            for &v in part {
+                w.i32(v);
+            }
+            Ok(())
+        },
+        |r| r.str(),
+    )?
+    .all()
+}
+
+/// Hash an HTSJDK program header, including its Java attribute map.
+pub const OP_PROGRAM_HASH: u8 = 18;
+
+/// Used to seed Random when a previous DownsampleSam did not record its seed.
+pub fn program_hash<T: Transport>(
+    ch: &mut Channel<T>,
+    id: &str,
+    attributes: &[(String, String)],
+) -> Result<i32, Fault> {
+    let w = ch.req();
+    w.str(id)?.count(attributes.len())?;
+    for (k, _) in attributes {
+        w.str(k)?;
+    }
+    w.count(attributes.len())?;
+    for (_, v) in attributes {
+        w.str(v)?;
+    }
+    let mut r = ch.call_ok(SERVICE, OP_PROGRAM_HASH, 0)?;
+    let hash = r.i32()?;
+    r.end()?;
+    Ok(hash)
+}

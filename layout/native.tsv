@@ -84,3 +84,6 @@ native	MarkDuplicatesWithMateCigar	T17
 native	UmiAwareMarkDuplicatesWithMateCigar	T17
 native	CollectIndependentReplicateMetrics	T30
 native	EstimateLibraryComplexity	T16
+native	MergeBamAlignment	T20
+native	BaitDesigner	T06
+native	CollectSamErrorMetrics	T31
