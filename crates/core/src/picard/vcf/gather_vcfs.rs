@@ -5,7 +5,7 @@ use crate::helpers::{
     hts_vcf::{self, read_error, unmapped},
     hts_vcf2::{self, Progress, header_error},
 };
-use crate::picard::cmdline::command_line_program::{Clp, Program};
+use crate::picard::cmdline::command_line_program::{Clp, CommonArguments, Program};
 use ruhtsjdk::htsjdk::variant::{
     variantcontext::{VariantContext, VariantContextComparator},
     vcf::{VCFFileReader, VCFHeader, VCFHeaderLine, VCFReader},
@@ -156,9 +156,11 @@ fn gather<T: Transport>(
     paths: &[JavaString],
     output: &JavaString,
     comments: Vec<VCFHeaderLine>,
-    strict: bool,
+    opts: &CommonArguments,
+    dict: Option<ruhtsjdk::htsjdk::samtools::SAMSequenceDictionary>,
 ) -> Result<(), Fault> {
-    let mut out = hts_vcf2::output(ch, output)?;
+    let strict = opts.validation_stringency == "STRICT";
+    let mut out = crate::helpers::hts_vcfindex::writer(ch, output, opts, dict)?;
     let result = (|| {
         let mut progress = Progress::new(ch, CLASS, 10000, "Processed")?;
         let mut last: Option<VariantContext> = None;
@@ -177,7 +179,7 @@ fn gather<T: Transport>(
                 for line in &comments {
                     h.addMetaDataLine(line.clone());
                 }
-                hts_vcf::write_header(&mut out, &h)?;
+                out.header(ch, &h)?;
                 let cmp = h
                     .getVCFRecordComparator()
                     .map_err(|e| header_error(ch, e))?;
@@ -252,8 +254,19 @@ impl<T: Transport> Program<T> for GatherVcfs {
         let input = paths
             .first()
             .ok_or_else(|| Fault::Internal("empty INPUT".into()))?;
-        VCFFileReader::getSequenceDictionary(input.to_string_lossy())
+        let opts = common(clp)?;
+        let dict = VCFFileReader::getSequenceDictionary(input.to_string_lossy())
             .map_err(|e| read_error(clp.ch, input, e))?;
+        if opts.create_index && dict.is_none() {
+            return Err(exception(
+                clp.ch,
+                "picard.PicardException",
+                Some(
+                    "In order to index the resulting VCF input VCFs must contain ##contig lines."
+                        .into(),
+                ),
+            ));
+        }
         log(
             clp.ch,
             Level::Info,
@@ -264,10 +277,44 @@ impl<T: Transport> Program<T> for GatherVcfs {
         };
         let result = (|| {
             check(clp.ch, &mut paths, reorder)?;
+            if output.to_string_lossy().ends_with(".vcf.gz")
+                && paths
+                    .iter()
+                    .all(|p| p.to_string_lossy().ends_with(".vcf.gz"))
+            {
+                log(
+                    clp.ch,
+                    Level::Info,
+                    "Gathering by copying gzip blocks. Will not be able to validate position non-overlap of files.",
+                )?;
+                if opts.create_index {
+                    log(
+                        clp.ch,
+                        Level::Warning,
+                        "Index creation not currently supported when gathering block compressed VCFs.",
+                    )?;
+                }
+                use ruhtsjdk::htsjdk::samtools::util::BlockCompressedStreamConstants;
+                use std::io::Write;
+                let mut out = std::fs::File::create(output.to_string_lossy()).map_err(unmapped)?;
+                for (i, path) in paths.iter().enumerate() {
+                    let absolute = runtime::file_absolute_path(clp.ch, path)?;
+                    log(clp.ch, Level::Info, &format!("Gathering {absolute}"))?;
+                    crate::helpers::hts_vcfindex::copy_blocks(
+                        clp.ch,
+                        path,
+                        &mut out,
+                        i == 0,
+                        opts.compression_level,
+                    )?;
+                }
+                return out
+                    .write_all(&BlockCompressedStreamConstants::EMPTY_GZIP_BLOCK)
+                    .map_err(unmapped);
+            }
             log(clp.ch, Level::Info, "Gathering by conventional means.")?;
             let comments = hts_vcf2::comments(clp, CLASS, "GatherVcfs.comment")?;
-            let strict = common(clp)?.validation_stringency == "STRICT";
-            gather(clp.ch, &paths, &output, comments, strict)
+            gather(clp.ch, &paths, &output, comments, &opts, dict)
         })();
         match result {
             Ok(()) => Ok(0),

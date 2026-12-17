@@ -7,6 +7,7 @@ use rupicard_spi::arguments::{self, Target};
 use rupicard_spi::bytes;
 
 use crate::helpers::hts_vcf::{self, Progress, file, read_error, unmapped};
+use crate::helpers::{hts_records, hts_vcfindex};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 
 const CLASS: &str = "picard.vcf.MakeSitesOnlyVcf";
@@ -26,10 +27,16 @@ impl<T: Transport> Program<T> for MakeSitesOnlyVcf {
                 .ok_or_else(|| Fault::Internal("missing VCF header".into()))?
                 .getMetaDataInInputOrder(),
         );
-        // The route requires CREATE_INDEX=false (VCF-INDEX).
-        metadata.getSequenceDictionary().map_err(unmapped)?;
+        let opts = hts_records::common(clp)?;
+        let dict = metadata.getSequenceDictionary().map_err(unmapped)?;
+        if opts.create_index && dict.is_none() {
+            return Err(hts_records::exception(
+                clp.ch, "picard.PicardException",
+                Some("A sequence dictionary must be available (either through the input file or by setting it explicitly) when creating indexed output.".into()),
+            ));
+        }
         let progress = Progress::new(clp.ch, CLASS, 10_000)?;
-        let mut out = hts_vcf::output(&output)?;
+        let mut out = hts_vcfindex::writer(clp.ch, &output, &opts, dict)?;
         // Barclay populated Picard's TreeSet. Keep its order including names
         // absent from the input, just as the header constructor does.
         let Value::List(names) =
@@ -48,7 +55,7 @@ impl<T: Transport> Program<T> for MakeSitesOnlyVcf {
             VCFHeader::fromMetaDataAndSamples(metadata.getMetaDataInInputOrder(), samples.clone())
                 .map_err(unmapped)?;
         let result = (|| {
-            hts_vcf::write_header(&mut out, &header)?;
+            out.header(clp.ch, &header)?;
             let mut it = reader
                 .iterator()
                 .map_err(|e| read_error(clp.ch, &input, e))?;

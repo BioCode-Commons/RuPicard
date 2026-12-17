@@ -1,7 +1,8 @@
-//! Shared adapters for plain, unindexed VCF. Record coding and header
+//! Shared adapters for VCF. Record coding and header
 //! ordering are RuHTSJDK's. The JVM formats QUAL in bounded groups.
 use crate::picard::cmdline::command_line_program::Clp;
 use crate::picard::picard_exception::throwable;
+use ruhtsjdk::htsjdk::tribble::SimpleFeature;
 use ruhtsjdk::htsjdk::{
     tribble::TribbleException,
     variant::{
@@ -18,8 +19,7 @@ use rupicard_boundary::wire::JavaString;
 use rupicard_spi::arguments::{self, Target};
 use rupicard_spi::runtime;
 use std::error::Error;
-use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io;
 
 pub(crate) fn file<T: Transport>(
     clp: &mut Clp<'_, T>,
@@ -145,7 +145,7 @@ fn emit<T: Transport>(
     ch: &mut Channel<T>,
     out: &mut Output<'_>,
     buf: &[u8],
-    rows: &[(usize, Option<f64>, String, i32)],
+    rows: &[(usize, Option<f64>, SimpleFeature)],
     progress: &mut Option<Progress>,
 ) -> Result<(), Fault> {
     let args: Vec<_> = rows
@@ -160,7 +160,7 @@ fn emit<T: Transport>(
     let mut fields = qualities.split_terminator('\t');
     let mut start = 0;
     let mut line = Vec::new();
-    for (end, qual, chrom, pos) in rows {
+    for (end, qual, feature) in rows {
         let raw = &buf[start..*end];
         start = *end;
         let bytes = if qual.is_some() {
@@ -182,11 +182,13 @@ fn emit<T: Transport>(
         } else {
             raw
         };
-        out.file
-            .write_all(bytes)
-            .map_err(|e| output_error(ch, out.path, "Unable to write the VCF object to ", e))?;
+        out.record(ch, feature, bytes)?;
         if let Some(p) = progress {
-            p.record(ch, chrom, *pos)?;
+            p.record(
+                ch,
+                feature.getContig().unwrap_or_default(),
+                feature.getStart(),
+            )?;
         }
     }
     Ok(())
@@ -204,7 +206,9 @@ pub(crate) fn records<T: Transport>(
     progress: Option<Progress>,
     mut transform: impl FnMut(VariantContext) -> Result<VariantContext, Fault>,
 ) -> Result<(), Fault> {
-    encode(ch, input, it, header, out, progress, |_, vc| transform(vc))
+    encode(ch, input, it, header, out, progress, |_, vc| {
+        transform(vc).map(|v| (v, Ok(())))
+    })
 }
 
 fn encode<T: Transport, R>(
@@ -214,7 +218,7 @@ fn encode<T: Transport, R>(
     header: &VCFHeader,
     out: &mut Output<'_>,
     mut progress: Option<Progress>,
-    mut transform: impl FnMut(&mut Channel<T>, R) -> Result<VariantContext, Fault>,
+    mut transform: impl FnMut(&mut Channel<T>, R) -> Result<(VariantContext, Result<(), Fault>), Fault>,
 ) -> Result<(), Fault> {
     let mut buf = Vec::new();
     let mut rows = Vec::new();
@@ -224,23 +228,32 @@ fn encode<T: Transport, R>(
         let mut writer =
             VCFWriter::new(None, &mut buf, None, false, false, true, false).map_err(unmapped)?;
         writer.setHeader(header).map_err(unmapped)?;
+        let mut rejected = None;
         let result = (|| {
             while rows.len() < 512 && writer.getPosition() < 1024 * 1024 {
                 let Some(row) = it.next() else {
                     return Ok(true);
                 };
                 let raw = row.map_err(|e| read_error(ch, input, e))?;
-                let vc = transform(ch, raw)?;
+                let (vc, validation) = transform(ch, raw)?;
                 let q = vc.hasLog10PError().then(|| vc.getPhredScaledQual());
-                let pos = vc.getStart();
-                let chrom = vc.getContig().to_owned();
+                let feature = SimpleFeature::new(vc.getContig(), vc.getStart(), vc.getEnd());
+                if let Err(e) = validation {
+                    rejected = Some(feature);
+                    return Err(e);
+                }
                 writer.add(vc).map_err(unmapped)?;
-                rows.push((writer.getPosition() as usize, q, chrom, pos));
+                rows.push((writer.getPosition() as usize, q, feature));
             }
             Ok::<_, Fault>(false)
         })();
         drop(writer);
         emit(ch, out, &buf, &rows, &mut progress)?;
+        // VCFWriter.add calls super.add before VCFEncoder checks the header.
+        // FilterVcf closes even on failure, so the rejected row can affect the index.
+        if let Some(feature) = rejected {
+            out.index(ch, &feature)?;
+        }
         if result? {
             break;
         }
@@ -254,69 +267,7 @@ pub(crate) fn write_header(out: &mut Output<'_>, header: &VCFHeader) -> Result<(
     writer.writeHeader(header).map_err(unmapped)
 }
 
-/// VariantContextWriterBuilder defaults to Defaults.BUFFER_SIZE. A command
-/// which exits before writer.close() must discard the unflushed tail.
-pub(crate) struct Output<'a> {
-    path: &'a JavaString,
-    file: BufWriter<File>,
-}
-
-pub(crate) fn output(path: &JavaString) -> Result<Output<'_>, Fault> {
-    let f = File::create(path.to_string_lossy()).map_err(unmapped)?;
-    Ok(Output {
-        path,
-        file: BufWriter::with_capacity(128 * 1024, f),
-    })
-}
-
-impl Output<'_> {
-    pub(crate) fn finish<T: Transport>(
-        mut self,
-        ch: &mut Channel<T>,
-        result: Result<(), Fault>,
-    ) -> Result<(), Fault> {
-        let result = result.and_then(|()| {
-            self.file
-                .flush()
-                .map_err(|e| output_error(ch, self.path, "Unable to close index for ", e))
-        });
-        let _ = self.file.into_parts();
-        result
-    }
-}
-
-fn output_error<T: Transport>(
-    ch: &mut Channel<T>,
-    path: &JavaString,
-    prefix: &str,
-    error: io::Error,
-) -> Fault {
-    if error.kind() != io::ErrorKind::FileTooLarge {
-        return unmapped(error);
-    }
-    let uri = match runtime::hts_path_uri_string(ch, path) {
-        Ok(Some(s)) => s,
-        Ok(None) => return Fault::Internal("missing output URI".into()),
-        Err(f) => return f,
-    };
-    let mut message = JavaString::of(prefix);
-    message.0.extend(uri.0);
-    let cause = throwable(
-        ch,
-        "java.io.IOException",
-        Some(&JavaString::of("File too large")),
-        None,
-    );
-    match cause {
-        Fault::Thrown(t) => throwable(
-            ch,
-            "htsjdk.samtools.util.RuntimeIOException",
-            Some(&message),
-            Some(&t),
-        ),
-        other => other,
-    }
-}
+pub(crate) use super::hts_vcfindex::{Output, output};
 
 // VCFFileReader's public iterator has already discarded insertion order.
 // Wrap its plain VCFCodec at decodeLine so a failing record can carry its
@@ -338,10 +289,11 @@ struct Codec {
     inner: VCFCodec,
     strict: bool,
     rebuild: bool,
+    replace_filters: bool,
 }
 
 pub(crate) struct Row {
-    variant: VariantContext,
+    pub(crate) variant: VariantContext,
     strict: bool,
     missing: Option<Missing>,
 }
@@ -408,7 +360,7 @@ impl Codec {
             .getHeader()
             .ok_or_else(|| io::Error::other("missing VCF header"))?;
         // Presence is order-independent. VCFEncoder validates FILTER first.
-        if vc.getFilters().iter().any(|k| !header.hasFilterLine(k)) {
+        if !self.replace_filters && vc.getFilters().iter().any(|k| !header.hasFilterLine(k)) {
             let field = line.split('\t').nth(6).unwrap_or_default();
             let keys = self
                 .inner
@@ -457,11 +409,31 @@ pub(crate) fn input<T: Transport>(
     require: bool,
     rebuild: bool,
 ) -> Result<Reader, Fault> {
+    open(clp, path, require, rebuild, false)
+}
+
+/// FilterApplyingVariantIterator discards the original site filters when
+/// it rebuilds the variant. Keep the raw INFO history for strict validation.
+pub(crate) fn filter_input<T: Transport>(
+    clp: &mut Clp<'_, T>,
+    path: &JavaString,
+) -> Result<Reader, Fault> {
+    open(clp, path, false, true, true)
+}
+
+fn open<T: Transport>(
+    clp: &mut Clp<'_, T>,
+    path: &JavaString,
+    require: bool,
+    rebuild: bool,
+    replace_filters: bool,
+) -> Result<Reader, Fault> {
     let strict = super::hts_records::common(clp)?.validation_stringency == "STRICT";
     let codec = Codec {
         inner: VCFCodec::new(),
         strict,
         rebuild,
+        replace_filters,
     };
     let uri = runtime::hts_path_uri_string(clp.ch, path)?
         .ok_or_else(|| Fault::Internal("missing input URI".into()))?;
@@ -548,14 +520,17 @@ pub(crate) fn ordered_records<T: Transport>(
                     "Key {key} found in VariantContext field {field} at {}:{position} but this key isn't defined in the VCFHeader.  We require all VCFs to have complete VCF headers by default.",
                     vc.getContig()
                 ));
-                return Err(throwable(
-                    ch,
-                    "java.lang.IllegalStateException",
-                    Some(&message),
-                    None,
+                return Ok((
+                    vc,
+                    Err(throwable(
+                        ch,
+                        "java.lang.IllegalStateException",
+                        Some(&message),
+                        None,
+                    )),
                 ));
             }
         }
-        Ok(vc)
+        Ok((vc, Ok(())))
     })
 }

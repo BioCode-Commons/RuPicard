@@ -3,10 +3,10 @@
 use super::filter_applying_variant_iterator::Filters;
 use crate::{
     helpers::{
-        hts_records::field,
+        hts_records::{common, field},
         hts_vcf::{self, file, read_error, unmapped},
-        hts_vcf2::output,
         hts_vcf3::Progress,
+        hts_vcfindex,
     },
     picard::{
         cmdline::command_line_program::{Clp, Program},
@@ -14,8 +14,7 @@ use crate::{
     },
 };
 use ruhtsjdk::htsjdk::variant::vcf::{
-    VCFFileReader, VCFFilterHeaderLine, VCFFormatHeaderLine, VCFHeaderLineCount, VCFHeaderLineType,
-    VCFReader,
+    VCFFilterHeaderLine, VCFFormatHeaderLine, VCFHeaderLineCount, VCFHeaderLineType,
 };
 use rupicard_boundary::{
     channel::{Fault, Transport},
@@ -33,8 +32,7 @@ impl<T: Transport> Program<T> for FilterVcf {
         let input = file(clp, CLASS, "INPUT")?;
         let path = file(clp, CLASS, "OUTPUT")?;
         bytes::assert_file_is_writable(clp.ch, &path)?;
-        let mut reader = VCFFileReader::withRequirement(input.to_string_lossy(), false)
-            .map_err(|e| read_error(clp.ch, &input, e))?;
+        let mut reader = hts_vcf::filter_input(clp, &input)?;
         let (
             Value::Double(ab),
             Value::Int(min_dp),
@@ -58,20 +56,27 @@ impl<T: Transport> Program<T> for FilterVcf {
             max_fs: f64::from_bits(fs),
             min_qd: f64::from_bits(qd),
         };
-        let mut header = reader.getFileHeader().clone();
+        let mut header = reader
+            .getHeader()
+            .ok_or_else(|| Fault::Internal("missing VCF header".into()))?
+            .as_ref()
+            .clone();
         let mut rows = reader
             .iterator()
             .map_err(|e| read_error(clp.ch, &input, e))?;
         // Picard requires a dictionary for .vcf even with CREATE_INDEX=false.
-        if header.getSequenceDictionary().map_err(unmapped)?.is_none() {
-            return Err(picard_exception(
+        let dict = if path.to_string_lossy().ends_with(".vcf") {
+            Some(header.getSequenceDictionary().map_err(unmapped)?.ok_or_else(|| picard_exception(
                 clp.ch,
                 &JavaString::of(
                     "The input vcf must have a sequence dictionary in order to create indexed vcf or bcfs.",
                 ),
-            ));
-        }
-        let mut out = output(clp.ch, &path)?;
+            ))?)
+        } else {
+            None
+        };
+        let opts = common(clp)?;
+        let mut out = hts_vcfindex::writer(clp.ch, &path, &opts, dict)?;
         header.addMetaDataLine(
             VCFFilterHeaderLine::new(
                 "AllGtsFiltered",
@@ -103,7 +108,7 @@ impl<T: Transport> Program<T> for FilterVcf {
         }
         let ch = &mut *clp.ch;
         let result: Result<(), Fault> = (|| {
-            hts_vcf::write_header(&mut out, &header)?;
+            out.header(ch, &header)?;
             loop {
                 let mut batch = Vec::with_capacity(512);
                 let result = (|| {
@@ -111,14 +116,15 @@ impl<T: Transport> Program<T> for FilterVcf {
                         let Some(row) = rows.next() else {
                             return Ok(true);
                         };
-                        let vc = row.map_err(|e| read_error(ch, &input, e))?;
-                        let v = filters.apply(ch, vc)?;
+                        let mut row = row.map_err(|e| read_error(ch, &input, e))?;
+                        row.variant = filters.apply(ch, row.variant)?;
+                        let v = &row.variant;
                         progress.record(ch, v.getContig(), v.getStart())?;
-                        batch.push(Ok(v));
+                        batch.push(Ok(row));
                     }
                     Ok::<_, Fault>(false)
                 })();
-                hts_vcf::records(
+                hts_vcf::ordered_records(
                     ch,
                     &input,
                     &mut batch.into_iter(),
