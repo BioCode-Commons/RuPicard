@@ -29,8 +29,10 @@ way, so nothing the gate compiles escapes the checks:
   session did not build, fails.
 
   Arguments. Every compiler command: the pinned rustc, no @response-file, no
-  --sysroot, -l only for allowlisted native libraries, only the codegen
-  options cargo itself uses (no link-arg, link-args, linker, ...), and every
+  --sysroot, -l only for allowlisted native libraries or a verified L468
+  static archive in its producer, only the codegen
+  options cargo itself uses (including prefer-dynamic for the private
+  proc macros, no link-arg, link-args, linker, ...), and every
   -L (plain, all=, crate=, dependency=, native=, framework=) inside the gate's
   target directory or the pinned toolchain's sysroot, except native= to a
   directory a [[native_lib]] entry approves (`search`). Workspace units also:
@@ -45,7 +47,10 @@ way, so nothing the gate compiles escapes the checks:
   .rmeta, a shared object carrying Rust metadata) in a directory a crate-capable
   -L names, must be an artifact Cargo reported in this session for an approved
   package: a workspace member or an allowlisted registry package (name,
-  version, source).
+  version, source), or a member of deps_check's exact private L468 graph.
+  Private --externs require the resolved direct edge and crate name. Only
+  core may name ruhtsjdk. Transitive inputs require dependency search paths
+  in a unit that actually depends on them.
 
   Ownership after expansion. rustc's dep-info of every workspace compilation
   (<out-dir>/<crate><extra-filename>.d) is the list of source files the
@@ -63,7 +68,10 @@ way, so nothing the gate compiles escapes the checks:
   omits it; Rust metadata files by their magic. No unmangled (non-Rust)
   symbol may match SYMBOL_RE (zlib, deflate/inflate, libdeflate, ISA-L, htslib,
   BGZF, lzma, lz4, zstd, bzip2, brotli, snappy, curl) unless the pinned
-  toolchain's own sysroot defines it. Any inspection tool that fails, or an
+  toolchain's own sysroot defines it or the L468 evidence below accounts
+  for it. Check bundled archives by package, build-script output, link
+  flags, member names and bytes. Check the Rust imports and linked ELF
+  definitions against that evidence. Any inspection tool that fails, or an
   artifact of a kind the gate cannot inspect, fails the gate.
   native-static-libs of every static library must be on the native allowlist.
 
@@ -221,22 +229,28 @@ def unit_key(m):
             tuple(sorted(m.get("features") or [])))
 
 
-def audit(cmd, ctx, ws, step):
+def audit(cmd, ctx, ws, step, graph=None, pid=None):
     """Errors in one compiler command line."""
     errs = []
     root, target = ctx["root"], ctx["target"]
     rel = os.path.relpath(cmd.src, root) if under(cmd.src, root) else cmd.src
     where = "rustc for %s (%s)" % (cmd.name, rel)
+    links = graph.links(pid, cmd) if graph else ()
+    if links and tuple(v for f, v in cmd.args if f == "-l") != links:
+        errs.append("%s: wrong bundled native links for %s" % (where, pid))
     for a in cmd.argv[1:]:
         if a.startswith("@"):
             errs.append("%s: response file argument %s" % (where, a))
     for f, v in cmd.args:
         if f == "-l" and v is not None:
             n = deps_check.native_name(v)
-            if n not in ctx["natives"]:
+            if n not in ctx["natives"] and v not in links:
                 errs.append("%s: links native library %s, not on the native allowlist" % (where, v))
         if f in ("-C", "--codegen") and v is not None:
             key = v.split("=", 1)[0].replace("_", "-")
+            if (graph and pid in graph.private and cmd.ctypes == ["proc-macro"]
+                    and f == "-C" and v == "prefer-dynamic"):
+                continue
             if key not in CODEGEN_OK:
                 errs.append("%s: codegen option -C %s is not one cargo uses for this build" % (where, v))
         if f == "--sysroot":
@@ -454,8 +468,8 @@ def ar_members(data):
     return out
 
 
-def archive_symbol_errors(p, sys_syms, scratch):
-    """`ar t`, then nm on every member object; returns (errors, symbols seen)."""
+def read_archive(p):
+    """Read all members, including duplicates, and cross-check with ar."""
     errs = []
     rc, out, err = tool(["ar", "t", p])
     if rc:
@@ -469,6 +483,16 @@ def archive_symbol_errors(p, sys_syms, scratch):
     if [m for m, _ in members] != listed:
         errs.append("%s: ar t lists %d members, the archive holds %d (%s)" % (
             p, len(listed), len(members), "names differ" if len(listed) == len(members) else "count differs"))
+    return errs, members
+
+
+def archive_symbol_errors(p, sys_syms, scratch, graph=None, pid=None):
+    """`ar t`, then nm on every member object; returns (errors, symbols seen)."""
+    errs, members = read_archive(p)
+    matched = set()
+    if graph:
+        e, matched = graph.archive_members(p, pid, members)
+        errs += e
     d = tempfile.mkdtemp(prefix="ar-", dir=scratch)
     files, names = [], {}
     for i, (name, body) in enumerate(members):
@@ -490,7 +514,7 @@ def archive_symbol_errors(p, sys_syms, scratch):
     seen = []
     for i in range(0, len(files), 200):
         batch = files[i:i + 200]
-        rc, out, err = tool(["nm", "-A"] + batch)
+        rc, out, err = tool(["nm", "-A", "-S"] + batch)
         if rc:
             errs.append("%s: nm failed on its members (exit %d): %s" % (p, rc, err.strip()[:300]))
             continue
@@ -503,7 +527,10 @@ def archive_symbol_errors(p, sys_syms, scratch):
             sym = parts[-1]
             seen.append(sym)
             if denied(sym) and sym not in sys_syms:
-                bad[names[fpath]].add(sym)
+                member = names[fpath]
+                if member in matched and graph.object_symbol(p, member, parts):
+                    continue
+                bad[member].add(sym)
         for member, syms in sorted(bad.items()):
             native = not member.endswith(".rcgu.o")
             errs.append("%s(%s): %scompression or format library symbols %s" % (
@@ -512,11 +539,19 @@ def archive_symbol_errors(p, sys_syms, scratch):
     return errs, seen
 
 
-def native_errors(paths, natives, sys_syms, scratch=None):
+def native_errors(paths, natives, sys_syms, scratch=None, graph=None, reported=None):
     """Native outcome of every artifact path; every inspection must succeed."""
     errs = []
     scratch = scratch or tempfile.gettempdir()
-    for p in sorted(paths):
+    reported = reported or {}
+
+    def order(p):
+        # Establish the object evidence before checking importers and links.
+        name = graph.name(reported.get(p)) if graph else None
+        return (0 if name in BUNDLES else 1 if name == "libdeflater" else 2, p)
+
+    for p in sorted(paths, key=order):
+        pid = reported.get(p)
         try:
             kind = file_kind(p)
         except OSError as e:
@@ -528,7 +563,7 @@ def native_errors(paths, natives, sys_syms, scratch=None):
             errs.append("%s: artifact of a kind the gate cannot inspect" % p)
             continue
         if kind == "ar":
-            e, _ = archive_symbol_errors(p, sys_syms, scratch)
+            e, _ = archive_symbol_errors(p, sys_syms, scratch, graph, pid)
             errs += e
             continue
         rc, out, err = tool(["readelf", "-d", p])
@@ -538,17 +573,28 @@ def native_errors(paths, natives, sys_syms, scratch=None):
             n = deps_check.native_name(m.group(1))
             if n not in natives:
                 errs.append("%s: NEEDED %s is not on the native allowlist" % (p, m.group(1)))
-        rc, out, err = tool(["nm", p])
+        rc, out, err = tool(["nm", "-S", p])
         if rc:
             errs.append("%s: nm failed (exit %d): %s" % (p, rc, err.strip()[:300]))
-        syms = symbols(out)
-        if not syms:
+        allowed = graph.linked_symbols(p, pid) if graph else collections.Counter()
+        bad, seen = set(), False
+        for line in out.splitlines():
+            parts = line.split()
+            if not parts or line.endswith(":"):
+                continue
+            seen = True
+            sym = parts[-1]
+            if denied(sym) and sym not in sys_syms:
+                if len(parts) == 4 and allowed[symbol_key(parts)] > 0:
+                    allowed[symbol_key(parts)] -= 1
+                else:
+                    bad.add(sym)
+        if not seen:
             errs.append("%s: no symbol table; the gate cannot inspect a stripped artifact" % p)
         rc, dout, derr = tool(["nm", "-D", p])
         if rc:
             errs.append("%s: nm -D failed (exit %d): %s" % (p, rc, derr.strip()[:300]))
-        syms += symbols(dout)
-        bad = sorted({s for s in syms if denied(s) and s not in sys_syms})
+        bad = sorted(bad | {s for s in symbols(dout) if denied(s) and s not in sys_syms})
         if bad:
             errs.append("%s: compression or format library symbols %s%s" % (
                 p, ", ".join(bad[:8]), " and %d more" % (len(bad) - 8) if len(bad) > 8 else ""))
@@ -606,14 +652,206 @@ def approved_packages(meta, allow):
     return ok
 
 
+# L468 does not extend the native allowlist. These are the exact outputs of
+# the pinned packages on the gate host, relative to Cargo's build-script
+# OUT_DIR. Package identities (including the checksums) come exclusively
+# from deps_check.ruhtsjdk_closure. A different build needs a new review.
+BUNDLES = {
+    "libdeflate-sys": ("lib", {
+        "static=deflate": """
+            cb5e8c75962d7836-cpu_features.o 23775c90b81181b0-cpu_features.o
+            409ab19b05e0b730-adler32.o 409ab19b05e0b730-crc32.o
+            409ab19b05e0b730-deflate_compress.o 409ab19b05e0b730-deflate_decompress.o
+            409ab19b05e0b730-gzip_compress.o 409ab19b05e0b730-gzip_decompress.o
+            409ab19b05e0b730-utils.o 409ab19b05e0b730-zlib_compress.o
+            409ab19b05e0b730-zlib_decompress.o""".split(),
+    }),
+    "ring": ("", {
+        "static=ring_core_0_17_14_": """
+            b9fed4bd5e786284-curve25519.o 2b18790154092d07-aes_nohw.o
+            20d6a080d7761227-montgomery.o 20d6a080d7761227-montgomery_inv.o
+            abdfa25550f18ac7-ecp_nistz.o abdfa25550f18ac7-gfp_p256.o
+            abdfa25550f18ac7-gfp_p384.o abdfa25550f18ac7-p256.o
+            9fa4cd275cb9daeb-limbs.o 8948ea8e62ee340e-mem.o
+            e288d65bf9bc9ef0-poly1305.o 8948ea8e62ee340e-crypto.o
+            8948ea8e62ee340e-cpu_intel.o b9fed4bd5e786284-curve25519_64_adx.o
+            1d2c4b69585b25ac-fiat_curve25519_adx_mul.o 1d2c4b69585b25ac-fiat_curve25519_adx_square.o
+            abdfa25550f18ac7-p256-nistz.o 4f701d2e06800872-chacha-x86_64-elf.o
+            4f701d2e06800872-aes-gcm-avx2-x86_64-elf.o 4f701d2e06800872-aesni-gcm-x86_64-elf.o
+            4f701d2e06800872-aesni-x86_64-elf.o 4f701d2e06800872-ghash-x86_64-elf.o
+            4f701d2e06800872-vpaes-x86_64-elf.o 4f701d2e06800872-x86_64-mont-elf.o
+            4f701d2e06800872-x86_64-mont5-elf.o 4f701d2e06800872-p256-x86_64-asm-elf.o
+            4f701d2e06800872-sha512-x86_64-elf.o 4f701d2e06800872-chacha20_poly1305_x86_64-elf.o
+            4f701d2e06800872-sha256-x86_64-elf.o""".split(),
+        "static=ring_core_0_17_14__test": ["8948ea8e62ee340e-constant_time_test.o"],
+    }),
+}
+# The one Rust object importing libdeflate. Only undefined references to
+# definitions actually found in this build's libdeflate.a are expected.
+DEFLATE_CALLER = "libdeflater-915539417ad2c691.libdeflater.4f82697bdf8fa4c5-cgu.0.rcgu.o"
+
+
+def private_graph(root, meta):
+    pkgs = {p["id"]: p for p in meta["packages"]}
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    lock, error = deps_check.load_lock(root)
+    if error:
+        return None, [error]
+    ws = set(meta["workspace_members"])
+    private, errors = deps_check.ruhtsjdk_closure(root, pkgs, nodes, ws, lock)
+    if errors:
+        return None, errors
+    return PrivateGraph(private, pkgs, nodes, ws), []
+
+
+class PrivateGraph:
+    """Session-local evidence. A package id alone never authorizes an input."""
+
+    def __init__(self, private, pkgs, nodes, ws):
+        self.private, self.pkgs, self.nodes, self.ws = private, pkgs, nodes, ws
+        self.outputs = {}  # private build-script OUT_DIR -> producer
+        self.paths = {}  # exact native search directory -> producer
+        self.objects = {}  # member -> (producer, sha256)
+        self.definitions = collections.Counter()  # ELF name, type, size from the C objects
+        self.bundled = set()  # producers whose rlib carried all their objects
+        self.scopes = {}  # artifact -> private packages in the unit's actual inputs
+
+    def name(self, pid):
+        return self.pkgs[pid]["name"] if pid in self.private else None
+
+    def inputs(self, pid, cmd, reported):
+        """Direct edges by extern name, and transitive dependency search scope.
+        Build scripts only get build edges, never the package's normal edges."""
+        kinds = {"build"} if cmd.name == "build_script_build" else {None}
+        if cmd.test:
+            kinds.add("dev")
+        direct = {(d["name"], d["pkg"]) for d in self.nodes.get(pid, {}).get("deps", [])
+                  if any(k["kind"] in kinds for k in d["dep_kinds"])}
+        todo = []
+        for f, v in cmd.args:
+            if f == "--extern" and v and "=" in v:
+                name, path = v.split("=", 1)
+                dep = reported.get(os.path.realpath(path))
+                if (name, dep) in direct:
+                    todo.append(dep)
+        seen = set()
+        while todo:
+            dep = todo.pop()
+            if dep not in seen:
+                seen.add(dep)
+                todo.extend(d["pkg"] for d in self.nodes[dep]["deps"]
+                            if any(k["kind"] is None for k in d["dep_kinds"]))
+        return direct, seen & self.private
+
+    def script_errors(self, m, target, script_ids):
+        pid = m["package_id"]
+        name = self.name(pid)
+        if not name:
+            return []
+        out = m["out_dir"]
+        if (pid not in script_ids or not os.path.isdir(out) or os.path.realpath(out) != out
+                or os.path.dirname(os.path.dirname(out)) != os.path.join(target, "debug", "build", name)
+                or os.path.basename(out) != "out"):
+            return ["%s: unverified build script output %s" % (pid, out)]
+        self.outputs[out] = pid
+        if name not in BUNDLES:
+            if m["linked_paths"] or m["linked_libs"]:
+                return ["%s: unexpected native build script output" % pid]
+            return []
+        subdir, libs = BUNDLES[name]
+        d = os.path.join(out, subdir) if subdir else out
+        if (m["linked_paths"] != ["native=" + d] or m["linked_libs"] != list(libs)
+                or os.path.realpath(d) != d):
+            return ["%s: unexpected native search path or libraries from build script" % pid]
+        for flag, expected in libs.items():
+            path = os.path.join(d, "lib" + flag.removeprefix("static=") + ".a")
+            if not os.path.isfile(path) or os.path.realpath(path) != path:
+                return ["%s: missing or symlinked bundled library %s" % (pid, path)]
+            errors, members = read_archive(path)
+            if errors:
+                return errors
+            if [n for n, _ in members] != expected:
+                return ["%s: unexpected archive members in %s" % (pid, path)]
+            for n, body in members:
+                obj = (pid, hashlib.sha256(body).digest())
+                if self.objects.setdefault(n, obj) != obj:
+                    return ["%s(%s): bundled object changed during the build" % (path, n)]
+        self.paths[d] = pid
+        return []
+
+    def links(self, pid, cmd):
+        """Only a producing library may request the exact static links.
+        Require its own search directory, without an earlier substitute."""
+        name = self.name(pid)
+        if name not in BUNDLES or cmd.ctypes != ["lib"] or cmd.name != name.replace("-", "_"):
+            return ()
+        paths = [search_path(v) for f, v in cmd.args if f == "-L" and v]
+        native = [(k, d) for k, d in paths if k in ("native", "all")]
+        if len(native) != 1 or native[0][0] != "native" or self.paths.get(native[0][1]) != pid:
+            return ()
+        return tuple(BUNDLES[name][1])
+
+    def archive_members(self, path, pid, members):
+        """Bind native code by package, member name AND contents. Staticlibs
+        may copy only objects already checked in the producer's own rlib."""
+        expected = {}
+        if path.endswith(".rlib"):
+            expected = {n: item for n, item in self.objects.items() if item[0] == pid}
+        elif path.endswith(".a") and pid in self.ws:
+            expected = {n: item for n, item in self.objects.items()
+                        if item[0] in self.scopes.get(path, ()) and item[0] in self.bundled}
+        errs, matched = [], set()
+        for n, body in members:
+            if n == DEFLATE_CALLER and self.name(pid) == "libdeflater" and path.endswith(".rlib"):
+                self.objects[n] = expected[n] = (pid, hashlib.sha256(body).digest())
+            if n in expected and n not in matched and hashlib.sha256(body).digest() == expected[n][1]:
+                matched.add(n)
+            elif n in self.objects or (pid in self.private and n not in ("lib.rmeta", "lib.rmeta-link")
+                                       and not n.endswith(".rcgu.o")):
+                errs.append("%s(%s): native object does not match the build output of its package %s" %
+                            (path, n, pid))
+        for n in sorted(expected.keys() - matched):
+            errs.append("%s: missing bundled object %s from %s" % (path, n, expected[n][0]))
+        if not errs and matched and path.endswith(".rlib"):
+            self.bundled.add(pid)
+        return errs, matched
+
+    def object_symbol(self, path, member, fields):
+        """Called only after checking this exact member against its producer."""
+        owner = self.name(self.objects[member][0])
+        if owner == "libdeflate-sys":
+            if path.endswith(".rlib") and len(fields) == 4:
+                self.definitions[symbol_key(fields)] += 1
+            return True
+        if owner == "libdeflater" and fields[:-1] == ["U"]:
+            return any(key[0] == fields[-1] for key in self.definitions)
+        return False  # ring has no compression-symbol exception
+
+    def linked_symbols(self, path, pid):
+        # A linked ELF has no archive headers. Require the actual dependency
+        # and native search path, then compare each definition (including
+        # local symbols) by name, type, size and multiplicity. Never extend
+        # the dynamic symbol, NEEDED or native-static-libs allowlists.
+        if pid in self.ws and any(self.name(i) == "libdeflate-sys"
+                                  for i in self.scopes.get(path, set()) & self.bundled):
+            return self.definitions.copy()
+        return collections.Counter()
+
+
+def symbol_key(fields):
+    # nm -S: address, size, type, name. A link may make a symbol local.
+    return fields[-1], fields[-2].lower(), fields[-3]
+
+
 class Inspector:
     """Runs cargo steps in one session and applies every check to each run."""
 
-    def __init__(self, s, ctx, ws_ids, approved, allowed, sys_syms, config):
+    def __init__(self, s, ctx, ws_ids, approved, allowed, sys_syms, config, graph):
         self.s, self.ctx, self.ws_ids, self.approved = s, ctx, ws_ids, approved
         self.allowed, self.sys_syms, self.config = allowed, sys_syms, config
         self.reported = {}  # realpath of every artifact Cargo reported -> package id
         self.scripts = set()  # realpaths of build-script executables Cargo reported
+        self.graph = graph
         self.scanned = set()
         self.errs = []
         self.scratch = os.path.join(s.dir, "inspect")
@@ -632,11 +870,26 @@ class Inspector:
         arts = [m for m in msgs if m.get("reason") == "compiler-artifact"]
         cmds, e = rustc_commands(p.stderr)
         self.errs += ["%s: %s" % (label, x) for x in e]
+        # Cargo is quiescent during this inspection. Cache directory contents
+        # and readelf results only until the next cargo invocation.
+        self.crate_dirs = {}
+        self.real_paths = {}
         built = []
         for m in arts:
             files = [os.path.realpath(f) for f in m.get("filenames", []) + ([m["executable"]] if m.get("executable") else [])]
+            pid = m["package_id"]
+            if pid not in self.approved and pid not in self.graph.private:
+                self.errs.append("%s: artifact belongs to %s, not an approved package" % (label, pid))
+            if pid in self.graph.private:
+                if (m["target"] not in self.graph.pkgs[pid]["targets"]
+                        or any(not under(f, self.ctx["target"]) for f in files)
+                        or any(os.path.realpath(f) != f for f in m["filenames"])):
+                    self.errs.append("%s: unexpected private artifact for %s" % (label, pid))
+            for f in files:
+                if f in self.reported and self.reported[f] != pid:
+                    self.errs.append("%s: two packages reported %s" % (label, f))
             if m.get("fresh"):
-                stale = [f for f in files if f not in self.reported]
+                stale = [f for f in files if self.reported.get(f) != pid]
                 if stale:
                     self.errs.append("%s: %s reported fresh, but this session did not build %s" % (
                         label, m["target"]["name"], ", ".join(stale)))
@@ -646,6 +899,11 @@ class Inspector:
                 self.reported[f] = m["package_id"]
                 if m["target"]["kind"] == ["custom-build"]:
                     self.scripts.add(f)
+        script_ids = {self.reported[f] for f in self.scripts}
+        for m in msgs:
+            if m.get("reason") == "build-script-executed":
+                self.errs += ["%s: %s" % (label, x) for x in
+                              self.graph.script_errors(m, self.ctx["target"], script_ids)]
         compiles = []
         for argv in cmds:
             prog = os.path.realpath(argv[0]) if argv else ""
@@ -676,18 +934,32 @@ class Inspector:
         # its --out-dir (Cargo reports uplifted copies for workspace units)
         for c in compiles:
             pid = pkg_of.get(c.key())
-            if pid and c.out_dir and os.path.isdir(c.out_dir):
+            if pid and pid not in self.graph.private and c.out_dir and os.path.isdir(c.out_dir):
                 stem = c.name + c.extra
                 for n in os.listdir(c.out_dir):
                     if n == stem or n.startswith(stem + ".") or n.startswith("lib" + stem + "."):
                         self.reported.setdefault(os.path.realpath(os.path.join(c.out_dir, n)), pid)
+        outputs = collections.defaultdict(list)
+        for m in built:
+            outputs[unit_key(m)].extend(m["filenames"])
         units = []
         for c in compiles:
             pid = pkg_of.get(c.key())
             ws = pid in self.ws_ids if pid else (under(c.src, self.ctx["root"]) and
                                                  not under(c.src, os.path.join(self.ctx["root"], "target")))
-            self.errs += ["%s: %s" % (label, x) for x in audit(c, self.ctx, ws, step)]
-            self.errs += ["%s: %s" % (label, x) for x in self.crate_input_errors(c)]
+            self.errs += ["%s: %s" % (label, x) for x in audit(c, self.ctx, ws, step, self.graph, pid)]
+            direct, scope = self.graph.inputs(pid, c, self.reported)
+            self.errs += ["%s: %s" % (label, x) for x in self.crate_input_errors(c, pid, direct, scope)]
+            if ws and scope:
+                # Evidence for the final link must include the producer's
+                # rlib AND its native path on this particular command.
+                native = {self.graph.paths.get(v[7:]) for f, v in c.args
+                          if f == "-L" and v and v.startswith("native=")}
+                rlibs = {self.reported.get(path) for f, v in c.args if f == "-L" and v and v.startswith("dependency=")
+                         for path in self.crate_dirs.get(v[11:], ()) if path.endswith(".rlib")}
+                for path in outputs[c.key()]:
+                    self.graph.scopes[path] = {i for i in scope & rlibs
+                                               if self.graph.name(i) not in BUNDLES or i in native}
             if ws:
                 d = os.path.join(c.out_dir, c.name + c.extra + ".d") if c.out_dir else None
                 ulabel = "rustc (%s %s%s, %s)" % ("/".join(c.ctypes), c.name, " test" if c.test else "", label)
@@ -702,40 +974,66 @@ class Inspector:
                 if f not in self.scanned:
                     self.scanned.add(f)
                     paths.add(f)
-        self.errs += native_errors(paths, self.ctx["natives"], self.sys_syms, self.scratch)
+        self.errs += native_errors(paths, self.ctx["natives"], self.sys_syms, self.scratch, self.graph, self.reported)
         return p
 
-    def crate_input_errors(self, c):
+    def crate_input_errors(self, c, consumer, direct, scope):
         """--extern paths and Rust crate files in crate-capable -L directories
         must be artifacts Cargo reported for approved packages."""
         errs = []
         where = "rustc for %s" % c.name
 
-        def check(path, how):
-            rp = os.path.realpath(path)
+        def real(path):
+            if path not in self.real_paths:
+                self.real_paths[path] = os.path.realpath(path)
+            return self.real_paths[path]
+
+        def check(path, how, name=None, kind=None):
+            rp = real(path)
             pid = self.reported.get(rp)
             if pid is None:
                 errs.append("%s: %s %s is not an artifact Cargo reported in this build" % (where, how, path))
+            elif pid in self.graph.private:
+                if path != rp or not path.endswith(CRATE_EXTS):
+                    errs.append("%s: unexpected private crate path %s" % (where, path))
+                elif name is not None and (name, pid) not in direct:
+                    errs.append("%s: --extern %s=%s is not a direct RuHTSJDK graph edge of %s" %
+                                (where, name, pid, consumer))
+                elif name is None and (kind != "dependency" or pid not in scope):
+                    errs.append("%s: %s exposes private RuHTSJDK input %s outside its dependency scope" %
+                                (where, how, pid))
             elif pid not in self.approved:
                 errs.append("%s: %s %s belongs to %s, not an approved package" % (where, how, path, pid))
         for f, v in c.args:
             if f == "--extern" and v and "=" in v:
-                check(v.split("=", 1)[1], "--extern")
+                name, path = v.split("=", 1)
+                check(path, "--extern", name=name)
             if f == "-L" and v:
                 kind, d = search_path(v)
-                if kind not in CRATE_SEARCH_KINDS or under(os.path.realpath(d), self.ctx["sysroot"]):
+                rp = real(d)
+                owner = next((pid for out, pid in self.graph.outputs.items() if under(rp, out)), None)
+                if owner and (kind != "native" or d != rp or self.graph.paths.get(d) != owner
+                              or (owner != consumer and owner not in scope)):
+                    errs.append("%s: -L %s exposes private native output of %s outside its dependency scope" %
+                                (where, v, owner))
+                if kind not in CRATE_SEARCH_KINDS or under(rp, self.ctx["sysroot"]):
                     continue
-                try:
-                    names = sorted(os.listdir(d))
-                except OSError:
-                    continue  # an absent directory offers no crates
-                for n in names:
-                    full = os.path.join(d, n)
-                    if not n.endswith(CRATE_EXTS) or not os.path.isfile(full):
-                        continue
-                    if n.endswith((".so", ".dylib", ".dll")) and not rust_dylib(full):
-                        continue
-                    check(full, "crate input (-L %s)" % v)
+                if d not in self.crate_dirs:
+                    try:
+                        names = sorted(os.listdir(d))
+                    except OSError:
+                        continue  # an absent directory offers no crates
+                    files = []
+                    for n in names:
+                        full = os.path.join(d, n)
+                        if not n.endswith(CRATE_EXTS) or not os.path.isfile(full):
+                            continue
+                        if n.endswith((".so", ".dylib", ".dll")) and not rust_dylib(full):
+                            continue
+                        files.append(full)
+                    self.crate_dirs[d] = files
+                for full in self.crate_dirs[d]:
+                    check(full, "crate input (-L %s)" % v, kind=kind)
         return errs
 
 
@@ -809,8 +1107,11 @@ def run(root, env=None, out=sys.stdout, keep=None):
                 return errs + [failure("cargo metadata", p)]
             meta = json.loads(p.stdout)
             ws = set(meta["workspace_members"])
+            graph, e = private_graph(real_root, meta)
+            if e:
+                return errs + e
             insp = Inspector(s, ctx, ws, approved_packages(meta, allow), allowed,
-                             sysroot_symbols(s.tc, pin["host"]), config)
+                             sysroot_symbols(s.tc, pin["host"]), config, graph)
             common = ["--locked", "--offline", "--workspace", "--all-targets", "-j4", "--color", "never"] + flags
             ok = insp.run("check", "cargo check", ["check"] + common)
             ok = ok and insp.run("clippy", "cargo clippy -D warnings", ["clippy"] + common + ["--", "-D", "warnings"])
@@ -843,7 +1144,7 @@ def run(root, env=None, out=sys.stdout, keep=None):
                         errs += e
                         continue
                     print("build check: artifact %s %s sha256 %s" % (name, shown, digest), file=out)
-    return sorted(set(errs), key=errs.index)
+    return list(dict.fromkeys(errs))
 
 
 def main(argv=None):
