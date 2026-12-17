@@ -19,6 +19,7 @@ pub fn port<T: Transport>(tool: &str) -> Option<Box<dyn Program<T>>> {
         "CollectBaseDistributionByCycle" => Some(Box::new(rupicard_core::picard::analysis::collect_base_distribution_by_cycle::CollectBaseDistributionByCycle::default())),
         "CollectQualityYieldMetrics" => Some(Box::new(rupicard_core::picard::analysis::collect_quality_yield_metrics::CollectQualityYieldMetrics::default())),
         "MakeSitesOnlyVcf" => Some(Box::new(rupicard_core::picard::vcf::make_sites_only_vcf::MakeSitesOnlyVcf::default())),
+        "MarkDuplicates" => Some(Box::new(rupicard_core::picard::sam::markduplicates::mark_duplicates::MarkDuplicates::default())),
         "MeanQualityByCycle" => Some(Box::new(rupicard_core::picard::analysis::mean_quality_by_cycle::MeanQualityByCycle::default())),
         "QualityScoreDistribution" => Some(Box::new(rupicard_core::picard::analysis::quality_score_distribution::QualityScoreDistribution::default())),
         "RenameSampleInVcf" => Some(Box::new(rupicard_core::picard::vcf::rename_sample_in_vcf::RenameSampleInVcf::default())),

@@ -82,7 +82,7 @@ LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	s
 LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23	stock
 MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	native
 MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	stock
-MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15	stock
+MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15	native
 MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	stock
 MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04	stock
 MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Control	T10	native
