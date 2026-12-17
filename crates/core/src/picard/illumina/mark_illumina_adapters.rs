@@ -274,14 +274,16 @@ impl<T: Transport> Program<T> for MarkIlluminaAdapters {
         };
         let ch = &mut *clp.ch;
         bytes::assert_file_is_writable(ch, &path)?;
-        let mut reader = hts::open(ch, &input, &opts.validation_stringency)?;
+        let mut reader = hts::pipeline_reader(ch, &input, &opts.validation_stringency)?;
         let order = reader
             .getSharedFileHeader()
             .ok_or_else(|| Fault::Internal("missing header".into()))?
             .getSortOrder();
         let mut writer = if let Some(out) = &output {
             bytes::assert_file_is_writable(ch, &JavaString::of(out))?;
-            Some(hts::writer(ch, &reader, out, &opts)?)
+            let mut bam = hts::writer(ch, &reader, out, &opts)?;
+            bam.begin_pipeline(&opts);
+            Some(bam)
         } else {
             None
         };
@@ -351,6 +353,9 @@ impl<T: Transport> Program<T> for MarkIlluminaAdapters {
                     marker.single(ch, &mut rec)?;
                 }
                 for read in std::iter::once(&mut rec).chain(other.as_mut()) {
+                    if let (Some(out), Some(w)) = (&output, &mut writer) {
+                        progress.sync_before_record(ch, w, out)?;
+                    }
                     progress.record(ch, CLASS, "Read", read)?;
                     if let (Some(out), Some(w)) = (&output, &mut writer) {
                         w.add(ch, read, out)?;
@@ -362,11 +367,14 @@ impl<T: Transport> Program<T> for MarkIlluminaAdapters {
                     }
                 }
             }
-            if let (Some(out), Some(w)) = (&output, &mut writer) {
-                w.close(ch, out)?;
-            }
             Ok(())
         })();
+        let run = match (&output, &mut writer) {
+            (Some(out), Some(w)) => w
+                .finish_pipeline(ch, out, run)
+                .and_then(|()| w.close(ch, out)),
+            _ => run,
+        };
         if let Err(e) = run {
             if let Some(w) = writer {
                 w.abandon(ch)?;

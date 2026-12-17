@@ -19,7 +19,7 @@ use crate::picard::cmdline::command_line_program::{Clp, Program, check_r_install
 use crate::picard::picard_exception::picard_exception;
 use crate::picard::util::r_executor::{self, Process};
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMRecord, SamReader, SamReaderFactory, SortOrder, ValidationStringency,
+    SAMFileHeader, SAMRecord, SamReader, SortOrder, ValidationStringency,
     reference::ReferenceSequenceFileWalker, util::SequenceUtil,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
@@ -119,7 +119,7 @@ impl<T: Transport> Program<T> for CollectMultipleMetrics {
         let validation =
             ValidationStringency::valueOf(&hts_records::common(clp)?.validation_stringency)
                 .map_err(Fault::Internal)?;
-        let mut factory = SamReaderFactory::makeDefault();
+        let mut factory = crate::helpers::hts_pipeline2::factory();
         factory.setValidationStringency(validation);
         if let Some(path) = &clp.reference_sequence {
             factory

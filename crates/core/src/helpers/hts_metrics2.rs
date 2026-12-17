@@ -5,8 +5,8 @@ use crate::picard::picard_exception::{picard_exception, picard_exception_from, t
 use ruhtsjdk::htsjdk::samtools::reference::ReferenceSequenceFileWalker;
 use ruhtsjdk::htsjdk::samtools::util::{Histogram, SequenceUtil};
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMReadGroupRecord, SAMRecord, SamPairError, SamReader, SamReaderFactory,
-    SortOrder, ValidationStringency,
+    SAMFileHeader, SAMReadGroupRecord, SAMRecord, SamPairError, SamReader, SortOrder,
+    ValidationStringency,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -205,7 +205,7 @@ pub(crate) fn run<C: Pass, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, Fa
     let validation =
         ValidationStringency::valueOf(&hts_records::common(clp)?.validation_stringency)
             .map_err(Fault::Internal)?;
-    let mut factory = SamReaderFactory::makeDefault();
+    let mut factory = crate::helpers::hts_pipeline2::factory();
     factory.setValidationStringency(validation);
     if let Some(path) = &clp.reference_sequence {
         factory

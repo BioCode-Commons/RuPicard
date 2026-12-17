@@ -1,5 +1,6 @@
 //! Port of `picard/vcf/SortVcf.java` (owner: T05).
 
+use crate::helpers::hts_pipeline2::{Codec as SpillCodec, VcfSpill, spill};
 use crate::helpers::{
     hts_records::{common, exception},
     hts_vcf::{self, read_error, unmapped},
@@ -38,7 +39,7 @@ struct Row {
 // decoder. Supply JVM QUAL text to the spill *before* it is parsed again.
 #[derive(Clone)]
 struct Spill {
-    codec: VCFRecordCodec,
+    codec: VcfSpill,
     header: Arc<VCFHeader>,
     strict: bool,
 }
@@ -90,7 +91,7 @@ fn sorting_error<T: Transport>(ch: &mut Channel<T>, e: SortingError) -> Fault {
             Some(missing.0.clone()),
         );
     }
-    unmapped(e)
+    spill(ch, &e, SpillCodec::Vcf).unwrap_or_else(|| unmapped(e))
 }
 
 fn prepare<T: Transport>(
@@ -179,7 +180,9 @@ impl<T: Transport> Program<T> for SortVcf {
         let header = Arc::new(hts_vcf2::merged(clp.ch, &mut headers, samples)?);
         let mut read = Progress::new(clp.ch, CLASS, 25000, "read")?;
         let codec = Spill {
-            codec: VCFRecordCodec::withMissingFields(header.clone(), true).map_err(unmapped)?,
+            codec: VcfSpill::new(
+                VCFRecordCodec::withMissingFields(header.clone(), true).map_err(unmapped)?,
+            ),
             header: header.clone(),
             strict: args.validation_stringency == "STRICT",
         };

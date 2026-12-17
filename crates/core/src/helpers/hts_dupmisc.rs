@@ -1,6 +1,7 @@
 //! FilteringSamIterator and DuplicateSetIterator with Picard progress effects.
 //! The two T30 collectors supply different filters and consume the resulting
 //! sets in order. The input may be a reader iterator or an indexed query.
+use crate::helpers::hts_pipeline2::bam_sort_error;
 use crate::helpers::{hts_records as hts, hts_sort::info};
 use crate::picard::sam::markduplicates::util::optical_duplicate_finder::Progress;
 use ruhtsjdk::htsjdk::samtools::util::SortingCollection;
@@ -123,14 +124,14 @@ impl DuplicateSort {
             reads.observe(&r);
             let result = sort.add(r);
             check(ch)?;
-            result.map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+            result.map_err(|e| bam_sort_error(ch, e))?;
             reads.record(ch, &mut sorting, self.class)?;
         }
         it.close();
         drop(it);
         let sorted = sort.iterator();
         check(ch)?;
-        let sorted = sorted.map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+        let sorted = sorted.map_err(|e| bam_sort_error(ch, e))?;
         info(ch, self.class, "Duplicate set iterator initialized.")?;
         let sets =
             DuplicateSetIterator::withComparator(sorted, header, true, Some(comparator.clone()))

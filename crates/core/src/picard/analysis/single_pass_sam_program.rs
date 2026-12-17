@@ -8,8 +8,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 
 use ruhtsjdk::htsjdk::samtools::{
-    SAMRecord, SAMRecordError, SamReader, SamReaderError, SamReaderFactory, SortOrder,
-    ValidationStringency,
+    SAMRecord, SAMRecordError, SamReader, SortOrder, ValidationStringency,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -197,15 +196,6 @@ pub(super) trait Collector: Sized {
     fn finish<T: Transport>(self, clp: &mut Clp<'_, T>, output: &JavaString) -> Result<(), Fault>;
 }
 
-fn reader_fault<T: Transport>(ch: &mut Channel<T>, e: SamReaderError) -> Fault {
-    throwable(
-        ch,
-        e.className(),
-        e.getMessage().as_deref().map(JavaString::of).as_ref(),
-        None,
-    )
-}
-
 pub(super) fn run<C: Collector, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
     let Value::File(input) = field(clp, CLASS, "INPUT")? else {
         return Err(Fault::Internal("missing INPUT".into()));
@@ -223,7 +213,7 @@ pub(super) fn run<C: Collector, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i3
 
     // input-cram preflight requires a readable local regular file. Open it
     // through the File overload, which discovers sibling indexes by name.
-    let mut reader = SamReaderFactory::makeDefault()
+    let mut reader = crate::helpers::hts_pipeline2::factory()
         .setValidationStringency(validation)
         .open(input.to_string_lossy())
         .map_err(|e| {
@@ -266,9 +256,11 @@ pub(super) fn run<C: Collector, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i3
         _ => String::new(),
     };
     let mut progress = Progress::new(clp.ch)?;
-    let records = reader.iterator().map_err(|e| reader_fault(clp.ch, e))?;
+    let records = reader
+        .iterator()
+        .map_err(|e| crate::helpers::hts_records::read_error(clp.ch, e))?;
     for result in records {
-        let rec = result.map_err(|e| reader_fault(clp.ch, e))?;
+        let rec = result.map_err(|e| crate::helpers::hts_records::read_error(clp.ch, e))?;
         collector.accept(&rec).map_err(|e| e.raise(clp.ch))?;
         progress.record(clp.ch, &rec)?;
         if stop > 0 && progress.count >= stop {

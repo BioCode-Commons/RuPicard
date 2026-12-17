@@ -73,7 +73,11 @@ impl<T: Transport> Program<T> for MergeSamFiles {
         let mut headers = Vec::with_capacity(inputs.len());
         let mut matched = true;
         for input in &inputs {
-            let reader = hts::open(ch, input, &opts.validation_stringency)?;
+            let reader = if inputs.len() == 1 {
+                hts::pipeline_reader(ch, input, &opts.validation_stringency)?
+            } else {
+                hts::open(ch, input, &opts.validation_stringency)?
+            };
             let header = reader
                 .getSharedFileHeader()
                 .ok_or_else(|| Fault::Internal("missing SAM header".into()))?;
@@ -121,7 +125,7 @@ impl<T: Transport> Program<T> for MergeSamFiles {
         }
         header.setSortOrder(order);
         let mut writer = hts::writer_with_header(ch, header.into(), &output, &opts)?;
-        let result = (|| {
+        let result = writer.pipeline(ch, &output, &opts, |ch, writer| {
             let mut sorter = if presorted {
                 None
             } else {
@@ -139,19 +143,23 @@ impl<T: Transport> Program<T> for MergeSamFiles {
                         .map_err(|e| hts::write_error(ch, e, &output))?;
                     progress.record(ch, CLASS, "Processed", &rec)?;
                 } else {
-                    progress.add(ch, CLASS, &mut writer, &output, rec)?;
+                    progress.add(ch, CLASS, writer, &output, rec)?;
                 }
             }
+            writer.sync(ch, &output)?;
             sort::info(ch, CLASS, "Finished reading inputs.")?;
             Ok(sorter)
-        })();
+        });
         let result = result.and_then(|sorter| {
             for reader in &mut readers {
                 let _ = reader.close();
             }
             if let Some(sorter) = sorter {
                 writer.set_sort_order_checking(ch, false, &output)?;
-                sorter.drain(ch, &output, |ch, mut rec| writer.add(ch, &mut rec, &output))?;
+                writer.pipeline(ch, &output, &opts, |ch, writer| {
+                    sorter.drain(ch, &output, |ch, mut rec| writer.add(ch, &mut rec, &output))?;
+                    Ok(())
+                })?;
             }
             Ok(())
         });

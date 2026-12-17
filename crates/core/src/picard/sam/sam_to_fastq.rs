@@ -245,7 +245,7 @@ pub(super) fn run<T: Transport>(
     let input = hts::file(clp, CLASS, "INPUT")?;
     let output = hts::file(clp, CLASS, "FASTQ")?;
     let ch = &mut *clp.ch;
-    let mut reader = hts::open(ch, &input, &common.validation_stringency)?;
+    let mut reader = hts::pipeline_reader(ch, &input, &common.validation_stringency)?;
     let mut writer = fq::Writer::open(ch, &output, common.create_md5_file)?;
     let mut pending = HashMap::<String, SAMRecord>::new();
     let mut extra = None;

@@ -3,6 +3,7 @@
 //! Only explicitly scoped traversals may overlap compression. The default uses family 8
 //! for compression. Explicit USE_JDK_DEFLATER keeps the libdeflate path.
 
+use crate::helpers::hts_pipeline2::{Codec as SpillCodec, spill};
 use ruhtsjdk::htsjdk::samtools::util::{
     BlockCompressedStreamConstants as Bgzf, Md5CalculatingOutputStream,
 };
@@ -79,6 +80,25 @@ pub(crate) fn exception<T: Transport>(
 }
 
 pub(crate) fn read_error<T: Transport>(ch: &mut Channel<T>, e: SamReaderError) -> Fault {
+    // Stock GKL reports the corrupt DEFLATE payload directly. Query
+    // the installed factory only on this error, after the foreground
+    // iterator has reached the broken member. Keep other inflaters apart.
+    if e.className() == "htsjdk.samtools.util.RuntimeIOException"
+        && e.getMessage().as_deref()
+            == Some("java.util.zip.DataFormatException: Invalid or corrupt compressed data")
+    {
+        match runtime::using_intel(ch) {
+            Ok((_, true)) => {
+                return exception(
+                    ch,
+                    "java.lang.RuntimeException",
+                    Some("Invalid deflate block found.".into()),
+                );
+            }
+            Ok((_, false)) => (),
+            Err(f) => return f,
+        }
+    }
     // BinaryCodec wraps the BGZF short block. Java propagates the
     // FileTruncatedException directly (SamFormatConverter/truncated).
     let mut cause: &dyn std::error::Error = &e;
@@ -103,6 +123,9 @@ pub(crate) fn write_error<T: Transport>(
     e: SAMWriterError,
     output: &str,
 ) -> Fault {
+    if let Some(f) = spill(ch, &e, SpillCodec::Binary) {
+        return f;
+    }
     let mut message = e.getMessage();
     // HTSJDK's BAMFileWriter is constructed with Path.toUri() as its
     // display name, while the library uses a path (writer census W05).
@@ -132,6 +155,9 @@ pub(super) fn binary_error<T: Transport>(
     e: SAMWriterError,
     output: &str,
 ) -> Fault {
+    if let Some(f) = spill(ch, &e, SpillCodec::Binary) {
+        return f;
+    }
     let mut cause: &dyn std::error::Error = &e;
     while let Some(inner) = cause.source() {
         if let Some(io) = inner.downcast_ref::<io::Error>()
@@ -173,11 +199,11 @@ pub(crate) fn pipeline_reader<T: Transport>(
     policy: &str,
 ) -> Result<FactorySamReader<'static>, Fault> {
     let policy = ValidationStringency::valueOf(policy).map_err(Fault::Internal)?;
-    SamReaderFactory::makeDefault()
-        .setValidationStringency(policy)
-        .setUseAsyncIo(threads() > 1)
-        .open(input)
-        .map_err(|e| exception(ch, e.className(), e.getMessage()))
+    super::hts_pipeline2::open_file(
+        ch,
+        super::hts_pipeline2::factory().setValidationStringency(policy),
+        input,
+    )
 }
 
 pub(crate) fn open<T: Transport>(
@@ -306,26 +332,41 @@ impl Writer {
     /// Only for a single stream with no interleaved writes or warnings.
     /// The caller fences progress reports with sync. On a later read, sort
     /// or encode failure, an earlier output failure still takes precedence.
-    pub(crate) fn pipeline<T: Transport>(
+    pub(crate) fn pipeline<T: Transport, R>(
         &mut self,
         ch: &mut Channel<T>,
         output: &str,
         opts: &CommonArguments,
-        run: impl FnOnce(&mut Channel<T>, &mut Self) -> Result<(), Fault>,
-    ) -> Result<(), Fault> {
+        run: impl FnOnce(&mut Channel<T>, &mut Self) -> Result<R, Fault>,
+    ) -> Result<R, Fault> {
+        self.begin_pipeline(opts);
+        let result = run(ch, self);
+        self.finish_pipeline(ch, output, result)
+    }
+
+    // A splitter changes the active writer within a single iterator. Each
+    // shard must finish (including on failure) before opening its successor.
+    pub(crate) fn begin_pipeline(&mut self, opts: &CommonArguments) {
         if let Backend::Factory(bam) = &mut self.bam
             && opts.validation_stringency != "LENIENT"
         {
             bam.enable_pipeline(threads().saturating_sub(2));
         }
-        let result = run(ch, self);
+    }
+
+    pub(crate) fn finish_pipeline<T: Transport, R>(
+        &mut self,
+        ch: &mut Channel<T>,
+        output: &str,
+        result: Result<R, Fault>,
+    ) -> Result<R, Fault> {
         if let Backend::Factory(bam) = &mut self.bam
             && let Err(prior) = bam.end_pipeline(ch, output)
         {
             match result {
                 Err(Fault::Thrown(token)) => runtime::token_release(ch, token.id)?,
                 Err(f @ Fault::Internal(_)) => return Err(f),
-                Ok(()) => (),
+                Ok(_) => (),
             }
             return Err(prior);
         }
@@ -605,10 +646,20 @@ impl Progress {
         mut rec: SAMRecord,
     ) -> Result<(), Fault> {
         writer.add(ch, &mut rec, output)?;
+        self.sync_before_record(ch, writer, output)?;
+        self.record(ch, class, "Processed", &rec)
+    }
+
+    pub(crate) fn sync_before_record<T: Transport>(
+        &self,
+        ch: &mut Channel<T>,
+        writer: &mut Writer,
+        output: &str,
+    ) -> Result<(), Fault> {
         if self.last.is_none() || self.count % 1_000_000 == 999_999 {
             writer.sync(ch, output)?;
         }
-        self.record(ch, class, "Processed", &rec)
+        Ok(())
     }
 
     pub(crate) fn record<T: Transport>(

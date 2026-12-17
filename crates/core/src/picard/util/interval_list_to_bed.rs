@@ -1,6 +1,7 @@
 //! Port of `picard/util/IntervalListToBed.java` (owner: T06).
 
 use crate::helpers::hts_intervals::{interval_open_error, unmapped};
+use crate::helpers::hts_pipeline2::{Codec as SpillCodec, spill};
 use crate::helpers::hts_records::{exception, field, paths};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::throwable_from;
@@ -119,9 +120,13 @@ fn convert<T: Transport>(
         )
         .map_err(unmapped)?;
         while let Some(i) = next(clp.ch)? {
-            rows.add(i).map_err(unmapped)?;
+            rows.add(i).map_err(|e| {
+                spill(clp.ch, &e, SpillCodec::Binary).unwrap_or_else(|| unmapped(e))
+            })?;
         }
-        let iter = rows.iterator().map_err(unmapped)?;
+        let iter = rows
+            .iterator()
+            .map_err(|e| spill(clp.ch, &e, SpillCodec::Binary).unwrap_or_else(|| unmapped(e)))?;
         let mut out = open_bed(clp.ch, output)?;
         for row in iter {
             emit(&mut out, &row.map_err(unmapped)?, score)?;

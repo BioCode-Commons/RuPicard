@@ -5,8 +5,8 @@ use crate::helpers::{
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use ruhtsjdk::htsjdk::samtools::{
     Cigar, CigarOperator, FactorySamReader, SAMRecord, SAMRecordError, SAMTag, SAMTagValue,
-    SAMUtils, SAMUtilsError, SamReader, SamReaderFactory, SamReaderFactoryOption, SortOrder,
-    ValidationStringency, util::CigarUtil,
+    SAMUtils, SAMUtilsError, SamReader, SamReaderFactoryOption, SortOrder, ValidationStringency,
+    util::CigarUtil,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -21,7 +21,7 @@ fn eager<T: Transport>(
     path: &str,
     policy: &str,
 ) -> Result<FactorySamReader<'static>, Fault> {
-    SamReaderFactory::makeDefault()
+    crate::helpers::hts_pipeline2::factory()
         .setValidationStringency(ValidationStringency::valueOf(policy).map_err(Fault::Internal)?)
         .enable([SamReaderFactoryOption::EAGERLY_DECODE])
         .open(path)
@@ -209,13 +209,17 @@ impl<T: Transport> Program<T> for RevertOriginalBaseQualitiesAndAddMateCigar {
                 &format!("Reverted the original base qualities for {reverted} records"),
             )?;
             let mut progress = hts::Progress::new(ch)?;
-            let mut emit = |ch: &mut Channel<T>, rec: SAMRecord| {
-                pairs::add(ch, &mut writer, &output, &mut sorted, rec.clone())?;
-                progress.record(ch, CLASS, " mate cigars added", &rec)
-            };
-            names.drain(ch, &output, |ch, rec| mates.push(ch, Some(rec), &mut emit))?;
-            mates.push(ch, None, emit)?;
-            pairs::drain(ch, &mut writer, &output, sorted)?;
+            writer.pipeline(ch, &output, &opts, |ch, writer| {
+                let mut emit = |ch: &mut Channel<T>, rec: SAMRecord| {
+                    pairs::add(ch, writer, &output, &mut sorted, rec.clone())?;
+                    progress.sync_before_record(ch, writer, &output)?;
+                    progress.record(ch, CLASS, " mate cigars added", &rec)
+                };
+                names.drain(ch, &output, |ch, rec| mates.push(ch, Some(rec), &mut emit))?;
+                mates.push(ch, None, emit)?;
+                pairs::drain(ch, writer, &output, sorted)?;
+                Ok(())
+            })?;
             writer.close(ch, &output)
         })();
         if let Err(error) = result {

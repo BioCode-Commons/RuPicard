@@ -337,7 +337,7 @@ pub(super) fn reads<'a, T: Transport>(
     map: &'a HaplotypeMap,
     path: &JavaString,
 ) -> Result<Observed<'a>, Fault> {
-    let mut reader = hts_records::open(ch, &path.to_string_lossy(), "STRICT")?;
+    let mut reader = hts_records::pipeline_reader(ch, &path.to_string_lossy(), "STRICT")?;
     let uri = runtime::hts_path_uri_string(ch, path)?
         .ok_or_else(|| Fault::Internal("missing SAM URI".into()))?;
     let (level, action) = if reader.hasIndex() {
@@ -366,8 +366,9 @@ pub(super) fn reads<'a, T: Transport>(
         .map_err(Fault::Internal)?;
     let groups = intervals.getHeader().getReadGroups();
     let sort = intervals.getHeader().getSortOrder();
-    let locus_error = |ch: &mut Channel<T>, err: LocusIteratorError| {
-        exception(ch, err.className(), err.getMessage())
+    let locus_error = |ch: &mut Channel<T>, err: LocusIteratorError| match err {
+        LocusIteratorError::Input(e) => crate::helpers::hts_pipeline2::filter_error(ch, e),
+        e => exception(ch, e.className(), e.getMessage()),
     };
     let log = crate::helpers::hts_fingerprint::LocusLog::new();
     let result = SamLocusIterator::withIntervals(&mut reader, &intervals);

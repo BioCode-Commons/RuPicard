@@ -7,8 +7,8 @@ use std::path::Path;
 
 use ruhtsjdk::htsjdk::samtools::util::{BlockCompressedInputStream, FileExtensions};
 use ruhtsjdk::htsjdk::samtools::{
-    BAMIndexer, Defaults, SamInputResource, SamReader, SamReaderError, SamReaderFactory,
-    SamReaderFactoryOption, SamReaderType, SortOrder, ValidationStringency,
+    BAMIndexer, Defaults, SamInputResource, SamReader, SamReaderError, SamReaderFactoryOption,
+    SamReaderType, SortOrder, ValidationStringency,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -54,7 +54,7 @@ impl<T: Transport> Program<T> for BuildBamIndex {
             .map_err(Fault::Internal)?;
         let reference = clp.reference_sequence.as_ref().map(path_text).transpose()?;
         let input_path = path_text(&input)?;
-        let mut factory = SamReaderFactory::makeDefault();
+        let mut factory = crate::helpers::hts_pipeline2::factory();
         let mut bam = factory
             .setValidationStringency(policy)
             .referenceSequenceNullable(reference.as_deref().map(Path::new))

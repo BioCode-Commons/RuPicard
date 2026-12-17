@@ -165,6 +165,18 @@ impl Progress {
         })
     }
 
+    pub(crate) fn sync_before_record<T: Transport>(
+        &self,
+        ch: &mut Channel<T>,
+        writer: &mut hts::Writer,
+        output: &str,
+    ) -> Result<(), Fault> {
+        if self.last.is_none() || self.count % FREQUENCY == FREQUENCY - 1 {
+            writer.sync(ch, output)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn record<T: Transport>(
         &mut self,
         ch: &mut Channel<T>,

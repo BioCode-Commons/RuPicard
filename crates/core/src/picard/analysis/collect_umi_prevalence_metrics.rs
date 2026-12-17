@@ -124,7 +124,7 @@ impl<T: Transport> Program<T> for CollectUmiPrevalenceMetrics {
         let mut representatives = Locations::default();
         let mut hist = Histogram::new();
         {
-            let mut reader = hts::open(ch, &input, &opts.validation_stringency)?;
+            let mut reader = hts::pipeline_reader(ch, &input, &opts.validation_stringency)?;
             bytes::assert_file_is_writable(ch, &output)?;
             let header = reader
                 .getSharedFileHeader()

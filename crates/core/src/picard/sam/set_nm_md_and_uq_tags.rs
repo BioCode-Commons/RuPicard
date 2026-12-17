@@ -1,7 +1,7 @@
 //! Port of `picard/sam/SetNmMdAndUqTags.java` (owner: T02).
 
 use ruhtsjdk::htsjdk::samtools::{
-    SAMRecord, SAMTag, SAMTagValue, SamReader, SamReaderFactory, SortOrder, ValidationStringency,
+    SAMRecord, SAMTag, SAMTagValue, SamReader, SortOrder, ValidationStringency,
     reference::ReferenceSequenceFileWalker,
     util::{SequenceUtil, SequenceUtilError},
 };
@@ -84,7 +84,7 @@ impl<T: Transport> Program<T> for SetNmMdAndUqTags {
         // creating OUTPUT. The independent walker is created after the writer.
         let policy =
             ValidationStringency::valueOf(&opts.validation_stringency).map_err(Fault::Internal)?;
-        let mut reader = SamReaderFactory::makeDefault()
+        let mut reader = crate::helpers::hts_pipeline2::factory()
             .setValidationStringency(policy)
             .referenceSequence(&reference)
             .map_err(|e| {
@@ -119,7 +119,7 @@ impl<T: Transport> Program<T> for SetNmMdAndUqTags {
             ));
         }
         let mut writer = hts::writer(ch, &reader, &output, &opts)?;
-        let result = (|| {
+        let result = writer.pipeline(ch, &output, &opts, |ch, writer| {
             let mut walker = ReferenceSequenceFileWalker::fromFile(&reference)
                 .map_err(|e| bam::sam_error(ch, &e))?;
             for read in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
@@ -130,7 +130,7 @@ impl<T: Transport> Program<T> for SetNmMdAndUqTags {
                 writer.add(ch, &mut read, &output)?;
             }
             Ok(())
-        })();
+        });
         if let Err(f) = result {
             writer.abandon(ch)?;
             return Err(f);

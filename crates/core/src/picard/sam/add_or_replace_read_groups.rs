@@ -51,7 +51,7 @@ impl<T: Transport> Program<T> for AddOrReplaceReadGroups {
         let input = text(clp, "INPUT")?.ok_or_else(|| Fault::Internal("missing INPUT".into()))?;
         let output = hts::file(clp, CLASS, "OUTPUT")?;
         bytes::assert_file_is_writable(clp.ch, &JavaString::of(&output))?;
-        let mut reader = hts::open(clp.ch, &input, &opts.validation_stringency)?;
+        let mut reader = hts::pipeline_reader(clp.ch, &input, &opts.validation_stringency)?;
         let id = text(clp, "RGID")?.ok_or_else(|| Fault::Internal("missing RGID".into()))?;
         let mut group = SAMReadGroupRecord::new(&id);
         // Keep insertion order for the encoded @RG line. RGDT is outside the rules.
@@ -104,16 +104,16 @@ impl<T: Transport> Program<T> for AddOrReplaceReadGroups {
         let ch = &mut *clp.ch;
         let mut writer =
             hts::configured_writer(ch, header.into(), &output, &opts, presorted, true, None)?;
-        let copy = (|| {
+        let copy = writer.pipeline(ch, &output, &opts, |ch, writer| {
             let mut progress = hts::Progress::new(ch)?;
             for record in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
                 let mut read = record.map_err(|e| hts::read_error(ch, e))?;
                 read.setAttribute(SAMTag::RG, SAMTagValue::String(id.clone()))
                     .map_err(|e| bam::record_error(ch, e.into()))?;
-                progress.add(ch, CLASS, &mut writer, &output, read)?;
+                progress.add(ch, CLASS, writer, &output, read)?;
             }
             Ok(())
-        })();
+        });
         if let Err(e) = copy {
             writer.abandon(ch)?;
             return Err(e);

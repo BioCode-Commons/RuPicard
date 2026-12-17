@@ -6,6 +6,7 @@ use super::util::abstract_mark_duplicates_command_line_program::caps;
 use super::util::optical_duplicate_finder::{BASE, Finder, locate};
 use super::util::read_ends_for_mark_duplicates::End;
 use super::util::read_ends_for_mate_cigar::record_error;
+use crate::helpers::hts_pipeline2::{Codec as SpillCodec, spill};
 use crate::helpers::{hts_metrics2::Report, hts_records as hts, hts_sort::info};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use ruhtsjdk::htsjdk::samtools::{
@@ -148,8 +149,10 @@ fn submit<T: Transport>(
         }
     }
     for p in batch.drain(..) {
-        sort.add(p.pair)
-            .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+        sort.add(p.pair).map_err(|e| {
+            spill(ch, &e, SpillCodec::ReadPairs)
+                .unwrap_or_else(|| hts::exception(ch, e.className(), e.getMessage()))
+        })?;
     }
     Ok(())
 }
@@ -369,7 +372,8 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
             let Value::File(path) = item else {
                 return Err(Fault::Internal("expected ELC input file".into()));
             };
-            let mut reader = hts::open(ch, &path.to_string_lossy(), &common.validation_stringency)?;
+            let mut reader =
+                hts::pipeline_reader(ch, &path.to_string_lossy(), &common.validation_stringency)?;
             let header = reader
                 .getSharedFileHeader()
                 .ok_or_else(|| Fault::Internal("missing header".into()))?;
@@ -475,9 +479,10 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
             &[Value::Long(progress.count)],
         )?;
         info(ch, CLASS, &line.to_string_lossy())?;
-        let mut it = sort
-            .iterator()
-            .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+        let mut it = sort.iterator().map_err(|e| {
+            spill(ch, &e, SpillCodec::ReadPairs)
+                .unwrap_or_else(|| hts::exception(ch, e.className(), e.getMessage()))
+        })?;
         let mut next = it
             .next()
             .transpose()

@@ -18,7 +18,7 @@ use rupicard_spi::{
 
 use super::target_metrics::Metrics;
 use super::target_metrics_collector::Collector;
-use crate::helpers::hts_records::{common, exception, field, file, open, read_error};
+use crate::helpers::hts_records::{common, exception, field, file, pipeline_reader, read_error};
 use crate::picard::analysis::{single_pass_sam_program::boolean, theoretical_sensitivity};
 use crate::picard::cmdline::command_line_program::Clp;
 use crate::picard::picard_exception::picard_exception_from;
@@ -244,7 +244,7 @@ pub(super) fn run<P: Panel, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, F
         bytes::assert_file_is_writable(clp.ch, path)?;
     }
     let policy = common(clp)?.validation_stringency;
-    let mut reader = open(clp.ch, &input, &policy)?;
+    let mut reader = pipeline_reader(clp.ch, &input, &policy)?;
     let targets = intervals(clp.ch, &target_files, true)?;
     let dict = reader
         .getFileHeader()

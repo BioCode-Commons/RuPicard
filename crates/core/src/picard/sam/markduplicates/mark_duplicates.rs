@@ -6,6 +6,7 @@ use super::util::library_id_generator::Libraries;
 use super::util::optical_duplicate_finder::{self, Progress};
 use super::util::read_ends_for_mark_duplicates::{End, Ranges, ReadEnd, size_of};
 use super::util::read_ends_for_mark_duplicates_codec::{Codec, Member, MemberCodec};
+use crate::helpers::hts_pipeline2::{Codec as SpillCodec, spill};
 use crate::helpers::hts_records as hts;
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::picard_exception::picard_exception;
@@ -120,6 +121,10 @@ struct SortedEnds {
     java: Option<markdup_sort::Sort>,
 }
 
+fn end_error<T: Transport>(ch: &mut Channel<T>, e: SortingError) -> Fault {
+    spill(ch, &e, SpillCodec::ReadEnds).unwrap_or_else(|| sort_error(ch, e))
+}
+
 impl SortedEnds {
     fn new(opts: &Options, caps: Caps, limit: i32) -> Result<Self, SortingError> {
         let replay = Rc::new(Cell::new(false));
@@ -142,7 +147,7 @@ impl SortedEnds {
             return sort.add(ch, end);
         }
         if !self.ranges.overflow(&end) {
-            return self.native.add(end).map_err(|e| sort_error(ch, e));
+            return self.native.add(end).map_err(|e| end_error(ch, e));
         }
 
         // Before the first risky end, every completed run was safely sorted.
@@ -153,7 +158,7 @@ impl SortedEnds {
         let mut sort =
             markdup_sort::Sort::open(ch, &self.caps, self.barcodes, self.limit, &self.dirs)?;
         self.replay.set(true);
-        for row in self.native.iterator().map_err(|e| sort_error(ch, e))? {
+        for row in self.native.iterator().map_err(|e| end_error(ch, e))? {
             let row = row.map_err(|e| sort_error(ch, e))?;
             sort.add(ch, row)?;
         }
@@ -167,7 +172,7 @@ impl SortedEnds {
         if let Some(sort) = &mut self.java {
             sort.done(ch)
         } else {
-            self.native.doneAdding().map_err(|e| sort_error(ch, e))
+            self.native.doneAdding().map_err(|e| end_error(ch, e))
         }
     }
 
@@ -187,7 +192,7 @@ impl SortedEnds {
                 }
             }
         } else {
-            for item in self.native.iterator().map_err(|e| sort_error(ch, e))? {
+            for item in self.native.iterator().map_err(|e| end_error(ch, e))? {
                 let end = item.map_err(|e| sort_error(ch, e))?;
                 visit(ch, end)?;
             }
@@ -319,13 +324,13 @@ impl Inputs {
         let mut headers = Vec::new();
         for path in &opts.inputs {
             let mut factory = SamReaderFactory::makeDefault();
-            factory.setValidationStringency(policy);
+            factory
+                .setValidationStringency(policy)
+                .setUseAsyncIo(opts.inputs.len() == 1 && hts::threads() > 1);
             if eager {
                 factory.enable([SamReaderFactoryOption::EAGERLY_DECODE]);
             }
-            let reader = factory
-                .open(path)
-                .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+            let reader = crate::helpers::hts_pipeline2::open_file(ch, &factory, path)?;
             headers.push(
                 reader
                     .getSharedFileHeader()
@@ -800,7 +805,7 @@ fn write_bam<T: Transport>(
     pg.chain(clp, caps, &mut output_header)?;
     let ch = &mut *clp.ch;
     let mut writer = hts::writer_with_header(ch, output_header.into(), &opts.output, &opts.common)?;
-    let body = (|| {
+    let body = writer.pipeline(ch, &opts.output, &opts.common, |ch, writer| {
         let mut optical = indices
             .optical
             .as_mut()
@@ -887,9 +892,11 @@ fn write_bam<T: Transport>(
             };
             writer.add(ch, &mut rec, &opts.output)?;
             if progress.tick(ch)? {
+                writer.sync(ch, &opts.output)?;
                 progress.report(ch, CLASS, &last.0, last.1, report_name.as_deref())?;
             }
         }
+        writer.sync(ch, &opts.output)?;
         info(ch, &[s("Writing complete. Closing input iterator.")])?;
         it.close();
         info(ch, &[s("Duplicate Index cleanup.")])?;
@@ -902,7 +909,7 @@ fn write_bam<T: Transport>(
         info(ch, &[s("Getting Memory Stats.")])?;
         memory(ch, "Before output close")?;
         Ok(())
-    })();
+    });
     // try-with-resources also finalizes a partial BAM on an iteration error.
     let close = writer.close(ch, &opts.output);
     if let (Err(Fault::Thrown(primary)), Err(Fault::Thrown(secondary))) = (&body, &close) {
