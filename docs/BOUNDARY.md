@@ -291,16 +291,13 @@ These handles cross families, so a change to one concerns the others too:
 
 | object | made by | taken by |
 |---|---|---|
-| SAMFileHeader | 2; 6.3; 6.5 | 2; 5.7; 5.13; 6.0; 6.8; 6.18; 8.0 |
-| SAMSequenceDictionary | 2; 3.2; 3.10; 5.14; 5.15 | 2; 3.1; 3.2; 3.7; 5.15; 6.0; 6.15; 8.0 |
+| SAMFileHeader | 2; 6.3; 6.5 | 2; 5.7; 5.13; 6.0; 6.8; 6.18 |
+| SAMSequenceDictionary | 2; 3.2; 3.10; 5.14; 5.15 | 2; 3.1; 3.2; 3.7; 5.15; 6.0; 6.15 |
 | SamReader | 2 | 5.7 |
 | VCFFileReader | 3.0 | 6.5 |
-| VCFHeader | 3.0; 3.1 | 8.0 |
-| SortingCollection | 8.0 | 2; 3.3 |
 | IntervalList | 6.0; 6.1; 6.3 | 2 |
 | reference and its current sequence | 5.14 | 2 |
-| record (reference) | 2 | 5.13; effects of 8 |
-| variant (reference) | 3 | effects of 8 |
+| record (reference) | 2 | 5.13 |
 | any object without a value form (tag 14) | 1.7 | 1.8 |
 
 The family that opened an object also closes it. Closing or cleaning up never
@@ -806,7 +803,7 @@ What reading ahead holds is bounded by a few times the cap:
 - the effects of one log.
 
 *Not reached yet: commands with spill structures at very small heaps.*
-MarkDuplicates' loops over family 8, without the reads (1,000,000 elements with
+MarkDuplicates' loops over the former sorting draft, without the reads (1,000,000 elements with
 duplicate-set tags, record cap 65,536), runs that end well out of 5:
 
 | `-Xmx`, MiB | 44 | 46 | 48 | 50 | 52 | 56 | 60 |
@@ -818,7 +815,7 @@ Stock is safe from 50 MiB on, these services from 56. The cap isn't the cause: a
 50 MiB, 1/128, 1/512 and 1/4096 of the heap each ended well in 2 of 6 runs. Both
 fail in stock's own sort, when stock's data fill 83% of the heap, and here about
 0.4 MB stands beside them. SortingCollection's limits grow with the heap, so 1 MB
-more of `-Xmx` frees only about 0.2 MB. This is an open point of family 8 (L237):
+more of `-Xmx` frees only about 0.2 MB. This is an open point for sorting (L237):
 the first native run of MarkDuplicates measures it again, five runs at each heap.
 
 A family makes its estimate from lengths that the element knows without
@@ -1280,7 +1277,7 @@ A family is `org.rupicard.boot.svc.Family<N>`, which implements
 family edits no shared file. On the Rust side the client is
 `crates/spi/src/<family>.rs`.
 
-**Families 2, 2L, 3, 6, 7 and 8 are reserved, their form is open (L354).** They were to
+**Families 2, 2L, 3, 6 and 7 are reserved, their form is open (L354).** They were to
 carry records, variants, intervals, metrics files and sorting between HTSJDK and Rust.
 The plan is now to do that natively, with RuHTSJDK (plan/PLAN-RUHTSJDK.md), so no
 service of theirs is built here. Their numbers stay taken. Where this document names
@@ -1379,6 +1376,43 @@ Family 1 has no effects.
 S0B's operation, until B2 takes the family over; the number is the one of family
 2's draft (L272). It takes no handle. Family 2 has no effects.
 
+### Family 4, JVM collection order (`svc/Family4`, `spi::functions`)
+
+These are the order operations from `port/ubase-f4-use` at `0d606d5`.
+The JVM creates and walks the actual maps and sets. Send the whole
+history, including constructor, capacity, duplicate puts, removes and
+bulk operations. An unordered set of final keys can lose information.
+There are no effects. Identity-sensitive walks stay on stock.
+
+| op | name | handle | request | answer |
+|---|---|---|---|---|
+| 5 | ORDER | 0 or order | [u8 kind, i32 capacity] on creation, bool answer, i32 n, n × (u8 step, key) | i64 order and, if requested, i32 count and that many i32 step numbers |
+| 11 | ORDERS | 0 | i32 n, n × history | in request order for each asked container, i32 count then that many i32 key places |
+
+A key is u8 0 then a value (null, string or boxed primitive), or u8 1
+then a ticket (i32 id and i32 hash for a Picard object). Capacity -1
+selects the no-argument constructor. ORDER retains the container until
+release by 0.6. The kinds are map (0), set (1) and DefaultingMap (2,
+capacity -1). Put/add (0) and remove (1) count from step zero, including
+across calls. Each result identifies the step that inserted the key.
+
+ORDERS batches independent histories, splitting only between histories.
+One history is a counted list of keys, a counted list of steps, then a
+counted list of requested containers. Counts, key places and container
+numbers are i32. Places and numbers start at zero within a history.
+Results use the first equal key's place. Each step starts with a u8.
+Steps 0 through 3 create containers in order. A source is u8 0 and a
+counted list of places, or u8 1 and a container number.
+
+| step | arguments | operation |
+|---|---|---|
+| 0, 1 | capacity | create map, set respectively |
+| 2 | source | copy constructor |
+| 3 | counted list of distinct keys by place | stream through Collectors.toMap |
+| 4, 5 | container, place | put/add, remove respectively |
+| 6 | container, source | putAll or addAll |
+| 7 | set, source | removeAll |
+
 ### Family 5, Reference and bytes (`svc/Family5`; `spi::bytes`)
 
 | op | name | request | answer |
@@ -1402,6 +1436,58 @@ character does that can't be written, and in what is left after an error:
 It is a call, not a queued effect: what stock does next depends on whether it
 threw. It is one call because stock does nothing between the steps; a tool that
 does needs a writer handle (B5).
+
+### Family 8, BGZF compression (`svc/Family8`, `spi::bgzf`)
+
+| op | name | handle | request | answer |
+|---|---|---|---|---|
+| 0 | OPEN | 0 | i32 level | i64 stream |
+| 1 | COMPRESS | stream | raw bytes | bytes of complete BGZF members |
+| 2 | CLOSE | stream | empty | empty |
+
+A stream owns a memory buffer and an HTSJDK `BlockCompressedOutputStream`.
+OPEN uses the default deflater factory installed by the template and the
+writer's compression level. Intel levels 1 and 2 stay on stock. The same
+compressor processes every block of a stream in order, including HTSJDK's
+overflow retry at level zero. There are no effects or Java file opens.
+
+COMPRESS accepts 1 through 8 × 65,498 bytes. HTSJDK splits full blocks and
+flushes a final partial block. Neither direction has an inner length.
+CLOSE uses `close(false)`. Rust releases the handle with 0.6, writes
+the terminator, maintains virtual offsets from the returned member sizes and owns the files, index and MD5.
+The synchronous writer sends one block at a time to observe errors before
+the next record. Reheader uses separate streams for the new header and the
+rest of the first record block. Already compressed blocks bypass Java.
+
+At RuHTSJDK f3a1522 the Rust `DeflaterFactory` can only make libdeflate.
+`helpers/hts_svc.rs` therefore uses its `SAMWriterSink` extension point
+with the library's BAM codecs and indexer. Explicit `USE_JDK_DEFLATER=true`
+continues through the original RuHTSJDK libdeflate writer.
+
+### Family 9, R processes (`svc/Family9`, `spi::process`)
+
+| op | name | request | answer |
+|---|---|---|---|
+| 0 | RESOURCE | string resource | string? script path |
+| 1 | EXECUTE | string[n] command, starting with Rscript and the script path | i32 exit status |
+| 2 | DELETE | string script path | empty |
+
+All three calls take handle 0 and can raise EXCEPTION. There are no
+effects. RESOURCE asks the pinned jar's class loader for the script.
+A missing resource returns null. Otherwise Java calls
+`File.createTempFile("script", ".R")`, `IOUtil.openFileForWriting`
+and `IOUtil.copyStream`, and closes input then output, ignoring only
+close IOExceptions. No script temp file is created during boot.
+
+The Rust RExecutor constructs the arguments and logs the command. The
+channel flushes this line before EXECUTE calls HTSJDK
+`ProcessExecutor.execute(String[])`. Its child inherits the launcher
+environment and working directory. HTSJDK logs both streams, with no
+guarantee of relative order. DELETE calls `IOUtil.deleteFiles` after
+any normal process return, including nonzero. An exception skips deletion.
+These are separate calls so Rust retains the stock ordering. The prefix
+and suffix are fixed here and DELETE is a synchronous operation of 9
+because the draft family 5 deletion effect is unavailable.
 
 ### Family 15, Tests (`svc/Family15`; `spi::selftest`)
 

@@ -1,4 +1,4 @@
-# SamFormatConverter: libdeflate only (verify/ruhtsjdk-write, direct copy at levels 0-9).
+# SamFormatConverter: explicit JDK uses libdeflate (verify/ruhtsjdk-write, direct copy at levels 0-9).
 # SAM text output depends on floating tag values unavailable at preflight.
 # input-cram excludes CRAM by content even when the suffix is misleading.
 # DEBUG also logs each underlying BlockCompressedOutputStream.
@@ -58,6 +58,53 @@ COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
 CREATE_INDEX = ["true", "false"]
 CREATE_MD5_FILE = ["true", "false"]
 USE_JDK_DEFLATER = ["true"]
+USE_JDK_INFLATER = ["false"]
+[rule.paths]
+INPUT = ["suffix:.sam", "suffix:.bam"]
+OUTPUT = ["suffix:.bam"]
+TMP_DIR = ["plain"]
+
+# Default factory. Intel levels 1 and 2 vary between stock runs.
+[[rule]]
+id = "factory-modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-cram", "output-regular"]
+require = ["INPUT", "OUTPUT"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["false"]
+USE_JDK_INFLATER = ["false"]
+[rule.paths]
+INPUT = ["suffix:.sam", "suffix:.bam"]
+OUTPUT = ["suffix:.bam"]
+TMP_DIR = ["plain"]
+
+[[rule]]
+id = "factory-legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-cram", "output-regular"]
+require = ["INPUT", "OUTPUT"]
+[rule.values]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+COMPRESSION_LEVEL = ["0", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["false"]
 USE_JDK_INFLATER = ["false"]
 [rule.paths]
 INPUT = ["suffix:.sam", "suffix:.bam"]

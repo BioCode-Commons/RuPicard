@@ -2,12 +2,12 @@
 
 use ruhtsjdk::htsjdk::samtools::SAMRecord;
 use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
-use rupicard_spi::runtime::{self, Level};
 
 use super::base_distribution_by_cycle_metrics::{self as bean, BaseDistributionByCycleMetrics};
-use super::single_pass_sam_program::{Collector, Filters, Metrics, ReadError, run};
+use super::single_pass_sam_program::{
+    Chart, Collector, Filters, Metrics, ReadError, run, validate_chart,
+};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 
 const CLASS: &str = "picard.analysis.CollectBaseDistributionByCycle";
@@ -16,6 +16,13 @@ const CLASS: &str = "picard.analysis.CollectBaseDistributionByCycle";
 pub struct CollectBaseDistributionByCycle;
 
 impl<T: Transport> Program<T> for CollectBaseDistributionByCycle {
+    fn custom_command_line_validation(
+        &mut self,
+        clp: &mut Clp<'_, T>,
+    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
+        validate_chart(clp, CLASS)
+    }
+
     fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
         run::<BaseCounts, _>(clp)
     }
@@ -34,6 +41,17 @@ struct BaseCounts {
 }
 
 impl Collector for BaseCounts {
+    const CHART: Option<Chart> = Some(Chart {
+        class: CLASS,
+        script: "baseDistributionByCycle.R",
+        failure_name: "nucleotideDistributionByCycle.R",
+        warn_without_chart: true,
+    });
+
+    fn has_plot_data(&self) -> bool {
+        self.seen
+    }
+
     fn setup<T: Transport>(clp: &mut Clp<'_, T>, _output: &JavaString) -> Result<Self, Fault> {
         Ok(Self {
             filters: Filters::new(clp, CLASS)?,
@@ -101,18 +119,6 @@ impl Collector for BaseCounts {
             // Each included read contributes every cycle through its length.
             offset = cycles.len() as i32;
         }
-        metrics.finish_bean()?;
-        if !self.seen {
-            runtime::log(
-                clp.ch,
-                CLASS,
-                Level::Warning,
-                None,
-                &[Value::str(
-                    "No valid bases found in input file. No plot will be produced.",
-                )],
-            )?;
-        }
-        Ok(())
+        metrics.finish_bean()
     }
 }

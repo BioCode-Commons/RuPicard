@@ -112,3 +112,24 @@ pub fn running_in_gatk_lite_docker<T: Transport>(ch: &mut Channel<T>) -> Result<
     }
     Ok(runtime::property(ch, GATK_LITE_DOCKER_ENV_VAR)?.is_some_and(|v| parse_boolean(&v)))
 }
+
+/// Back the command template's R operations with family 9.
+pub(crate) struct Process;
+
+impl<T: Transport> RService<T> for Process {
+    fn resource_to_temp_file(
+        &mut self,
+        ch: &mut Channel<T>,
+        resource: &str,
+    ) -> Result<Option<JavaString>, Fault> {
+        rupicard_spi::process::resource(ch, resource)
+    }
+
+    fn execute(&mut self, ch: &mut Channel<T>, command: &[JavaString]) -> Result<i32, Fault> {
+        rupicard_spi::process::execute(ch, command)
+    }
+
+    fn delete_file(&mut self, ch: &mut Channel<T>, path: &JavaString) -> Result<(), Fault> {
+        rupicard_spi::process::delete(ch, path)
+    }
+}

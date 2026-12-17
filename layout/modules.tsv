@@ -30,6 +30,9 @@ module	spi	crates/spi/src/arguments.rs	S0A
 module	spi	crates/spi/src/selftest.rs	S0A
 module	spi	crates/spi/src/reads.rs	S0B
 module	spi	crates/spi/src/bytes.rs	S0B
+module	spi	crates/spi/src/functions.rs	U-BASE
+module	spi	crates/spi/src/bgzf.rs	B8
+module	spi	crates/spi/src/process.rs	B9
 module	spi	crates/spi/src/pull.rs	S0P
 module	cli	crates/rupicard/src/native.rs	S0A
 module	cli	crates/rupicard/src/provenance.rs	S0A
@@ -38,4 +41,5 @@ module	cli	crates/rupicard/src/jni.rs	S0A
 module	cli	crates/rupicard/src/native_exec.rs	S0A
 module	cli	crates/rupicard/src/recheck.rs	S0C
 module	helpers	crates/core/src/helpers/hts_records.rs	T01
+module	helpers	crates/core/src/helpers/hts_svc.rs	T01
 module	helpers	crates/core/src/helpers/hts_vcf.rs	T05

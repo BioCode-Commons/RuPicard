@@ -1,7 +1,7 @@
 //! Shared SAM/BAM plumbing for the record commands. The launcher's
 //! input-cram check has already opened the local input for reading.
-//! The writer is synchronous and presorted. Only the libdeflate route
-//! reaches it, so no Java record or compression service is involved.
+//! Both writers are synchronous and presorted. The default uses family 8
+//! for compression. Explicit USE_JDK_DEFLATER keeps the libdeflate path.
 
 use ruhtsjdk::htsjdk::samtools::util::{
     BlockCompressedStreamConstants as Bgzf, Md5CalculatingOutputStream,
@@ -140,7 +140,7 @@ pub(crate) fn log_deflater<T: Transport>(ch: &mut Channel<T>) -> Result<(), Faul
 // RuHTSJDK sends one complete BGZF member at a time. Preserve the calls
 // of HTSJDK BlockCompressedOutputStream.writeGzipBlock into the buffer:
 // after a late exception the header can be on disk without its payload.
-struct Blocks {
+pub(super) struct Blocks {
     phase: Rc<Cell<Phase>>,
     out: BufWriter<File>,
     digest: Option<Md5CalculatingOutputStream<io::Sink>>,
@@ -220,14 +220,42 @@ impl Write for Blocks {
     }
 }
 
+enum Backend {
+    Libdeflate(Box<BAMFileWriter<'static>>),
+    Factory(Box<super::hts_svc::Bam>),
+}
+
 pub(crate) struct Writer {
-    pub(crate) bam: BAMFileWriter<'static>,
+    bam: Backend,
+    pub(crate) order: SortOrder,
     indexed: bool,
     phase: Rc<Cell<Phase>>,
 }
 
 impl Writer {
-    fn add<T: Transport>(
+    /// Picard skips close after a failed copy. Drop the Java reference,
+    /// but leave the unfinished file and index buffers untouched.
+    pub(crate) fn abandon<T: Transport>(mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
+        let result = match &mut self.bam {
+            Backend::Libdeflate(_) => Ok(()),
+            Backend::Factory(bam) => bam.release(ch),
+        };
+        std::mem::forget(self);
+        result
+    }
+
+    pub(crate) fn close<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        output: &str,
+    ) -> Result<(), Fault> {
+        match &mut self.bam {
+            Backend::Libdeflate(bam) => bam.close().map_err(|e| write_error(ch, e, output)),
+            Backend::Factory(bam) => bam.close(ch, output),
+        }
+    }
+
+    pub(crate) fn add<T: Transport>(
         &mut self,
         ch: &mut Channel<T>,
         rec: &mut SAMRecord,
@@ -236,7 +264,12 @@ impl Writer {
         if self.indexed {
             self.phase.set(Phase::IndexedRecord);
         }
-        let result = self.bam.addAlignmentMut(rec);
+        let result = match &mut self.bam {
+            Backend::Libdeflate(bam) => bam
+                .addAlignmentMut(rec)
+                .map_err(|e| write_error(ch, e, output)),
+            Backend::Factory(bam) => bam.add(ch, rec, output),
+        };
         if self.phase.replace(Phase::Direct) == Phase::FileLimit {
             // Observed with SamFormatConverter/file-limit and libdeflate.
             let io = runtime::new_throwable(
@@ -270,7 +303,7 @@ impl Writer {
             runtime::token_release(ch, codec.id)?;
             return Err(fault);
         }
-        result.map_err(|e| write_error(ch, e, output))
+        result
     }
 }
 
@@ -313,20 +346,42 @@ pub(crate) fn writer<T: Transport>(
     let header = reader
         .getSharedFileHeader()
         .ok_or_else(|| Fault::Internal("missing SAM header".into()))?;
+    writer_with_header(ch, header, output, opts)
+}
+
+/// The splitter keeps a shared header while the iterator borrows its reader.
+pub(crate) fn writer_with_header<T: Transport>(
+    ch: &mut Channel<T>,
+    header: std::sync::Arc<ruhtsjdk::htsjdk::samtools::SAMFileHeader>,
+    output: &str,
+    opts: &CommonArguments,
+) -> Result<Writer, Fault> {
     let file = File::create(output).map_err(|_| open_error(ch, output))?;
     let out = BufWriter::with_capacity(Defaults::BUFFER_SIZE as usize, file);
     let digest = opts.create_md5_file.then(|| {
         Md5CalculatingOutputStream::new(io::sink(), Some(Path::new(&format!("{output}.md5"))))
     });
-    log_deflater(ch)?;
     let phase = Rc::new(Cell::new(Phase::Direct));
+    let order = header.getSortOrder();
+    let indexed = opts.create_index && order == SortOrder::coordinate;
+    let blocks = Blocks {
+        out,
+        digest,
+        phase: phase.clone(),
+    };
+    if !opts.use_jdk_deflater {
+        let bam = super::hts_svc::Bam::open(ch, header, output, opts, blocks)?;
+        return Ok(Writer {
+            bam: Backend::Factory(Box::new(bam)),
+            phase,
+            indexed,
+            order,
+        });
+    }
+    log_deflater(ch)?;
     let fail = |e| write_error(ch, e, output);
     let mut writer = BAMFileWriter::withCompressionLevel(
-        Blocks {
-            out,
-            digest,
-            phase: phase.clone(),
-        },
+        blocks,
         Some(Path::new(output)),
         opts.compression_level,
     )
@@ -343,9 +398,9 @@ pub(crate) fn writer<T: Transport>(
         std::mem::forget(writer);
         return Err(write_error(ch, e, output));
     }
-    let indexed = opts.create_index && writer.getSortOrder() == Some(SortOrder::coordinate);
     Ok(Writer {
-        bam: writer,
+        bam: Backend::Libdeflate(Box::new(writer)),
+        order,
         phase,
         indexed,
     })

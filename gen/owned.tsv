@@ -12,6 +12,7 @@ crates/core/src/helpers/h_discover.rs	helper	S0C
 crates/core/src/helpers/h_fpreads.rs	helper	U-FP
 crates/core/src/helpers/h_tile.rs	helper	T33A
 crates/core/src/helpers/hts_records.rs	module:helpers	T01
+crates/core/src/helpers/hts_svc.rs	module:helpers	T01
 crates/core/src/helpers/hts_vcf.rs	module:helpers	T05
 crates/core/src/helpers/u_alnfix.rs	helper	U-ALNFIX
 crates/core/src/picard/analysis/abstract_wgs_metrics_collector.rs	file	T19
@@ -534,7 +535,10 @@ crates/rupicard/src/sha256.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/toml_subset.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/tool.rs	module:registry	P0-LAYOUT
 crates/spi/src/arguments.rs	module:spi	S0A
+crates/spi/src/bgzf.rs	module:spi	B8
 crates/spi/src/bytes.rs	module:spi	S0B
+crates/spi/src/functions.rs	module:spi	U-BASE
+crates/spi/src/process.rs	module:spi	B9
 crates/spi/src/pull.rs	module:spi	S0P
 crates/spi/src/reads.rs	module:spi	S0B
 crates/spi/src/runtime.rs	module:spi	S0A

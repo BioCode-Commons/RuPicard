@@ -1,7 +1,7 @@
 //! Port of `picard/analysis/SinglePassSamProgram.java` (owner: U-COLLECT).
 //!
 //! The four standalone collectors consume unmapped reads too. References
-//! and chart generation stay outside their routing tables.
+//! stay on stock. Charts are optional and drawn after metrics close.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -18,8 +18,9 @@ use rupicard_spi::arguments::{self, Handle, Target};
 use rupicard_spi::bytes;
 use rupicard_spi::runtime::{self, Level};
 
-use crate::picard::cmdline::command_line_program::Clp;
+use crate::picard::cmdline::command_line_program::{Clp, check_r_installation};
 use crate::picard::picard_exception::{picard_exception, throwable};
+use crate::picard::util::r_executor::{self, Process};
 
 const CLASS: &str = "picard.analysis.SinglePassSamProgram";
 const OUTPUT_CLASS: &str = "picard.cmdline.argumentcollections.RequiredOutputArgumentCollection";
@@ -115,7 +116,82 @@ impl ReadError {
     }
 }
 
+/// The three chart programs share validation. It runs even for empty input,
+/// before the template installs globals and before the file checks in setup.
+fn chart_path<T: Transport>(
+    clp: &mut Clp<'_, T>,
+    class: &str,
+) -> Result<Option<JavaString>, Fault> {
+    match field(clp, class, "CHART_OUTPUT")? {
+        Value::Null => Ok(None),
+        Value::File(path) => Ok(Some(path)),
+        _ => Err(Fault::Internal("invalid CHART_OUTPUT".into())),
+    }
+}
+
+pub(super) fn validate_chart<T: Transport>(
+    clp: &mut Clp<'_, T>,
+    class: &str,
+) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
+    if chart_path(clp, class)?.is_none() {
+        return Ok(None);
+    }
+    let error = if r_executor::running_in_gatk_lite_docker(clp.ch)? {
+        "The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image."
+    } else if !check_r_installation(clp.ch, &mut Process, true)? {
+        "R is not installed on this machine. It is required for creating the chart."
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(vec![Some(JavaString::of(error))]))
+}
+
+pub(super) struct Chart {
+    pub class: &'static str,
+    pub script: &'static str,
+    pub failure_name: &'static str,
+    pub warn_without_chart: bool,
+}
+
+impl Chart {
+    fn draw<T: Transport>(
+        &self,
+        ch: &mut Channel<T>,
+        input: &JavaString,
+        output: &JavaString,
+        path: &JavaString,
+        subtitle: &str,
+    ) -> Result<(), Fault> {
+        let metrics = runtime::file_absolute_path(ch, output)?;
+        let path = runtime::file_absolute_path(ch, path)?
+            .to_string_exact()
+            .ok_or_else(|| Fault::Internal("invalid chart path".into()))?;
+        let args = [
+            metrics,
+            JavaString::of(&path.replace('%', "%%")),
+            bytes::file_name(ch, input)?,
+            JavaString::of(subtitle),
+        ];
+        let resource = format!("picard/analysis/{}", self.script);
+        let code = r_executor::execute_from_classpath(ch, &mut Process, &resource, &args)?;
+        if code != 0 {
+            return Err(picard_exception(
+                ch,
+                &JavaString::of(&format!(
+                    "R script {} failed with return code {code}",
+                    self.failure_name
+                )),
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(super) trait Collector: Sized {
+    const CHART: Option<Chart> = None;
+    fn has_plot_data(&self) -> bool {
+        true
+    }
     fn setup<T: Transport>(clp: &mut Clp<'_, T>, output: &JavaString) -> Result<Self, Fault>;
     fn accept(&mut self, rec: &SAMRecord) -> Result<(), ReadError>;
     fn finish<T: Transport>(self, clp: &mut Clp<'_, T>, output: &JavaString) -> Result<(), Fault>;
@@ -158,10 +234,10 @@ pub(super) fn run<C: Collector, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i3
                 None,
             )
         })?;
-    let sort = reader
+    let header = reader
         .getFileHeader()
-        .ok_or_else(|| Fault::Internal("reader without a header".into()))?
-        .getSortOrder();
+        .ok_or_else(|| Fault::Internal("reader without a header".into()))?;
+    let sort = header.getSortOrder();
     if sort != SortOrder::coordinate {
         if !assume_sorted {
             let absolute = runtime::file_absolute_path(clp.ch, &input)?.to_string_lossy();
@@ -176,6 +252,19 @@ pub(super) fn run<C: Collector, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i3
     }
     let output = output_file(clp)?;
     let mut collector = C::setup(clp, &output)?;
+    let path = if let Some(chart) = C::CHART {
+        let path = chart_path(clp, chart.class)?;
+        if let Some(p) = &path {
+            bytes::assert_file_is_writable(clp.ch, p)?;
+        }
+        path
+    } else {
+        None
+    };
+    let subtitle = match header.getReadGroups() {
+        [group] => group.getLibrary().unwrap_or_default().to_owned(),
+        _ => String::new(),
+    };
     let mut progress = Progress::new(clp.ch)?;
     let records = reader.iterator().map_err(|e| reader_fault(clp.ch, e))?;
     for result in records {
@@ -188,7 +277,23 @@ pub(super) fn run<C: Collector, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i3
     }
     // CloserUtil.close discards IOExceptions.
     let _ = reader.close();
+    let has_data = collector.has_plot_data();
     collector.finish(clp, &output)?;
+    if let Some(chart) = C::CHART {
+        if !has_data && (path.is_some() || chart.warn_without_chart) {
+            runtime::log(
+                clp.ch,
+                chart.class,
+                Level::Warning,
+                None,
+                &[Value::str(
+                    "No valid bases found in input file. No plot will be produced.",
+                )],
+            )?;
+        } else if let Some(path) = path {
+            chart.draw(clp.ch, &input, &output, &path, &subtitle)?;
+        }
+    }
     Ok(0)
 }
 
