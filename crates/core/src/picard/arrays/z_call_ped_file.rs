@@ -2,21 +2,19 @@
 
 use crate::helpers::hts_records::exception;
 use crate::picard::picard_exception::picard_exception;
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use rupicard_boundary::{
     channel::{Channel, Fault, Transport},
     value::Value,
     wire::JavaString,
 };
 use rupicard_spi::{bytes, runtime};
-use std::{collections::BTreeMap, fs::File, io::Read};
+use std::{collections::BTreeMap, fs::File};
 
-pub(super) fn text<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<String, Fault> {
-    let mut file = File::open(path.to_string_lossy())
+fn text<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<String, Fault> {
+    let file = File::open(path.to_string_lossy())
         .map_err(|_| bytes::stream_open_error(ch, path, false))?;
-    let mut s = String::new();
-    file.read_to_string(&mut s)
-        .map_err(|e| Fault::Internal(format!("reading zCall text: {e}")))?;
-    Ok(s)
+    IOUtil::slurp(file).map_err(|e| Fault::Internal(format!("reading zCall text: {e}")))
 }
 
 pub(super) fn at<'a, T: Transport>(

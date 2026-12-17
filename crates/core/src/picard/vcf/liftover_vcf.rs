@@ -352,7 +352,9 @@ impl Codec {
     fn write_record(&mut self, row: &Row, stream: &mut dyn Write) -> io::Result<()> {
         let mut line = Vec::new();
         self.encode(row, &mut line)?;
-        stream.write_all(&line)
+        // The sorter keeps UTF-8. Convert only on final output.
+        let text = std::str::from_utf8(&line).map_err(io::Error::other)?;
+        stream.write_all(&hts_vcf::vcf_bytes(text))
     }
 }
 

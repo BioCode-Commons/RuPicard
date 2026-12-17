@@ -14,6 +14,18 @@ pub const OP_CHECK: u8 = 0;
 pub const OP_PATH: u8 = 1;
 /// A few texts written to a file.
 pub const OP_WRITE_TEXT: u8 = 2;
+/// Obtain an unchecked exception from the JVM's strict UTF-8 decoder.
+const OP_UTF8_LINES_ERROR: u8 = 3;
+
+/// Send at most four bytes starting at the first failed UTF-8 sequence.
+/// The JVM supplies both the diagnostic and the live cause.
+pub fn utf8_lines_error<T: Transport>(ch: &mut Channel<T>, bad: &[u8]) -> Fault {
+    ch.req().bytes(&bad[..bad.len().min(4)]);
+    match ch.call_ok(SERVICE, OP_UTF8_LINES_ERROR, 0) {
+        Err(e) => e,
+        Ok(_) => Fault::Internal("JVM accepted malformed UTF-8".into()),
+    }
+}
 
 const CHECK_WRITABLE: u8 = 0;
 const PATH_NAME: u8 = 0;

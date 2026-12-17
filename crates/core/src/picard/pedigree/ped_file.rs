@@ -1,6 +1,7 @@
 //! Port of `picard/pedigree/PedFile.java` (owner: T28).
 
 use super::sex::Sex;
+use ruhtsjdk::htsjdk::samtools::util::{BufferedLineReader, IOUtil};
 use rupicard_boundary::{
     batch::Caps,
     channel::{Channel, Fault, Transport},
@@ -38,10 +39,17 @@ pub(crate) fn read<T: Transport>(
     path: &JavaString,
     tab: bool,
 ) -> Result<Vec<Trio>, Fault> {
-    let text = std::fs::read_to_string(path.to_string_lossy())
-        .map_err(|e| Fault::Internal(format!("reading pedigree after preflight: {e}")))?;
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<_> = text.lines().map(JavaString::of).collect();
+    let input = IOUtil::openFileForReading(path.to_string_lossy())
+        .map_err(|_| rupicard_spi::bytes::stream_open_error(ch, path, false))?;
+    let mut reader = BufferedLineReader::new(input);
+    let mut lines = Vec::new();
+    while let Some(line) = reader
+        .readLine()
+        .map_err(|e| Fault::Internal(format!("reading pedigree after preflight: {e}")))?
+    {
+        lines.push(JavaString::of(&line));
+    }
+    reader.close();
     let fields =
         functions::split(ch, caps, if tab { r"\t" } else { r"\s+" }, None, &lines)?.all()?;
     // PedFile extends TreeMap keyed by individual ID. The last line for
