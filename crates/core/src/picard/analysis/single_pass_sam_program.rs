@@ -216,14 +216,7 @@ pub(super) fn run<C: Collector, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i3
     let mut reader = crate::helpers::hts_pipeline2::factory()
         .setValidationStringency(validation)
         .open(input.to_string_lossy())
-        .map_err(|e| {
-            throwable(
-                clp.ch,
-                e.className(),
-                e.getMessage().as_deref().map(JavaString::of).as_ref(),
-                None,
-            )
-        })?;
+        .map_err(|e| crate::helpers::hts_records::factory_error(clp.ch, e))?;
     let header = reader
         .getFileHeader()
         .ok_or_else(|| Fault::Internal("reader without a header".into()))?;
