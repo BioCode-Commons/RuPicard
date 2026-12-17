@@ -1125,6 +1125,8 @@ pub enum Function {
     Cos = 6,
     /// Math.atan.
     Atan = 7,
+    /// `Math.round(double)` widened to double for metrics.
+    Round = 28,
 }
 
 const POW: u8 = 4;

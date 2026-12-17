@@ -22,6 +22,7 @@ final class Family4Math {
     static final int SIN = 5;
     static final int COS = 6;
     static final int ATAN = 7;
+    static final int ROUND = 28;
 
     static final int TWO_COLUMNS = 0;
     static final int CONSTANT_BASE = 1;
@@ -29,7 +30,7 @@ final class Family4Math {
 
     static int call(final In in, final Out out) throws Stock.Raised {
         final int function = in.u8();
-        if (function > ATAN) {
+        if (function > ATAN && function != ROUND) {
             throw new ProtocolError("unknown function " + function);
         }
         final int shape = function == POW ? in.u8() : CONSTANT_EXPONENT;
@@ -51,6 +52,7 @@ final class Family4Math {
                 case LOG: for (int i = 0; i < n; i++) r[i] = Math.log(x[i]); break;
                 case LOG10: for (int i = 0; i < n; i++) r[i] = Math.log10(x[i]); break;
                 case LOG1P: for (int i = 0; i < n; i++) r[i] = Math.log1p(x[i]); break;
+                case ROUND: for (int i = 0; i < n; i++) r[i] = Math.round(x[i]); break;
                 default:
                     switch (shape) {
                         case TWO_COLUMNS: for (int i = 0; i < n; i++) r[i] = Math.pow(x[i], y[i]); break;

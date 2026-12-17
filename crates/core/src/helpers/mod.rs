@@ -7,6 +7,7 @@ pub mod hts_arrays;
 pub mod hts_dupmisc;
 pub mod hts_fastq;
 pub mod hts_fingerprint;
+pub mod hts_illumina;
 pub mod hts_intervals;
 pub mod hts_metrics2;
 pub mod hts_metrics3;

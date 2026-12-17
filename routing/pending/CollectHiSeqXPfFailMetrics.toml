@@ -1,0 +1,56 @@
+# Pending run-folder preflight. See status/CMD-illumina.md.
+schema = "rupicard-routing/1"
+tool = "CollectHiSeqXPfFailMetrics"
+
+[names]
+BASECALLS_DIR = ["B"]
+CREATE_MD5_FILE = []
+LANE = ["L"]
+NUM_PROCESSORS = ["NP"]
+N_CYCLES = []
+OUTPUT = ["O"]
+PROB_EXPLICIT_READS = ["P"]
+QUIET = []
+VERBOSITY = []
+
+[[rule]]
+id = "summary-modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-regular", "output-regular"]
+require = ["BASECALLS_DIR", "LANE", "OUTPUT"]
+[rule.values]
+LANE = ["1"]
+NUM_PROCESSORS = ["1"]
+N_CYCLES = ["0", "1", "24", "25"]
+PROB_EXPLICIT_READS = ["0", "0.0"]
+VERBOSITY = ["INFO", "WARNING", "ERROR"]
+QUIET = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+[rule.paths]
+BASECALLS_DIR = ["plain"]
+OUTPUT = ["plain"]
+
+[[rule]]
+id = "summary-legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8"]
+timezone = ["UTC"]
+preflight = ["input-regular", "output-regular"]
+require = ["BASECALLS_DIR", "LANE", "OUTPUT"]
+[rule.values]
+LANE = ["1"]
+NUM_PROCESSORS = ["1"]
+N_CYCLES = ["0", "1", "24", "25"]
+PROB_EXPLICIT_READS = ["0", "0.0"]
+VERBOSITY = ["INFO", "WARNING", "ERROR"]
+QUIET = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+[rule.paths]
+BASECALLS_DIR = ["plain"]
+OUTPUT = ["plain"]

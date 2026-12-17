@@ -132,6 +132,24 @@ pub fn stream_open_error<T: Transport>(
     open_error(ch, path, if output { 5 } else { 4 })
 }
 
+/// CHECK: `IOUtil.assertDirectoryIsWritable(new File(path))`.
+pub fn assert_directory_is_writable<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<(), Fault> {
+    ch.req().u8(28).java(path)?;
+    Ok(ch.call_ok(SERVICE, OP_CHECK, 0)?.end()?)
+}
+
+/// CHECK: `IOUtil.assertDirectoryIsReadable(new File(path))`.
+pub fn assert_directory_is_readable<T: Transport>(
+    ch: &mut Channel<T>,
+    path: &JavaString,
+) -> Result<(), Fault> {
+    ch.req().u8(29).java(path)?;
+    Ok(ch.call_ok(SERVICE, OP_CHECK, 0)?.end()?)
+}
+
 /// Files.newOutputStream exception after a failed native create.
 pub fn nio_output_open_error<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Fault {
     open_error(ch, path, 6)

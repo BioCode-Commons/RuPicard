@@ -37,6 +37,8 @@ public final class Family5 implements Family {
     static final int C_INPUT_OPEN = 4;
     static final int C_OUTPUT_OPEN = 5;
     static final int C_NIO_OUTPUT_OPEN = 6;
+    static final int C_DIRECTORY_WRITABLE = 28;
+    static final int C_DIRECTORY_READABLE = 29;
 
     // PATH kinds
     static final int P_NAME = 0;
@@ -78,14 +80,16 @@ public final class Family5 implements Family {
         switch (kind) {
             case C_WRITABLE: Stock.run(() -> IOUtil.assertFileIsWritable(file)); break;
             case C_READABLE: Stock.run(() -> IOUtil.assertFileIsReadable(file)); break;
+            case C_NIO_OUTPUT_OPEN:
+                Stock.run(() -> Files.newOutputStream(new File(path).toPath()).close());
+                break;
+            case C_DIRECTORY_WRITABLE: Stock.run(() -> IOUtil.assertDirectoryIsWritable(file)); break;
+            case C_DIRECTORY_READABLE: Stock.run(() -> IOUtil.assertDirectoryIsReadable(file)); break;
             // Only after a failed native open. No data is transferred.
             case C_OPEN_READ: Stock.run(() -> IOUtil.openFileForReading(file).close()); break;
             case C_OPEN_WRITE: Stock.run(() -> IOUtil.openFileForWriting(file).close()); break;
             case C_INPUT_OPEN:
                 Stock.run(() -> new FileInputStream(new File(path)).close());
-                break;
-            case C_NIO_OUTPUT_OPEN:
-                Stock.run(() -> Files.newOutputStream(new File(path).toPath()).close());
                 break;
             case C_OUTPUT_OPEN:
                 Stock.run(() -> new FileOutputStream(new File(path)).close());
