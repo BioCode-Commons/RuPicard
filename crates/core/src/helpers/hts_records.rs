@@ -1,7 +1,7 @@
 //! Shared SAM/BAM plumbing for the record commands. The launcher's
 //! input-cram check has already opened the local input for reading.
 //! Only explicitly scoped traversals may overlap compression. The default uses family 8
-//! for compression. Explicit USE_JDK_DEFLATER keeps the libdeflate path.
+//! for compression, as do eligible explicit USE_JDK_DEFLATER streams.
 
 use crate::helpers::hts_pipeline2::{Codec as SpillCodec, spill};
 use ruhtsjdk::htsjdk::samtools::util::{
@@ -348,7 +348,35 @@ pub(crate) struct Writer {
     pub(crate) order: SortOrder,
 }
 
+pub(super) fn earlier_write<T: Transport, R>(
+    ch: &mut Channel<T>,
+    prior: Result<(), Fault>,
+    result: Result<R, Fault>,
+) -> Result<R, Fault> {
+    if let Err(prior) = prior {
+        match result {
+            Err(Fault::Thrown(token)) => runtime::token_release(ch, token.id)?,
+            Err(f @ Fault::Internal(_)) => return Err(f),
+            Ok(_) => (),
+        }
+        return Err(prior);
+    }
+    result
+}
+
 impl Writer {
+    pub(crate) fn add_owned<T: Transport>(
+        &mut self,
+        ch: &mut Channel<T>,
+        mut rec: SAMRecord,
+        output: &str,
+    ) -> Result<(), Fault> {
+        match &mut self.bam {
+            Backend::Factory(bam) => bam.add_owned(ch, rec, output),
+            _ => self.add(ch, &mut rec, output),
+        }
+    }
+
     /// Only for a single stream with no interleaved writes or warnings.
     /// The caller fences progress reports with sync. On a later read, sort
     /// or encode failure, an earlier output failure still takes precedence.
@@ -380,15 +408,9 @@ impl Writer {
         output: &str,
         result: Result<R, Fault>,
     ) -> Result<R, Fault> {
-        if let Backend::Factory(bam) = &mut self.bam
-            && let Err(prior) = bam.end_pipeline(ch, output)
-        {
-            match result {
-                Err(Fault::Thrown(token)) => runtime::token_release(ch, token.id)?,
-                Err(f @ Fault::Internal(_)) => return Err(f),
-                Ok(_) => (),
-            }
-            return Err(prior);
+        if let Backend::Factory(bam) = &mut self.bam {
+            let prior = bam.end_pipeline(ch, output);
+            return earlier_write(ch, prior, result);
         }
         result
     }
@@ -534,7 +556,17 @@ pub(crate) fn configured_writer<T: Transport>(
     });
     let order = header.getSortOrder();
     let blocks = Blocks { out, digest };
-    if !opts.use_jdk_deflater {
+    // Family 8 uses the factory installed by the command template,
+    // including HTSJDK's default for explicit USE_JDK_DEFLATER. Leave
+    // non-default levels and subsequent writers on the original path.
+    if !opts.use_jdk_deflater
+        || (presorted
+            && first
+            && !opts.create_index
+            && opts.compression_level == 5
+            && opts.validation_stringency != "LENIENT"
+            && threads() >= 3)
+    {
         let bam =
             super::hts_svc::Bam::open(ch, header, output, opts, blocks, presorted, directory)?;
         return Ok(Writer {
@@ -616,11 +648,12 @@ impl Progress {
         class: &str,
         writer: &mut Writer,
         output: &str,
-        mut rec: SAMRecord,
+        rec: SAMRecord,
     ) -> Result<(), Fault> {
-        writer.add(ch, &mut rec, output)?;
+        let name = self.observe(&rec);
+        writer.add_owned(ch, rec, output)?;
         self.sync_before_record(ch, writer, output)?;
-        self.record(ch, class, "Processed", &rec)
+        self.advance(ch, class, "Processed", name)
     }
 
     pub(crate) fn sync_before_record<T: Transport>(

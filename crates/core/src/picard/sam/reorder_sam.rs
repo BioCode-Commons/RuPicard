@@ -187,7 +187,7 @@ impl Output<'_> {
             }
             read.setMateReferenceIndex(new_mate)
                 .map_err(|e| bam::record_error(ch, e))?;
-            self.writer.add(ch, &mut read, self.path)?;
+            self.writer.add_owned(ch, read, self.path)?;
         }
         iter.close();
         let msg = runtime::format(ch, "Wrote %d reads", &[Value::Long(count)])?;

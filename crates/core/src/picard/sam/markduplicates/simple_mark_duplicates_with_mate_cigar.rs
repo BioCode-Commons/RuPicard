@@ -269,8 +269,8 @@ pub(super) fn run<T: Transport>(
         }
         writer.set_sort_order_checking(ch, false, &opts.output)?;
         writer.pipeline(ch, &opts.output, &opts.common, |ch, writer| {
-            output.drain(ch, &opts.output, |ch, mut rec| {
-                writer.add(ch, &mut rec, &opts.output)
+            output.drain(ch, &opts.output, |ch, rec| {
+                writer.add_owned(ch, rec, &opts.output)
             })
         })?;
         Ok(mark)

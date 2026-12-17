@@ -103,8 +103,9 @@ impl<T: Transport> Program<T> for FixMateInformation {
                     if stream {
                         return progress.add(ch, CLASS, writer, &output, rec);
                     }
-                    records::add(ch, writer, &output, &mut sorted, rec.clone())?;
-                    progress.record(ch, CLASS, "Processed", &rec)
+                    let name = progress.observe(&rec);
+                    records::add(ch, writer, &output, &mut sorted, rec)?;
+                    progress.advance(ch, CLASS, "Processed", name)
                 };
                 if let Some(names) = names {
                     names.drain(ch, &output, |ch, rec| mates.push(ch, Some(rec), &mut emit))?;

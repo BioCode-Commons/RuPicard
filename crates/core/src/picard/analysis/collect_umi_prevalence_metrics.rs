@@ -46,8 +46,12 @@ impl Filters {
         } else if !r.hasAttribute(&self.tag)? {
             &mut self.missing
         } else if let Some(q) = r.getStringAttribute(&self.quality)?
-            && SAMUtils::fastqToPhred(q.replace(' ', "").as_str())?
-                .is_some_and(|scores| scores.iter().all(|&s| i32::from(s) >= self.bq))
+            && (if q.contains(' ') {
+                SAMUtils::fastqToPhred(q.replace(' ', "").as_str())
+            } else {
+                SAMUtils::fastqToPhred(q)
+            })?
+            .is_some_and(|scores| scores.iter().all(|&s| i32::from(s) >= self.bq))
         {
             &mut self.poor
         } else if self.paired && (!r.getReadPairedFlag() || r.getMateUnmappedFlag()?) {
