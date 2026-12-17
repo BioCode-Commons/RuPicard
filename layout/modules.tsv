@@ -69,3 +69,4 @@ module	helpers	crates/core/src/helpers/hts_vcf2.rs	T05
 module	helpers	crates/core/src/helpers/hts_fastq.rs	T04
 module	helpers	crates/core/src/helpers/hts_metrics2.rs	T10
 module	helpers	crates/core/src/helpers/hts_records2.rs	T01
+module	helpers	crates/core/src/helpers/hts_sort.rs	T01

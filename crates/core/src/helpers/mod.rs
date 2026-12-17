@@ -7,6 +7,7 @@ pub mod hts_fastq;
 pub mod hts_metrics2;
 pub mod hts_records;
 pub mod hts_records2;
+pub mod hts_sort;
 pub mod hts_svc;
 pub mod hts_vcf;
 pub mod hts_vcf2;

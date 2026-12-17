@@ -15,6 +15,7 @@ crates/core/src/helpers/hts_fastq.rs	module:helpers	T04
 crates/core/src/helpers/hts_metrics2.rs	module:helpers	T10
 crates/core/src/helpers/hts_records.rs	module:helpers	T01
 crates/core/src/helpers/hts_records2.rs	module:helpers	T01
+crates/core/src/helpers/hts_sort.rs	module:helpers	T01
 crates/core/src/helpers/hts_svc.rs	module:helpers	T01
 crates/core/src/helpers/hts_vcf.rs	module:helpers	T05
 crates/core/src/helpers/hts_vcf2.rs	module:helpers	T05
