@@ -12,6 +12,7 @@ crates/core/src/helpers/h_discover.rs	helper	S0C
 crates/core/src/helpers/h_fpreads.rs	helper	U-FP
 crates/core/src/helpers/h_tile.rs	helper	T33A
 crates/core/src/helpers/hts_arrays.rs	module:helpers	T32B
+crates/core/src/helpers/hts_batch.rs	module:helpers	T10
 crates/core/src/helpers/hts_dupmisc.rs	module:helpers	T30
 crates/core/src/helpers/hts_fastq.rs	module:helpers	T04
 crates/core/src/helpers/hts_fingerprint.rs	module:helpers	T25

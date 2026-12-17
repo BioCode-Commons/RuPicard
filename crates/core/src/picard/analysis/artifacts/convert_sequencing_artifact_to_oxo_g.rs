@@ -1,13 +1,14 @@
 //! Port of `picard/analysis/artifacts/ConvertSequencingArtifactToOxoG.java` (owner: T13).
 
+use crate::helpers::hts_batch::{cast_error, read_beans};
 use crate::helpers::hts_metrics3::{null, set_order};
 use crate::helpers::hts_records::{exception, field, file};
 use crate::picard::analysis::collect_oxo_g_metrics::{Cpcg, write_cpcg};
 use crate::picard::cmdline::command_line_program::{Clp, Program};
 use crate::picard::sam::markduplicates::util::abstract_mark_duplicates_command_line_program::caps;
-use ruhtsjdk::htsjdk::samtools::metrics::{MetricBase, MetricColumn, MetricSchema, MetricsFile};
-use ruhtsjdk::htsjdk::samtools::util::{FormatType, FormatValue, SequenceUtil};
-use rupicard_boundary::channel::{Channel, Fault, Transport};
+use ruhtsjdk::htsjdk::samtools::metrics::MetricBase;
+use ruhtsjdk::htsjdk::samtools::util::{FormatValue, SequenceUtil};
+use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::{bytes, runtime};
@@ -29,39 +30,6 @@ const BAIT: [&str; 4] = [
 
 #[derive(Default)]
 pub struct ConvertSequencingArtifactToOxoG;
-
-fn read<T: Transport>(
-    ch: &mut Channel<T>,
-    path: &str,
-    pre: bool,
-) -> Result<Vec<MetricBase>, Fault> {
-    use FormatType::*;
-    let mut fields = vec![
-        ("SAMPLE_ALIAS", String),
-        ("LIBRARY", String),
-        ("REF_BASE", Char),
-        ("ALT_BASE", Char),
-        ("CONTEXT", String),
-    ];
-    fields.extend(if pre { PRE } else { BAIT }.map(|name| (name, Long)));
-    if !pre {
-        fields.extend([("FWD_ERROR_RATE", Double), ("REV_ERROR_RATE", Double)]);
-    }
-    fields.extend([("ERROR_RATE", Double), ("QSCORE", Double)]);
-    let name = if pre {
-        "PreAdapterDetailMetrics"
-    } else {
-        "BaitBiasDetailMetrics"
-    };
-    let schema = MetricSchema::new(
-        format!("picard.analysis.artifacts.SequencingArtifactMetrics${name}"),
-        fields
-            .into_iter()
-            .map(|(key, kind)| MetricColumn::new(key, kind)),
-    );
-    MetricsFile::<i32>::readBeansWithSchema(path, &schema)
-        .map_err(|e| exception(ch, "htsjdk.samtools.SAMException", Some(e.to_string())))
-}
 
 fn value<'a>(m: &'a MetricBase, key: &str) -> &'a FormatValue {
     m.fields()
@@ -110,8 +78,8 @@ impl<T: Transport> Program<T> for ConvertSequencingArtifactToOxoG {
             )),
         };
         bytes::assert_file_is_writable(clp.ch, &out)?;
-        let pre = read(clp.ch, &pre, true)?;
-        let bait = read(clp.ch, &bait, false)?;
+        let pre = read_beans(clp.ch, &pre)?;
+        let bait = read_beans(clp.ch, &bait)?;
         let first = pre.first().ok_or_else(|| {
             exception(
                 clp.ch,
@@ -119,6 +87,11 @@ impl<T: Transport> Program<T> for ConvertSequencingArtifactToOxoG {
                 Some("Index 0 out of bounds for length 0".into()),
             )
         })?;
+        // Both reads precede the first cast at get(0). One declared class per file.
+        let target = "picard.analysis.artifacts.SequencingArtifactMetrics$PreAdapterDetailMetrics";
+        if first.getClassName() != target {
+            return Err(cast_error(clp.ch, first.getClassName(), target));
+        }
         let sample = text(first, "SAMPLE_ALIAS");
         let caps = caps(runtime::memory(clp.ch)?.max)?;
         let libs = set_order(
@@ -135,6 +108,12 @@ impl<T: Transport> Program<T> for ConvertSequencingArtifactToOxoG {
                 .collect(),
         )?;
         let adapter = index(&pre, PRE);
+        let target = "picard.analysis.artifacts.SequencingArtifactMetrics$BaitBiasDetailMetrics";
+        if let Some(row) = bait.first()
+            && row.getClassName() != target
+        {
+            return Err(cast_error(clp.ch, row.getClassName(), target));
+        }
         let bias = index(&bait, BAIT);
         let mut rows = Vec::new();
         for lib in libs {
