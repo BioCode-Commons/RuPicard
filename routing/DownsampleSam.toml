@@ -24,10 +24,15 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "USE_JDK_DEFLATER"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 STRATEGY = ["ConstantMemory", "HighAccuracy", "Chained"]
 PROBABILITY = ["0", "0.0", "0.01", "0.1", "0.2", "0.25", "0.3", "0.4", "0.5", "0.6", "0.7", "0.75", "0.8", "0.9", "1", "1.0"]
@@ -52,10 +57,15 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "USE_JDK_DEFLATER"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 STRATEGY = ["ConstantMemory", "HighAccuracy", "Chained"]
 PROBABILITY = ["0", "0.0", "0.01", "0.1", "0.2", "0.25", "0.3", "0.4", "0.5", "0.6", "0.7", "0.75", "0.8", "0.9", "1", "1.0"]
@@ -79,10 +89,15 @@ id = "factory-modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 STRATEGY = ["ConstantMemory", "HighAccuracy", "Chained"]
 PROBABILITY = ["0", "0.0", "0.01", "0.1", "0.2", "0.25", "0.3", "0.4", "0.5", "0.6", "0.7", "0.75", "0.8", "0.9", "1", "1.0"]
@@ -107,10 +122,15 @@ id = "factory-legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 STRATEGY = ["ConstantMemory", "HighAccuracy", "Chained"]
 PROBABILITY = ["0", "0.0", "0.01", "0.1", "0.2", "0.25", "0.3", "0.4", "0.5", "0.6", "0.7", "0.75", "0.8", "0.9", "1", "1.0"]

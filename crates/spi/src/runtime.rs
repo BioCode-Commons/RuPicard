@@ -541,10 +541,28 @@ pub fn format<T: Transport>(
     format: &str,
     args: &[Value],
 ) -> Result<JavaString, Fault> {
+    format_with(ch, OP_FORMAT, format, args)
+}
+
+/// HTSJDK VCFEncoder uses Locale.US for both QUAL and formatted INFO values.
+pub fn format_us<T: Transport>(
+    ch: &mut Channel<T>,
+    format: &str,
+    args: &[Value],
+) -> Result<JavaString, Fault> {
+    format_with(ch, 238, format, args)
+}
+
+fn format_with<T: Transport>(
+    ch: &mut Channel<T>,
+    op: u8,
+    format: &str,
+    args: &[Value],
+) -> Result<JavaString, Fault> {
     let w = ch.req();
     w.str(format)?;
     Value::write_all(args, w)?;
-    non_null(one_string(ch.call_ok(SERVICE, OP_FORMAT, 0)?)?, "FORMAT")
+    non_null(one_string(ch.call_ok(SERVICE, op, 0)?)?, "FORMAT")
 }
 
 /// DECIMAL_FORMAT: `new DecimalFormat(pattern).format(value)`.

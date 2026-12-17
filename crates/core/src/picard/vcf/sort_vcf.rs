@@ -105,7 +105,7 @@ fn prepare<T: Transport>(
     let formatted = if args.is_empty() {
         String::new()
     } else {
-        runtime::format(ch, &"%.2f\t".repeat(args.len()), &args)?.to_string_lossy()
+        runtime::format_us(ch, &"%.2f\t".repeat(args.len()), &args)?.to_string_lossy()
     };
     let mut fields = formatted.split_terminator('\t');
     batch

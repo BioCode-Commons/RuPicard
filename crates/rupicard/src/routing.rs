@@ -27,6 +27,8 @@
 //! jvm = ["heap", "tmpdir"]              # JVM option classes: heap, stack, gc, tmpdir
 //! locale = ["C.UTF-8"]                  # effective locale values admitted
 //! locale_unset = false                  # also admit no locale at all (default false)
+//! locale_mixed = false                  # opt in to LC_* categories and LANGUAGE
+//! timezone_any = false                  # all set TZ values instead of a list
 //! timezone = ["UTC"]                    # TZ values admitted (exact; "" is a value)
 //! timezone_unset = false                # also admit TZ absent (default false)
 //! preflight = ["input-cram"]            # see preflight::Check
@@ -113,7 +115,6 @@ pub enum EnvName {
 pub const STOCK_ENV: &[(EnvName, &str, &str)] = &[
     (EnvName::Exact, "LOCPATH", "the C library"),
     (EnvName::Exact, "GCONV_PATH", "the C library"),
-    (EnvName::Exact, "LANGUAGE", "the C library"),
     (EnvName::Exact, "NLSPATH", "the C library"),
     (EnvName::Exact, "OUTPUT_CHARSET", "the C library"),
     (EnvName::Exact, "JAVA_TOOL_OPTIONS", "the JVM"),
@@ -485,6 +486,10 @@ pub struct Rule {
     pub locale: Vec<String>,
     /// No locale at all is admitted.
     pub locale_unset: bool,
+    /// Admit mixed categories and LANGUAGE, subject to the charset preflight.
+    pub locale_mixed: bool,
+    /// Admit any set TZ, including the empty value. Absence is separate.
+    pub timezone_any: bool,
     /// Admitted `TZ` values.
     pub timezone: Vec<String>,
     /// `TZ` absent is admitted.
@@ -565,7 +570,7 @@ pub struct Context<'a> {
 }
 
 const TABLE_KEYS: [&str; 4] = ["schema", "tool", "names", "rule"];
-const RULE_KEYS: [&str; 16] = [
+const RULE_KEYS: [&str; 18] = [
     "id",
     "state",
     "syntax",
@@ -573,6 +578,8 @@ const RULE_KEYS: [&str; 16] = [
     "properties",
     "locale",
     "locale_unset",
+    "locale_mixed",
+    "timezone_any",
     "timezone",
     "timezone_unset",
     "require",
@@ -837,6 +844,13 @@ fn rule_json(r: &Rule, s: &mut String) {
     } else {
         ",\"locale_unset\":false"
     });
+    // Keep the previous canonical bytes for rules without these opt-ins.
+    if r.locale_mixed {
+        s.push_str(",\"locale_mixed\":true");
+    }
+    if r.timezone_any {
+        s.push_str(",\"timezone_any\":true");
+    }
     s.push_str(",\"timezone\":");
     json_list(&r.timezone, s);
     s.push_str(if r.timezone_unset {
@@ -1181,6 +1195,8 @@ fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule,
             ));
         }
     }
+    let locale_mixed = get_bool("locale_mixed")?;
+    let timezone_any = get_bool("timezone_any")?;
     let settings = |key: &str, what: &str| -> Result<(Vec<String>, bool), String> {
         let list = unique(key, get_list(key)?.unwrap_or_default())?;
         let unset = get_bool(&format!("{key}_unset"))?;
@@ -1189,7 +1205,11 @@ fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule,
                 "{key}: the literal \"unset\" is a value, not absence; write {key}_unset = true"
             ));
         }
-        if list.is_empty() && !unset {
+        if key == "timezone" && timezone_any {
+            if !list.is_empty() {
+                return Err("timezone_any cannot be combined with named TZ values".into());
+            }
+        } else if list.is_empty() && !unset {
             return Err(format!(
                 "{key} is missing (list the verified {what} values, or {key}_unset = true)"
             ));
@@ -1337,6 +1357,8 @@ fn parse_rule(t: &TomlTable, names: &[NameDef], needs: &[Check]) -> Result<Rule,
         properties,
         locale,
         locale_unset,
+        locale_mixed,
+        timezone_any,
         timezone,
         timezone_unset,
         require,
@@ -1689,6 +1711,55 @@ pub fn effective_locale(env: &[(OsString, OsString)]) -> Result<Setting, String>
     }
 }
 
+/// A mixed rule reviews every nonempty category, including LC_MESSAGES and
+/// LC_TIME. C and POSIX are also safe in non-charset categories. A nonempty
+/// LC_ALL overrides *all* categories. LANGUAGE selects translated messages
+/// independently. Leave its exact bytes in the environment for Java and R.
+fn rule_locale(rule: &Rule, env: &[(OsString, OsString)]) -> Result<Setting, String> {
+    if !rule.locale_mixed {
+        if env_get(env, "LANGUAGE").is_some() {
+            return Err("environment variable \"LANGUAGE\" is set: the C library reads it".into());
+        }
+        return effective_locale(env);
+    }
+    if nonempty(env, "LC_ALL").is_some() {
+        return effective_locale(env);
+    }
+    for (name, value) in env {
+        if !value.is_empty() && (name == "LANG" || name.as_encoded_bytes().starts_with(b"LC_")) {
+            let v = value
+                .to_str()
+                .ok_or("the locale environment is not UTF-8")?;
+            if !matches!(v, "C" | "POSIX") && !rule.locale.iter().any(|x| x == v) {
+                return Err(format!("locale {v:?} is not admitted for {name:?}"));
+            }
+        }
+    }
+    match nonempty(env, "LC_CTYPE").or_else(|| nonempty(env, "LANG")) {
+        Some(v) => Ok(Setting::Value(v.to_string_lossy().into_owned())),
+        None => Ok(Setting::Absent),
+    }
+}
+
+/// Whether the launcher's preflight must establish the installed character
+/// set. A missing *other* category can make even LC_CTYPE=C.UTF-8 fall back
+/// to ASCII. A rule covering C already supports that fallback for ASCII
+/// paths, except where we have relied on the built-in UTF-8 path guarantee.
+pub(crate) fn needs_utf8_probe(rule: &Rule, env: &[(OsString, OsString)]) -> bool {
+    if !rule.locale_mixed || (!jvm_charset_is_utf8(env) && rule.locale.iter().any(|l| l == "C")) {
+        return false;
+    }
+    let external = |v: &OsString| {
+        !v.is_empty() && !matches!(v.to_str(), Some("C" | "POSIX" | "C.UTF-8" | "C.utf8"))
+    };
+    if let Some(all) = nonempty(env, "LC_ALL") {
+        return external(all);
+    }
+    env.iter().any(|(name, v)| {
+        (name == "LANG" || name.as_encoded_bytes().starts_with(b"LC_")) && external(v)
+    })
+}
+
 /// `TZ`: absent, or its exact value (the empty string is a value).
 pub fn effective_timezone(env: &[(OsString, OsString)]) -> Result<Setting, String> {
     match env_get(env, "TZ") {
@@ -1814,7 +1885,7 @@ pub fn rule_mismatch(
             },
         }
     }
-    match effective_locale(inv.env) {
+    match rule_locale(rule, inv.env) {
         Ok(Setting::Value(l)) if rule.locale.contains(&l) => {}
         Ok(Setting::Value(l)) => return Some(format!("locale {l:?} is not admitted")),
         Ok(Setting::Absent) if rule.locale_unset => {}
@@ -1824,7 +1895,7 @@ pub fn rule_mismatch(
         Err(e) => return Some(e),
     }
     match effective_timezone(inv.env) {
-        Ok(Setting::Value(z)) if rule.timezone.contains(&z) => {}
+        Ok(Setting::Value(z)) if rule.timezone_any || rule.timezone.contains(&z) => {}
         Ok(Setting::Value(z)) => return Some(format!("TZ {z:?} is not admitted")),
         Ok(Setting::Absent) if rule.timezone_unset => {}
         Ok(Setting::Absent) => {

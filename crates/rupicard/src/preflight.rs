@@ -1528,6 +1528,27 @@ fn enough_descriptors() -> bool {
         if valid(soft) && valid(hard) && (soft == "unlimited" || soft.parse::<u64>().is_ok_and(|n| n >= 256)))
 }
 
+/// Ask the system locale utility, without PATH lookup or private locale
+/// data. A charmap alone is insufficient: glibc can print UTF-8 and also
+/// diagnose a failed LC_ALL, in which case the pinned JVM starts in ASCII.
+/// Only the launcher does this installation check, never the in-JVM recheck.
+fn installed_utf8(inv: &Invocation<'_>) -> bool {
+    if !std::fs::read_to_string("/proc/self/status").is_ok_and(|s| children_can_be_awaited(&s)) {
+        return false;
+    }
+    let mut probe = Command::new("/usr/bin/locale");
+    probe.env_clear();
+    for (key, value) in inv.env {
+        if key == "LANG" || key.as_encoded_bytes().starts_with(b"LC_") {
+            probe.env(key, value);
+        }
+    }
+    probe
+        .arg("charmap")
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stderr.is_empty() && out.stdout == b"UTF-8\n")
+}
+
 /// Check the files, the surroundings and every temporary directory before
 /// handing the invocation to the JVM. Repeated entries need no simulation:
 /// they can only add the same directories or request the same permissions.
@@ -1543,6 +1564,11 @@ pub fn run(
     let user = surroundings(inv.cwd, &mut targets)?;
     if !enough_descriptors() {
         return Err("open-file soft limit is unknown or below 256".to_string());
+    }
+    if routing::needs_utf8_probe(rule, inv.env) && !installed_utf8(inv) {
+        return Err(why(
+            "cannot establish an installed UTF-8 locale for text I/O".into(),
+        ));
     }
     // Libraries can extract files under the initial property before Picard
     // visits even the first explicit TMP_DIR.

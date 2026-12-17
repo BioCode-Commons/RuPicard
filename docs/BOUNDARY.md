@@ -1100,9 +1100,19 @@ even for an unverified rule. Omission leaves the pinned default of false.
 
 - A locale name alone cannot establish how path bytes will be read.
   The presence of `LOCPATH` or `GCONV_PATH` puts the invocation outside
-  the native rules. The same conservative restriction covers the message
-  catalog and output encoding settings `LANGUAGE`, `NLSPATH` and
+  the native rules. The same restriction covers `NLSPATH` and
   `OUTPUT_CHARSET`. An empty value counts in each case.
+- Only rules with `locale_mixed` admit `LANGUAGE`. A nonempty `LC_ALL`
+  overrides all categories. Otherwise check each nonempty category against
+  the rule (also allow C and POSIX in non-charset categories), then check
+  `LC_CTYPE` or its fallback `LANG` against the charset list. Where UTF-8
+  is required and the locale depends on installed data, the launcher
+  requires a clean UTF-8 result from `/usr/bin/locale charmap` using just
+  LANG and LC_* variables. Keep the conservative ASCII argument and path
+  check outside C.UTF-8 and C.utf8. Forward the original environment.
+- `timezone_any` admits any UTF-8 TZ value, including the empty string.
+  A rule needs `timezone_unset` to admit an absent TZ. Both new opt-ins
+  enter the approval hash when enabled.
 - Read the soft open-file limit from `/proc/self/limits`. Below 256,
   or if the limit cannot be established, leave the start to stock. The
   hard limit cannot establish the current allowance. The cutoff is a
@@ -1307,6 +1317,7 @@ Operations:
 | 13 | HOSTNAME | none | `InetAddress.getLocalHost().getHostName()`, or EXCEPTION |
 | 14 | MEMORY | bool collect (`System.gc()` first) | i64 total, free, max; i32 processors |
 | 15 | FORMAT | format, values | `String.format`, or EXCEPTION |
+| 238 | FORMAT_US | format, values | `String.format(Locale.US, …)` for VCFEncoder numeric fields, or EXCEPTION |
 | 16 | DECIMAL_FORMAT | pattern, double bits | `new DecimalFormat(p).format(v)` |
 | 17 | GET_ENV | name | string? |
 | 18 | HTS_QUERY | u8: 0 index/md5 defaults, 1 using Intel deflater/inflater, 2 PathProvider values | bools, or (name, available) list |

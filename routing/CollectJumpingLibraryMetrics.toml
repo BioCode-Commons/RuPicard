@@ -22,10 +22,15 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 MINIMUM_MAPPING_QUALITY = ["0", "1", "5", "10", "15", "20", "25", "30", "40", "50", "60"]
 TAIL_LIMIT = ["1", "2", "5", "10", "100", "1000", "10000"]
@@ -48,10 +53,15 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 MINIMUM_MAPPING_QUALITY = ["0", "1", "5", "10", "15", "20", "25", "30", "40", "50", "60"]
 TAIL_LIMIT = ["1", "2", "5", "10", "100", "1000", "10000"]

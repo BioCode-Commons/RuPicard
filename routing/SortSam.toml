@@ -24,10 +24,15 @@ id = "modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "SORT_ORDER", "USE_JDK_DEFLATER"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 SORT_ORDER = ["coordinate", "queryname"]
 MAX_RECORDS_IN_RAM = ["1", "2", "3", "5", "7", "8", "10", "20", "50", "59", "60", "100", "500", "1000", "2000", "4096", "10000", "50000", "100000", "250000", "500000", "1000000"]
@@ -49,10 +54,15 @@ id = "legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "SORT_ORDER", "USE_JDK_DEFLATER"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 SORT_ORDER = ["coordinate", "queryname"]
 MAX_RECORDS_IN_RAM = ["1", "2", "3", "5", "7", "8", "10", "20", "50", "59", "60", "100", "500", "1000", "2000", "4096", "10000", "50000", "100000", "250000", "500000", "1000000"]
@@ -75,10 +85,15 @@ id = "factory-modern"
 state = "implemented"
 syntax = "modern"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "SORT_ORDER"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 SORT_ORDER = ["coordinate", "queryname"]
 MAX_RECORDS_IN_RAM = ["1", "2", "3", "5", "7", "8", "10", "20", "50", "59", "60", "100", "500", "1000", "2000", "4096", "10000", "50000", "100000", "250000", "500000", "1000000"]
@@ -100,10 +115,15 @@ id = "factory-legacy"
 state = "implemented"
 syntax = "legacy"
 jvm = ["heap", "tmpdir"]
-locale = ["C.UTF-8"]
-timezone = ["UTC"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
 preflight = ["input-cram", "output-regular"]
 require = ["INPUT", "OUTPUT", "SORT_ORDER"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
 [rule.values]
 SORT_ORDER = ["coordinate", "queryname"]
 MAX_RECORDS_IN_RAM = ["1", "2", "3", "5", "7", "8", "10", "20", "50", "59", "60", "100", "500", "1000", "2000", "4096", "10000", "50000", "100000", "250000", "500000", "1000000"]
