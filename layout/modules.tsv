@@ -39,3 +39,5 @@ module	cli	crates/rupicard/src/native_exec.rs	S0A
 module	cli	crates/rupicard/src/recheck.rs	S0C
 module	helpers	crates/core/src/helpers/hts_records.rs	T01
 module	helpers	crates/core/src/helpers/hts_vcf.rs	T05
+module	spi	crates/spi/src/functions.rs	U-BASE
+module	helpers	crates/core/src/helpers/hts_wgs.rs	T19
