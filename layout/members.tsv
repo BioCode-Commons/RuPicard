@@ -1,0 +1,9 @@
+# Approved Cargo workspace members (D-SCOPE). Only the lead edits this file.
+# <package name> TAB <manifest path from the repository root>. Only these are exempt from the allowlist.
+rupicard-boundary	crates/boundary/Cargo.toml
+rupicard-core	crates/core/Cargo.toml
+rupicard-jdk	crates/jdk/Cargo.toml
+rupicard-model	crates/model/Cargo.toml
+rupicard	crates/rupicard/Cargo.toml
+rupicard-spi	crates/spi/Cargo.toml
+commons-math	Commons Math/Cargo.toml

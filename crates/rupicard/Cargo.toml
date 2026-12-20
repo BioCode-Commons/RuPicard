@@ -1,0 +1,33 @@
+[package]
+name = "rupicard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autobins = false
+default-run = "rupicard"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rupicard-native"
+path = "src/main.rs"
+
+[[bin]]
+name = "rupicard"
+path = "src/bin/rupicard.rs"
+# Routing-table checker (P0-LAUNCH); never starts a JVM.
+[[bin]]
+name = "rupicard-route"
+path = "src/bin/rupicard_route.rs"
+
+[dependencies]
+rupicard-boundary = { path = "../boundary" }
+rupicard-core = { path = "../core" }
+rupicard-spi = { path = "../spi" }
+
+# Read-only header check used by the offline routing inspector.
+[[bin]]
+name = "rupicard-precheck"
+path = "src/bin/rupicard_precheck.rs"

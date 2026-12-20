@@ -1,0 +1,4 @@
+# Approved cargo configuration (lead-owned): <sha256>  .cargo/config.toml
+# Only the repository root config can be approved. Every other .cargo/config*
+# in the repository or above it makes the gate fail before cargo runs.
+# None is approved.

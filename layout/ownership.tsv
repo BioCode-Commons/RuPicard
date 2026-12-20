@@ -1,0 +1,629 @@
+# RuPicard ownership.tsv (P0-INVENTORY), in the row format of P0-LAYOUT scripts/gen_layout.py (docs/LAYOUT.md).
+# file <java path under picard/> <package>: PLAN-v1 Appendix D with the seven PLAN-v2 2.3 moves.
+# tool <name> <java path> <program group> <package>: the 121 @CommandLineProgramProperties classes.
+# helper <id> <donor java path> <members> <owner> <consumers>: PLAN-v2 2.3 helper table (consumers adjusted, see STATUS.md).
+file	PicardException.java	S0C
+file	Test.java	X-NONE
+file	analysis/AbstractWgsMetricsCollector.java	T19
+file	analysis/AdapterUtility.java	U-ADAPTER
+file	analysis/AlignmentSummaryMetrics.java	T11
+file	analysis/AlignmentSummaryMetricsCollector.java	T11
+file	analysis/BaseDistributionByCycleMetrics.java	T10
+file	analysis/ChimeraUtil.java	U-SAMUTIL
+file	analysis/CollectAlignmentSummaryMetrics.java	T11
+file	analysis/CollectBaseDistributionByCycle.java	T10
+file	analysis/CollectGcBiasMetrics.java	T12
+file	analysis/CollectInsertSizeMetrics.java	T10
+file	analysis/CollectJumpingLibraryMetrics.java	T30
+file	analysis/CollectMultipleMetrics.java	T14
+file	analysis/CollectOxoGMetrics.java	T13
+file	analysis/CollectQualityYieldMetrics.java	T10
+file	analysis/CollectQualityYieldMetricsFlow.java	T30
+file	analysis/CollectQualityYieldMetricsSNVQ.java	T30
+file	analysis/CollectRawWgsMetrics.java	T19
+file	analysis/CollectRnaSeqMetrics.java	T29
+file	analysis/CollectRrbsMetrics.java	T30
+file	analysis/CollectUmiPrevalenceMetrics.java	T30
+file	analysis/CollectWgsMetrics.java	T19
+file	analysis/CollectWgsMetricsWithNonZeroCoverage.java	T19
+file	analysis/CompareMetrics.java	T07
+file	analysis/CounterManager.java	T19
+file	analysis/FastWgsMetricsCollector.java	T19
+file	analysis/FingerprintingDetailMetrics.java	U-FP
+file	analysis/FingerprintingSummaryMetrics.java	U-FP
+file	analysis/GcBiasDetailMetrics.java	T12
+file	analysis/GcBiasMetricsCollector.java	T12
+file	analysis/GcBiasSummaryMetrics.java	T12
+file	analysis/GcBiasUtils.java	T12
+file	analysis/HistogramGenerator.java	T10
+file	analysis/InsertSizeMetrics.java	T10
+file	analysis/JumpingLibraryMetrics.java	T30
+file	analysis/MeanQualityByCycle.java	T10
+file	analysis/MergeableMetricBase.java	U-COLLECT
+file	analysis/MetricAccumulationLevel.java	U-COLLECT
+file	analysis/QualityScoreDistribution.java	T10
+file	analysis/RnaSeqMetrics.java	T29
+file	analysis/RrbsCpgDetailMetrics.java	T30
+file	analysis/RrbsMetrics.java	T30
+file	analysis/RrbsMetricsCollector.java	T30
+file	analysis/RrbsSummaryMetrics.java	T30
+file	analysis/SinglePassSamProgram.java	U-COLLECT
+file	analysis/TheoreticalSensitivity.java	U-THEO
+file	analysis/TheoreticalSensitivityMetrics.java	U-THEO
+file	analysis/WgsMetrics.java	T19
+file	analysis/WgsMetricsProcessor.java	T19
+file	analysis/WgsMetricsProcessorImpl.java	T19
+file	analysis/artifacts/ArtifactCounter.java	T13
+file	analysis/artifacts/CollectSequencingArtifactMetrics.java	T13
+file	analysis/artifacts/ContextAccumulator.java	T13
+file	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	T13
+file	analysis/artifacts/ErrorSummaryMetrics.java	T13
+file	analysis/artifacts/SequencingArtifactMetrics.java	T13
+file	analysis/artifacts/Transition.java	T13
+file	analysis/directed/CollectHsMetrics.java	T18
+file	analysis/directed/CollectTargetedMetrics.java	T18
+file	analysis/directed/CollectTargetedPcrMetrics.java	T18
+file	analysis/directed/HsMetricCollector.java	T18
+file	analysis/directed/HsMetrics.java	T18
+file	analysis/directed/InsertSizeMetricsCollector.java	T10
+file	analysis/directed/PanelMetricsBase.java	T18
+file	analysis/directed/RnaSeqMetricsCollector.java	T29
+file	analysis/directed/TargetMetrics.java	T18
+file	analysis/directed/TargetMetricsBase.java	T18
+file	analysis/directed/TargetMetricsCollector.java	T18
+file	analysis/directed/TargetedPcrMetrics.java	T18
+file	analysis/directed/TargetedPcrMetricsCollector.java	T18
+file	analysis/replicates/CollectIndependentReplicateMetrics.java	T30
+file	analysis/replicates/IndependentReplicateMetric.java	T30
+file	annotation/AnnotationException.java	T29
+file	annotation/Gene.java	T29
+file	annotation/GeneAnnotationReader.java	T29
+file	annotation/LocusFunction.java	T29
+file	annotation/RefFlatReader.java	T29
+file	annotation/SortGff.java	T34
+file	arrays/ArraysCallingMetricAccumulator.java	T32B
+file	arrays/BafRegressMetrics.java	T07
+file	arrays/CollectArraysVariantCallingMetrics.java	T32B
+file	arrays/CombineGenotypingArrayVcfs.java	T32B
+file	arrays/CreateBafRegressMetricsFile.java	T07
+file	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	T07
+file	arrays/GtcToVcf.java	T32B
+file	arrays/MergePedIntoVcf.java	T32B
+file	arrays/VcfToAdpc.java	T32B
+file	arrays/VerifyIDIntensityContaminationMetrics.java	T07
+file	arrays/ZCallPedFile.java	T32B
+file	arrays/illumina/ArraysControlInfo.java	T32A
+file	arrays/illumina/BpmToNormalizationManifestCsv.java	T32B
+file	arrays/illumina/Build37ExtendedIlluminaManifest.java	T32A
+file	arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	T32A
+file	arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	T32A
+file	arrays/illumina/CompareGtcFiles.java	T32B
+file	arrays/illumina/CreateExtendedIlluminaManifest.java	T32B
+file	arrays/illumina/IlluminaAdpcFileWriter.java	T32A
+file	arrays/illumina/IlluminaBPMFile.java	T32A
+file	arrays/illumina/IlluminaBPMLocusEntry.java	T32A
+file	arrays/illumina/IlluminaGenotype.java	T32A
+file	arrays/illumina/IlluminaManifest.java	T32A
+file	arrays/illumina/IlluminaManifestRecord.java	T32A
+file	arrays/illumina/InfiniumDataFile.java	T32A
+file	arrays/illumina/InfiniumEGTFile.java	T32A
+file	arrays/illumina/InfiniumFileTOC.java	T32A
+file	arrays/illumina/InfiniumGTCFile.java	T32A
+file	arrays/illumina/InfiniumGTCRecord.java	T32A
+file	arrays/illumina/InfiniumNormalizationManifest.java	T32A
+file	arrays/illumina/InfiniumTransformation.java	T32A
+file	arrays/illumina/InfiniumVcfFields.java	T32A
+file	cmdline/CommandLineDefaults.java	S0C
+file	cmdline/CommandLineProgram.java	S0C
+file	cmdline/CommandLineSyntaxTranslater.java	S0C
+file	cmdline/PicardCommandLine.java	X-FRONT
+file	cmdline/StandardOptionDefinitions.java	S0C
+file	cmdline/argumentcollections/EmptyOutputArgumentCollection.java	S0C
+file	cmdline/argumentcollections/IntervalArgumentCollection.java	S0C
+file	cmdline/argumentcollections/OptionalReferenceArgumentCollection.java	S0C
+file	cmdline/argumentcollections/OutputArgumentCollection.java	S0C
+file	cmdline/argumentcollections/ReferenceArgumentCollection.java	S0C
+file	cmdline/argumentcollections/RequiredOutputArgumentCollection.java	S0C
+file	cmdline/argumentcollections/RequiredReferenceArgumentCollection.java	S0C
+file	cmdline/programgroups/BaseCallingProgramGroup.java	X-FRONT
+file	cmdline/programgroups/DiagnosticsAndQCProgramGroup.java	X-FRONT
+file	cmdline/programgroups/GenotypingArraysProgramGroup.java	X-FRONT
+file	cmdline/programgroups/IntervalsManipulationProgramGroup.java	X-FRONT
+file	cmdline/programgroups/OtherProgramGroup.java	X-FRONT
+file	cmdline/programgroups/ReadDataManipulationProgramGroup.java	X-FRONT
+file	cmdline/programgroups/ReferenceProgramGroup.java	X-FRONT
+file	cmdline/programgroups/Testing.java	X-FRONT
+file	cmdline/programgroups/VariantEvaluationProgramGroup.java	X-FRONT
+file	cmdline/programgroups/VariantFilteringProgramGroup.java	X-FRONT
+file	cmdline/programgroups/VariantManipulationProgramGroup.java	X-FRONT
+file	fastq/BamToBfq.java	T04
+file	fastq/BamToBfqWriter.java	T04
+file	fastq/Casava18ReadNameEncoder.java	T33C
+file	fastq/IlluminaReadNameEncoder.java	T33C
+file	fastq/ReadNameEncoder.java	T33C
+file	fastq/SamToBfqWriter.java	T04
+file	filter/CountingAdapterFilter.java	U-SAMUTIL
+file	filter/CountingDuplicateFilter.java	U-SAMUTIL
+file	filter/CountingFilter.java	U-SAMUTIL
+file	filter/CountingFilterWrapper.java	U-SAMUTIL
+file	filter/CountingMapQFilter.java	U-SAMUTIL
+file	filter/CountingPairedFilter.java	U-SAMUTIL
+file	fingerprint/CalculateFingerprintMetrics.java	T25
+file	fingerprint/CappedHaplotypeProbabilities.java	U-FP
+file	fingerprint/CheckFingerprint.java	T25
+file	fingerprint/ClusterCrosscheckMetrics.java	T07
+file	fingerprint/ClusteredCrosscheckMetric.java	T07
+file	fingerprint/ConvertHaplotypeDatabaseToVcf.java	T25
+file	fingerprint/CrosscheckFingerprints.java	T24
+file	fingerprint/CrosscheckMetric.java	T07
+file	fingerprint/CrosscheckReadGroupFingerprints.java	T24
+file	fingerprint/DiploidGenotype.java	U-FP
+file	fingerprint/DiploidHaplotype.java	U-FP
+file	fingerprint/ExtractFingerprint.java	T25
+file	fingerprint/Fingerprint.java	U-FP
+file	fingerprint/FingerprintChecker.java	U-FP
+file	fingerprint/FingerprintIdDetails.java	U-FP
+file	fingerprint/FingerprintMetrics.java	U-FP
+file	fingerprint/FingerprintResults.java	U-FP
+file	fingerprint/FingerprintUtils.java	U-FP
+file	fingerprint/HaplotypeBlock.java	U-FP
+file	fingerprint/HaplotypeMap.java	U-FP
+file	fingerprint/HaplotypeProbabilities.java	U-FP
+file	fingerprint/HaplotypeProbabilitiesFromContaminatorSequence.java	U-FP
+file	fingerprint/HaplotypeProbabilitiesFromGenotype.java	U-FP
+file	fingerprint/HaplotypeProbabilitiesFromGenotypeLikelihoods.java	U-FP
+file	fingerprint/HaplotypeProbabilitiesFromSequence.java	U-FP
+file	fingerprint/HaplotypeProbabilitiesUsingLogLikelihoods.java	U-FP
+file	fingerprint/HaplotypeProbabilityOfNormalGivenTumor.java	U-FP
+file	fingerprint/IdentifyContaminant.java	T25
+file	fingerprint/LiftOverHaplotypeMap.java	T25
+file	fingerprint/LocusResult.java	U-FP
+file	fingerprint/MatchResults.java	U-FP
+file	fingerprint/Snp.java	U-FP
+file	flow/FlowBasedArgumentCollection.java	U-SAMUTIL
+file	flow/FlowBasedKeyCodec.java	U-SAMUTIL
+file	flow/FlowBasedRead.java	U-SAMUTIL
+file	flow/FlowReadGroupInfo.java	U-SAMUTIL
+file	illumina/BarcodeExtractor.java	T33C
+file	illumina/BarcodeMetric.java	T33C
+file	illumina/BasecallsConverter.java	T33C
+file	illumina/BasecallsConverterBuilder.java	T33C
+file	illumina/CheckIlluminaDirectory.java	T33B
+file	illumina/ClusterDataToSamConverter.java	T33C
+file	illumina/CollectIlluminaBasecallingMetrics.java	T33B
+file	illumina/CollectIlluminaLaneMetrics.java	T33B
+file	illumina/CustomAdapterPair.java	U-ADAPTER
+file	illumina/DistanceMetric.java	T33C
+file	illumina/ExtractBarcodesProgram.java	T33C
+file	illumina/ExtractIlluminaBarcodes.java	T33C
+file	illumina/IlluminaBasecallingMetrics.java	T33B
+file	illumina/IlluminaBasecallsToFastq.java	T33C
+file	illumina/IlluminaBasecallsToSam.java	T33C
+file	illumina/IlluminaLaneMetrics.java	T33B
+file	illumina/IlluminaPhasingMetrics.java	T33B
+file	illumina/LanePhasingMetricsCollector.java	T33B
+file	illumina/MarkIlluminaAdapters.java	T04
+file	illumina/SortedBasecallsConverter.java	T33C
+file	illumina/UnsortedBasecallsConverter.java	T33C
+file	illumina/parser/BarcodeParser.java	T33A
+file	illumina/parser/BaseIlluminaDataProvider.java	T33A
+file	illumina/parser/BclData.java	T33A
+file	illumina/parser/BclParser.java	T33A
+file	illumina/parser/CbclData.java	T33A
+file	illumina/parser/ClusterData.java	T33A
+file	illumina/parser/CycleIlluminaFileMap.java	T33A
+file	illumina/parser/FilterParser.java	T33A
+file	illumina/parser/IlluminaData.java	T33A
+file	illumina/parser/IlluminaDataProvider.java	T33A
+file	illumina/parser/IlluminaDataProviderFactory.java	T33A
+file	illumina/parser/IlluminaDataType.java	T33A
+file	illumina/parser/IlluminaFileMap.java	T33A
+file	illumina/parser/IlluminaFileNotFoundException.java	T33A
+file	illumina/parser/IlluminaFileUtil.java	T33A
+file	illumina/parser/IlluminaMetricsCode.java	T33A
+file	illumina/parser/IlluminaParser.java	T33A
+file	illumina/parser/IlluminaTextIterator.java	T33A
+file	illumina/parser/IntensityChannel.java	T33A
+file	illumina/parser/MultiTileBclFileUtil.java	T33A
+file	illumina/parser/MultiTileBclParser.java	T33A
+file	illumina/parser/MultiTileFileUtil.java	T33A
+file	illumina/parser/MultiTileFilterParser.java	T33A
+file	illumina/parser/MultiTileLocsParser.java	T33A
+file	illumina/parser/MultiTileParser.java	T33A
+file	illumina/parser/NewIlluminaDataProvider.java	T33A
+file	illumina/parser/OutputMapping.java	T33A
+file	illumina/parser/ParameterizedFileUtil.java	T33A
+file	illumina/parser/PerTileCycleParser.java	T33A
+file	illumina/parser/PerTileFileUtil.java	T33A
+file	illumina/parser/PerTileOrPerRunFileUtil.java	T33A
+file	illumina/parser/PerTileParser.java	T33A
+file	illumina/parser/PerTilePerCycleFileUtil.java	T33A
+file	illumina/parser/PosParser.java	T33A
+file	illumina/parser/Range.java	T33A
+file	illumina/parser/ReadData.java	T33A
+file	illumina/parser/ReadDescriptor.java	T33A
+file	illumina/parser/ReadStructure.java	T33A
+file	illumina/parser/ReadType.java	T33A
+file	illumina/parser/Tile.java	T33A
+file	illumina/parser/TileIndex.java	T33A
+file	illumina/parser/TileMetricsUtil.java	T33A
+file	illumina/parser/TilePhasingValue.java	T33A
+file	illumina/parser/TileTemplateRead.java	T33A
+file	illumina/parser/fakers/BarcodeFileFaker.java	T33A
+file	illumina/parser/fakers/BciFileFaker.java	T33A
+file	illumina/parser/fakers/BclFileFaker.java	T33A
+file	illumina/parser/fakers/BclIndexFaker.java	T33A
+file	illumina/parser/fakers/ClocsFileFaker.java	T33A
+file	illumina/parser/fakers/FileFaker.java	T33A
+file	illumina/parser/fakers/FilterFileFaker.java	T33A
+file	illumina/parser/fakers/LocsFileFaker.java	T33A
+file	illumina/parser/fakers/MultiTileBclFileFaker.java	T33A
+file	illumina/parser/fakers/MultiTileLocsFileFaker.java	T33A
+file	illumina/parser/fakers/PosFileFaker.java	T33A
+file	illumina/parser/readers/AbstractIlluminaPositionFileReader.java	T33A
+file	illumina/parser/readers/BarcodeFileReader.java	T33A
+file	illumina/parser/readers/BaseBclReader.java	T33A
+file	illumina/parser/readers/BclIndexReader.java	T33A
+file	illumina/parser/readers/BclQualityEvaluationStrategy.java	T33A
+file	illumina/parser/readers/BclReader.java	T33A
+file	illumina/parser/readers/CbclReader.java	T33A
+file	illumina/parser/readers/ClocsFileReader.java	T33A
+file	illumina/parser/readers/EmpiricalPhasingMetricsOutReader.java	T33A
+file	illumina/parser/readers/FilterFileReader.java	T33A
+file	illumina/parser/readers/LocsFileReader.java	T33A
+file	illumina/parser/readers/MMapBackedIteratorFactory.java	T33A
+file	illumina/parser/readers/PosFileReader.java	T33A
+file	illumina/parser/readers/TileMetricsOutReader.java	T33A
+file	illumina/quality/CollectHiSeqXPfFailMetrics.java	T33B
+file	metrics/GcBiasMetrics.java	T12
+file	metrics/MultiLevelCollector.java	U-COLLECT
+file	metrics/MultilevelMetrics.java	U-COLLECT
+file	metrics/PerUnitMetricCollector.java	U-COLLECT
+file	metrics/SAMRecordAndReference.java	U-COLLECT
+file	metrics/SAMRecordAndReferenceMultiLevelCollector.java	U-COLLECT
+file	metrics/SAMRecordMultiLevelCollector.java	U-COLLECT
+file	nio/DeleteRecursive.java	S0C
+file	nio/GATKUtils.java	S0C
+file	nio/GoogleStorageUtils.java	S0C
+file	nio/PathProvider.java	S0C
+file	nio/PicardBucketUtils.java	S0C
+file	nio/PicardHtsPath.java	S0C
+file	nio/PicardIOUtils.java	S0C
+file	pedigree/PedFile.java	T28
+file	pedigree/Sex.java	T28
+file	reference/ExtractSequences.java	T06
+file	reference/NonNFastaSize.java	T06
+file	reference/NormalizeFasta.java	T06
+file	sam/AbstractAlignmentMerger.java	T20
+file	sam/AddCommentsToBam.java	T01
+file	sam/AddOATag.java	T02
+file	sam/AddOrReplaceReadGroups.java	T02
+file	sam/BamIndexStats.java	T01
+file	sam/BestEndMapqPrimaryAlignmentStrategy.java	T20
+file	sam/BestMapqPrimaryAlignmentSelectionStrategy.java	T20
+file	sam/BuildBamIndex.java	T01
+file	sam/CalculateReadGroupChecksum.java	S0B
+file	sam/CheckTerminatorBlock.java	T01
+file	sam/CleanSam.java	T02
+file	sam/CompareSAMs.java	T22
+file	sam/CreateSequenceDictionary.java	T06
+file	sam/DownsampleSam.java	T03
+file	sam/DuplicationMetrics.java	U-SAMUTIL
+file	sam/DuplicationMetricsFactory.java	T15
+file	sam/EarliestFragmentPrimaryAlignmentSelectionStrategy.java	T20
+file	sam/FastqToSam.java	T04
+file	sam/FilterSamReads.java	T03
+file	sam/FixMateInformation.java	T03
+file	sam/FlowBasedDuplicationMetrics.java	T15
+file	sam/GatherBamFiles.java	T01
+file	sam/HitsForInsert.java	T20
+file	sam/MergeBamAlignment.java	T20
+file	sam/MergeSamFiles.java	T02
+file	sam/MostDistantPrimaryAlignmentSelectionStrategy.java	T20
+file	sam/MultiHitAlignedReadIterator.java	T20
+file	sam/PositionBasedDownsampleSam.java	T03
+file	sam/PrimaryAlignmentSelectionStrategy.java	T20
+file	sam/ReorderSam.java	T02
+file	sam/ReplaceSamHeader.java	T01
+file	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	T03
+file	sam/RevertSam.java	T21
+file	sam/SamAlignmentMerger.java	T20
+file	sam/SamComparisonMetric.java	T22
+file	sam/SamErrorMetric/BaseCalculator.java	T31
+file	sam/SamErrorMetric/BaseErrorAggregation.java	T31
+file	sam/SamErrorMetric/BaseErrorCalculator.java	T31
+file	sam/SamErrorMetric/BaseErrorMetric.java	T31
+file	sam/SamErrorMetric/CollectSamErrorMetrics.java	T31
+file	sam/SamErrorMetric/ErrorMetric.java	T31
+file	sam/SamErrorMetric/ErrorType.java	T31
+file	sam/SamErrorMetric/IndelErrorCalculator.java	T31
+file	sam/SamErrorMetric/IndelErrorMetric.java	T31
+file	sam/SamErrorMetric/OverlappingErrorMetric.java	T31
+file	sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	T31
+file	sam/SamErrorMetric/ReadBaseStratification.java	T31
+file	sam/SamErrorMetric/SimpleErrorCalculator.java	T31
+file	sam/SamFormatConverter.java	T01
+file	sam/SamToFastq.java	T04
+file	sam/SamToFastqWithTags.java	T04
+file	sam/SetNmAndUqTags.java	T02
+file	sam/SetNmMdAndUqTags.java	T02
+file	sam/SortSam.java	T01
+file	sam/SplitSamByLibrary.java	T02
+file	sam/SplitSamByNumberOfReads.java	T02
+file	sam/ValidateSamFile.java	T22
+file	sam/ViewSam.java	T01
+file	sam/markduplicates/CheckDuplicateMarking.java	T17
+file	sam/markduplicates/CollectDuplicateMetrics.java	T15
+file	sam/markduplicates/ElcDuplicatesFinder.java	T16
+file	sam/markduplicates/ElcDuplicatesFinderResolver.java	T16
+file	sam/markduplicates/ElcHashBasedDuplicatesFinder.java	T16
+file	sam/markduplicates/ElcIdenticalBasesDuplicatesFinder.java	T16
+file	sam/markduplicates/EstimateLibraryComplexity.java	T16
+file	sam/markduplicates/MarkDuplicates.java	T15
+file	sam/markduplicates/MarkDuplicatesForFlowArgumentCollection.java	T15
+file	sam/markduplicates/MarkDuplicatesForFlowHelper.java	T15
+file	sam/markduplicates/MarkDuplicatesHelper.java	T15
+file	sam/markduplicates/MarkDuplicatesWithMateCigar.java	T17
+file	sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	T17
+file	sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	T17
+file	sam/markduplicates/UmiAwareDuplicateSetIterator.java	T17
+file	sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java	T17
+file	sam/markduplicates/UmiGraph.java	T17
+file	sam/markduplicates/UmiMetrics.java	T17
+file	sam/markduplicates/UmiUtil.java	T15
+file	sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	T15
+file	sam/markduplicates/util/AbstractOpticalDuplicateFinderCommandLineProgram.java	T15
+file	sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	T15
+file	sam/markduplicates/util/LibraryIdGenerator.java	T15
+file	sam/markduplicates/util/MarkQueue.java	T17
+file	sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	T15
+file	sam/markduplicates/util/OpticalDuplicateFinder.java	T15
+file	sam/markduplicates/util/PhysicalLocationForMateCigar.java	T17
+file	sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	T17
+file	sam/markduplicates/util/ReadEnds.java	T15
+file	sam/markduplicates/util/ReadEndsForMarkDuplicates.java	T15
+file	sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	T15
+file	sam/markduplicates/util/ReadEndsForMarkDuplicatesMap.java	T15
+file	sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	T15
+file	sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	T15
+file	sam/markduplicates/util/ReadEndsForMateCigar.java	T17
+file	sam/markduplicates/util/RepresentativeReadIndexerCodec.java	T15
+file	sam/markduplicates/util/SamRecordWithOrdinalAndSetDuplicateReadFlag.java	T17
+file	sam/util/PGTagArgumentCollection.java	S0C
+file	sam/util/Pair.java	U-SAMUTIL
+file	sam/util/PhysicalLocation.java	U-SAMUTIL
+file	sam/util/PhysicalLocationInt.java	U-SAMUTIL
+file	sam/util/PhysicalLocationShort.java	U-SAMUTIL
+file	sam/util/PrimaryAlignmentKey.java	U-SAMUTIL
+file	sam/util/ReadNameParser.java	U-SAMUTIL
+file	sam/util/RepresentativeReadIndexer.java	U-SAMUTIL
+file	sam/util/SAMComparisonArgumentCollection.java	T22
+file	sam/util/SamComparison.java	T22
+file	util/AbstractInputParser.java	U-TEXT
+file	util/AccumulateQualityYieldMetrics.java	T10
+file	util/AdapterMarker.java	U-ADAPTER
+file	util/AdapterPair.java	U-ADAPTER
+file	util/AlleleSubsettingUtils.java	U-FP
+file	util/AsyncIterator.java	U-BASE
+file	util/AtomicIterator.java	U-BASE
+file	util/BaitDesigner.java	T06
+file	util/BarcodeEditDistanceQuery.java	T33C
+file	util/BasicInputParser.java	U-TEXT
+file	util/BedToIntervalList.java	T06
+file	util/CircularByteBuffer.java	U-BASE
+file	util/ClippingUtility.java	U-ADAPTER
+file	util/CsvInputParser.java	U-TEXT
+file	util/DbSnpBitSetUtil.java	U-VCFUTIL
+file	util/DelimitedTextFileWithHeaderIterator.java	U-TEXT
+file	util/FifoBuffer.java	T34
+file	util/GraphUtils.java	U-BASE
+file	util/IlluminaUtil.java	U-ADAPTER
+file	util/IntervalList/IntervalListScatter.java	T06
+file	util/IntervalList/IntervalListScatterMode.java	T06
+file	util/IntervalList/IntervalListScatterer.java	T06
+file	util/IntervalList/IntervalListScattererByBaseCount.java	T06
+file	util/IntervalList/IntervalListScattererByIntervalCount.java	T06
+file	util/IntervalList/IntervalListScattererByIntervalCountWithDistributedRemainder.java	T06
+file	util/IntervalList/IntervalListScattererWithSubdivision.java	T06
+file	util/IntervalList/IntervalListScattererWithoutSubdivision.java	T06
+file	util/IntervalList/IntervalListScattererWithoutSubdivisionWithOverflow.java	T06
+file	util/IntervalListToBed.java	T06
+file	util/IntervalListTools.java	T06
+file	util/Iterators.java	U-BASE
+file	util/LiftOverIntervalList.java	T06
+file	util/LiftoverUtils.java	T23
+file	util/MathUtil.java	U-BASE
+file	util/PropertyUtils.java	U-BASE
+file	util/QuerySortedReadPairIteratorUtil.java	U-SAMUTIL
+file	util/RExecutor.java	S0C
+file	util/ReflectionUtil.java	U-BASE
+file	util/ScatterIntervalsByNs.java	T06
+file	util/SequenceDictionaryUtils.java	U-SEQDICT
+file	util/SeriesStats.java	U-BASE
+file	util/SingleBarcodeDistanceMetric.java	T33C
+file	util/TabbedInputParser.java	U-TEXT
+file	util/TabbedTextFileWithHeaderParser.java	U-TEXT
+file	util/ThreadPoolExecutorUtil.java	U-BASE
+file	util/ThreadPoolExecutorWithExceptions.java	U-BASE
+file	util/UnsignedTypeUtil.java	U-BASE
+file	util/VariantType.java	U-VCFUTIL
+file	util/help/HelpConstants.java	X-FRONT
+file	util/help/PicardHelpDocWorkUnitHandler.java	X-NONE
+file	util/help/PicardHelpDoclet.java	X-NONE
+file	vcf/AccumulateVariantCallingMetrics.java	T27
+file	vcf/ByIntervalListVariantContextIterator.java	U-VCFUTIL
+file	vcf/CallingMetricAccumulator.java	T27
+file	vcf/CollectVariantCallingMetrics.java	T27
+file	vcf/FixVcfHeader.java	T05
+file	vcf/GA4GHScheme.java	T26
+file	vcf/GA4GHSchemeWithMissingAsHomRef.java	T26
+file	vcf/GatherVcfs.java	T05
+file	vcf/GenotypeConcordance.java	T26
+file	vcf/GenotypeConcordanceContingencyMetrics.java	T26
+file	vcf/GenotypeConcordanceCounts.java	T26
+file	vcf/GenotypeConcordanceDetailMetrics.java	T26
+file	vcf/GenotypeConcordanceScheme.java	T26
+file	vcf/GenotypeConcordanceSchemeFactory.java	T26
+file	vcf/GenotypeConcordanceStateCodes.java	T26
+file	vcf/GenotypeConcordanceStates.java	T26
+file	vcf/GenotypeConcordanceSummaryMetrics.java	T26
+file	vcf/GvcfMetricAccumulator.java	T27
+file	vcf/LiftoverVcf.java	T23
+file	vcf/MakeSitesOnlyVcf.java	T05
+file	vcf/MakeVcfSampleNameMap.java	T05
+file	vcf/MendelianViolations/FindMendelianViolations.java	T28
+file	vcf/MendelianViolations/MendelianViolationDetector.java	T28
+file	vcf/MendelianViolations/MendelianViolationMetrics.java	T28
+file	vcf/MendelianViolations/MendelianViolationsByFamily.java	T28
+file	vcf/MergeVcfs.java	T05
+file	vcf/PairedVariantSubContextIterator.java	T26
+file	vcf/RenameSampleInVcf.java	T05
+file	vcf/SortVcf.java	T05
+file	vcf/SplitVcfs.java	T05
+file	vcf/UpdateVcfSequenceDictionary.java	T05
+file	vcf/VcfFormatConverter.java	T05
+file	vcf/VcfToIntervalList.java	T05
+file	vcf/VcfUtils.java	U-VCFUTIL
+file	vcf/filter/AlleleBalanceFilter.java	T28
+file	vcf/filter/DepthFilter.java	T28
+file	vcf/filter/FilterApplyingVariantIterator.java	T28
+file	vcf/filter/FilterVcf.java	T28
+file	vcf/filter/FisherStrandFilter.java	T28
+file	vcf/filter/GenotypeFilter.java	T28
+file	vcf/filter/GenotypeQualityFilter.java	T28
+file	vcf/filter/QdFilter.java	T28
+file	vcf/filter/VariantFilter.java	T28
+file	vcf/processor/VariantAccumulatorExecutor.java	T27
+file	vcf/processor/VariantIteratorProducer.java	T27
+file	vcf/processor/VariantProcessor.java	T27
+file	vcf/processor/VcfFileSegment.java	T27
+file	vcf/processor/VcfFileSegmentGenerator.java	T27
+file	vcf/processor/VcfPathSegment.java	T27
+file	vcf/processor/VcfPathSegmentGenerator.java	T27
+file	vcf/processor/util/PredicateFilterDecoratingClosableIterator.java	T27
+tool	CollectAlignmentSummaryMetrics	analysis/CollectAlignmentSummaryMetrics.java	Diagnostics and Quality Control	T11
+tool	CollectBaseDistributionByCycle	analysis/CollectBaseDistributionByCycle.java	Diagnostics and Quality Control	T10
+tool	CollectGcBiasMetrics	analysis/CollectGcBiasMetrics.java	Diagnostics and Quality Control	T12
+tool	CollectInsertSizeMetrics	analysis/CollectInsertSizeMetrics.java	Diagnostics and Quality Control	T10
+tool	CollectJumpingLibraryMetrics	analysis/CollectJumpingLibraryMetrics.java	Diagnostics and Quality Control	T30
+tool	CollectMultipleMetrics	analysis/CollectMultipleMetrics.java	Diagnostics and Quality Control	T14
+tool	CollectOxoGMetrics	analysis/CollectOxoGMetrics.java	Diagnostics and Quality Control	T13
+tool	CollectQualityYieldMetrics	analysis/CollectQualityYieldMetrics.java	Diagnostics and Quality Control	T10
+tool	CollectQualityYieldMetricsFlow	analysis/CollectQualityYieldMetricsFlow.java	Diagnostics and Quality Control	T30
+tool	CollectQualityYieldMetricsSNVQ	analysis/CollectQualityYieldMetricsSNVQ.java	Diagnostics and Quality Control	T30
+tool	CollectRawWgsMetrics	analysis/CollectRawWgsMetrics.java	Diagnostics and Quality Control	T19
+tool	CollectRnaSeqMetrics	analysis/CollectRnaSeqMetrics.java	Diagnostics and Quality Control	T29
+tool	CollectRrbsMetrics	analysis/CollectRrbsMetrics.java	Diagnostics and Quality Control	T30
+tool	CollectUmiPrevalenceMetrics	analysis/CollectUmiPrevalenceMetrics.java	Diagnostics and Quality Control	T30
+tool	CollectWgsMetrics	analysis/CollectWgsMetrics.java	Diagnostics and Quality Control	T19
+tool	CollectWgsMetricsWithNonZeroCoverage	analysis/CollectWgsMetricsWithNonZeroCoverage.java	Diagnostics and Quality Control	T19
+tool	CompareMetrics	analysis/CompareMetrics.java	Diagnostics and Quality Control	T07
+tool	MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Control	T10
+tool	QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10
+tool	CollectSequencingArtifactMetrics	analysis/artifacts/CollectSequencingArtifactMetrics.java	Diagnostics and Quality Control	T13
+tool	ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13
+tool	CollectHsMetrics	analysis/directed/CollectHsMetrics.java	Diagnostics and Quality Control	T18
+tool	CollectTargetedPcrMetrics	analysis/directed/CollectTargetedPcrMetrics.java	Diagnostics and Quality Control	T18
+tool	CollectIndependentReplicateMetrics	analysis/replicates/CollectIndependentReplicateMetrics.java	Diagnostics and Quality Control	T30
+tool	SortGff	annotation/SortGff.java	Other	T34
+tool	CollectArraysVariantCallingMetrics	arrays/CollectArraysVariantCallingMetrics.java	Diagnostics and Quality Control	T32B
+tool	CombineGenotypingArrayVcfs	arrays/CombineGenotypingArrayVcfs.java	Genotyping Arrays Manipulation	T32B
+tool	CreateBafRegressMetricsFile	arrays/CreateBafRegressMetricsFile.java	Genotyping Arrays Manipulation	T07
+tool	CreateVerifyIDIntensityContaminationMetricsFile	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	Genotyping Arrays Manipulation	T07
+tool	GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B
+tool	MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B
+tool	VcfToAdpc	arrays/VcfToAdpc.java	Genotyping Arrays Manipulation	T32B
+tool	BpmToNormalizationManifestCsv	arrays/illumina/BpmToNormalizationManifestCsv.java	Genotyping Arrays Manipulation	T32B
+tool	CompareGtcFiles	arrays/illumina/CompareGtcFiles.java	Genotyping Arrays Manipulation	T32B
+tool	CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B
+tool	BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04
+tool	CalculateFingerprintMetrics	fingerprint/CalculateFingerprintMetrics.java	Diagnostics and Quality Control	T25
+tool	CheckFingerprint	fingerprint/CheckFingerprint.java	Diagnostics and Quality Control	T25
+tool	ClusterCrosscheckMetrics	fingerprint/ClusterCrosscheckMetrics.java	Diagnostics and Quality Control	T07
+tool	ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Diagnostics and Quality Control	T25
+tool	CrosscheckFingerprints	fingerprint/CrosscheckFingerprints.java	Diagnostics and Quality Control	T24
+tool	CrosscheckReadGroupFingerprints	fingerprint/CrosscheckReadGroupFingerprints.java	Diagnostics and Quality Control	T24
+tool	ExtractFingerprint	fingerprint/ExtractFingerprint.java	Diagnostics and Quality Control	T25
+tool	IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality Control	T25
+tool	LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25
+tool	CheckIlluminaDirectory	illumina/CheckIlluminaDirectory.java	Base Calling	T33B
+tool	CollectIlluminaBasecallingMetrics	illumina/CollectIlluminaBasecallingMetrics.java	Base Calling	T33B
+tool	CollectIlluminaLaneMetrics	illumina/CollectIlluminaLaneMetrics.java	Base Calling	T33B
+tool	ExtractIlluminaBarcodes	illumina/ExtractIlluminaBarcodes.java	Base Calling	T33C
+tool	IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C
+tool	IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C
+tool	MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04
+tool	CollectHiSeqXPfFailMetrics	illumina/quality/CollectHiSeqXPfFailMetrics.java	Diagnostics and Quality Control	T33B
+tool	ExtractSequences	reference/ExtractSequences.java	Reference	T06
+tool	NonNFastaSize	reference/NonNFastaSize.java	Reference	T06
+tool	NormalizeFasta	reference/NormalizeFasta.java	Reference	T06
+tool	AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01
+tool	AddOATag	sam/AddOATag.java	Read Data Manipulation	T02
+tool	AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T02
+tool	BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01
+tool	BuildBamIndex	sam/BuildBamIndex.java	Read Data Manipulation	T01
+tool	CalculateReadGroupChecksum	sam/CalculateReadGroupChecksum.java	Diagnostics and Quality Control	S0B
+tool	CheckTerminatorBlock	sam/CheckTerminatorBlock.java	Diagnostics and Quality Control	T01
+tool	CleanSam	sam/CleanSam.java	Read Data Manipulation	T02
+tool	CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22
+tool	CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06
+tool	DownsampleSam	sam/DownsampleSam.java	Read Data Manipulation	T03
+tool	FastqToSam	sam/FastqToSam.java	Read Data Manipulation	T04
+tool	FilterSamReads	sam/FilterSamReads.java	Read Data Manipulation	T03
+tool	FixMateInformation	sam/FixMateInformation.java	Read Data Manipulation	T03
+tool	GatherBamFiles	sam/GatherBamFiles.java	Read Data Manipulation	T01
+tool	MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20
+tool	MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02
+tool	PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03
+tool	ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02
+tool	ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01
+tool	RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03
+tool	RevertSam	sam/RevertSam.java	Read Data Manipulation	T21
+tool	CollectSamErrorMetrics	sam/SamErrorMetric/CollectSamErrorMetrics.java	Diagnostics and Quality Control	T31
+tool	SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01
+tool	SamToFastq	sam/SamToFastq.java	Read Data Manipulation	T04
+tool	SamToFastqWithTags	sam/SamToFastqWithTags.java	Read Data Manipulation	T04
+tool	SetNmAndUqTags	sam/SetNmAndUqTags.java	Read Data Manipulation	T02
+tool	SetNmMdAndUqTags	sam/SetNmMdAndUqTags.java	Read Data Manipulation	T02
+tool	SortSam	sam/SortSam.java	Read Data Manipulation	T01
+tool	SplitSamByLibrary	sam/SplitSamByLibrary.java	Read Data Manipulation	T02
+tool	SplitSamByNumberOfReads	sam/SplitSamByNumberOfReads.java	Read Data Manipulation	T02
+tool	ValidateSamFile	sam/ValidateSamFile.java	Diagnostics and Quality Control	T22
+tool	ViewSam	sam/ViewSam.java	Diagnostics and Quality Control	T01
+tool	CheckDuplicateMarking	sam/markduplicates/CheckDuplicateMarking.java	Diagnostics and Quality Control	T17
+tool	CollectDuplicateMetrics	sam/markduplicates/CollectDuplicateMetrics.java	Read Data Manipulation	T15
+tool	EstimateLibraryComplexity	sam/markduplicates/EstimateLibraryComplexity.java	Diagnostics and Quality Control	T16
+tool	MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15
+tool	MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17
+tool	SimpleMarkDuplicatesWithMateCigar	sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17
+tool	UmiAwareMarkDuplicatesWithMateCigar	sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17
+tool	AccumulateQualityYieldMetrics	util/AccumulateQualityYieldMetrics.java	Diagnostics and Quality Control	T10
+tool	BaitDesigner	util/BaitDesigner.java	Reference	T06
+tool	BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06
+tool	FifoBuffer	util/FifoBuffer.java	Other	T34
+tool	IntervalListToBed	util/IntervalListToBed.java	Intervals Manipulation	T06
+tool	IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06
+tool	LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06
+tool	ScatterIntervalsByNs	util/ScatterIntervalsByNs.java	Reference	T06
+tool	AccumulateVariantCallingMetrics	vcf/AccumulateVariantCallingMetrics.java	Diagnostics and Quality Control	T27
+tool	CollectVariantCallingMetrics	vcf/CollectVariantCallingMetrics.java	Diagnostics and Quality Control	T27
+tool	FixVcfHeader	vcf/FixVcfHeader.java	Variant Manipulation	T05
+tool	GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05
+tool	GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26
+tool	LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23
+tool	MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05
+tool	MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05
+tool	FindMendelianViolations	vcf/MendelianViolations/FindMendelianViolations.java	Variant Evaluation and Refinement	T28
+tool	MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05
+tool	RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05
+tool	SortVcf	vcf/SortVcf.java	Variant Manipulation	T05
+tool	SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05
+tool	UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05
+tool	VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05
+tool	VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05
+tool	FilterVcf	vcf/filter/FilterVcf.java	Variant Filtering	T28
+helper	U-ALNFIX	sam/AbstractAlignmentMerger.java	fixNmMdAndUq,fixUq,createNewCigarsIfMapsOffEndOfReference,createNewCigarIfMapsOffEndOfReference,HARD_CLIPPED_BASES_TAG,HARD_CLIPPED_BASE_QUALITIES_TAG	U-ALNFIX	T02,T03,T20
+helper	H-BARCODE	sam/markduplicates/EstimateLibraryComplexity.java	getReadBarcodeValue	T15	T15,T16
+helper	H-FPREADS	fingerprint/CheckFingerprint.java	fileContainsReads	U-FP	U-FP,T25
+helper	H-TILE	illumina/BasecallsConverter.java	TILE_NUMBER_COMPARATOR,getTiledFiles	T33A	T33A,T33B,T33C
+helper	H-DISCOVER	cmdline/PicardCommandLine.java	extractCommandLineProgram	S0C	S0C,X-FRONT

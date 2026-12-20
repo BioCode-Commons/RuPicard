@@ -1,0 +1,72 @@
+# Legacy defaults both filters to All. Modern Barclay reports missing filters during parse.
+schema = "rupicard-routing/1"
+tool = "ViewSam"
+
+[names]
+ALIGNMENT_STATUS = []
+PF_STATUS = []
+HEADER_ONLY = []
+RECORDS_ONLY = []
+INPUT = ["I"]
+TMP_DIR = []
+VERBOSITY = []
+QUIET = []
+VALIDATION_STRINGENCY = []
+USE_JDK_DEFLATER = ["use_jdk_deflater"]
+USE_JDK_INFLATER = ["use_jdk_inflater"]
+
+[[rule]]
+id = "modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-cram"]
+require = ["INPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.values]
+ALIGNMENT_STATUS = ["Aligned", "Unaligned", "All"]
+PF_STATUS = ["PF", "NonPF", "All"]
+HEADER_ONLY = ["true", "false"]
+RECORDS_ONLY = ["true", "false"]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+USE_JDK_DEFLATER = ["true", "false"]
+USE_JDK_INFLATER = ["false"]
+[rule.paths]
+INPUT = ["suffix:.sam", "suffix:.bam"]
+TMP_DIR = ["plain"]
+
+[[rule]]
+id = "legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-cram"]
+require = ["INPUT"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.values]
+ALIGNMENT_STATUS = ["Aligned", "Unaligned", "All"]
+PF_STATUS = ["PF", "NonPF", "All"]
+HEADER_ONLY = ["true", "false"]
+RECORDS_ONLY = ["true", "false"]
+VERBOSITY = ["ERROR", "WARNING", "INFO"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+USE_JDK_DEFLATER = ["true", "false"]
+USE_JDK_INFLATER = ["false"]
+[rule.paths]
+INPUT = ["suffix:.sam", "suffix:.bam"]
+TMP_DIR = ["plain"]

@@ -1,0 +1,56 @@
+schema = "rupicard-routing/1"
+tool = "CollectIlluminaLaneMetrics"
+
+[names]
+CREATE_MD5_FILE = []
+FILE_EXTENSION = ["EXT"]
+OUTPUT_DIRECTORY = []
+OUTPUT_PREFIX = ["O"]
+RUN_DIRECTORY = []
+VALIDATION_STRINGENCY = []
+
+[[rule]]
+id = "run-modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular"]
+require = ["RUN_DIRECTORY", "OUTPUT_DIRECTORY", "OUTPUT_PREFIX"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.values]
+CREATE_MD5_FILE = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+[rule.paths]
+FILE_EXTENSION = ["plain"]
+OUTPUT_DIRECTORY = ["plain"]
+OUTPUT_PREFIX = ["plain"]
+RUN_DIRECTORY = ["plain"]
+
+[[rule]]
+id = "run-legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular"]
+require = ["RUN_DIRECTORY", "OUTPUT_DIRECTORY", "OUTPUT_PREFIX"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.values]
+CREATE_MD5_FILE = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT", "LENIENT", "SILENT"]
+[rule.paths]
+FILE_EXTENSION = ["plain"]
+OUTPUT_DIRECTORY = ["plain"]
+OUTPUT_PREFIX = ["plain"]
+RUN_DIRECTORY = ["plain"]

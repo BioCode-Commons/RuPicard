@@ -1,0 +1,10 @@
+[package]
+name = "commons-math"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Pure Rust subset of Apache Commons Math 3.6.1 for JVM-compatible statistics"
+
+[lints]
+workspace = true

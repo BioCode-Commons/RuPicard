@@ -1,0 +1,222 @@
+# Requires checked run-folder preflight. See status/CMD-runfolder.md.
+schema = "rupicard-routing/1"
+tool = "ExtractIlluminaBarcodes"
+
+[names]
+BARCODE = []
+BARCODE_FILE = []
+BASECALLS_DIR = ["B"]
+CREATE_MD5_FILE = []
+LANE = ["L"]
+MAX_MISMATCHES = []
+MAX_NO_CALLS = []
+METRICS_FILE = ["M"]
+MINIMUM_BASE_QUALITY = ["Q"]
+MIN_MISMATCH_DELTA = []
+NUM_PROCESSORS = []
+OUTPUT_DIR = []
+QUIET = []
+READ_STRUCTURE = ["RS"]
+VERBOSITY = []
+
+[[rule]]
+id = "single-modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular"]
+require = ["BASECALLS_DIR", "LANE", "READ_STRUCTURE", "BARCODE", "METRICS_FILE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.values]
+LANE = ["1"]
+READ_STRUCTURE = ["25T8B25T"]
+BARCODE = ["CAATAGTC", "AAAAAAAA", "TTGTCTAT", "ACGTACGT"]
+NUM_PROCESSORS = ["1"]
+MAX_MISMATCHES = ["0", "1", "2"]
+MIN_MISMATCH_DELTA = ["1", "2"]
+MAX_NO_CALLS = ["0", "1", "2"]
+MINIMUM_BASE_QUALITY = ["0", "10", "30"]
+VERBOSITY = ["INFO", "WARNING", "ERROR"]
+QUIET = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+[rule.paths]
+BASECALLS_DIR = ["plain"]
+METRICS_FILE = ["plain"]
+OUTPUT_DIR = ["plain"]
+[rule.count]
+LANE = [1, 1]
+BARCODE = [1, 4]
+
+[[rule]]
+id = "single-legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular"]
+require = ["BASECALLS_DIR", "LANE", "READ_STRUCTURE", "BARCODE", "METRICS_FILE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.values]
+LANE = ["1"]
+READ_STRUCTURE = ["25T8B25T"]
+BARCODE = ["CAATAGTC", "AAAAAAAA", "TTGTCTAT", "ACGTACGT"]
+NUM_PROCESSORS = ["1"]
+MAX_MISMATCHES = ["0", "1", "2"]
+MIN_MISMATCH_DELTA = ["1", "2"]
+MAX_NO_CALLS = ["0", "1", "2"]
+MINIMUM_BASE_QUALITY = ["0", "10", "30"]
+VERBOSITY = ["INFO", "WARNING", "ERROR"]
+QUIET = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+[rule.paths]
+BASECALLS_DIR = ["plain"]
+METRICS_FILE = ["plain"]
+OUTPUT_DIR = ["plain"]
+[rule.count]
+LANE = [1, 1]
+BARCODE = [1, 4]
+
+[[rule]]
+id = "dual-modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular"]
+require = ["BASECALLS_DIR", "LANE", "READ_STRUCTURE", "BARCODE", "METRICS_FILE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.values]
+LANE = ["1"]
+READ_STRUCTURE = ["25T8B8B25T"]
+BARCODE = ["CAATAGTCCGACTCTC"]
+NUM_PROCESSORS = ["1"]
+MAX_MISMATCHES = ["0", "1", "2"]
+MIN_MISMATCH_DELTA = ["1", "2"]
+MAX_NO_CALLS = ["0", "1", "2"]
+MINIMUM_BASE_QUALITY = ["0", "10", "30"]
+VERBOSITY = ["INFO", "WARNING", "ERROR"]
+QUIET = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+[rule.paths]
+BASECALLS_DIR = ["plain"]
+METRICS_FILE = ["plain"]
+OUTPUT_DIR = ["plain"]
+[rule.count]
+LANE = [1, 1]
+BARCODE = [1, 1]
+
+[[rule]]
+id = "dual-legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular"]
+require = ["BASECALLS_DIR", "LANE", "READ_STRUCTURE", "BARCODE", "METRICS_FILE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.values]
+LANE = ["1"]
+READ_STRUCTURE = ["25T8B8B25T"]
+BARCODE = ["CAATAGTCCGACTCTC"]
+NUM_PROCESSORS = ["1"]
+MAX_MISMATCHES = ["0", "1", "2"]
+MIN_MISMATCH_DELTA = ["1", "2"]
+MAX_NO_CALLS = ["0", "1", "2"]
+MINIMUM_BASE_QUALITY = ["0", "10", "30"]
+VERBOSITY = ["INFO", "WARNING", "ERROR"]
+QUIET = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+[rule.paths]
+BASECALLS_DIR = ["plain"]
+METRICS_FILE = ["plain"]
+OUTPUT_DIR = ["plain"]
+[rule.count]
+LANE = [1, 1]
+BARCODE = [1, 1]
+
+[[rule]]
+id = "sheet-modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular"]
+require = ["BASECALLS_DIR", "LANE", "READ_STRUCTURE", "BARCODE_FILE", "METRICS_FILE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.values]
+LANE = ["1"]
+READ_STRUCTURE = ["25T8B25T"]
+NUM_PROCESSORS = ["1"]
+MAX_MISMATCHES = ["0", "1", "2"]
+MIN_MISMATCH_DELTA = ["1", "2"]
+MAX_NO_CALLS = ["0", "1", "2"]
+MINIMUM_BASE_QUALITY = ["0", "10", "30"]
+VERBOSITY = ["INFO", "WARNING", "ERROR"]
+QUIET = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+[rule.paths]
+BASECALLS_DIR = ["plain"]
+METRICS_FILE = ["plain"]
+OUTPUT_DIR = ["plain"]
+BARCODE_FILE = ["plain"]
+[rule.count]
+LANE = [1, 1]
+
+[[rule]]
+id = "sheet-legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8", "C", "POSIX"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-regular", "output-regular"]
+require = ["BASECALLS_DIR", "LANE", "READ_STRUCTURE", "BARCODE_FILE", "METRICS_FILE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.values]
+LANE = ["1"]
+READ_STRUCTURE = ["25T8B25T"]
+NUM_PROCESSORS = ["1"]
+MAX_MISMATCHES = ["0", "1", "2"]
+MIN_MISMATCH_DELTA = ["1", "2"]
+MAX_NO_CALLS = ["0", "1", "2"]
+MINIMUM_BASE_QUALITY = ["0", "10", "30"]
+VERBOSITY = ["INFO", "WARNING", "ERROR"]
+QUIET = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+[rule.paths]
+BASECALLS_DIR = ["plain"]
+METRICS_FILE = ["plain"]
+OUTPUT_DIR = ["plain"]
+BARCODE_FILE = ["plain"]
+[rule.count]
+LANE = [1, 1]

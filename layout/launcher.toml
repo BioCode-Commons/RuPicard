@@ -1,0 +1,12 @@
+# RuPicard launcher pins (P0-LAUNCH; PLAN-v1 4.2, PLAN-v2 2.4). Only the lead edits this file.
+# The launcher reads it from the checkout it was built from, never from the environment.
+# The stock route uses java and picard_jar as they are (the same paths the harness's stock
+# side uses); the native route verifies every hash and the version before a JVM starts.
+schema = "rupicard-launcher-pins/1"
+java = "/home/wxedward/opt/jdk-17/bin/java"
+java_sha256 = "c561f8faf179d99738edff775993c5363f9d5166778831fef7d362c7936dd70f"
+libjvm = "/home/wxedward/opt/jdk-17/lib/server/libjvm.so"
+libjvm_sha256 = "94e3812c6ae400244c2333d6a7e2d45c56dfde010a102d2316a53146df269e07"
+java_runtime_version = "17.0.21.1+2"
+picard_jar = "/home/wxedward/opt/picard-3.5.0/picard.jar"
+picard_jar_sha256 = "b7d97861c3a54ba5a421f5a317f38382f955803862d30ef4aca2bcdc54943631"

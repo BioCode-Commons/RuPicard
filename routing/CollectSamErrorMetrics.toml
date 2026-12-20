@@ -1,0 +1,95 @@
+# Default 26 reports and whole reference. No VCF, intervals or subsampling.
+schema = "rupicard-routing/1"
+tool = "CollectSamErrorMetrics"
+
+[names]
+INPUT = ["I"]
+OUTPUT = ["O"]
+TMP_DIR = []
+REFERENCE_SEQUENCE = ["R"]
+MIN_MAPPING_Q = ["MQ"]
+MIN_BASE_Q = ["BQ"]
+MAX_LOCI = ["MAX"]
+PRIOR_Q = ["PE"]
+PROGRESS_STEP_INTERVAL = []
+MAX_RECORDS_IN_RAM = []
+VERBOSITY = []
+QUIET = []
+VALIDATION_STRINGENCY = []
+COMPRESSION_LEVEL = []
+CREATE_INDEX = []
+CREATE_MD5_FILE = []
+USE_JDK_DEFLATER = ["use_jdk_deflater"]
+USE_JDK_INFLATER = ["use_jdk_inflater"]
+
+[[rule]]
+id = "modern"
+state = "implemented"
+syntax = "modern"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-cram", "output-regular"]
+require = ["INPUT", "OUTPUT", "REFERENCE_SEQUENCE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+MAX_LOCI = [0, 9223372036854775807]
+MIN_BASE_Q = [0, 2147483647]
+MIN_MAPPING_Q = [0, 2147483647]
+PROGRESS_STEP_INTERVAL = [1, 2147483647]
+[rule.values]
+PRIOR_Q = ["10", "20", "30", "40"]
+VERBOSITY = ["INFO", "WARNING", "ERROR"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT"]
+COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["true", "false"]
+USE_JDK_INFLATER = ["false"]
+[rule.paths]
+REFERENCE_SEQUENCE = ["suffix:.fa", "suffix:.fasta", "suffix:.fna"]
+INPUT = ["suffix:.bam", "suffix:.sam"]
+OUTPUT = ["plain"]
+TMP_DIR = ["plain"]
+
+[[rule]]
+id = "legacy"
+state = "implemented"
+syntax = "legacy"
+jvm = ["heap", "tmpdir"]
+locale = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "de_DE.UTF-8", "de_DE.utf8", "ja_JP.UTF-8", "ja_JP.utf8", "tr_TR.UTF-8", "tr_TR.utf8"]
+locale_mixed = true
+timezone_any = true
+timezone_unset = true
+preflight = ["input-cram", "output-regular"]
+require = ["INPUT", "OUTPUT", "REFERENCE_SEQUENCE"]
+[rule.properties]
+"user.language" = ["de", "ja", "tr", "en"]
+"user.country" = ["DE", "JP", "TR", "US"]
+[rule.range]
+MAX_RECORDS_IN_RAM = [1, 2147483647]
+MAX_LOCI = [0, 9223372036854775807]
+MIN_BASE_Q = [0, 2147483647]
+MIN_MAPPING_Q = [0, 2147483647]
+PROGRESS_STEP_INTERVAL = [1, 2147483647]
+[rule.values]
+PRIOR_Q = ["10", "20", "30", "40"]
+VERBOSITY = ["INFO", "WARNING", "ERROR"]
+QUIET = ["true", "false"]
+VALIDATION_STRINGENCY = ["STRICT"]
+COMPRESSION_LEVEL = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+CREATE_INDEX = ["true", "false"]
+CREATE_MD5_FILE = ["true", "false"]
+USE_JDK_DEFLATER = ["true", "false"]
+USE_JDK_INFLATER = ["false"]
+[rule.paths]
+REFERENCE_SEQUENCE = ["suffix:.fa", "suffix:.fasta", "suffix:.fna"]
+INPUT = ["suffix:.bam", "suffix:.sam"]
+OUTPUT = ["plain"]
+TMP_DIR = ["plain"]
