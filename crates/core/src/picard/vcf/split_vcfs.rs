@@ -1,119 +1,102 @@
 //! Port of `picard/vcf/SplitVcfs.java` (owner: T05).
 
-use crate::helpers::{hts_records, hts_vcf, hts_vcf2, hts_vcfindex};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::nio::picard_hts_path::PicardHtsPath;
-use crate::picard::picard_exception::throwable;
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::runtime;
+use super::{make_sites_only_vcf::MISSING_DICTIONARY, vcf_format_converter::VariantOutput};
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files, local_path};
+use ruhtsjdk::htsjdk::{
+    samtools::SamReaderFactory,
+    variant::{
+        variantcontext::writer::{Options, VariantContextWriterBuilder},
+        vcf::VCFReader,
+    },
+};
 
-const CLASS: &str = "picard.vcf.SplitVcfs";
-#[derive(Default)]
-pub struct SplitVcfs;
+pub struct SplitVcfs {
+    pub create_index: bool,
+    pub reference_sequence: Option<String>,
+}
 
-impl<T: Transport> Program<T> for SplitVcfs {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let Value::HtsPath { raw, .. } = hts_records::field(clp, CLASS, "INPUT")? else {
-            return Err(Fault::Internal("missing INPUT".into()));
-        };
-        let input = PicardHtsPath::new(raw).to_file(clp.ch)?;
-        let snps = hts_vcf::file(clp, CLASS, "SNP_OUTPUT")?;
-        let indels = hts_vcf::file(clp, CLASS, "INDEL_OUTPUT")?;
-        let Value::Bool(strict) = hts_records::field(clp, CLASS, "STRICT")? else {
-            return Err(Fault::Internal("missing STRICT".into()));
-        };
-        let mut progress = hts_vcf2::Progress::new(clp.ch, CLASS, 10000, "Processed")?;
-        let mut reader = hts_vcf::Variants::open(clp.ch, &input)?;
-        let header = &reader.header().clone();
-        // The reference dictionary is read even without indexing. Neither
-        // output header is replaced with it.
-        let opts = hts_records::common(clp)?;
-        let dict = match hts_vcf2::dictionary(clp, CLASS)? {
-            Some(d) => Some(d),
-            None => header.getSequenceDictionary().map_err(hts_vcf::unmapped)?,
-        };
-        if opts.create_index && dict.is_none() {
-            return Err(hts_records::exception(
-                clp.ch,
-                "picard.PicardException",
-                Some("A sequence dictionary must be available (either through the input file or by setting it explicitly) when creating indexed output.".into()),
-            ));
+impl Default for SplitVcfs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(non_snake_case)]
+impl SplitVcfs {
+    pub fn new() -> Self {
+        Self {
+            create_index: true,
+            reference_sequence: None,
         }
-        let mut snp = hts_vcfindex::writer(clp.ch, &snps, &opts, dict.clone())?;
-        let mut indel = match hts_vcfindex::writer(clp.ch, &indels, &opts, dict) {
-            Ok(indel) => indel,
-            Err(e) => return snp.finish(clp.ch, Err(e)).map(|()| 0),
+    }
+
+    pub fn doWork(
+        &self,
+        input: &str,
+        snp: &str,
+        indel: &str,
+        dict: Option<&str>,
+        strict: bool,
+    ) -> NativeResult<i32> {
+        let path = local_path(input)?;
+        let input = path.to_str().ok_or("Non-UTF8 file name")?;
+        check_files(&[input], None)?;
+        let mut reader = super::vcf_format_converter::open_variant_reader(&path, false)?;
+        let header = reader.getFileHeader();
+        // An explicit dictionary is read even when indexing is disabled.
+        // It is used by the writers without replacing either output header.
+        let dictionary = if let Some(dict) = dict {
+            let reference = self
+                .reference_sequence
+                .as_deref()
+                .map(local_path)
+                .transpose()?;
+            let sam_header = SamReaderFactory::makeDefault()
+                .referenceSequenceNullable(reference.as_deref())?
+                .getFileHeaderPath(local_path(dict)?)?;
+            Some(sam_header.getSequenceDictionary().clone())
+        } else {
+            header.getSequenceDictionary()?
         };
-        let result = (|| {
-            snp.header(clp.ch, header)?;
-            indel.header(clp.ch, header)?;
-            let mut skipped = 0i32;
-            let mut it = reader
-                .iterator()
-                .map_err(|e| hts_vcf::read_error(clp.ch, &input, e))?
-                .peekable();
-            // Keep consecutive rows for the same writer together, stopping at
-            // progress boundaries. Neither stream can overtake the other.
-            while let Some(row) = it.next() {
-                let vc = row.map_err(|e| hts_vcf::read_error(clp.ch, &input, e))?;
-                let indel_row = vc.isIndel();
-                let mut chrom = vc.getContig().to_owned();
-                let mut pos = vc.getStart();
-                let mut n = 1;
-                if indel_row || vc.isSNP() {
-                    let out = if indel_row { &mut indel } else { &mut snp };
-                    let mut rows = vec![Ok(vc)];
-                    while rows.len() < 512
-                        && rows.len() < progress.remaining()
-                        && it.peek().is_some_and(|r| {
-                            r.as_ref()
-                                .is_ok_and(|v| if indel_row { v.isIndel() } else { v.isSNP() })
-                        })
-                    {
-                        let Some(Ok(next)) = it.next() else {
-                            unreachable!()
-                        };
-                        chrom.clear();
-                        chrom.push_str(next.getContig());
-                        pos = next.getStart();
-                        rows.push(Ok(next));
-                    }
-                    n = rows.len();
-                    hts_vcf2::records(clp.ch, &input, &mut rows.into_iter(), header, out, None)?;
+        if self.create_index && dictionary.is_none() {
+            return Err(MISSING_DICTIONARY.into());
+        }
+
+        let mut builder = VariantContextWriterBuilder::new();
+        builder
+            .setReferenceDictionary(dictionary)
+            .clearOptions()
+            .modifyOption(Options::INDEX_ON_THE_FLY, self.create_index);
+        check_files(&[input], Some(snp))?;
+        builder.setOutputFile(snp)?;
+        let mut snp_writer = VariantOutput::build(&mut builder, snp)?;
+        check_files(&[input], Some(indel))?;
+        builder.setOutputFile(indel)?;
+        let mut indel_writer = VariantOutput::build(&mut builder, indel)?;
+        snp_writer.writeHeader(header)?;
+        indel_writer.writeHeader(header)?;
+
+        {
+            let mut iterator = reader.iterator()?;
+            for record in iterator.by_ref() {
+                let context = record?;
+                if context.isIndel() {
+                    indel_writer.add(context)?;
+                } else if context.isSNP() {
+                    snp_writer.add(context)?;
                 } else if strict {
-                    let msg = JavaString::of(&format!("Found a record with type {}", vc.getType()));
-                    return Err(throwable(
-                        clp.ch,
-                        "java.lang.IllegalStateException",
-                        Some(&msg),
-                        None,
-                    ));
-                } else {
-                    skipped = skipped.wrapping_add(1);
+                    return Err(format!(
+                        "java.lang.IllegalStateException: Found a record with type {}",
+                        context.getType().name()
+                    )
+                    .into());
                 }
-                progress.advance(clp.ch, n, &chrom, pos)?;
             }
-            if skipped > 0 {
-                let text = JavaString::of(&format!(
-                    "Found {skipped} records that didn't match SNP or INDEL"
-                ));
-                runtime::log(
-                    clp.ch,
-                    CLASS,
-                    runtime::Level::Debug,
-                    None,
-                    &[Value::Str(text)],
-                )?;
-            }
-            drop(it);
-            reader
-                .close()
-                .map_err(|e| hts_vcf::read_error(clp.ch, &input, e))
-        })();
-        let result = snp.finish(clp.ch, result);
-        indel.finish(clp.ch, result)?;
+            iterator.close();
+        }
+        reader.close()?;
+        snp_writer.close()?;
+        indel_writer.close()?;
         Ok(0)
     }
 }

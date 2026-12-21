@@ -1,148 +1,148 @@
-//! Port of `picard/vcf/VcfToIntervalList.java` (owner: T05).
+//! Port of picard/vcf/VcfToIntervalList.java (owner: T05).
 
-use std::cell::RefCell;
-use std::{fs, io};
-
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::{
     samtools::{
-        SAMFileHeader,
-        util::{IntervalListWriter, IntervalMergerIterator},
+        SAMFileHeader, SAMTextHeaderCodec,
+        util::{IOUtil, Interval, IntervalMergerIterator},
     },
     variant::vcf::{VCFFileReader, VCFReader},
 };
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::arguments::{self, Target};
-use rupicard_spi::{bytes, runtime};
-
-use crate::helpers::hts_vcf::{file, read_error};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::picard_exception::{picard_exception_from, throwable};
-
-const CLASS: &str = "picard.vcf.VcfToIntervalList";
+use std::{
+    cell::Cell,
+    fs,
+    io::{self, Write},
+};
 
 #[derive(Default)]
 pub struct VcfToIntervalList;
 
-fn write_error<T: Transport>(ch: &mut Channel<T>, e: io::Error) -> Fault {
-    match e.kind() {
-        io::ErrorKind::FileTooLarge => throwable(
-            ch,
-            "java.io.IOException",
-            Some(&JavaString::of("File too large")),
-            None,
-        ),
-        _ => Fault::Internal(format!("unmapped interval output error: {e}")),
+#[allow(non_snake_case)]
+impl VcfToIntervalList {
+    pub const INCLUDE_FILTERED_SHORT_NAME: &'static str = "IF";
+
+    pub fn doWork(
+        input: &str,
+        output: &str,
+        include_filtered: bool,
+        variant_id_method: &str,
+    ) -> NativeResult<i32> {
+        let concatenate_ids = match variant_id_method {
+            "CONCAT_ALL" => true,
+            "USE_FIRST" => false,
+            other => return Err(format!("Invalid VARIANT_ID_METHOD: {other}").into()),
+        };
+        check_files(&[input], Some(output))?;
+        let mut reader = super::vcf_format_converter::open_variant_reader(input, false)?;
+        let result = convert(
+            &mut reader,
+            input,
+            output,
+            include_filtered,
+            concatenate_ids,
+        );
+        let closed = reader.close();
+        result?;
+        closed?;
+        Ok(0)
     }
 }
 
-// try-with-resources keeps the original error and suppresses a close failure.
-fn close<T: Transport>(
-    ch: &mut Channel<T>,
-    body: Result<(), Fault>,
-    closed: Result<(), Fault>,
-) -> Result<(), Fault> {
-    match (body, closed) {
-        (Err(Fault::Thrown(first)), Err(Fault::Thrown(second))) => {
-            runtime::token_suppress(ch, first.id, second.id)?;
-            Err(Fault::Thrown(first))
-        }
-        (r, c) => r.and(c),
-    }
-}
-
-fn convert<T: Transport>(
-    ch: &mut Channel<T>,
+fn convert(
     reader: &mut VCFFileReader,
-    input: &JavaString,
+    input: &str,
     output: &str,
-    include: bool,
-    concat: bool,
-) -> Result<(), Fault> {
-    // Creating the iterator reads the first record before the output opens.
-    let vcf_header = reader.getFileHeader().clone();
-    let intervals = reader
-        .toIntervals(include)
-        .map_err(|e| read_error(ch, input, e))?;
-    let header = SAMFileHeader::withSequenceDictionary(
-        vcf_header
-            .getSequenceDictionary()
-            .map_err(|e| Fault::Internal(e.to_string()))?
-            .unwrap_or_default(),
-    );
-    let mut writer = IntervalListWriter::withHeader(output, &header)
-        .map_err(|e| Fault::Internal(format!("opening interval output: {e}")))?;
+    include_filtered: bool,
+    concatenate_ids: bool,
+) -> NativeResult<()> {
+    // Creating the cursor reads the first record before the output opens.
+    let header = reader.getFileHeader().clone();
+    let intervals = reader.toIntervals(include_filtered)?;
+    let Some(dictionary) = header.getSequenceDictionary()? else {
+        // SAMTextHeaderCodec dereferences the null dictionary after opening
+        // the file, before flushing @HD. A failed constructor never closes
+        // the gzip stream, leaving just the header written by GZIPOutputStream.
+        let mut file = fs::File::create(output)?;
+        if IOUtil::hasGzipFileExtension(output) {
+            file.write_all(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff])?;
+        }
+        return Err("java.lang.NullPointerException: Missing sequence dictionary".into());
+    };
+    // IntervalListWriter in the pinned library fixes gzip at level 5. Use
+    // its header codec and IOUtil so Picard's configured level is honored.
+    let header = SAMFileHeader::withSequenceDictionary(dictionary);
+    let mut writer = IOUtil::openFileForBufferedWriting(output)?;
+    SAMTextHeaderCodec::new().encode(&mut writer, &header)?;
 
-    // The merger accepts infallible input. On a failed lookahead it must
-    // never emit the accumulated group as if the source had reached EOF.
-    let failure = RefCell::new(None);
+    let result = write_merged(intervals, concatenate_ids, &mut writer);
+    let closed = writer.flush().and_then(|()| writer.get_mut().close());
+    drop(writer);
+    // Resource closure never replaces the original failure. Only IOExceptions
+    // from writing rows or closing the writer trigger Picard's rename.
+    match result.and(closed.map_err(Failure::Write)) {
+        Ok(()) => Ok(()),
+        Err(Failure::Read(error)) => Err(error),
+        Err(Failure::Write(error)) => {
+            quarantine_output(input, output);
+            Err(format!(
+                "picard.PicardException: Trouble writing IntervalList. Renamed <OUTPUT> to <OUTPUT>.incomplete to avoid misuse. {error}"
+            ).into())
+        }
+    }
+}
+
+enum Failure {
+    Read(Box<dyn std::error::Error>),
+    Write(io::Error),
+}
+
+fn write_merged(
+    intervals: impl Iterator<Item = io::Result<Interval>>,
+    concatenate_ids: bool,
+    writer: &mut impl Write,
+) -> Result<(), Failure> {
+    // The merger accepts infallible input. A failed lookahead must not
+    // emit the accumulated group as if the source had reached EOF.
+    let failure = Cell::new(None);
     let rows = intervals.map_while(|row| match row {
         Ok(interval) => Some(interval),
-        Err(e) => {
-            failure.replace(Some(e));
+        Err(error) => {
+            failure.set(Some(error));
             None
         }
     });
-    let mut merged = IntervalMergerIterator::new(rows, true, false, concat);
-    let result = (|| {
-        loop {
-            let next = merged.next();
-            if let Some(e) = failure.take() {
-                return Err(read_error(ch, input, e));
-            }
-            let Some(interval) = next else { return Ok(()) };
-            writer
-                .write(&interval.map_err(Fault::Internal)?)
-                .map_err(|e| write_error(ch, e))?;
+    let mut merged = IntervalMergerIterator::new(rows, true, false, concatenate_ids);
+    loop {
+        let next = merged.next();
+        if let Some(error) = failure.take() {
+            return Err(Failure::Read(error.into()));
         }
-    })();
-    let closed = writer.close().map_err(|e| write_error(ch, e));
-    match close(ch, result, closed) {
-        Err(Fault::Thrown(t)) if runtime::token_instanceof(ch, t.id, "java.io.IOException")? => {
-            if fs::rename(output, format!("{output}.incomplete")).is_err() {
-                let _ = fs::remove_file(output);
-            }
-            let message = JavaString::of(
-                "Trouble writing IntervalList. Renamed <OUTPUT> to <OUTPUT>.incomplete to avoid misuse.",
-            );
-            Err(picard_exception_from(ch, &message, &t))
-        }
-        result => result,
+        let Some(interval) = next else { return Ok(()) };
+        let interval = interval.map_err(|e| Failure::Read(e.into()))?;
+        let contig = interval.getContig().ok_or_else(|| {
+            Failure::Read("java.lang.NullPointerException: Missing contig".into())
+        })?;
+        writeln!(
+            writer,
+            "{}\t{}\t{}\t{}\t{}",
+            contig,
+            interval.getStart(),
+            interval.getEnd(),
+            interval.getStrand().encode(),
+            interval.getName().unwrap_or(".")
+        )
+        .map_err(Failure::Write)?;
     }
 }
 
-impl<T: Transport> Program<T> for VcfToIntervalList {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        // input-regular has already opened INPUT and checked readability.
-        let input = file(clp, CLASS, "INPUT")?;
-        let output = file(clp, CLASS, "OUTPUT")?;
-        bytes::assert_file_is_writable(clp.ch, &output)?;
-        let Value::Enum { name, .. } =
-            arguments::field_get(clp.ch, Target::Static, CLASS, "VARIANT_ID_METHOD")?
-        else {
-            return Err(Fault::Internal("VARIANT_ID_METHOD missing".into()));
-        };
-        let Value::Bool(include) = arguments::field_get(
-            clp.ch,
-            Target::Object(clp.carrier),
-            CLASS,
-            "INCLUDE_FILTERED",
-        )?
-        else {
-            return Err(Fault::Internal("INCLUDE_FILTERED missing".into()));
-        };
-        let mut reader = VCFFileReader::withRequirement(input.to_string_lossy(), false)
-            .map_err(|e| read_error(clp.ch, &input, e))?;
-        let result = convert(
-            clp.ch,
-            &mut reader,
-            &input,
-            &output.to_string_lossy(),
-            include,
-            name.eq_str("CONCAT_ALL"),
-        );
-        let closed = reader.close().map_err(|e| read_error(clp.ch, &input, e));
-        close(clp.ch, result, closed).map(|()| 0)
+fn quarantine_output(input: &str, output: &str) {
+    // Never rename devices or replace the input through an alias.
+    if !fs::symlink_metadata(output).is_ok_and(|meta| meta.is_file() || meta.is_symlink()) {
+        return;
+    }
+    let incomplete = format!("{output}.incomplete");
+    if check_files(&[input], Some(&incomplete)).is_err() || fs::rename(output, &incomplete).is_err()
+    {
+        let _ = fs::remove_file(output);
     }
 }

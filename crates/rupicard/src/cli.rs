@@ -62,6 +62,14 @@ use rupicard_core::picard::{
         bed_to_interval_list::BedToIntervalList, interval_list_to_bed::IntervalListToBed,
         lift_over_interval_list::LiftOverIntervalList,
     },
+    vcf::{
+        fix_vcf_header::FixVcfHeader, gather_vcfs::GatherVcfs,
+        genotype_concordance::GenotypeConcordance, make_sites_only_vcf::MakeSitesOnlyVcf,
+        make_vcf_sample_name_map::MakeVcfSampleNameMap, merge_vcfs::MergeVcfs,
+        rename_sample_in_vcf::RenameSampleInVcf, sort_vcf::SortVcf, split_vcfs::SplitVcfs,
+        update_vcf_sequence_dictionary::UpdateVcfSequenceDictionary,
+        vcf_format_converter::VcfFormatConverter, vcf_to_interval_list::VcfToIntervalList,
+    },
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -392,6 +400,8 @@ impl Options {
                 }
             } else {
                 let value = match key {
+                    "INTERSECT_INTERVALS" if tool == "GenotypeConcordance" => "true",
+                    "MIN_GQ" | "MIN_DP" if tool == "GenotypeConcordance" => "0",
                     "STOP_AFTER" | "PADDING" | "BREAK_BANDS_AT_MULTIPLES_OF" => "0",
                     "USE_ORIGINAL_QUALITIES" | "ASSUME_SORTED"
                         if matches!(
@@ -807,6 +817,131 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 reject: opts.opt("REJECT"),
             }
             .doWork();
+        }
+        "GenotypeConcordance" => {
+            let mut job = GenotypeConcordance {
+                truth_vcf: opts.req("TRUTH_VCF")?,
+                call_vcf: opts.req("CALL_VCF")?,
+                truth_sample: opts.opt("TRUTH_SAMPLE"),
+                call_sample: opts.opt("CALL_SAMPLE"),
+                output: opts.req("OUTPUT")?,
+                output_vcf: opts.flag("OUTPUT_VCF", false),
+                intervals: opts.all("INTERVALS"),
+                intersect_intervals: opts.flag("INTERSECT_INTERVALS", true),
+                min_gq: opts.int("MIN_GQ", 0)?,
+                min_dp: opts.int("MIN_DP", 0)?,
+                output_all_rows: opts.flag("OUTPUT_ALL_ROWS", false),
+                use_vcf_index: opts.flag("USE_VCF_INDEX", false),
+                missing_sites_hom_ref: opts.flag("MISSING_SITES_HOM_REF", false),
+                ignore_filter_status: opts.flag("IGNORE_FILTER_STATUS", false),
+                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                snp_counter: Default::default(),
+                indel_counter: Default::default(),
+            };
+            return job.doWork();
+        }
+        "FixVcfHeader" => {
+            return FixVcfHeader::doWork(
+                opts.req("INPUT")?,
+                opts.req("OUTPUT")?,
+                opts.opt("HEADER"),
+                opts.int("CHECK_FIRST_N_RECORDS", -1)?,
+                opts.flag("ENFORCE_SAME_SAMPLES", true),
+            );
+        }
+        "GatherVcfs" => {
+            let mut job = GatherVcfs::new();
+            job.create_index = opts.flag("CREATE_INDEX", job.create_index);
+            return job.doWork(
+                opts.all("INPUT"),
+                opts.req("OUTPUT")?,
+                opts.all("COMMENT"),
+                opts.flag("REORDER_INPUT_BY_FIRST_VARIANT", false),
+            );
+        }
+        "MergeVcfs" => {
+            let mut job = MergeVcfs::new();
+            job.create_index = opts.flag("CREATE_INDEX", job.create_index);
+            job.reference_sequence = opts.opt("REFERENCE_SEQUENCE").map(str::to_owned);
+            return job.doWork(
+                opts.all("INPUT"),
+                opts.req("OUTPUT")?,
+                opts.opt("SEQUENCE_DICTIONARY"),
+                opts.all("COMMENT"),
+            );
+        }
+        "SortVcf" => {
+            let mut job = SortVcf::new();
+            job.create_index = opts.flag("CREATE_INDEX", job.create_index);
+            job.reference_sequence = opts.opt("REFERENCE_SEQUENCE").map(str::to_owned);
+            return job.doWork(
+                opts.all("INPUT"),
+                opts.req("OUTPUT")?,
+                opts.opt("SEQUENCE_DICTIONARY"),
+                opts.int("MAX_RECORDS_IN_RAM", 500_000)?,
+                opts.all("TMP_DIR"),
+            );
+        }
+        "VcfFormatConverter" => {
+            let mut job = VcfFormatConverter::new();
+            job.create_index = opts.flag("CREATE_INDEX", job.create_index);
+            return job.doWork(
+                opts.req("INPUT")?,
+                opts.req("OUTPUT")?,
+                opts.flag("REQUIRE_INDEX", true),
+            );
+        }
+        "UpdateVcfSequenceDictionary" => {
+            return UpdateVcfSequenceDictionary::doWork(
+                opts.req("INPUT")?,
+                opts.req("OUTPUT")?,
+                opts.req("SEQUENCE_DICTIONARY")?,
+                opts.flag("CREATE_INDEX", false),
+            );
+        }
+        "RenameSampleInVcf" => {
+            return RenameSampleInVcf::doWork(
+                opts.req("INPUT")?,
+                opts.req("OUTPUT")?,
+                opts.opt("OLD_SAMPLE_NAME"),
+                opts.req("NEW_SAMPLE_NAME")?,
+                opts.flag("CREATE_INDEX", false),
+            );
+        }
+        "SplitVcfs" => {
+            let mut job = SplitVcfs::new();
+            job.create_index = opts.flag("CREATE_INDEX", job.create_index);
+            job.reference_sequence = opts.opt("REFERENCE_SEQUENCE").map(str::to_owned);
+            return job.doWork(
+                opts.req("INPUT")?,
+                opts.req("SNP_OUTPUT")?,
+                opts.req("INDEL_OUTPUT")?,
+                opts.opt("SEQUENCE_DICTIONARY"),
+                opts.flag("STRICT", true),
+            );
+        }
+        "MakeSitesOnlyVcf" => {
+            let mut job = MakeSitesOnlyVcf::new();
+            job.create_index = opts.flag("CREATE_INDEX", job.create_index);
+            return job.doWork(
+                opts.req("INPUT")?,
+                opts.req("OUTPUT")?,
+                opts.all("SAMPLE").iter().map(String::as_str).collect(),
+            );
+        }
+        "MakeVcfSampleNameMap" => {
+            return MakeVcfSampleNameMap::doWork(
+                opts.all("INPUT").iter().map(String::as_str).collect(),
+                opts.req("OUTPUT")?,
+            );
+        }
+        "VcfToIntervalList" => {
+            return VcfToIntervalList::doWork(
+                opts.req("INPUT")?,
+                opts.req("OUTPUT")?,
+                opts.flag("INCLUDE_FILTERED", false),
+                opts.opt("VARIANT_ID_METHOD").unwrap_or("CONCAT_ALL"),
+            );
         }
         "BedToIntervalList" => BedToIntervalList::doWork(
             opts.req("INPUT")?,

@@ -8,7 +8,7 @@ use crate::picard::picard_exception::throwable;
 use ruhtsjdk::htsjdk::variant::{variantcontext::VariantContext, vcf::VCFHeader};
 use ruhtsjdk::htsjdk::{
     samtools::{SAMSequenceDictionary, SamReaderFactory},
-    variant::vcf::{VCFHeaderLine, VCFHeaderLineError, VCFUtils},
+    variant::vcf::VCFHeaderLineError,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -218,34 +218,6 @@ pub(crate) fn dictionary<T: Transport>(
     Ok(Some(h.getSequenceDictionary().clone()))
 }
 
-pub(crate) fn comments<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    class: &str,
-    key: &str,
-) -> Result<Vec<VCFHeaderLine>, Fault> {
-    let Value::List(values) = hts_records::field(clp, class, "COMMENT")? else {
-        return Err(Fault::Internal("missing COMMENT".into()));
-    };
-    values
-        .into_iter()
-        .map(|v| match v {
-            Value::Str(s) => VCFHeaderLine::new(key, s.to_string_lossy()).map_err(unmapped),
-            _ => Err(Fault::Internal("bad COMMENT".into())),
-        })
-        .collect()
-}
-
 pub(crate) fn header_error<T: Transport>(ch: &mut Channel<T>, e: VCFHeaderLineError) -> Fault {
     hts_records::exception(ch, e.className(), Some(e.getMessage()))
-}
-
-/// Merge declarations in input order, keeping Picard’s selected samples.
-pub(crate) fn merged<T: Transport>(
-    ch: &mut Channel<T>,
-    headers: &mut [VCFHeader],
-    samples: Vec<String>,
-) -> Result<VCFHeader, Fault> {
-    let meta = VCFUtils::smartMergeHeaders(headers, false)
-        .map_err(|e| hts_records::exception(ch, e.className(), Some(e.getMessage())))?;
-    VCFHeader::fromMetaDataAndSamples(meta, samples).map_err(|e| header_error(ch, e))
 }

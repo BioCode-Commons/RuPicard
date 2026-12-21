@@ -7,8 +7,8 @@ An incremental Rust rewrite of [Picard](https://github.com/broadinstitute/picard
 
 Build with `cargo build --release --locked -p rupicard --bin rupicard`.
 Run `target/release/rupicard --list-tools` to check availability. The default
-binary and `rupicard-native` use the same Rust dispatcher. The first 39
-commands are available. The remaining 82 return status 69 with no Java
+binary and `rupicard-native` use the same Rust dispatcher. The first 51
+commands are available. The remaining 70 return status 69 with no Java
 fallback. The upstream help and `--list-commands` include all 121 names.
 
 The standalone commands use RuHTSJDK at `8ff85f6`. The pinned Picard jar is

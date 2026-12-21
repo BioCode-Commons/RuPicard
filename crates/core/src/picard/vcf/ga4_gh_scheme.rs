@@ -1,56 +1,43 @@
 //! Port of `picard/vcf/GA4GHScheme.java` (owner: T26).
 
-// Rows are indexed by CallState, columns by TruthState. Both arrays use
-// enum declaration order, also used for OUTPUT_ALL_ROWS.
-pub(super) const TRUTH: [&str; 11] = [
-    "MISSING",
-    "HOM_REF",
-    "HET_REF_VAR1",
-    "HET_VAR1_VAR2",
-    "HOM_VAR1",
-    "NO_CALL",
-    "LOW_GQ",
-    "LOW_DP",
-    "VC_FILTERED",
-    "GT_FILTERED",
-    "IS_MIXED",
-];
-pub(super) const CALL: [&str; 17] = [
-    "MISSING",
-    "HOM_REF",
-    "HET_REF_VAR1",
-    "HET_VAR1_VAR2",
-    "HOM_VAR1",
-    "HET_REF_VAR2",
-    "HET_REF_VAR3",
-    "HET_VAR1_VAR3",
-    "HET_VAR3_VAR4",
-    "HOM_VAR2",
-    "HOM_VAR3",
-    "NO_CALL",
-    "LOW_GQ",
-    "LOW_DP",
-    "VC_FILTERED",
-    "GT_FILTERED",
-    "IS_MIXED",
-];
-#[rustfmt::skip]
-pub(super) const SCHEME:[[&str;11];17]=[
-    ["NA", "TN", "TN,FN", "FN", "FN", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // MISSING
-    ["TN", "TN", "TN,FN", "FN", "FN", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // HOM_REF
-    ["FP,TN", "FP,TN", "TP,TN", "TP,FN", "TP,FN", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // HET_REF_VAR1
-    ["FP", "FP", "TP,FP", "TP", "TP,FP,FN", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // HET_VAR1_VAR2
-    ["FP", "FP", "TP,FP", "TP,FN", "TP", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // HOM_VAR1
-    ["NA", "NA", "FP,TN,FN", "NA", "FP,FN", "NA", "NA", "NA", "NA", "NA", "NA"], // HET_REF_VAR2
-    ["NA", "NA", "NA", "FP,FN", "NA", "NA", "NA", "NA", "NA", "NA", "NA"], // HET_REF_VAR3
-    ["NA", "NA", "NA", "TP,FP,FN", "NA", "NA", "NA", "NA", "NA", "NA", "NA"], // HET_VAR1_VAR3
-    ["FP", "FP", "FP,FN", "FP,FN", "FP,FN", "NA", "NA", "NA", "NA", "NA", "NA"], // HET_VAR3_VAR4
-    ["NA", "NA", "FP,FN", "TP,FN", "FP,FN", "NA", "NA", "NA", "NA", "NA", "NA"], // HOM_VAR2
-    ["NA", "NA", "NA", "FP,FN", "NA", "NA", "NA", "NA", "NA", "NA", "NA"], // HOM_VAR3
-    ["EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // NO_CALL
-    ["EMPTY", "TN", "TN,FN", "FN", "FN", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // LOW_GQ
-    ["EMPTY", "TN", "TN,FN", "FN", "FN", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // LOW_DP
-    ["EMPTY", "TN", "TN,FN", "FN", "FN", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // VC_FILTERED
-    ["EMPTY", "TN", "TN,FN", "FN", "FN", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // GT_FILTERED
-    ["EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY", "EMPTY"], // IS_MIXED
-];
+use super::{
+    genotype_concordance_scheme::{
+        EMPTY, FN_ONLY, FP_FN, FP_ONLY, FP_TN, FP_TN_FN, GenotypeConcordanceScheme, NA, Row,
+        SchemeDefinition, TN_FN, TN_ONLY, TP_FN, TP_FP, TP_FP_FN, TP_ONLY, TP_TN,
+    },
+    genotype_concordance_states::CallState,
+};
+use crate::picard::cmdline::command_line_program::NativeResult;
+
+pub struct GA4GHScheme;
+
+#[allow(non_snake_case)]
+impl SchemeDefinition for GA4GHScheme {
+    fn initiateScheme(&self, scheme: &mut GenotypeConcordanceScheme) -> NativeResult<()> {
+        // Columns follow TruthState::ALL. Rows keep the order of Picard's addRow calls.
+        #[rustfmt::skip]
+        const ROWS: [(CallState, Row); CallState::ALL.len()] = [
+            (CallState::MISSING,       [NA,      TN_ONLY, TN_FN,    FN_ONLY,  FN_ONLY,  EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+            (CallState::HOM_REF,       [TN_ONLY, TN_ONLY, TN_FN,    FN_ONLY,  FN_ONLY,  EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+            (CallState::HET_REF_VAR1,  [FP_TN,   FP_TN,   TP_TN,    TP_FN,    TP_FN,    EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+            (CallState::HET_REF_VAR2,  [NA,      NA,      FP_TN_FN, NA,       FP_FN,    NA,    NA,    NA,    NA,    NA,    NA]),
+            (CallState::HET_REF_VAR3,  [NA,      NA,      NA,       FP_FN,    NA,       NA,    NA,    NA,    NA,    NA,    NA]),
+            (CallState::HET_VAR1_VAR2, [FP_ONLY, FP_ONLY, TP_FP,    TP_ONLY,  TP_FP_FN, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+            (CallState::HET_VAR1_VAR3, [NA,      NA,      NA,       TP_FP_FN, NA,       NA,    NA,    NA,    NA,    NA,    NA]),
+            (CallState::HET_VAR3_VAR4, [FP_ONLY, FP_ONLY, FP_FN,    FP_FN,    FP_FN,    NA,    NA,    NA,    NA,    NA,    NA]),
+            (CallState::HOM_VAR1,      [FP_ONLY, FP_ONLY, TP_FP,    TP_FN,    TP_ONLY,  EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+            (CallState::HOM_VAR2,      [NA,      NA,      FP_FN,    TP_FN,    FP_FN,    NA,    NA,    NA,    NA,    NA,    NA]),
+            (CallState::HOM_VAR3,      [NA,      NA,      NA,       FP_FN,    NA,       NA,    NA,    NA,    NA,    NA,    NA]),
+            (CallState::NO_CALL,       [EMPTY,   EMPTY,   EMPTY,    EMPTY,    EMPTY,    EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+            (CallState::VC_FILTERED,   [EMPTY,   TN_ONLY, TN_FN,    FN_ONLY,  FN_ONLY,  EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+            (CallState::GT_FILTERED,   [EMPTY,   TN_ONLY, TN_FN,    FN_ONLY,  FN_ONLY,  EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+            (CallState::LOW_GQ,        [EMPTY,   TN_ONLY, TN_FN,    FN_ONLY,  FN_ONLY,  EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+            (CallState::LOW_DP,        [EMPTY,   TN_ONLY, TN_FN,    FN_ONLY,  FN_ONLY,  EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+            (CallState::IS_MIXED,      [EMPTY,   EMPTY,   EMPTY,    EMPTY,    EMPTY,    EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]),
+        ];
+        for (call, entries) in &ROWS {
+            scheme.addRow(*call, entries)?;
+        }
+        Ok(())
+    }
+}

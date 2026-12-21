@@ -1,123 +1,292 @@
 //! Port of `picard/vcf/GenotypeConcordanceCounts.java` (owner: T26).
 
-use super::ga4_gh_scheme::{CALL, SCHEME, TRUTH};
-use crate::helpers::{hts_metrics2::Report, hts_wgs::caps};
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
+use super::genotype_concordance_scheme::GenotypeConcordanceScheme;
+use super::genotype_concordance_states::{
+    CallState, ContingencyState, TruthAndCallStates, TruthState,
 };
-use rupicard_spi::functions;
+use crate::picard::cmdline::command_line_program::NativeResult;
+use std::collections::{BTreeMap, HashSet};
 
-#[derive(Default)]
-pub(super) struct Counts(pub [[i64; 17]; 11]);
-#[derive(Default)]
-pub(super) struct Reports {
-    pub summary: Report,
-    pub detail: Report,
-    pub contingency: Report,
-}
-pub(super) const HEAD: &str = "VARIANT_TYPE\tTRUTH_SAMPLE\tCALL_SAMPLE";
-pub(super) const SUMMARY: &str = concat!(
-    "HET_SENSITIVITY\tHET_PPV\tHET_SPECIFICITY\tHOMVAR_SENSITIVITY\tHOMVAR_PPV\tHOMVAR_SPECIFICITY",
-    "\tVAR_SENSITIVITY\tVAR_PPV\tVAR_SPECIFICITY\tGENOTYPE_CONCORDANCE\tNON_REF_GENOTYPE_CONCORDANCE"
-);
-pub(super) const DETAIL: &str = "TRUTH_STATE\tCALL_STATE\tCOUNT\tCONTINGENCY_VALUES";
-pub(super) const CONTINGENCY: &str = "TP_COUNT\tTN_COUNT\tFP_COUNT\tFN_COUNT\tEMPTY_COUNT";
-
-fn text(s: &str) -> Value {
-    Value::Str(JavaString::of(s))
+#[derive(Debug, Clone, Default)]
+pub struct GenotypeConcordanceCounts {
+    // Histogram<TruthAndCallStates> stores double-valued bins, ordered by
+    // truth ordinal then call ordinal. The two finite domains fit a dense table.
+    counter: [[f64; CallState::ALL.len()]; TruthState::ALL.len()],
 }
 
-impl Counts {
-    pub fn report<T: Transport>(
+#[allow(non_snake_case)]
+impl GenotypeConcordanceCounts {
+    pub const HOM_REF_TRUTH_STATES: &'static [TruthState] = &[TruthState::HOM_REF];
+    pub const HET_TRUTH_STATES: &'static [TruthState] =
+        &[TruthState::HET_REF_VAR1, TruthState::HET_VAR1_VAR2];
+    pub const HOM_VAR_TRUTH_STATES: &'static [TruthState] = &[TruthState::HOM_VAR1];
+    pub const VAR_TRUTH_STATES: &'static [TruthState] = &[
+        TruthState::HET_REF_VAR1,
+        TruthState::HET_VAR1_VAR2,
+        TruthState::HOM_VAR1,
+        TruthState::HOM_REF,
+        TruthState::MISSING,
+    ];
+    pub const HOM_REF_CALL_STATES: &'static [CallState] = &[CallState::HOM_REF];
+    pub const HET_CALL_STATES: &'static [CallState] = &[
+        CallState::HET_REF_VAR1,
+        CallState::HET_REF_VAR2,
+        CallState::HET_REF_VAR3,
+        CallState::HET_VAR1_VAR2,
+        CallState::HET_VAR1_VAR3,
+        CallState::HET_VAR3_VAR4,
+    ];
+    pub const HOM_VAR_CALL_STATES: &'static [CallState] = &[
+        CallState::HOM_VAR1,
+        CallState::HOM_VAR2,
+        CallState::HOM_VAR3,
+    ];
+    pub const VAR_CALL_STATES: &'static [CallState] = &[
+        CallState::HET_REF_VAR1,
+        CallState::HET_REF_VAR2,
+        CallState::HET_REF_VAR3,
+        CallState::HET_VAR1_VAR2,
+        CallState::HET_VAR1_VAR3,
+        CallState::HET_VAR3_VAR4,
+        CallState::HOM_VAR1,
+        CallState::HOM_VAR2,
+        CallState::HOM_VAR3,
+    ];
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn increment(&mut self, states: TruthAndCallStates) {
+        self.incrementBy(states, 1.0);
+    }
+
+    pub fn incrementBy(&mut self, states: TruthAndCallStates, count: f64) {
+        self.counter[states.truth_state as usize][states.call_state as usize] += count;
+    }
+
+    pub fn getCounterSize(&self) -> f64 {
+        self.counter
+            .iter()
+            .flatten()
+            .fold(0.0, |sum, count| sum + count)
+    }
+
+    pub fn validateCountsAgainstScheme(
         &self,
-        ch: &mut Channel<T>,
-        out: &mut Reports,
-        ty: &str,
-        truth: &str,
-        call: &str,
-        all: bool,
-    ) -> Result<(), Fault> {
-        let labels = || vec![text(ty), text(truth), text(call)];
-        let mut total = [0i64; 5];
-        // Sensitivity, PPV, specificity for het, hom-var, all variants,
-        // followed by full and non-reference concordance.
-        let mut rates = [(false, 0., 0.); 11];
-        for (i, &t) in TRUTH.iter().enumerate() {
-            for (j, &c) in CALL.iter().enumerate() {
-                let n = self.0[i][j];
-                let states = SCHEME[j][i];
-                if all || n > 0 {
-                    let mut row = labels();
-                    row.extend([text(t), text(c), Value::Long(n), text(states)]);
-                    out.detail.rows.push(row);
-                }
-                if n == 0 {
-                    continue;
-                }
-                let mut add = |k: usize, hit: bool, miss: bool| {
-                    if hit {
-                        rates[k].1 += n as f64;
-                    }
-                    if hit || miss {
-                        rates[k].2 += n as f64;
-                    }
-                };
-                let het = t.starts_with("HET_");
-                let hom = t == "HOM_VAR1";
-                let call_het = c.starts_with("HET_");
-                let call_hom = c.starts_with("HOM_VAR");
-                if i != 0 && j != 0 {
-                    add(9, t == c, true);
-                    if het || hom || call_het || call_hom {
-                        add(10, t == c, true);
-                    }
-                }
-                for state in states.split(',') {
-                    let k = match state {
-                        "TP" => 0,
-                        "TN" => 1,
-                        "FP" => 2,
-                        "FN" => 3,
-                        "EMPTY" => 4,
-                        _ => continue,
-                    };
-                    total[k] = total[k].wrapping_add(n);
-                    if het {
-                        add(0, k == 0, k == 3);
-                    }
-                    if call_het {
-                        add(1, k == 0, k == 2);
-                    }
-                    if hom {
-                        add(3, k == 0, k == 3);
-                    }
-                    if call_hom {
-                        add(4, k == 0, k == 2);
-                    }
-                    // VAR_TRUTH_STATES includes hom-ref and missing.
-                    if i <= 4 {
-                        add(6, k == 0, k == 3);
-                        add(8, k == 1, k == 2);
-                    }
-                    if call_het || call_hom {
-                        add(7, k == 0, k == 2);
+        scheme: &GenotypeConcordanceScheme,
+    ) -> NativeResult<()> {
+        let na = Self::getContingencyStateSet(GenotypeConcordanceScheme::NA);
+        for truth in TruthState::ALL {
+            for call in CallState::ALL {
+                let pair = TruthAndCallStates::new(truth, call);
+                if self.getCountFor(pair) > 0 {
+                    let states = Self::getContingencyStateSet(
+                        scheme
+                            .getConcordanceStateArrayFor(pair)
+                            .ok_or("java.lang.NullPointerException")?,
+                    );
+                    if na.is_subset(&states) {
+                        return Err(format!(
+                            "picard.PicardException: Found counts for an illegal set of states: [{}, {}]",
+                            truth.name(), call.name()
+                        ).into());
                     }
                 }
             }
         }
-        let mut summary = labels();
-        let limits = caps(ch)?;
-        summary.extend(
-            functions::metric_ratios(ch, &limits, &rates)?
-                .into_iter()
-                .map(Value::Str),
-        );
-        out.summary.rows.push(summary);
-        let mut contingency = labels();
-        contingency.extend(total.map(Value::Long));
-        out.contingency.rows.push(contingency);
         Ok(())
+    }
+
+    fn getContingencyStateSet(states: &[ContingencyState]) -> HashSet<ContingencyState> {
+        states.iter().copied().collect()
+    }
+
+    fn calculateGenotypeConcordanceUtil(
+        &self,
+        scheme: &GenotypeConcordanceScheme,
+        missing_sites: bool,
+        include_hom_ref: bool,
+    ) -> NativeResult<f64> {
+        let mut numerator = 0.0;
+        let mut denominator = 0.0;
+        scheme.validateScheme()?;
+        for truth in TruthState::ALL {
+            for call in CallState::ALL {
+                if !missing_sites && self.isMissing(truth, call) {
+                    continue;
+                }
+                if include_hom_ref || self.isVar(truth, call) {
+                    let count = self.getCount(truth, call) as f64;
+                    if truth.getCode() == call.getCode() {
+                        numerator += count;
+                    }
+                    denominator += count;
+                }
+            }
+        }
+        Ok(if denominator > 0.0 {
+            numerator / denominator
+        } else {
+            f64::NAN
+        })
+    }
+
+    pub fn calculateGenotypeConcordance(
+        &self,
+        scheme: &GenotypeConcordanceScheme,
+        missing_sites: bool,
+    ) -> NativeResult<f64> {
+        self.calculateGenotypeConcordanceUtil(scheme, missing_sites, true)
+    }
+
+    pub fn calculateNonRefGenotypeConcordance(
+        &self,
+        scheme: &GenotypeConcordanceScheme,
+        missing_sites: bool,
+    ) -> NativeResult<f64> {
+        self.calculateGenotypeConcordanceUtil(scheme, missing_sites, false)
+    }
+
+    pub fn getSensitivity(
+        &self,
+        scheme: &GenotypeConcordanceScheme,
+        truths: &[TruthState],
+    ) -> NativeResult<f64> {
+        let mut numerator = 0.0;
+        let mut denominator = 0.0;
+        scheme.validateScheme()?;
+        for &truth in truths {
+            for call in CallState::ALL {
+                let pair = TruthAndCallStates::new(truth, call);
+                let count = self.getCountFor(pair) as f64;
+                for &state in scheme
+                    .getConcordanceStateArrayFor(pair)
+                    .ok_or("java.lang.NullPointerException")?
+                {
+                    if state == ContingencyState::TP {
+                        numerator += count;
+                        denominator += count;
+                    } else if state == ContingencyState::FN {
+                        denominator += count;
+                    }
+                }
+            }
+        }
+        Ok(numerator / denominator)
+    }
+
+    pub fn Ppv(
+        &self,
+        scheme: &GenotypeConcordanceScheme,
+        calls: &[CallState],
+    ) -> NativeResult<f64> {
+        let mut numerator = 0.0;
+        let mut denominator = 0.0;
+        scheme.validateScheme()?;
+        for &call in calls {
+            for truth in TruthState::ALL {
+                let pair = TruthAndCallStates::new(truth, call);
+                let count = self.getCountFor(pair) as f64;
+                for &state in scheme
+                    .getConcordanceStateArrayFor(pair)
+                    .ok_or("java.lang.NullPointerException")?
+                {
+                    if state == ContingencyState::TP {
+                        numerator += count;
+                        denominator += count;
+                    } else if state == ContingencyState::FP {
+                        denominator += count;
+                    }
+                }
+            }
+        }
+        Ok(numerator / denominator)
+    }
+
+    pub fn getSpecificity(
+        &self,
+        scheme: &GenotypeConcordanceScheme,
+        truths: &[TruthState],
+    ) -> NativeResult<f64> {
+        let mut numerator = 0.0;
+        let mut denominator = 0.0;
+        scheme.validateScheme()?;
+        for &truth in truths {
+            for call in CallState::ALL {
+                let pair = TruthAndCallStates::new(truth, call);
+                let count = self.getCountFor(pair) as f64;
+                for &state in scheme
+                    .getConcordanceStateArrayFor(pair)
+                    .ok_or("java.lang.NullPointerException")?
+                {
+                    if state == ContingencyState::TN {
+                        numerator += count;
+                        denominator += count;
+                    } else if state == ContingencyState::FP {
+                        denominator += count;
+                    }
+                }
+            }
+        }
+        Ok(numerator / denominator)
+    }
+
+    pub fn getCount(&self, truth: TruthState, call: CallState) -> i64 {
+        self.getCountFor(TruthAndCallStates::new(truth, call))
+    }
+
+    pub fn getCountFor(&self, states: TruthAndCallStates) -> i64 {
+        // A Java (long) cast truncates, saturates and maps NaN to zero.
+        self.counter[states.truth_state as usize][states.call_state as usize] as i64
+    }
+
+    pub fn isVar(&self, truth: TruthState, call: CallState) -> bool {
+        matches!(
+            truth,
+            TruthState::HOM_VAR1 | TruthState::HET_REF_VAR1 | TruthState::HET_VAR1_VAR2
+        ) || Self::VAR_CALL_STATES.contains(&call)
+    }
+
+    pub fn isMissing(&self, truth: TruthState, call: CallState) -> bool {
+        truth == TruthState::MISSING || call == CallState::MISSING
+    }
+
+    pub fn getSumFor(&self, truths: &HashSet<TruthState>, calls: &HashSet<CallState>) -> i64 {
+        let mut count = 0i64;
+        for &truth in truths {
+            for &call in calls {
+                count = count.wrapping_add(self.getCount(truth, call));
+            }
+        }
+        count
+    }
+
+    pub fn getSum(&self) -> i64 {
+        self.getSumFor(
+            &HashSet::from(TruthState::ALL),
+            &HashSet::from(CallState::ALL),
+        )
+    }
+
+    pub fn getContingencyStateCounts(
+        &self,
+        scheme: &GenotypeConcordanceScheme,
+    ) -> NativeResult<BTreeMap<ContingencyState, i64>> {
+        scheme.validateScheme()?;
+        let mut counts = BTreeMap::from(ContingencyState::ALL.map(|state| (state, 0i64)));
+        for truth in TruthState::ALL {
+            for call in CallState::ALL {
+                let pair = TruthAndCallStates::new(truth, call);
+                for &state in scheme
+                    .getConcordanceStateArrayFor(pair)
+                    .ok_or("java.lang.NullPointerException")?
+                {
+                    let count = counts[&state].wrapping_add(self.getCountFor(pair));
+                    counts.insert(state, count);
+                }
+            }
+        }
+        Ok(counts)
     }
 }

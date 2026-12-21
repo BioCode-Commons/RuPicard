@@ -211,20 +211,6 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
-    pub(crate) fn new<T: Transport>(
-        ch: &mut Channel<T>,
-        class: &'static str,
-        frequency: i64,
-    ) -> Result<Self, Fault> {
-        Ok(Self {
-            class,
-            frequency,
-            count: 0,
-            start: runtime::now(ch)?.0,
-            last: None,
-        })
-    }
-
     fn record<T: Transport>(
         &mut self,
         ch: &mut Channel<T>,
@@ -788,15 +774,6 @@ impl Reader {
     }
 }
 
-pub(crate) fn input<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    path: &JavaString,
-    require: bool,
-    rebuild: bool,
-) -> Result<Reader, Fault> {
-    open(clp, path, require, rebuild, false)
-}
-
 /// FilterApplyingVariantIterator discards the original site filters when
 /// it rebuilds the variant. Keep the raw INFO history for strict validation.
 pub(crate) fn filter_input<T: Transport>(
@@ -815,33 +792,6 @@ fn open<T: Transport>(
 ) -> Result<Reader, Fault> {
     let strict = super::hts_records::common(clp)?.validation_stringency == "STRICT";
     reader(clp.ch, path, require, strict, rebuild, replace_filters)
-}
-
-// Commands that do their own validation on write still need the same
-// Tribble input buffering and the same lookahead on read errors.
-pub(crate) struct Variants(Reader);
-impl Variants {
-    pub(crate) fn open<T: Transport>(
-        ch: &mut Channel<T>,
-        path: &JavaString,
-    ) -> Result<Self, Fault> {
-        let inner = reader(ch, path, false, false, false, false)?;
-        if inner.getHeader().is_none() {
-            return Err(Fault::Internal("missing VCF header".into()));
-        }
-        Ok(Self(inner))
-    }
-    pub(crate) fn header(&self) -> &VCFHeader {
-        self.0.getHeader().expect("checked VCF header")
-    }
-    pub(crate) fn iterator(
-        &mut self,
-    ) -> io::Result<impl Iterator<Item = io::Result<VariantContext>> + '_> {
-        Ok(self.0.iterator()?.map(|row| row.map(|r| r.variant)))
-    }
-    pub(crate) fn close(&mut self) -> io::Result<()> {
-        self.0.close()
-    }
 }
 
 fn reader<T: Transport>(

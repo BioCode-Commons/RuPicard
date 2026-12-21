@@ -67,10 +67,10 @@ FilterSamReads	sam/FilterSamReads.java	Read Data Manipulation	T03	pending
 FilterVcf	vcf/filter/FilterVcf.java	Variant Filtering	T28	pending
 FindMendelianViolations	vcf/MendelianViolations/FindMendelianViolations.java	Variant Evaluation and Refinement	T28	pending
 FixMateInformation	sam/FixMateInformation.java	Read Data Manipulation	T03	native
-FixVcfHeader	vcf/FixVcfHeader.java	Variant Manipulation	T05	pending
+FixVcfHeader	vcf/FixVcfHeader.java	Variant Manipulation	T05	native
 GatherBamFiles	sam/GatherBamFiles.java	Read Data Manipulation	T01	native
-GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	pending
-GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26	pending
+GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	native
+GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26	native
 GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	pending
 IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality Control	T25	pending
 IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C	pending
@@ -80,8 +80,8 @@ IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06	native
 LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25	pending
 LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	native
 LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23	pending
-MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	pending
-MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	pending
+MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	native
+MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	native
 MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15	pending
 MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	pending
 MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04	pending
@@ -89,12 +89,12 @@ MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Cont
 MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20	pending
 MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B	pending
 MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02	pending
-MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	pending
+MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	native
 NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	native
 NormalizeFasta	reference/NormalizeFasta.java	Reference	T06	native
 PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03	pending
 QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10	pending
-RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05	pending
+RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05	native
 ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02	native
 ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01	native
 RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03	native
@@ -108,14 +108,14 @@ SetNmMdAndUqTags	sam/SetNmMdAndUqTags.java	Read Data Manipulation	T02	native
 SimpleMarkDuplicatesWithMateCigar	sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	pending
 SortGff	annotation/SortGff.java	Other	T34	pending
 SortSam	sam/SortSam.java	Read Data Manipulation	T01	native
-SortVcf	vcf/SortVcf.java	Variant Manipulation	T05	pending
+SortVcf	vcf/SortVcf.java	Variant Manipulation	T05	native
 SplitSamByLibrary	sam/SplitSamByLibrary.java	Read Data Manipulation	T02	native
 SplitSamByNumberOfReads	sam/SplitSamByNumberOfReads.java	Read Data Manipulation	T02	native
-SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05	pending
+SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05	native
 UmiAwareMarkDuplicatesWithMateCigar	sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	pending
-UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05	pending
+UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05	native
 ValidateSamFile	sam/ValidateSamFile.java	Diagnostics and Quality Control	T22	pending
-VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05	pending
+VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05	native
 VcfToAdpc	arrays/VcfToAdpc.java	Genotyping Arrays Manipulation	T32B	pending
-VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05	pending
+VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05	native
 ViewSam	sam/ViewSam.java	Diagnostics and Quality Control	T01	native

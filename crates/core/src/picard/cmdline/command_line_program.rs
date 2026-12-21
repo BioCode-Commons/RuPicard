@@ -854,6 +854,14 @@ pub fn configure_native(policy: &str, compression: i32) -> NativeResult<()> {
     SamReaderFactory::setDefaultValidationStringency(ValidationStringency::valueOf(policy)?);
     BlockCompressedOutputStream::setDefaultCompressionLevel(compression)?;
     IOUtil::setCompressionLevel(compression)?;
+    use ruhtsjdk::htsjdk::variant::variantcontext::writer::{Options, VariantContextWriterBuilder};
+    // The command-line entry point configures the process defaults before
+    // individual tools decide whether to retain or clear writer options.
+    if policy != "STRICT" {
+        VariantContextWriterBuilder::setDefaultOption(Options::ALLOW_MISSING_FIELDS_IN_HEADER);
+    } else {
+        VariantContextWriterBuilder::unsetDefaultOption(Options::ALLOW_MISSING_FIELDS_IN_HEADER);
+    }
     Ok(())
 }
 

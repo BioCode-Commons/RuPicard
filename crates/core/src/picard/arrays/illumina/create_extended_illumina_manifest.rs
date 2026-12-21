@@ -19,7 +19,7 @@ use crate::{
         cmdline::command_line_program::{Clp, Program},
         nio::picard_hts_path::PicardHtsPath,
         picard_exception::throwable,
-        vcf::by_interval_list_variant_context_iterator,
+        vcf::by_interval_list_variant_context_iterator::ByIntervalListVariantContextIterator,
     },
 };
 use ruhtsjdk::htsjdk::{
@@ -208,13 +208,25 @@ fn run<T: Transport>(ch: &mut Channel<T>, o: &Options) -> Result<i32, Fault> {
         for (i, msg) in ["SNP-specific", "indel-specific"].into_iter().enumerate() {
             info(ch, msg)?;
             let mut progress = Progress::new(ch, CLASS, 10_000, "Processed")?;
-            by_interval_list_variant_context_iterator::for_each(ch, db, &sites[i], |ch, vc| {
+            let read_error =
+                |ch: &mut Channel<T>, error: Box<dyn std::error::Error>| match error
+                    .downcast::<std::io::Error>()
+                {
+                    Ok(e) => crate::helpers::hts_vcf::read_error(ch, db, *e),
+                    Err(e) => unmapped(e),
+                };
+            let mut reader =
+                ruhtsjdk::htsjdk::variant::vcf::VCFFileReader::new(db.to_string_lossy())
+                    .map_err(|e| read_error(ch, e.into()))?;
+            let mut rows = ByIntervalListVariantContextIterator::new(&mut reader, &sites[i])
+                .map_err(|e| read_error(ch, e))?;
+            while rows.hasNext() {
+                let vc = rows.next().map_err(|e| read_error(ch, e))?;
                 progress.advance(ch, 1, vc.getContig(), vc.getStart())?;
                 for p in vc.getStart()..=vc.getEnd() {
                     rs[i].insert((vc.getContig().to_owned(), p), vc.getID().to_owned());
                 }
-                Ok(())
-            })?;
+            }
         }
     }
     if o.duplicates {

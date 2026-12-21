@@ -1,54 +1,99 @@
-//! Port of `picard/vcf/ByIntervalListVariantContextIterator.java` (owner: U-VCFUTIL).
-
-use crate::helpers::hts_vcf::{read_error, unmapped};
+//! Port of picard/vcf/ByIntervalListVariantContextIterator.java.
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::{
-    samtools::util::{Interval, IntervalList},
+    samtools::util::{Interval, IntervalList, IteratorError},
     variant::{
         variantcontext::VariantContext,
         vcf::{VCFFileReader, VCFReader},
     },
 };
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    wire::JavaString,
+use std::{
+    cell::RefCell,
+    future::{Future, poll_fn},
+    pin::Pin,
+    rc::Rc,
+    task::{Context, Poll, Waker},
 };
 
-/// Advance through the uniqued intervals. A variant spanning a gap is
-/// suppressed if it also overlapped the preceding query. Queue one record
-/// so that an error advancing occurs before the caller sees that record.
-pub(crate) fn for_each<T: Transport>(
-    ch: &mut Channel<T>,
-    path: &JavaString,
-    intervals: &IntervalList,
-    mut visit: impl FnMut(&mut Channel<T>, VariantContext) -> Result<(), Fault>,
-) -> Result<(), Fault> {
-    let mut reader =
-        VCFFileReader::new(path.to_string_lossy()).map_err(|e| read_error(ch, path, e))?;
-    let intervals = intervals.uniqued().map_err(unmapped)?;
-    let mut previous: Option<&Interval> = None;
-    let mut pending = None;
-    for it in intervals.iterator() {
-        let name = it.getContig().ok_or_else(|| unmapped("no contig"))?;
-        let query = reader
-            .query(name, it.getStart(), it.getEnd())
-            .map_err(|e| read_error(ch, path, e))?;
-        for record in query {
-            let v = record.map_err(|e| read_error(ch, path, e))?;
-            if previous.is_some_and(|p| {
-                p.getContig() == Some(v.getContig())
-                    && v.getStart() <= p.getEnd()
-                    && v.getEnd() >= p.getStart()
-            }) {
-                continue;
+/// A pinned producer owns one query at a time and borrows the reader for
+/// exactly that query. Its only suspension point is a single ready record.
+/// This avoids storing a self-reference or materializing a whole interval.
+pub struct ByIntervalListVariantContextIterator<'a> {
+    producer: Pin<Box<dyn Future<Output = NativeResult<()>> + 'a>>,
+    pending: Rc<RefCell<Option<VariantContext>>>,
+    done: bool,
+}
+
+#[allow(non_snake_case)]
+impl<'a> ByIntervalListVariantContextIterator<'a> {
+    pub fn new(reader: &'a mut VCFFileReader, intervals: &IntervalList) -> NativeResult<Self> {
+        let intervals = intervals.uniqued()?;
+        let pending = Rc::new(RefCell::new(None));
+        let ready = Rc::clone(&pending);
+        let producer = Box::pin(async move {
+            let mut previous = None;
+            for region in intervals.iterator() {
+                let mut query = reader.query(
+                    region.getContig().ok_or("no contig")?,
+                    region.getStart(),
+                    region.getEnd(),
+                )?;
+                for item in query.by_ref() {
+                    let vc = item?;
+                    if previous.is_some_and(|p| Self::overlapsInterval(&vc, p)) {
+                        continue;
+                    }
+                    ready.replace(Some(vc));
+                    poll_fn(|_| {
+                        if ready.borrow().is_some() {
+                            Poll::Pending
+                        } else {
+                            Poll::Ready(())
+                        }
+                    })
+                    .await;
+                }
+                query.close();
+                previous = Some(region);
             }
-            if let Some(record) = pending.replace(v) {
-                visit(ch, record)?;
+            Ok(())
+        });
+        let mut value = Self {
+            producer,
+            pending,
+            done: false,
+        };
+        value.advance()?;
+        Ok(value)
+    }
+    fn overlapsInterval(ctx: &VariantContext, interval: &Interval) -> bool {
+        interval.getContig() == Some(ctx.getContig())
+            && ctx.getStart() <= interval.getEnd()
+            && ctx.getEnd() >= interval.getStart()
+    }
+    fn advance(&mut self) -> NativeResult<()> {
+        if !self.done && self.pending.borrow().is_none() {
+            let mut context = Context::from_waker(Waker::noop());
+            if let Poll::Ready(outcome) = self.producer.as_mut().poll(&mut context) {
+                self.done = true;
+                outcome?;
             }
         }
-        previous = Some(it);
+        Ok(())
     }
-    if let Some(record) = pending {
-        visit(ch, record)?;
+    pub fn hasNext(&self) -> bool {
+        self.pending.borrow().is_some()
     }
-    Ok(())
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> NativeResult<VariantContext> {
+        let record = self
+            .pending
+            .take()
+            .ok_or(IteratorError::NoSuchElementException)?;
+        self.advance()?;
+        Ok(record)
+    }
+    pub fn remove(&self) -> NativeResult<()> {
+        Err(IteratorError::UnsupportedOperationException(None).into())
+    }
 }

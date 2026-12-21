@@ -1,295 +1,204 @@
-//! Port of `picard/vcf/SortVcf.java` (owner: T05).
+//! Port of picard/vcf/SortVcf.java (owner: T05).
 
-use crate::helpers::hts_pipeline2::{Codec as SpillCodec, VcfSpill, spill};
-use crate::helpers::{
-    hts_records::{common, exception},
-    hts_vcf::{self, read_error, unmapped},
-    hts_vcf2::{self, Progress, header_error},
-};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
+use super::vcf_format_converter::VariantOutput;
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files, local_path};
 use ruhtsjdk::htsjdk::{
-    samtools::util::{SortingCollection, SortingCollectionCodec, SortingError},
+    samtools::{
+        SAMSequenceDictionary, SamReaderFactory, ValidationStringency,
+        util::{IOUtil, SortingCollection, SortingError},
+    },
     variant::{
-        variantcontext::VariantContext,
-        vcf::{VCFHeader, VCFRecordCodec},
+        variantcontext::{
+            VariantContext,
+            writer::{Options, VariantContextWriterBuilder},
+        },
+        vcf::{VCFFileReader, VCFHeader, VCFHeaderLineError, VCFReader, VCFRecordCodec, VCFUtils},
     },
 };
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::runtime;
-use std::{
-    cell::RefCell,
-    io::{self, Read, Write},
-    sync::Arc,
-};
+use std::{cell::Cell, fs, path::PathBuf, rc::Rc, sync::Arc};
 
-const CLASS: &str = "picard.vcf.SortVcf";
-const ARG: &str = "java.lang.IllegalArgumentException";
-
-#[derive(Clone)]
-struct Row {
-    vc: VariantContext,
-    qual: Option<String>,
+pub struct SortVcf {
+    pub create_index: bool,
+    pub reference_sequence: Option<String>,
 }
 
-// SortingCollection spills headerless VCF. Keep VCFRecordCodec's 4.2
-// decoder. Supply JVM QUAL text to the spill *before* it is parsed again.
-#[derive(Clone)]
-struct Spill {
-    codec: VcfSpill,
-    header: Arc<VCFHeader>,
-    strict: bool,
-}
-#[derive(Debug)]
-struct Missing(String);
-impl std::fmt::Display for Missing {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+impl Default for SortVcf {
+    fn default() -> Self {
+        Self::new()
     }
 }
-impl std::error::Error for Missing {}
 
-impl SortingCollectionCodec<Row> for Spill {
-    fn encode(&mut self, row: &Row, stream: &mut dyn Write) -> io::Result<()> {
-        if self.strict
-            && let Some(msg) = hts_vcf2::missing(&row.vc, &self.header)
-                .map_err(|f| io::Error::other(format!("{f:?}")))?
-        {
-            return Err(io::Error::other(Missing(msg.to_string_lossy())));
+type Compare = Box<dyn Fn(&VariantContext, &VariantContext) -> i32>;
+
+struct SortedOutput {
+    records: SortingCollection<VariantContext, VCFRecordCodec, Compare>,
+    failure: Rc<Cell<Option<VCFHeaderLineError>>>,
+}
+
+// SortingCollection's comparator cannot return an error. Surface a missing
+// contig at the operation that first compares it, including a spill or merge.
+fn checked<T>(
+    failure: &Cell<Option<VCFHeaderLineError>>,
+    result: Result<T, SortingError>,
+) -> NativeResult<T> {
+    if let Some(error) = failure.take() {
+        return Err(error.into());
+    }
+    Ok(result?)
+}
+
+#[allow(non_snake_case)]
+impl SortVcf {
+    pub fn new() -> Self {
+        Self {
+            create_index: true,
+            reference_sequence: None,
         }
-        let Some(q) = &row.qual else {
-            return self.codec.encode(&row.vc, stream);
+    }
+
+    pub fn doWork(
+        &self,
+        inputs: &[String],
+        output: &str,
+        dict: Option<&str>,
+        max_records: i32,
+        tmp_dirs: &[String],
+    ) -> NativeResult<i32> {
+        let paths: Vec<_> = inputs.iter().map(String::as_str).chain(dict).collect();
+        check_files(&paths, None)?;
+        let dictionary = if let Some(path) = dict {
+            let reference = self
+                .reference_sequence
+                .as_deref()
+                .map(local_path)
+                .transpose()?;
+            let header = SamReaderFactory::makeDefault()
+                .referenceSequenceNullable(reference.as_deref())?
+                .getFileHeader(path)?;
+            Some(header.getSequenceDictionary().clone())
+        } else {
+            None
         };
-        let mut buf = Vec::new();
-        self.codec.encode(&row.vc, &mut buf)?;
-        let mut tabs = buf
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| (*b == b'\t').then_some(i));
-        let (Some(left), Some(right)) = (tabs.nth(4), tabs.next()) else {
-            return Err(io::Error::other("missing spill QUAL"));
-        };
-        stream.write_all(&buf[..=left])?;
-        stream.write_all(q.as_bytes())?;
-        stream.write_all(&buf[right..])
-    }
-    fn decode(&mut self, stream: &mut dyn Read) -> io::Result<Option<Row>> {
-        Ok(self.codec.decode(stream)?.map(|vc| Row { vc, qual: None }))
-    }
-}
 
-fn sorting_error<T: Transport>(ch: &mut Channel<T>, e: SortingError) -> Fault {
-    if let SortingError::RuntimeIOException(ref io) = e
-        && let Some(missing) = io.get_ref().and_then(|e| e.downcast_ref::<Missing>())
-    {
-        return exception(
-            ch,
-            "java.lang.IllegalStateException",
-            Some(missing.0.clone()),
-        );
-    }
-    spill(ch, &e, SpillCodec::Vcf).unwrap_or_else(|| unmapped(e))
-}
-
-fn prepare<T: Transport>(
-    ch: &mut Channel<T>,
-    batch: Vec<VariantContext>,
-) -> Result<Vec<Row>, Fault> {
-    let args: Vec<_> = batch
-        .iter()
-        .filter(|v| v.hasLog10PError())
-        .map(|v| Value::Double(v.getPhredScaledQual().to_bits()))
-        .collect();
-    let formatted = hts_vcf::qualities(ch, &args, &mut None)?;
-    let mut fields = formatted.split_terminator('\t');
-    batch
-        .into_iter()
-        .map(|vc| {
-            let qual = if vc.hasLog10PError() {
-                let q = fields
-                    .next()
-                    .ok_or_else(|| Fault::Internal("short QUAL batch".into()))?;
-                Some(q.strip_suffix(".00").unwrap_or(q).to_owned())
-            } else {
-                None
-            };
-            Ok(Row { vc, qual })
-        })
-        .collect()
-}
-
-#[derive(Default)]
-pub struct SortVcf;
-impl<T: Transport> Program<T> for SortVcf {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let inputs = hts_vcf2::inputs(clp, CLASS)?;
-        let output = hts_vcf::file(clp, CLASS, "OUTPUT")?;
-        let args = common(clp)?;
-        let limit = args
-            .max_records_in_ram
-            .ok_or_else(|| Fault::Internal("missing MAX_RECORDS_IN_RAM".into()))?;
-        let mut dict = hts_vcf2::dictionary(clp, CLASS)?;
-        let mut readers = Vec::new();
-        let mut headers = Vec::new();
         let mut samples = Vec::new();
-        for path in &inputs {
-            let reader = hts_vcf::Variants::open(clp.ch, path)?;
-            let mut header = reader.header().clone();
-            if let Some(d) = header
-                .getSequenceDictionary()
-                .map_err(unmapped)?
-                .filter(|d| !d.isEmpty())
-            {
-                if let Some(ref existing) = dict {
-                    existing.assertSameDictionary(&d).map_err(unmapped)?;
+        let (readers, mut headers) =
+            Self::collectFileReadersAndHeaders(inputs, &mut samples, dictionary)?;
+        let merged = VCFUtils::smartMergeHeaders(&mut headers, false)?;
+        let header = Arc::new(VCFHeader::fromMetaDataAndSamples(merged, samples)?);
+        let sorted = Self::sortInputs(readers, &header, max_records, tmp_dirs)?;
+        // Preserve the original late output check and protect input aliases.
+        check_files(&paths, Some(output))?;
+        self.writeSortedOutput(output, &header, sorted)?;
+        Ok(0)
+    }
+
+    fn collectFileReadersAndHeaders(
+        inputs: &[String],
+        samples: &mut Vec<String>,
+        mut dictionary: Option<SAMSequenceDictionary>,
+    ) -> NativeResult<(Vec<VCFFileReader>, Vec<VCFHeader>)> {
+        let mut readers = Vec::with_capacity(inputs.len());
+        let mut headers = Vec::with_capacity(inputs.len());
+        for path in inputs {
+            let reader = super::vcf_format_converter::open_variant_reader(path, false)?;
+            let mut header = reader.getFileHeader().clone();
+            if let Some(current) = header.getSequenceDictionary()?.filter(|d| !d.isEmpty()) {
+                if let Some(expected) = &dictionary {
+                    expected.assertSameDictionary(&current).map_err(|message| {
+                        format!("java.lang.IllegalArgumentException: java.lang.AssertionError: {message}")
+                    })?;
                 } else {
-                    dict = Some(d);
+                    dictionary = Some(current);
                 }
-            } else if let Some(ref d) = dict {
-                header.setSequenceDictionary(d).map_err(unmapped)?;
+            } else if let Some(expected) = &dictionary {
+                header.setSequenceDictionary(expected)?;
             } else {
-                let name = runtime::file_absolute_path(clp.ch, path)?.to_string_lossy();
-                let msg = format!(
-                    "Sequence dictionary was missing or empty for the VCF: {name} Please add a sequence dictionary to this VCF or specify SEQUENCE_DICTIONARY."
-                );
-                return Err(exception(clp.ch, ARG, Some(msg)));
+                return Err(format!(
+                    "java.lang.IllegalArgumentException: Sequence dictionary was missing or empty for the VCF: {} Please add a sequence dictionary to this VCF or specify SEQUENCE_DICTIONARY.",
+                    std::path::absolute(path)?.display()
+                ).into());
             }
+
+            // Picard uses sorted sample names here, and an empty first list
+            // can still be populated by a later input.
             let names = header.getSampleNamesInOrder().unwrap_or_default();
             if samples.is_empty() {
                 samples.extend_from_slice(names);
-            } else if samples != names {
-                let name = runtime::file_absolute_path(clp.ch, path)?.to_string_lossy();
-                return Err(exception(
-                    clp.ch,
-                    ARG,
-                    Some(format!(
-                        "Input file {name} has sample names that don't match the other files."
-                    )),
-                ));
+            } else if samples.as_slice() != names {
+                return Err(format!(
+                    "java.lang.IllegalArgumentException: Input file {} has sample names that don't match the other files.",
+                    std::path::absolute(path)?.display()
+                ).into());
             }
             readers.push(reader);
             headers.push(header);
         }
-        let header = Arc::new(hts_vcf2::merged(clp.ch, &mut headers, samples)?);
-        let mut read = Progress::new(clp.ch, CLASS, 25000, "read")?;
-        let codec = Spill {
-            codec: VcfSpill::new(
-                VCFRecordCodec::withMissingFields(header.clone(), true).map_err(unmapped)?,
-            ),
-            header: header.clone(),
-            strict: args.validation_stringency == "STRICT",
-        };
-        let order = header
-            .getVCFRecordComparator()
-            .map_err(|e| header_error(clp.ch, e))?;
-        // SortingCollection accepts an infallible comparator. Capture a
-        // comparison failure at the call which actually sorts or merges.
-        let failed = RefCell::new(None);
-        let compare = |a: &Row, b: &Row| {
-            order.compare(&a.vc, &b.vc).unwrap_or_else(|e| {
-                failed.replace(Some(e));
+        Ok((readers, headers))
+    }
+
+    fn sortInputs(
+        readers: Vec<VCFFileReader>,
+        header: &Arc<VCFHeader>,
+        max_records: i32,
+        tmp_dirs: &[String],
+    ) -> NativeResult<SortedOutput> {
+        let allow_missing =
+            SamReaderFactory::makeDefault().validationStringency() != ValidationStringency::STRICT;
+        let codec = VCFRecordCodec::withMissingFields(Arc::clone(header), allow_missing)?;
+        let order = header.getVCFRecordComparator()?;
+        let failure = Rc::new(Cell::new(None));
+        let reported = Rc::clone(&failure);
+        // Equal starts remain equal. Stable in-memory runs and the spill
+        // reader's run-number tie breaker preserve insertion order.
+        let compare: Compare = Box::new(move |a, b| {
+            order.compare(a, b).unwrap_or_else(|error| {
+                reported.set(Some(error));
                 0
             })
+        });
+        let directories = if tmp_dirs.is_empty() {
+            vec![IOUtil::getDefaultTmpDir()]
+        } else {
+            tmp_dirs.iter().map(PathBuf::from).collect()
         };
-        let check = |ch: &mut Channel<T>| match failed.take() {
-            Some(e) => Err(header_error(ch, e)),
-            None => Ok(()),
-        };
-        let dirs = clp.tmp_dir.iter().map(JavaString::to_string_lossy);
-        let mut sorter = SortingCollection::newInstanceFromPaths(codec, compare, limit, dirs)
-            .map_err(unmapped)?;
-        for (i, (path, reader)) in inputs.iter().zip(&mut readers).enumerate() {
-            let msg = JavaString::of(&format!("Reading entries from input file {}", i + 1));
-            runtime::log(
-                clp.ch,
-                CLASS,
-                runtime::Level::Info,
-                None,
-                &[Value::Str(msg)],
-            )?;
-            clp.ch.flush()?;
-            let mut it = reader.iterator().map_err(|e| read_error(clp.ch, path, e))?;
-            loop {
-                let mut batch = Vec::new();
-                let mut error = None;
-                for row in it.by_ref().take(512) {
-                    match row {
-                        Ok(v) => batch.push(v),
-                        Err(e) => {
-                            error = Some(e);
-                            break;
-                        }
-                    }
-                }
-                let n = batch.len();
-                for row in prepare(clp.ch, batch)? {
-                    let chrom = row.vc.getContig().to_owned();
-                    let pos = row.vc.getStart();
-                    let result = sorter.add(row);
-                    check(clp.ch)?;
-                    result.map_err(|e| sorting_error(clp.ch, e))?;
-                    read.advance(clp.ch, 1, &chrom, pos)?;
-                }
-                if let Some(e) = error {
-                    return Err(read_error(clp.ch, path, e));
-                }
-                if n < 512 {
-                    break;
-                }
-            }
-            drop(it);
-            reader.close().map_err(|e| read_error(clp.ch, path, e))?;
+        for directory in &directories {
+            // Picard defers a directory creation error until a spill needs it.
+            let _ = fs::create_dir_all(directory);
         }
-        let mut wrote = Progress::new(clp.ch, CLASS, 25000, "wrote")?;
-        let dict = header.getSequenceDictionary().map_err(unmapped)?;
-        let mut out = crate::helpers::hts_vcfindex::writer(clp.ch, &output, &args, dict)?;
-        let result = (|| {
-            out.header(clp.ch, &header)?;
-            let iter = sorter.iterator();
-            check(clp.ch)?;
-            let mut iter = iter.map_err(|e| sorting_error(clp.ch, e))?;
-            loop {
-                let mut batch = Vec::new();
-                let mut error = None;
-                for row in iter.by_ref().take(wrote.remaining().min(512)) {
-                    if let Err(e) = check(clp.ch) {
-                        error = Some(e);
-                        break;
-                    }
-                    match row {
-                        Ok(r) => batch.push(r.vc),
-                        Err(e) => {
-                            error = Some(sorting_error(clp.ch, e));
-                            break;
-                        }
-                    }
-                }
-                if let Some(last) = batch.last() {
-                    let n = batch.len();
-                    let chrom = last.getContig().to_owned();
-                    let pos = last.getStart();
-                    hts_vcf2::records(
-                        clp.ch,
-                        &inputs[0],
-                        &mut batch.into_iter().map(Ok),
-                        &header,
-                        &mut out,
-                        None,
-                    )?;
-                    wrote.advance(clp.ch, n, &chrom, pos)?;
-                } else if error.is_none() {
-                    break;
-                }
-                if let Some(e) = error {
-                    return Err(e);
-                }
+        let mut records =
+            SortingCollection::newInstanceFromPaths(codec, compare, max_records, directories)?;
+        for mut reader in readers {
+            for row in reader.iterator()? {
+                checked(&failure, records.add(row?))?;
             }
-            Ok(())
-        })();
-        out.finish(clp.ch, result)?;
-        Ok(0)
+            reader.close()?;
+        }
+        Ok(SortedOutput { records, failure })
+    }
+
+    fn writeSortedOutput(
+        &self,
+        output: &str,
+        header: &VCFHeader,
+        mut sorted: SortedOutput,
+    ) -> NativeResult<()> {
+        // Only the spill codec inherits lenient validation. The final
+        // writer receives an explicit option set containing at most INDEX.
+        let options = self.create_index.then_some(Options::INDEX_ON_THE_FLY);
+        let mut builder = VariantContextWriterBuilder::new();
+        builder
+            .setReferenceDictionary(header.getSequenceDictionary()?)
+            .setOptions(options)
+            .setOutputFile(output)?;
+        let mut writer = VariantOutput::build(&mut builder, output)?;
+        writer.writeHeader(header)?;
+        // iterator() can spill the final run or sort the in-memory records.
+        // Java does this only after opening the output and writing its header.
+        let rows = checked(&sorted.failure, sorted.records.iterator())?;
+        for row in rows {
+            writer.add(checked(&sorted.failure, row)?)?;
+        }
+        writer.close()?;
+        Ok(())
     }
 }

@@ -445,56 +445,6 @@ impl Tribble {
     }
 }
 
-use std::io::{BufReader, Read};
-
-/// GatherVcfs only. The first input keeps its header. In subsequent
-/// inputs only the member containing the first data byte is recompressed.
-/// The precheck establishes the final terminator, not the intervening bytes.
-pub(crate) fn copy_blocks<T: Transport>(
-    ch: &mut Channel<T>,
-    path: &JavaString,
-    out: &mut File,
-    first: bool,
-    level: i32,
-) -> Result<(), Fault> {
-    use std::io::Seek;
-    let file = File::open(path.to_string_lossy()).map_err(unmapped)?;
-    let end = file
-        .metadata()
-        .map_err(unmapped)?
-        .len()
-        .saturating_sub(Bgzf::EMPTY_GZIP_BLOCK.len() as u64);
-    let mut file = BufReader::new(file);
-    if !first {
-        let mut blocks = super::hts_precheck::VcfBlocks::new();
-        let mut line_start = true;
-        loop {
-            let decoded = blocks.next(&mut file).map_err(unmapped)?;
-            if decoded.is_empty() {
-                return Ok(());
-            }
-            let first_data = decoded.iter().position(|&b| {
-                let newline = matches!(b, b'\r' | b'\n');
-                let data = line_start && !newline && b != b'#';
-                line_start = newline;
-                data
-            });
-            if let Some(i) = first_data {
-                let mut stream = bgzf::Stream::open(ch, level)?;
-                let result = stream
-                    .compress(ch, &decoded[i..])
-                    .and_then(|bytes| out.write_all(bytes).map_err(unmapped));
-                stream.close(ch)?;
-                result?;
-                break;
-            }
-        }
-    }
-    let start = file.stream_position().map_err(unmapped)?;
-    io::copy(&mut file.take(end.saturating_sub(start)), out).map_err(unmapped)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::seek_score;
