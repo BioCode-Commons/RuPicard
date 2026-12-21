@@ -1,26 +1,94 @@
-//! Port of `picard/arrays/CreateVerifyIDIntensityContaminationMetricsFile.java` (owner: T07).
+//! Port of picard/arrays/CreateVerifyIDIntensityContaminationMetricsFile.java (owner T07).
+// Copyright (c) 2019 The Broad Institute. See licenses/picard-LICENSE.txt.
 
-use super::verify_id_intensity_contamination_metrics::{BEAN, COLUMNS};
-use crate::helpers::hts_metrics2::Report;
-use crate::helpers::hts_records::{exception, file};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::picard_exception::picard_exception;
-use ruhtsjdk::htsjdk::samtools::util::{BufferedLineReader, FormatUtil};
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{bytes, runtime};
-use std::fs::File;
-
-const CLASS: &str = "picard.arrays.CreateVerifyIDIntensityContaminationMetricsFile";
+use super::{
+    create_baf_regress_metrics_file::{check_paths, double, integer, space, write_rows},
+    verify_id_intensity_contamination_metrics::VerifyIDIntensityContaminationMetrics as Metrics,
+};
+use crate::picard::cmdline::command_line_program::NativeResult;
+use ruhtsjdk::htsjdk::samtools::{metrics::MetricsFile, util::BufferedLineReader};
+use std::{fs::File, io};
 
 #[derive(Default)]
 pub struct CreateVerifyIDIntensityContaminationMetricsFile;
 
-// The three Picard patterns are anchored. Whitespace can separate or
-// follow fields but cannot precede the first field or follow the dashes.
+#[allow(non_snake_case)]
+impl CreateVerifyIDIntensityContaminationMetricsFile {
+    pub const FILE_EXTENSION: &'static str = "verifyidintensity_metrics";
+
+    pub fn doWork(input: &str, output: &str, headers: &MetricsFile<i32>) -> NativeResult<i32> {
+        let output = check_paths(input, output, Self::FILE_EXTENSION)?;
+        let read_error = |e: io::Error| {
+            format!(
+                "picard.PicardException: Error parsing VerifyIDIntensity Output\nCaused by: java.io.IOException: {e}"
+            )
+        };
+        let mut reader = BufferedLineReader::new(File::open(input).map_err(read_error)?);
+        let header = reader.readLine().map_err(read_error)?;
+        Self::lineMatch(
+            header.as_deref(),
+            |s| (fields(s) == Some(["ID", "%Mix", "LLK", "LLK0"])).then_some(()),
+            input,
+        )?;
+        let separator = reader.readLine().map_err(read_error)?;
+        Self::lineMatch(
+            separator.as_deref(),
+            |s| (!s.is_empty() && s.bytes().all(|b| b == b'-')).then_some(()),
+            input,
+        )?;
+
+        let mut rows = Vec::new();
+        while let Some(line) = reader.readLine().map_err(read_error)? {
+            let [id, pct, llk, llk0] = Self::lineMatch(
+                Some(&line),
+                |s| {
+                    fields(s).filter(|[id, pct, llk, llk0]| {
+                        id.bytes().all(|b| b.is_ascii_digit())
+                            && decimal(pct, false)
+                            && decimal(llk, true)
+                            && decimal(llk0, true)
+                    })
+                },
+                input,
+            )?;
+            rows.push(Metrics {
+                ID: integer(id)?,
+                // Double.valueOf on the same group repeats this exact parse.
+                PCT_MIX: double(pct)?,
+                LLK: double(llk)?,
+                LLK0: double(llk0)?,
+            });
+        }
+        write_rows(
+            &output,
+            headers,
+            Metrics::BEAN,
+            Metrics::COLUMNS,
+            rows.into_iter().map(Metrics::into_values),
+        )?;
+        Ok(0)
+    }
+
+    fn lineMatch<'a, T>(
+        line: Option<&'a str>,
+        pattern: impl FnOnce(&'a str) -> Option<T>,
+        input: &str,
+    ) -> NativeResult<T> {
+        let text = line.ok_or("java.lang.NullPointerException: Cannot invoke \"java.lang.CharSequence.length()\" because \"this.text\" is null")?;
+        if let Some(captures) = pattern(text) {
+            return Ok(captures);
+        }
+        Err(format!(
+            "picard.PicardException: Unrecognized line: {text} in {}",
+            std::env::current_dir()?.join(input).display()
+        )
+        .into())
+    }
+}
+
+// Both four-column patterns allow trailing whitespace but anchor the
+// first group to the beginning of the line.
 fn fields(line: &str) -> Option<[&str; 4]> {
-    let space = |c: char| matches!(c, ' ' | '\t' | '\x0b' | '\x0c' | '\n' | '\r');
     if line.starts_with(space) {
         return None;
     }
@@ -29,9 +97,8 @@ fn fields(line: &str) -> Option<[&str; 4]> {
     words.next().is_none().then_some(parts)
 }
 
-// The LLK pattern allows '-' anywhere before the decimal point if
-// the token ends in digits. Number conversion rejects malformed signs
-// only after the entire row has matched.
+// In the two LLK groups, [-0-9]* can include multiple or misplaced minus
+// signs. Only numeric conversion rejects those, after the whole row matches.
 fn decimal(s: &str, signed: bool) -> bool {
     if !s.is_ascii() || s.is_empty() {
         return false;
@@ -45,78 +112,4 @@ fn decimal(s: &str, signed: bool) -> bool {
         && prefix
             .bytes()
             .all(|b| b.is_ascii_digit() || (signed && b == b'-'))
-}
-
-fn unrecognized<T: Transport>(ch: &mut Channel<T>, input: &JavaString, line: &str) -> Fault {
-    match runtime::file_absolute_path(ch, input) {
-        Ok(path) => picard_exception(
-            ch,
-            &JavaString::of(&format!("Unrecognized line: {line} in {path}")),
-        ),
-        Err(e) => e,
-    }
-}
-
-fn next_line(reader: &mut BufferedLineReader<File>) -> Result<Option<String>, Fault> {
-    reader
-        .readLine()
-        .map_err(|e| Fault::Internal(format!("reading VerifyIDIntensity: {e}")))
-}
-
-impl<T: Transport> Program<T> for CreateVerifyIDIntensityContaminationMetricsFile {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        // Input-regular preflight already established readability. Picard
-        // checks the suffixed output before starting the input reader.
-        let input = JavaString::of(&file(clp, CLASS, "INPUT")?);
-        let prefix = file(clp, CLASS, "OUTPUT")?;
-        let output = JavaString::of(&format!("{prefix}.verifyidintensity_metrics"));
-        bytes::assert_file_is_writable(clp.ch, &output)?;
-        let f = File::open(input.to_string_lossy())
-            .map_err(|e| Fault::Internal(format!("input after preflight: {e}")))?;
-        let mut reader = BufferedLineReader::new(f);
-        for first in [true, false] {
-            // The missing first and second lines both pass null to the
-            // pattern matcher. Message observed with the pinned stock jar.
-            let line = next_line(&mut reader)?.ok_or_else(|| {
-                let message = concat!(
-                    r#"Cannot invoke "java.lang.CharSequence.length()" "#,
-                    r#"because "this.text" is null"#
-                );
-                exception(
-                    clp.ch,
-                    "java.lang.NullPointerException",
-                    Some(message.into()),
-                )
-            })?;
-            let valid = if first {
-                fields(&line) == Some(["ID", "%Mix", "LLK", "LLK0"])
-            } else {
-                !line.is_empty() && line.bytes().all(|b| b == b'-')
-            };
-            if !valid {
-                return Err(unrecognized(clp.ch, &input, &line));
-            }
-        }
-        let mut report = Report::default();
-        let parser = FormatUtil::new();
-        while let Some(line) = next_line(&mut reader)? {
-            let Some([id, pct, llk, llk0]) = fields(&line).filter(|[id, pct, llk, llk0]| {
-                id.bytes().all(|b| b.is_ascii_digit())
-                    && decimal(pct, false)
-                    && decimal(llk, true)
-                    && decimal(llk0, true)
-            }) else {
-                return Err(unrecognized(clp.ch, &input, &line));
-            };
-            let mut invalid = |s| exception(clp.ch, "java.lang.NumberFormatException", Some(s));
-            report.rows.push(vec![
-                Value::Int(parser.parseInt(id).map_err(&mut invalid)?),
-                Value::double(parser.parseDouble(pct).map_err(&mut invalid)?),
-                Value::double(parser.parseDouble(llk).map_err(&mut invalid)?),
-                Value::double(parser.parseDouble(llk0).map_err(&mut invalid)?),
-            ]);
-        }
-        report.write(clp, &output, BEAN, COLUMNS, "")?;
-        Ok(0)
-    }
 }

@@ -4,6 +4,44 @@ use super::illumina_manifest::{error, npe};
 use crate::{helpers::hts_records::exception, picard::util::abstract_input_parser::Fields};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 
+/// The strand enum from IlluminaManifestRecord. The CSV record parser remains
+/// separate from the native BPM reader.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum IlluminaStrand {
+    PLUS,
+    MINUS,
+    TOP,
+    BOT,
+    NONE,
+}
+
+impl IlluminaStrand {
+    pub const VALUES: [Self; 5] = [Self::PLUS, Self::MINUS, Self::TOP, Self::BOT, Self::NONE];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::PLUS => "PLUS",
+            Self::MINUS => "MINUS",
+            Self::TOP => "TOP",
+            Self::BOT => "BOT",
+            Self::NONE => "NONE",
+        }
+    }
+
+    #[allow(non_snake_case)]
+    pub fn valueOf(name: &str) -> Result<Self, String> {
+        Self::VALUES.into_iter().find(|v| v.name() == name).ok_or_else(|| {
+            format!("java.lang.IllegalArgumentException: No enum constant picard.arrays.illumina.IlluminaManifestRecord.IlluminaStrand.{name}")
+        })
+    }
+}
+
+impl std::fmt::Display for IlluminaStrand {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
 pub(in crate::picard::arrays) struct Assay {
     pub row: Fields,
     pub id: String,

@@ -9,6 +9,13 @@ use rupicard_core::picard::analysis::{
     collect_umi_prevalence_metrics::CollectUmiPrevalenceMetrics,
     single_pass_sam_program::SinglePassSamProgram,
 };
+use rupicard_core::picard::arrays::collect_arrays_variant_calling_metrics::CollectArraysVariantCallingMetrics;
+use rupicard_core::picard::arrays::combine_genotyping_array_vcfs::CombineGenotypingArrayVcfs;
+use rupicard_core::picard::arrays::create_baf_regress_metrics_file::CreateBafRegressMetricsFile;
+use rupicard_core::picard::arrays::create_verify_id_intensity_contamination_metrics_file::CreateVerifyIDIntensityContaminationMetricsFile;
+use rupicard_core::picard::arrays::illumina::bpm_to_normalization_manifest_csv::BpmToNormalizationManifestCsv;
+use rupicard_core::picard::arrays::merge_ped_into_vcf::MergePedIntoVcf;
+use rupicard_core::picard::arrays::vcf_to_adpc::VcfToAdpc;
 use rupicard_core::picard::cmdline::command_line_program::{
     NativeCommandLine, native_double_text, parse_native_double,
 };
@@ -63,14 +70,18 @@ use rupicard_core::picard::{
         lift_over_interval_list::LiftOverIntervalList,
     },
     vcf::{
+        accumulate_variant_calling_metrics::AccumulateVariantCallingMetrics,
+        collect_variant_calling_metrics::CollectVariantCallingMetrics,
         fix_vcf_header::FixVcfHeader, gather_vcfs::GatherVcfs,
         genotype_concordance::GenotypeConcordance, make_sites_only_vcf::MakeSitesOnlyVcf,
-        make_vcf_sample_name_map::MakeVcfSampleNameMap, merge_vcfs::MergeVcfs,
-        rename_sample_in_vcf::RenameSampleInVcf, sort_vcf::SortVcf, split_vcfs::SplitVcfs,
-        update_vcf_sequence_dictionary::UpdateVcfSequenceDictionary,
+        make_vcf_sample_name_map::MakeVcfSampleNameMap,
+        mendelian_violations::find_mendelian_violations::FindMendelianViolations,
+        merge_vcfs::MergeVcfs, rename_sample_in_vcf::RenameSampleInVcf, sort_vcf::SortVcf,
+        split_vcfs::SplitVcfs, update_vcf_sequence_dictionary::UpdateVcfSequenceDictionary,
         vcf_format_converter::VcfFormatConverter, vcf_to_interval_list::VcfToIntervalList,
     },
 };
+use rupicard_core::picard::{util::liftover_utils::LiftoverUtils, vcf::liftover_vcf::LiftoverVcf};
 use std::{collections::BTreeMap, path::Path};
 
 use rupicard_core::picard::cmdline::picard_command_line::PicardCommandLine;
@@ -262,6 +273,26 @@ impl Options {
             legacy,
             ..Self::default()
         };
+        // Both parsers append to the annotation defaults until an explicit null.
+        if tool == "LiftoverVcf" {
+            for (key, defaults) in [
+                ("TAGS_TO_REVERSE", LiftoverUtils::DEFAULT_TAGS_TO_REVERSE),
+                ("TAGS_TO_DROP", LiftoverUtils::DEFAULT_TAGS_TO_DROP),
+            ] {
+                parsed.values.insert(
+                    key.to_owned(),
+                    defaults.iter().map(|s| s.to_string()).collect(),
+                );
+            }
+        }
+        if tool == "FindMendelianViolations" {
+            for (key, defaults) in FindMendelianViolations::CHROMOSOMES {
+                parsed.values.insert(
+                    key.to_owned(),
+                    defaults.iter().map(|s| s.to_string()).collect(),
+                );
+            }
+        }
         let arguments = if legacy {
             legacy_arguments(&fields, args, &mut parsed.options_files)?
         } else {
@@ -333,6 +364,15 @@ impl Options {
             }
             parsed.supplied.entry(key.clone()).or_default().push(raw);
         }
+        if tool == "FindMendelianViolations" {
+            for (key, _) in FindMendelianViolations::CHROMOSOMES {
+                let ordered = FindMendelianViolations::ordered_values(parsed.all(key));
+                if let Some(values) = parsed.supplied.get_mut(key) {
+                    values.clone_from(&ordered);
+                }
+                parsed.values.insert(key.to_owned(), ordered);
+            }
+        }
         Ok(parsed)
     }
     fn push_value(&mut self, field: &ArgDef, raw: &str) -> NativeResult<()> {
@@ -376,6 +416,21 @@ impl Options {
                 for value in values {
                     rendered.push(match d.java_type.as_str() {
                         "java.lang.Boolean" => value.to_ascii_lowercase(),
+                        // The java.io.File argument in the PED report is a
+                        // directory. UnixFileSystem collapses duplicate slashes
+                        // and removes the final slash, except at the root.
+                        "java.io.File" if tool == "FindMendelianViolations" => {
+                            let mut path = String::with_capacity(value.len());
+                            for ch in value.chars() {
+                                if ch != '/' || !path.ends_with('/') {
+                                    path.push(ch);
+                                }
+                            }
+                            if path.len() > 1 && path.ends_with('/') {
+                                path.pop();
+                            }
+                            path
+                        }
                         "java.lang.Integer" if value == "null" => value.clone(),
                         "java.lang.Integer" => value.parse::<i32>()?.to_string(),
                         "java.lang.Double" => native_double_text(parse_native_double(value)?),
@@ -399,7 +454,29 @@ impl Options {
                     }
                 }
             } else {
+                if tool == "FindMendelianViolations"
+                    && FindMendelianViolations::CHROMOSOMES
+                        .iter()
+                        .any(|(name, _)| *name == key)
+                {
+                    let values = self.all(key);
+                    if legacy {
+                        defaults.push(format!("{label}=[{}]", values.join(", ")));
+                    } else {
+                        defaults.extend(values.iter().map(|v| format!("--{key} {v}")));
+                    }
+                    continue;
+                }
                 let value = match key {
+                    "THREAD_COUNT" if tool == "FindMendelianViolations" => "1",
+                    "MIN_GQ" if tool == "FindMendelianViolations" => "30",
+                    "MIN_DP" if tool == "FindMendelianViolations" => "0",
+                    "MIN_HET_FRACTION" if tool == "FindMendelianViolations" => "0.3",
+                    "THREAD_COUNT" if tool == "CollectVariantCallingMetrics" => "1",
+                    "NUM_PROCESSORS" if tool == "CollectArraysVariantCallingMetrics" => "0",
+                    "CALL_RATE_PF_THRESHOLD" if tool == "CollectArraysVariantCallingMetrics" => {
+                        "0.98"
+                    }
                     "INTERSECT_INTERVALS" if tool == "GenotypeConcordance" => "true",
                     "MIN_GQ" | "MIN_DP" if tool == "GenotypeConcordance" => "0",
                     "STOP_AFTER" | "PADDING" | "BREAK_BANDS_AT_MULTIPLES_OF" => "0",
@@ -815,6 +892,134 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                     .transpose()?
                     .unwrap_or(LiftOverIntervalList::DEFAULT_MIN_MATCH),
                 reject: opts.opt("REJECT"),
+            }
+            .doWork();
+        }
+        "CreateBafRegressMetricsFile" => {
+            return CreateBafRegressMetricsFile::doWork(
+                opts.req("INPUT")?,
+                opts.req("OUTPUT")?,
+                &metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+            );
+        }
+        "CreateVerifyIDIntensityContaminationMetricsFile" => {
+            return CreateVerifyIDIntensityContaminationMetricsFile::doWork(
+                opts.req("INPUT")?,
+                opts.req("OUTPUT")?,
+                &metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+            );
+        }
+        "CombineGenotypingArrayVcfs" => {
+            return CombineGenotypingArrayVcfs::new().doWork(
+                opts.all("INPUT"),
+                opts.req("OUTPUT")?,
+                opts.flag("CREATE_INDEX", true),
+            );
+        }
+        "BpmToNormalizationManifestCsv" => {
+            return BpmToNormalizationManifestCsv::doWork(
+                opts.req("INPUT")?,
+                opts.req("CLUSTER_FILE")?,
+                opts.req("OUTPUT")?,
+            );
+        }
+        "MergePedIntoVcf" => {
+            return MergePedIntoVcf::doWork(
+                opts.req("ORIGINAL_VCF")?,
+                opts.req("PED_FILE")?,
+                opts.req("MAP_FILE")?,
+                opts.req("ZCALL_THRESHOLDS_FILE")?,
+                opts.req("ZCALL_VERSION")?,
+                opts.req("OUTPUT")?,
+            );
+        }
+        "VcfToAdpc" => {
+            return VcfToAdpc::doWork(
+                opts.all("VCF"),
+                opts.req("OUTPUT")?,
+                opts.req("SAMPLES_FILE")?,
+                opts.req("NUM_MARKERS_FILE")?,
+            );
+        }
+        "CollectArraysVariantCallingMetrics" => {
+            let mut job = CollectArraysVariantCallingMetrics {
+                input: opts.req("INPUT")?,
+                output: opts.req("OUTPUT")?,
+                dbsnp: opts.req("DBSNP")?,
+                sequence_dictionary: opts.opt("SEQUENCE_DICTIONARY"),
+                num_processors: opts.int("NUM_PROCESSORS", 0)?,
+                call_rate_pf_threshold: parse_native_double(
+                    opts.opt("CALL_RATE_PF_THRESHOLD").unwrap_or("0.98"),
+                )?,
+                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+            };
+            if let Some(errors) = job.customCommandLineValidation() {
+                return Err(errors.join("\n").into());
+            }
+            return job.doWork();
+        }
+        "CollectVariantCallingMetrics" => {
+            return CollectVariantCallingMetrics {
+                input: opts.req("INPUT")?,
+                output: opts.req("OUTPUT")?,
+                dbsnp: opts.req("DBSNP")?,
+                target_intervals: opts.opt("TARGET_INTERVALS"),
+                sequence_dictionary: opts.opt("SEQUENCE_DICTIONARY"),
+                gvcf_input: opts.flag("GVCF_INPUT", false),
+                thread_count: opts.int("THREAD_COUNT", 1)?,
+                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+            }
+            .doWork();
+        }
+        "AccumulateVariantCallingMetrics" => {
+            return AccumulateVariantCallingMetrics {
+                input: opts.all("INPUT"),
+                output: opts.req("OUTPUT")?,
+                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+            }
+            .doWork();
+        }
+        "LiftoverVcf" => {
+            return LiftoverVcf {
+                input: opts.req("INPUT")?,
+                output: opts.req("OUTPUT")?,
+                reference: opts.req("REFERENCE_SEQUENCE")?,
+                chain: opts.req("CHAIN")?,
+                reject: opts.req("REJECT")?,
+                warn_on_missing_contig: opts.flag("WARN_ON_MISSING_CONTIG", false),
+                log_failed_intervals: opts.flag("LOG_FAILED_INTERVALS", true),
+                write_original_position: opts.flag("WRITE_ORIGINAL_POSITION", false),
+                write_original_alleles: opts.flag("WRITE_ORIGINAL_ALLELES", false),
+                min_match: parse_native_double(opts.opt("LIFTOVER_MIN_MATCH").unwrap_or("1"))?,
+                allow_missing_fields: opts.flag("ALLOW_MISSING_FIELDS_IN_HEADER", false),
+                recover_swapped: opts.flag("RECOVER_SWAPPED_REF_ALT", false),
+                tags_to_reverse: opts.all("TAGS_TO_REVERSE").to_vec(),
+                tags_to_drop: opts.all("TAGS_TO_DROP").to_vec(),
+                disable_sort: opts.flag("DISABLE_SORT", false),
+                create_index: opts.flag("CREATE_INDEX", false),
+                max_records_in_ram: opts.int("MAX_RECORDS_IN_RAM", 500_000)?,
+                tmp_dirs: opts.all("TMP_DIR"),
+            }
+            .doWork();
+        }
+        "FindMendelianViolations" => {
+            return FindMendelianViolations {
+                input: opts.req("INPUT")?.to_owned(),
+                output: opts.req("OUTPUT")?.to_owned(),
+                trios: opts.req("TRIOS")?.to_owned(),
+                vcf_dir: opts.opt("VCF_DIR").map(str::to_owned),
+                min_gq: opts.int("MIN_GQ", 30)?,
+                min_dp: opts.int("MIN_DP", 0)?,
+                min_het_fraction: parse_native_double(
+                    opts.opt("MIN_HET_FRACTION").unwrap_or("0.3"),
+                )?,
+                skip: opts.all("SKIP_CHROMS").to_vec(),
+                male: opts.all("MALE_CHROMS").to_vec(),
+                female: opts.all("FEMALE_CHROMS").to_vec(),
+                par: opts.all("PSEUDO_AUTOSOMAL_REGIONS").to_vec(),
+                thread_count: opts.int("THREAD_COUNT", 1)?,
+                tab_mode: opts.flag("TAB_MODE", false),
+                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
             }
             .doWork();
         }

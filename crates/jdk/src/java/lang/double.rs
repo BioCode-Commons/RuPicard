@@ -1,7 +1,7 @@
 // Imported from BioCode-Commons/RuGATK 5ad05b3 staging/j1; relicensed MIT by the owner for RuPicard.
-//! `java.lang.Double` (parsing, bit conversions, comparison).
+//! `java.lang.Double` (parsing, formatting, bit conversions, comparison).
 //!
-//! `Double.toString` is not here: formatting doubles is done by the JVM.
+//! The native decimal formatter follows Java 17 rounding and exponent conventions.
 //!
 //! `parseDouble` follows the grammar in the `Double.valueOf(String)` Javadoc:
 //! leading and trailing code units <= U+0020 are ignored (as by
@@ -373,4 +373,244 @@ pub fn valueOf<'a>(s: impl Into<Option<&'a JStr>>) -> JResult<f64> {
 #[inline]
 pub fn isNaN(d: f64) -> bool {
     d.is_nan()
+}
+
+// RuPicard's native implementation for the Java 17 reference runtime.
+pub use rendering::double_text as toString;
+mod rendering {
+    //! Decimal rendering for JDK 17 Double.toString.
+    //!
+    //! The Java 17 choice of decimal digits depends on both the distance to the
+    //! adjacent representable doubles and the arithmetic used for the comparison.
+    //! Work with an exact scaled numerator, denominator and half-spacing.
+    use std::cmp::Ordering;
+
+    // Even at the smallest subnormal the initial power of five is at most 5^324.
+    // Fourteen limbs leave room for the decimal digit iterations and comparisons.
+    #[derive(Clone)]
+    struct Wide {
+        limbs: [u64; 14],
+        used: usize,
+    }
+
+    impl Wide {
+        fn scaled(n: u64, twos: i32, mut fives: i32) -> Self {
+            debug_assert!(n > 0 && twos >= 0 && fives >= 0);
+            let mut x = Self {
+                limbs: [0; 14],
+                used: 1 + twos as usize / 64,
+            };
+            x.limbs[x.used - 1] = n;
+            x.multiply(1u64 << (twos % 64));
+            while fives > 0 {
+                let k = fives.min(27);
+                x.multiply(5u64.pow(k as u32));
+                fives -= k;
+            }
+            x
+        }
+
+        fn multiply(&mut self, v: u64) {
+            let mut carry = 0;
+            for limb in &mut self.limbs[..self.used] {
+                let value = *limb as u128 * v as u128 + carry;
+                *limb = value as u64;
+                carry = value >> 64;
+            }
+            if carry != 0 {
+                self.limbs[self.used] = carry as u64;
+                self.used += 1;
+            }
+        }
+
+        fn compare(&self, other: &Self) -> Ordering {
+            self.used.cmp(&other.used).then_with(|| {
+                self.limbs[..self.used]
+                    .iter()
+                    .rev()
+                    .cmp(other.limbs[..other.used].iter().rev())
+            })
+        }
+
+        fn subtract(&mut self, other: &Self) {
+            let mut borrow = false;
+            for i in 0..self.used {
+                let (n, b) = self.limbs[i].borrowing_sub(other.limbs[i], borrow);
+                self.limbs[i] = n;
+                borrow = b;
+            }
+            debug_assert!(!borrow);
+            while self.used > 1 && self.limbs[self.used - 1] == 0 {
+                self.used -= 1;
+            }
+        }
+    }
+
+    // Reproduce the signed narrow arithmetic of the 32- and 64-bit digit
+    // loops. The arbitrary-precision loop includes an exact upper endpoint.
+    fn endpoints(r: &Wide, s: &Wide, margin: &Wide, width: u32) -> (bool, bool) {
+        if width == 0 {
+            let mut gap = s.clone();
+            gap.subtract(r);
+            return (r.compare(margin).is_lt(), !gap.compare(margin).is_gt());
+        }
+        let signed = |x: u64| {
+            if width == 32 {
+                x as i32 as i64
+            } else {
+                x as i64
+            }
+        };
+        let m = signed(margin.limbs[0].wrapping_mul(10));
+        if m <= 0 {
+            return (true, true);
+        }
+        let rem = r.limbs[0] * 10;
+        let high = signed(rem.wrapping_add(m as u64)) > (s.limbs[0] * 10) as i64;
+        (rem < m as u64, high)
+    }
+
+    fn five_bits(n: i32) -> i32 {
+        if n == 0 {
+            0
+        } else if n > 27 {
+            64
+        } else {
+            5u64.pow(n as u32).ilog2() as i32 + 1
+        }
+    }
+
+    fn digits(bits: u64) -> (u64, i32) {
+        let exponent = (bits >> 52) as i32;
+        let frac = bits & ((1u64 << 52) - 1);
+        let (m, b, precision) = if exponent == 0 {
+            let p = frac.ilog2() as i32 + 1;
+            (frac << (53 - p), p - 1075, p)
+        } else {
+            (frac | (1u64 << 52), exponent - 1023, 53)
+        };
+        let significant = 53 - m.trailing_zeros() as i32;
+        let tiny = (significant - b - 1).max(0);
+        if tiny == 0 && b <= 62 {
+            let value = if b >= 52 {
+                m << (b - 52)
+            } else {
+                m >> (52 - b)
+            };
+            // For integer significands that fit the signed-long path, JDK 17
+            // discards whole decimal places and rounds the first discarded digit.
+            let drop = (1u64 << (b - precision - 1).max(0)).ilog10();
+            let divisor = 10u64.pow(drop);
+            let rounded = (value + divisor / 2) / divisor;
+            return (rounded, rounded.ilog10() as i32 + drop as i32);
+        }
+
+        // First-order log10 estimate about 1.5, corrected when the leading
+        // quotient is zero. Keeping the JDK 17 estimate matters at powers of ten.
+        let normalized = f64::from_bits((1023u64 << 52) | (m & ((1u64 << 52) - 1)));
+        let mut e = ((normalized - 1.5) * 0.289529654
+            + 0.176091259
+            + f64::from(b) * std::f64::consts::LOG10_2)
+            .floor() as i32;
+        let n5 = (-e).max(0);
+        let d5 = e.max(0);
+        let n2 = n5 + tiny + b;
+        let d2 = d5 + tiny;
+        let m2 = n2 - precision - i32::from(significant == 1);
+        let n2 = n2 - significant + 1;
+        let common = n2.min(d2).min(m2);
+        let (n2, d2, m2) = (n2 - common, d2 - common, m2 - common);
+        let mut numerator = Wide::scaled(m >> m.trailing_zeros(), n2, n5);
+        let denominator = Wide::scaled(1, d2, d5);
+        let mut margin = Wide::scaled(1, m2, n5);
+        let bound = (significant + n2 + five_bits(n5)).max(d2 + 1 + five_bits(d5 + 1));
+        let width = if bound < 32 {
+            32
+        } else if bound < 64 {
+            64
+        } else {
+            0
+        };
+        let mut decimal = 0u64;
+        let mut places = 0u32;
+        let mut first = true;
+        loop {
+            let mut digit = 0;
+            while !numerator.compare(&denominator).is_lt() {
+                numerator.subtract(&denominator);
+                digit += 1;
+            }
+            debug_assert!(digit < 10);
+            let (low, high) = endpoints(&numerator, &denominator, &margin, width);
+            if first && digit == 0 && !high {
+                e -= 1;
+            } else {
+                decimal = decimal * 10 + digit;
+                places += 1;
+            }
+            if (low || high) && (!first || (-3..8).contains(&e)) {
+                numerator.multiply(2);
+                let cmp = numerator.compare(&denominator);
+                if high && (!low || cmp.is_gt() || (cmp.is_eq() && decimal & 1 != 0)) {
+                    decimal += 1;
+                    if decimal == 10u64.pow(places) {
+                        e += 1;
+                    }
+                }
+                return (decimal, e);
+            }
+            numerator.multiply(10);
+            margin.multiply(10);
+            first = false;
+        }
+    }
+
+    pub fn double_text(v: f64) -> String {
+        if v.is_nan() {
+            return "NaN".into();
+        }
+        let sign = if v.is_sign_negative() { "-" } else { "" };
+        if v.is_infinite() {
+            return format!("{sign}Infinity");
+        }
+        if v == 0.0 {
+            return format!("{sign}0.0");
+        }
+        let (significand, exponent) = digits(v.abs().to_bits());
+        let s = significand.to_string();
+        let s = s.trim_end_matches('0');
+        if !(-3..7).contains(&exponent) {
+            let rest = if s.len() == 1 { "0" } else { &s[1..] };
+            format!("{sign}{}.{rest}E{exponent}", &s[..1])
+        } else if exponent < 0 {
+            format!("{sign}0.{}{s}", "0".repeat((-exponent - 1) as usize))
+        } else {
+            let point = (exponent + 1) as usize;
+            if point >= s.len() {
+                format!("{sign}{s}{}.0", "0".repeat(point - s.len()))
+            } else {
+                format!("{sign}{}.{}", &s[..point], &s[point..])
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::toString;
+
+    #[test]
+    fn ped_double_boundaries() {
+        for (value, text) in [
+            (f64::from_bits(1), "4.9E-324"),
+            (2.0_f64.powi(62), "4.6116860184273879E18"),
+            (1.0e23, "9.999999999999999E22"),
+            (-0.0, "-0.0"),
+            (f64::NEG_INFINITY, "-Infinity"),
+            (0.001, "0.001"),
+            (1.0e7, "1.0E7"),
+        ] {
+            assert_eq!(toString(value), text);
+        }
+    }
 }

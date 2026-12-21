@@ -1,11 +1,9 @@
-//! Plain VCF adapters for commands which call clearOptions(), or multiplex
-//! more than one stream. Keep encoding and QUAL batches in hts_vcf.
+//! Shared input and progress adapters for the remaining legacy callers.
 use crate::helpers::hts_records;
-use crate::helpers::hts_vcf::{self, Output, unmapped};
+use crate::helpers::hts_vcf::unmapped;
 use crate::picard::cmdline::command_line_program::Clp;
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
-use crate::picard::picard_exception::throwable;
-use ruhtsjdk::htsjdk::variant::{variantcontext::VariantContext, vcf::VCFHeader};
+
 use ruhtsjdk::htsjdk::{
     samtools::{SAMSequenceDictionary, SamReaderFactory},
     variant::vcf::VCFHeaderLineError,
@@ -13,103 +11,7 @@ use ruhtsjdk::htsjdk::{
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{bytes, runtime};
-use std::io;
-
-/// VariantContextWriterBuilder.build uses Files.newOutputStream. The
-/// BufferedWriter service reaches that same open (observed on denied paths).
-/// Only request it after a failed create. Never reopen a successful output.
-pub(crate) fn output<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    path: &'a JavaString,
-) -> Result<Output<'a>, Fault> {
-    hts_vcf::output(path).map_err(|original| {
-        match bytes::write_text(ch, bytes::Write::BufferedWriter, path, &[]) {
-            Err(Fault::Thrown(cause)) => {
-                let msg = JavaString::of(&format!("File not found: {}", path.to_string_lossy()));
-                throwable(
-                    ch,
-                    "htsjdk.samtools.util.RuntimeIOException",
-                    Some(&msg),
-                    Some(&cause),
-                )
-            }
-            Err(f) => f,
-            Ok(()) => original,
-        }
-    })
-}
-
-// VCFEncoder checks FILTER before INFO, and skips lazy genotype text.
-// If more than one key is missing we cannot select the first without
-// the original JVM collection. Never use the Rust map's iteration order.
-pub(crate) fn missing(
-    vc: &VariantContext,
-    header: &VCFHeader,
-) -> Result<Option<JavaString>, Fault> {
-    let mut filters = vc.getFilters().iter().filter(|f| !header.hasFilterLine(f));
-    let mut info = vc.getAttributes().keys().filter(|f| !header.hasInfoLine(f));
-    let (field, key, ambiguous) = if let Some(f) = filters.next() {
-        ("FILTER", f.clone(), filters.next().is_some())
-    } else if let Some(f) = info.next() {
-        ("INFO", f.clone(), info.next().is_some())
-    } else if !vc.getGenotypes().isLazyWithData() {
-        let Some(f) = vc
-            .calcVCFGenotypeKeys(header)
-            .map_err(unmapped)?
-            .into_iter()
-            .find(|f| !header.hasFormatLine(f))
-        else {
-            return Ok(None);
-        };
-        ("FORMAT", f, false)
-    } else {
-        return Ok(None);
-    };
-    if ambiguous {
-        return Err(Fault::Internal(format!(
-            "JVM order needed for missing {field} keys"
-        )));
-    }
-    Ok(Some(JavaString::of(&format!(
-        "Key {key} found in VariantContext field {field} at {}:{} but this key isn't defined in the VCFHeader.  We require all VCFs to have complete VCF headers by default.",
-        vc.getContig(),
-        vc.getStart()
-    ))))
-}
-
-pub(crate) fn records<T: Transport>(
-    ch: &mut Channel<T>,
-    input: &JavaString,
-    it: &mut dyn Iterator<Item = io::Result<VariantContext>>,
-    header: &VCFHeader,
-    out: &mut Output<'_>,
-    progress: Option<hts_vcf::Progress>,
-) -> Result<(), Fault> {
-    let mut error = None;
-    let mut checked = it.map_while(|row| {
-        if let Ok(vc) = &row {
-            match missing(vc, header) {
-                Ok(None) => (),
-                e => {
-                    error = Some(e);
-                    return None;
-                }
-            }
-        }
-        Some(row)
-    });
-    hts_vcf::records(ch, input, &mut checked, header, out, progress, Ok)?;
-    match error.transpose()?.flatten() {
-        Some(s) => Err(throwable(
-            ch,
-            "java.lang.IllegalStateException",
-            Some(&s),
-            None,
-        )),
-        None => Ok(()),
-    }
-}
+use rupicard_spi::runtime;
 
 /// AbstractProgressLogger when the count includes records skipped by a
 /// writer, or spans multiple writers. The JVM supplies time and formatting.

@@ -1,154 +1,454 @@
-//! Port of `picard/util/LiftoverUtils.java` (owner: T23).
-
-use crate::helpers::hts_vcf::unmapped;
+//! Port of picard/util/LiftoverUtils.java (owner T23).
+// Copyright (c) 2017 The Broad Institute. See licenses/picard-LICENSE.txt.
+use crate::picard::{
+    cmdline::command_line_program::NativeResult,
+    vcf::liftover_vcf::{ORIGINAL_ALLELES, ORIGINAL_CONTIG, ORIGINAL_START},
+};
 use ruhtsjdk::htsjdk::{
-    samtools::util::{Interval, SequenceUtil},
-    variant::variantcontext::{
-        Allele, GenotypeBuilder, GenotypesContext, VariantContext, VariantContextBuilder,
+    samtools::{
+        reference::ReferenceSequence,
+        util::{Interval, Log, SequenceUtil, StringUtil},
+    },
+    variant::{
+        variantcontext::{
+            Allele, GenotypeBuilder, GenotypesContext, VariantAttribute, VariantContext,
+            VariantContextBuilder,
+        },
+        vcf::VCFConstants,
     },
 };
-use rupicard_boundary::channel::Fault;
+use std::{collections::HashMap, ops::Deref};
 
-fn real(a: &Allele) -> bool {
-    !a.isSymbolic() && *a != Allele::SPAN_DEL
+pub struct LiftoverUtils;
+
+/// The unchanged case returns the caller's lazy context without decoding it.
+pub enum FixedGenotypes<'a> {
+    Original(&'a GenotypesContext),
+    Remapped(Box<GenotypesContext>),
 }
 
-fn left_align(
-    alleles: &mut [Allele],
-    seq: &[u8],
-    start: &mut i32,
-    end: &mut i32,
-) -> Result<(), Fault> {
-    // Each real allele changes in lockstep. Symbolic and spanning alleles
-    // retain their positions in the original allele list.
-    let mut bases: Vec<_> = alleles
-        .iter()
-        .filter(|a| real(a))
-        .map(|a| a.getBases().to_vec())
-        .collect();
-    loop {
-        let old = (*start, *end);
-        if *end > 1 && bases.iter().all(|a| a.last() == bases[0].last()) {
-            for a in &mut bases {
-                a.pop();
-            }
-            *end -= 1;
-        }
-        if bases.iter().any(Vec::is_empty) {
-            if *start > 1 {
-                *start -= 1;
-                for a in &mut bases {
-                    a.insert(0, seq[*start as usize - 1]);
-                }
-            } else {
-                let extra = *seq
-                    .get(*end as usize)
-                    .ok_or_else(|| Fault::Internal("extension outside target sequence".into()))?;
-                for a in &mut bases {
-                    a.push(extra);
-                }
-                *end += 1;
-            }
-        }
-        if old == (*start, *end) {
-            break;
+impl Deref for FixedGenotypes<'_> {
+    type Target = GenotypesContext;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Original(calls) => calls,
+            Self::Remapped(calls) => calls,
         }
     }
-    while bases.iter().all(|a| a.len() >= 2 && a[0] == bases[0][0]) {
-        for a in &mut bases {
-            a.remove(0);
-        }
-        *start += 1;
-    }
-    for (a, b) in alleles.iter_mut().filter(|a| real(a)).zip(bases) {
-        *a = Allele::create(b, a.isReference()).map_err(unmapped)?;
-    }
-    Ok(())
 }
 
-pub(crate) fn target_bases(seq: &[u8], start: i32, end: i32) -> Result<&[u8], Fault> {
-    seq.get(start as usize - 1..end as usize)
-        .ok_or_else(|| Fault::Internal("chain target outside reference".into()))
+/// StringUtil.bytesToString uses a zero-based offset and a signed count.
+pub(crate) fn target_bases(seq: &[u8], start: i32, end: i32) -> NativeResult<&[u8]> {
+    let offset = start.wrapping_sub(1);
+    let count = end.wrapping_sub(start).wrapping_add(1);
+    if offset < 0 || count < 0 || (offset as usize + count as usize) > seq.len() {
+        return Err(format!(
+            "java.lang.StringIndexOutOfBoundsException: offset {offset}, count {count}, length {}",
+            seq.len()
+        )
+        .into());
+    }
+    Ok(&seq[offset as usize..offset as usize + count as usize])
 }
 
-pub(crate) fn lift(
-    v: &VariantContext,
-    target: &Interval,
-    seq: &[u8],
-    position: bool,
-    original: bool,
-) -> Result<Option<VariantContext>, Fault> {
-    let mut b = VariantContextBuilder::fromVariant(v);
-    let (mut start, mut end) = (target.getStart(), target.getEnd());
-    let mut alleles = v.getAlleles().to_vec();
-    if target.isNegativeStrand() {
-        for a in alleles.iter_mut().filter(|a| real(a) && !a.isNoCall()) {
-            *a = Allele::create(
-                SequenceUtil::reverseComplement(&a.getBaseString()),
-                a.isReference(),
-            )
-            .map_err(unmapped)?;
-        }
-        let indel = if v.getReference().length() != 1 {
-            v.getAlternateAlleles().iter().any(real)
-        } else {
-            v.getAlleles().iter().any(|a| real(a) && a.length() != 1)
+fn ordinary(allele: &Allele) -> bool {
+    !allele.isSymbolic() && *allele != Allele::SPAN_DEL
+}
+
+fn allele_list(alleles: &[Allele]) -> String {
+    format!("[{}]", StringUtil::join(", ", alleles))
+}
+
+#[allow(non_snake_case)]
+impl LiftoverUtils {
+    pub const SWAPPED_ALLELES: &'static str = "SwappedAlleles";
+    pub const REV_COMPED_ALLELES: &'static str = "ReverseComplementedAlleles";
+    pub const DEFAULT_TAGS_TO_REVERSE: &'static [&'static str] = &["AF"];
+    pub const DEFAULT_TAGS_TO_DROP: &'static [&'static str] = &["MAX_AF"];
+
+    pub fn liftVariant(
+        source: &VariantContext,
+        target: Option<&Interval>,
+        ref_seq: &ReferenceSequence,
+        write_original_position: bool,
+        write_original_alleles: bool,
+    ) -> NativeResult<Option<VariantContext>> {
+        let Some(target) = target else {
+            return Ok(None);
         };
-        if indel {
-            if !target_bases(seq, start, end)?.eq_ignore_ascii_case(alleles[0].getBases()) {
+        let builder = if target.isNegativeStrand() {
+            Self::reverseComplementVariantContext(source, target, ref_seq)?
+        } else {
+            Self::liftSimpleVariantContext(source, Some(target))
+        };
+        let Some(mut builder) = builder else {
+            return Ok(None);
+        };
+
+        // fromVariant already copied applied filters in their original order.
+        // getFilters() on an unfiltered source instead yields an empty set.
+        if !source.filtersWereApplied() {
+            builder.passFilters();
+        }
+        builder.log10PError(source.getLog10PError());
+        let alleles = builder.getAlleles()?;
+        if source.hasAttribute(VCFConstants::END_KEY) && !alleles.iter().any(Allele::isSymbolic) {
+            builder.attribute(VCFConstants::END_KEY, builder.getStop() as i32);
+        } else {
+            builder.rmAttribute(VCFConstants::END_KEY);
+        }
+        builder.rmAttribute(Self::SWAPPED_ALLELES);
+        if target.isNegativeStrand() {
+            builder.attribute(Self::REV_COMPED_ALLELES, true);
+        } else {
+            builder.rmAttribute(Self::REV_COMPED_ALLELES);
+        }
+        builder.id(source.getID());
+        if write_original_position {
+            builder.attribute(ORIGINAL_CONTIG, source.getContig());
+            builder.attribute(ORIGINAL_START, source.getStart());
+        }
+        if write_original_alleles && source.getAlleles() != alleles {
+            let strings = Self::allelesToStringList(source.getAlleles());
+            builder.attribute(
+                ORIGINAL_ALLELES,
+                VariantAttribute::List(strings.into_iter().map(VariantAttribute::String).collect()),
+            );
+        }
+        let lifted = builder
+            .makeOwned()
+            .map_err(|e| format!("{}: {e}", e.className()))?;
+        Ok(Some(lifted))
+    }
+
+    pub fn allelesToStringList(alleles: &[Allele]) -> Vec<String> {
+        alleles
+            .iter()
+            .map(|a| {
+                if a.isNoCall() {
+                    Allele::NO_CALL_STRING.to_owned()
+                } else {
+                    a.getDisplayString()
+                }
+            })
+            .collect()
+    }
+
+    pub fn liftSimpleVariantContext(
+        source: &VariantContext,
+        target: Option<&Interval>,
+    ) -> Option<VariantContextBuilder> {
+        let target = target?;
+        if source.getReference().length() != target.length() {
+            return None;
+        }
+        let mut builder = VariantContextBuilder::fromVariant(source);
+        builder
+            .chr(target.getContig())
+            .start(i64::from(target.getStart()))
+            .stop(i64::from(target.getEnd()));
+        Some(builder)
+    }
+
+    pub fn reverseComplementVariantContext(
+        source: &VariantContext,
+        target: &Interval,
+        ref_seq: &ReferenceSequence,
+    ) -> NativeResult<Option<VariantContextBuilder>> {
+        if target.isPositiveStrand() {
+            return Err("java.lang.IllegalArgumentException: This should only be called for negative strand liftovers".into());
+        }
+        let start = target.getStart();
+        let stop = target.getEnd();
+        let original = source.getAlleles();
+        let mut builder = VariantContextBuilder::fromVariant(source);
+        builder
+            .rmAttribute(VCFConstants::END_KEY)
+            .chr(target.getContig())
+            .start(i64::from(start))
+            .stop(i64::from(stop))
+            .alleles(Self::reverseComplementAlleles(original)?);
+
+        if Self::isIndelForLiftover(source) {
+            let alleles = builder.getAlleles()?;
+            if Self::referenceAlleleDiffersFromReferenceForIndel(&alleles, ref_seq, start, stop)? {
                 return Ok(None);
             }
-            left_align(&mut alleles, seq, &mut start, &mut end)?;
+            Self::leftAlignVariant(&mut builder, start, stop, &alleles, ref_seq)?;
         }
-        b.alleles(alleles.clone())
-            .attribute("ReverseComplementedAlleles", true);
-        if alleles != v.getAlleles() {
-            let mut genotypes = Vec::new();
-            for g in v.getGenotypes().iterator().map_err(unmapped)? {
-                let mut fixed = Vec::new();
-                for a in g.getAlleles() {
-                    fixed.push(if a.isNoCall() {
-                        a.clone()
+        let fixed = Self::fixGenotypes(source.getGenotypes(), original, &builder.getAlleles()?)?;
+        match fixed {
+            FixedGenotypes::Remapped(calls) => builder.genotypes(*calls),
+            // The pinned builder requires an owned context to enable
+            // genotype validation. Keep the original genotype objects.
+            FixedGenotypes::Original(calls) => builder.genotypes(GenotypesContext::copy(calls)?),
+        };
+        Ok(Some(builder))
+    }
+
+    fn isIndelForLiftover(vc: &VariantContext) -> bool {
+        if vc.getReference().length() != 1 {
+            vc.getAlternateAlleles().iter().any(ordinary)
+        } else {
+            vc.getAlleles()
+                .iter()
+                .any(|a| ordinary(a) && a.length() != 1)
+        }
+    }
+
+    fn reverseComplementAlleles(original: &[Allele]) -> NativeResult<Vec<Allele>> {
+        original.iter().map(Self::reverseComplement).collect()
+    }
+
+    fn reverseComplement(old: &Allele) -> NativeResult<Allele> {
+        if !ordinary(old) || old.isNoCall() {
+            return Ok(old.clone());
+        }
+        let bases = SequenceUtil::reverseComplement(&old.getBaseString());
+        Ok(Allele::create(bases, old.isReference())
+            .map_err(|e| format!("{}: {e}", e.className()))?)
+    }
+
+    pub fn fixGenotypes<'a>(
+        originals: &'a GenotypesContext,
+        original_alleles: &[Allele],
+        new_alleles: &[Allele],
+    ) -> NativeResult<FixedGenotypes<'a>> {
+        if original_alleles == new_alleles {
+            return Ok(FixedGenotypes::Original(originals));
+        }
+        if original_alleles.len() != new_alleles.len() {
+            return Err(format!(
+                "java.lang.IllegalStateException: Error in allele lists: the original and new allele lists are not the same length: {} / {}",
+                allele_list(original_alleles), allele_list(new_alleles)
+            ).into());
+        }
+        let mapping: HashMap<_, _> = original_alleles.iter().zip(new_alleles).collect();
+        let mut fixed = GenotypesContext::withCapacity(originals.size())?;
+        for gt in originals
+            .iterator()
+            .map_err(|e| format!("{}: {e}", e.className()))?
+        {
+            let mut alleles = Vec::with_capacity(gt.getAlleles().len());
+            for allele in gt.getAlleles() {
+                let replacement =
+                    if allele.isNoCall() {
+                        allele
                     } else {
-                        alleles[v.getAlleleIndex(a) as usize].clone()
-                    });
+                        mapping.get(allele).copied().ok_or_else(|| format!(
+                        "java.lang.IllegalStateException: Allele not found: {allele}, {}/ {}",
+                        allele_list(original_alleles), allele_list(new_alleles)
+                    ))?
+                    };
+                alleles.push(replacement.clone());
+            }
+            fixed.add(GenotypeBuilder::fromGenotype(gt).alleles(alleles).make())?;
+        }
+        Ok(FixedGenotypes::Remapped(Box::new(fixed)))
+    }
+
+    pub fn swapRefAlt(
+        vc: &VariantContext,
+        annotations_to_reverse: &[String],
+        annotations_to_drop: &[String],
+    ) -> NativeResult<VariantContext> {
+        if !vc.isBiallelic() || !vc.isSNP() {
+            return Err(format!(
+                "java.lang.IllegalArgumentException: swapRefAlt can only process biallelic, SNPS, found {}",
+                vc.toString()?
+            ).into());
+        }
+        let mut swapped = VariantContextBuilder::fromVariant(vc);
+        swapped.attribute(Self::SWAPPED_ALLELES, true);
+        let old = vc.getAlleles();
+        swapped
+            .alleleStrings([old[1].getBaseString(), old[0].getBaseString()])
+            .map_err(|e| format!("{}: {e}", e.className()))?;
+        let new = swapped.getAlleles()?;
+        let mut calls = GenotypesContext::withCapacity(vc.getGenotypes().size())?;
+        for gt in vc
+            .getGenotypes()
+            .iterator()
+            .map_err(|e| format!("{}: {e}", e.className()))?
+        {
+            let mut alleles = Vec::with_capacity(gt.getAlleles().len());
+            for a in gt.getAlleles() {
+                let replacement = if a.isNoCall() {
+                    a
+                } else if *a == old[0] {
+                    &new[1]
+                } else if *a == old[1] {
+                    &new[0]
+                } else {
+                    return Err("java.lang.NullPointerException: Cannot invoke \"htsjdk.variant.variantcontext.Allele.isNoCall()\" because \"allele\" is null".into());
+                };
+                alleles.push(replacement.clone());
+            }
+            let mut builder = GenotypeBuilder::fromGenotype(gt);
+            builder.alleles(alleles);
+            if let Some(&[ref_depth, alt_depth]) = gt.getAD() {
+                builder.AD([alt_depth, ref_depth]);
+            } else {
+                builder.noAD();
+            }
+            if let Some(&[rr, ra, aa]) = gt.getPL() {
+                builder.PL([aa, ra, rr]);
+            } else {
+                builder.noPL();
+            }
+            calls.add(builder.make())?;
+        }
+        swapped.genotypes(calls);
+
+        for key in vc.getAttributes().keys() {
+            if annotations_to_drop.contains(key) {
+                swapped.rmAttribute(key);
+            } else if annotations_to_reverse.contains(key)
+                && vc.getAttributeAsString(key, "").as_deref()
+                    != Some(VCFConstants::MISSING_VALUE_v4)
+            {
+                let value = vc
+                    .getAttributeAsDouble(key, -1.0)
+                    .map_err(|e| format!("{}: {e}", e.className()))?;
+                // The original comparison excludes NaN from warnings.
+                if !value.is_nan() && !(0.0..=1.0).contains(&value) {
+                    Log::getInstance("picard.util.LiftoverUtils").warn([format!(
+                        "Trying to reverse attribute {key} but found value that isn't between 0 and 1: ({value}) in variant {}. Results might be wrong.",
+                        vc.toString()?
+                    )]);
                 }
-                genotypes.push(
-                    GenotypeBuilder::fromGenotype(g)
-                        .alleles(fixed)
-                        .make()
+                swapped.attribute(key, 1.0 - value);
+            }
+        }
+        Ok(swapped
+            .makeOwned()
+            .map_err(|e| format!("{}: {e}", e.className()))?)
+    }
+
+    fn referenceAlleleDiffersFromReferenceForIndel(
+        alleles: &[Allele],
+        ref_seq: &ReferenceSequence,
+        start: i32,
+        end: i32,
+    ) -> NativeResult<bool> {
+        let reference = target_bases(ref_seq.getBases(), start, end)?;
+        let allele = alleles
+            .iter()
+            .find(|a| a.isReference())
+            .ok_or("java.lang.IllegalStateException: Error: no reference allele was present")?;
+        Ok(!reference.eq_ignore_ascii_case(allele.getBaseString().as_bytes()))
+    }
+
+    pub fn leftAlignVariant(
+        builder: &mut VariantContextBuilder,
+        start: i32,
+        end: i32,
+        alleles: &[Allele],
+        ref_seq: &ReferenceSequence,
+    ) -> NativeResult<()> {
+        if Self::referenceAlleleDiffersFromReferenceForIndel(alleles, ref_seq, start, end)? {
+            return Err(format!(
+                "java.lang.IllegalArgumentException: Reference allele doesn't match reference at {}:{start}-{end}",
+                ref_seq.getName()
+            ).into());
+        }
+
+        // Each ordinary allele changes in lockstep. Retain its original
+        // index so symbolic alleles and spanning deletions stay in place.
+        let mut bases: Vec<_> = alleles
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| ordinary(a))
+            .map(|(i, a)| (i, a.getBases().to_vec()))
+            .collect();
+        let (mut left, mut right) = (start, end);
+        loop {
+            let before = (left, right);
+            if bases.iter().any(|(_, a)| a.is_empty()) {
+                return Err(
+                    "java.lang.ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 0"
                         .into(),
                 );
             }
-            b.genotypes(GenotypesContext::fromGenotypes(genotypes));
+            if right > 1
+                && bases
+                    .first()
+                    .is_some_and(|(_, first)| bases.iter().all(|(_, a)| a.last() == first.last()))
+            {
+                for (_, a) in &mut bases {
+                    *a = Self::truncateBase(a, true);
+                }
+                right = right.wrapping_sub(1);
+            }
+            if bases.iter().any(|(_, a)| a.is_empty()) {
+                let extend_left = left > 1;
+                let index = if extend_left {
+                    left.wrapping_sub(2)
+                } else {
+                    right
+                };
+                let &extra = ref_seq.getBases().get(index as usize).ok_or_else(|| format!(
+                    "java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}",
+                    ref_seq.length()
+                ))?;
+                if extend_left {
+                    left = left.wrapping_sub(1);
+                } else {
+                    right = right.wrapping_add(1);
+                }
+                for (_, a) in &mut bases {
+                    *a = if extend_left {
+                        Self::extendOneBase(a, extra)
+                    } else {
+                        Self::extendOneBaseWithDirection(a, extra, false)
+                    };
+                }
+            }
+            if before == (left, right) {
+                break;
+            }
         }
-    } else {
-        b.rmAttribute("ReverseComplementedAlleles");
+        while bases.first().is_some_and(|(_, first)| {
+            bases
+                .iter()
+                .all(|(_, a)| a.len() >= 2 && a.first() == first.first())
+        }) {
+            for (_, a) in &mut bases {
+                *a = Self::truncateBase(a, false);
+            }
+            left = left.wrapping_add(1);
+        }
+        builder.start(i64::from(left)).stop(i64::from(right));
+        let mut fixed = alleles.to_vec();
+        for (i, bytes) in bases {
+            fixed[i] = Allele::create(bytes, alleles[i].isReference())
+                .map_err(|e| format!("{}: {e}", e.className()))?;
+        }
+        builder.alleles(fixed);
+        Ok(())
     }
-    b.chr(target.getContig())
-        .start(i64::from(start))
-        .stop(i64::from(end))
-        .rmAttribute("SwappedAlleles");
-    if !v.isFiltered() {
-        b.passFilters();
+
+    fn truncateBase(allele: &[u8], truncate_rightmost: bool) -> Vec<u8> {
+        if truncate_rightmost {
+            allele[..allele.len() - 1].to_vec()
+        } else {
+            allele[1..].to_vec()
+        }
     }
-    if v.hasAttribute("END") && !alleles.iter().any(Allele::isSymbolic) {
-        b.attribute("END", end);
-    } else {
-        b.rmAttribute("END");
+
+    fn extendOneBase(bases: &[u8], base: u8) -> Vec<u8> {
+        Self::extendOneBaseWithDirection(bases, base, true)
     }
-    if position {
-        b.attribute("OriginalContig", v.getContig())
-            .attribute("OriginalStart", v.getStart());
+
+    fn extendOneBaseWithDirection(bases: &[u8], base: u8, extend_left: bool) -> Vec<u8> {
+        let mut extended = Vec::with_capacity(bases.len() + 1);
+        if extend_left {
+            extended.push(base);
+        }
+        extended.extend_from_slice(bases);
+        if !extend_left {
+            extended.push(base);
+        }
+        extended
     }
-    if original && alleles != v.getAlleles() {
-        let list = v
-            .getAlleles()
-            .iter()
-            .map(Allele::getDisplayString)
-            .collect::<Vec<_>>()
-            .join(",");
-        b.attribute("OriginalAlleles", list);
-    }
-    b.make().map(Some).map_err(unmapped)
 }

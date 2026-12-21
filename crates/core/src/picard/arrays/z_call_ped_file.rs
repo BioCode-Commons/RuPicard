@@ -1,76 +1,74 @@
-//! Port of `picard/arrays/ZCallPedFile.java` (owner: T32B).
+//! Port of picard.arrays.ZCallPedFile.
+#![allow(non_snake_case)]
 
-use crate::helpers::hts_records::exception;
-use crate::picard::picard_exception::picard_exception;
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::{bytes, runtime};
-use std::{collections::BTreeMap, fs::File};
+use std::{collections::HashMap, path::Path};
 
-fn text<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<String, Fault> {
-    let file = File::open(path.to_string_lossy())
-        .map_err(|_| bytes::stream_open_error(ch, path, false))?;
-    IOUtil::slurp(file).map_err(|e| Fault::Internal(format!("reading zCall text: {e}")))
+#[derive(Default, Debug)]
+pub struct ZCallPedFile {
+    calls: HashMap<String, String>,
 }
 
-pub(super) fn at<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    a: &'a [JavaString],
-    i: usize,
-) -> Result<&'a JavaString, Fault> {
-    if let Some(v) = a.get(i) {
-        return Ok(v);
-    }
-    let msg = runtime::format(
-        ch,
-        "Index %d out of bounds for length %d",
-        &[Value::Int(i as i32), Value::Int(a.len() as i32)],
-    )?;
-    Err(exception(
-        ch,
-        "java.lang.ArrayIndexOutOfBoundsException",
-        Some(msg.to_string_lossy()),
-    ))
-}
+impl ZCallPedFile {
+    const OFFSET: i32 = 6;
 
-pub(super) fn read<T: Transport>(
-    ch: &mut Channel<T>,
-    ped: &JavaString,
-    map: &JavaString,
-) -> Result<BTreeMap<String, [String; 2]>, Fault> {
-    let data = text(ch, ped)?;
-    if data.lines().count() > 1 {
-        return Err(picard_exception(
-            ch,
-            &JavaString::of("Only single-sample .ped files are supported."),
-        ));
+    fn addAllele(&mut self, snp: &str, alleles: String) {
+        self.calls.insert(snp.to_owned(), alleles);
     }
-    let fields = runtime::split(ch, r"\s", 0, &[JavaString::of(&data)])?.remove(0);
-    let mut calls = BTreeMap::new();
-    let mut i = 6;
-    let lines: Vec<_> = text(ch, map)?.lines().map(JavaString::of).collect();
-    for chunk in lines.chunks(512) {
-        for row in runtime::split(ch, r"\s", 0, chunk)? {
-            let mut pair = [String::new(), String::new()];
-            for (j, s) in pair.iter_mut().enumerate() {
-                let allele = at(ch, &fields, i + j)?;
-                if allele.0.len() != 1 {
-                    return Err(picard_exception(
-                        ch,
-                        &JavaString::of(
-                            "Malformed file: each allele should be a single character.",
-                        ),
-                    ));
+
+    pub fn getAlleles(&self, snp: &str) -> Option<&str> {
+        self.calls.get(snp).map(String::as_str)
+    }
+
+    pub fn fromFile(ped_file: impl AsRef<Path>, map_file: impl AsRef<Path>) -> NativeResult<Self> {
+        let ped_file = ped_file.as_ref();
+        // Both File overloads use FileInputStream even for a .gz filename.
+        if IOUtil::slurpLinesFile(ped_file)?.len() > 1 {
+            return Err(
+                "picard.PicardException: Only single-sample .ped files are supported.".into(),
+            );
+        }
+        let contents = IOUtil::slurpFile(ped_file)?;
+        let fields = split(&contents, false);
+        let lines = IOUtil::slurpLinesFile(map_file)?;
+        let mut calls = Self::default();
+        for (i, line) in lines.iter().enumerate() {
+            let index = (i as i32).wrapping_mul(2).wrapping_add(Self::OFFSET);
+            let mut pair = String::with_capacity(2);
+            for n in [index, index.wrapping_add(1)] {
+                let allele = at(&fields, n)?;
+                if allele.encode_utf16().count() != 1 {
+                    return Err("picard.PicardException: Malformed file: each allele should be a single character.".into());
                 }
-                *s = allele.to_string_lossy();
+                pair.push_str(allele);
             }
-            calls.insert(at(ch, &row, 1)?.to_string_lossy(), pair);
-            i += 2;
+            calls.addAllele(at(&split(line, false), 1)?, pair);
+        }
+        Ok(calls)
+    }
+}
+
+// String.split("\\s") matches *one* ASCII whitespace character. Adjacent
+// delimiters produce empty fields, and a zero limit discards trailing empties.
+pub(super) fn split(text: &str, tabs_only: bool) -> Vec<&str> {
+    let mut fields = text
+        .split(|c| c == '\t' || (!tabs_only && matches!(c, ' ' | '\n'..='\r')))
+        .collect::<Vec<_>>();
+    if !text.is_empty() {
+        while fields.last() == Some(&"") {
+            fields.pop();
         }
     }
-    Ok(calls)
+    fields
+}
+
+pub(super) fn at<'a>(fields: &[&'a str], index: i32) -> NativeResult<&'a str> {
+    fields.get(index as usize).copied().ok_or_else(|| {
+        format!(
+            "java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}",
+            fields.len()
+        )
+        .into()
+    })
 }

@@ -1,46 +1,185 @@
-//! Port of `picard/vcf/AccumulateVariantCallingMetrics.java` (owner: T27).
+//! Port of picard/vcf/AccumulateVariantCallingMetrics.java (owner T27).
+use super::collect_variant_calling_metrics::{
+    VariantCallingDetailMetrics as Detail, VariantCallingSummaryMetrics as Summary, write_metrics,
+};
+use crate::{
+    helpers::hts_batch::read_native_beans, picard::cmdline::command_line_program::NativeResult,
+};
+use ruhtsjdk::htsjdk::{
+    io::{HtsPath, IOPath},
+    samtools::{
+        metrics::{MetricBase, MetricsFile},
+        util::{FormatType, FormatValue, IOUtil},
+    },
+};
+use rupicard_jdk::java::lang::object::JavaHash;
+use std::{collections::HashMap, io};
 
-use super::{calling_metric_accumulator::Counts, collect_variant_calling_metrics as collect};
-use crate::helpers::{
-    hts_metrics2::Report,
-    hts_records::{field, file, order_caps},
-};
-use crate::picard::{
-    cmdline::command_line_program::{Clp, Program},
-    nio::picard_hts_path::PicardHtsPath,
-    picard_exception::picard_exception,
-};
-use ruhtsjdk::htsjdk::samtools::{
-    metrics::{MetricBase, MetricColumn, MetricSchema, MetricsFile},
-    util::{FormatType, FormatValue},
-};
-use rupicard_boundary::{
-    batch::Caps,
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::{
-    bytes,
-    functions::{self, History, Key},
-    runtime,
-};
-use std::collections::BTreeMap;
+pub struct AccumulateVariantCallingMetrics<'a> {
+    pub input: &'a [String],
+    pub output: &'a str,
+    pub headers: MetricsFile<i32>,
+}
 
-const CLASS: &str = "picard.vcf.AccumulateVariantCallingMetrics";
-const DETAIL: &str =
-    "SAMPLE_ALIAS\tHET_HOMVAR_RATIO\tPCT_GQ0_VARIANTS\tTOTAL_GQ0_VARIANTS\tTOTAL_HET_DEPTH";
+impl AccumulateVariantCallingMetrics<'_> {
+    #[allow(non_snake_case)]
+    pub fn doWork(&mut self) -> NativeResult<i32> {
+        let cwd = std::env::current_dir()?;
+        let output = cwd.join(self.output);
+        let output = absolute_prefix(&output)?;
+        let detail_path = format!("{output}.{}", Detail::getFileExtension());
+        let summary_path = format!("{output}.{}", Summary::getFileExtension());
+        IOUtil::assertFileIsWritable(&detail_path)?;
+        IOUtil::assertFileIsWritable(&summary_path)?;
+
+        let mut samples = SampleMap::new();
+        let mut summary = Summary::default();
+        // PicardHtsPath.toPaths resolves the entire argument list before
+        // opening the first pair. A bad later URI must fail here.
+        let inputs = self
+            .input
+            .iter()
+            .map(|raw| -> NativeResult<_> { Ok(cwd.join(HtsPath::new(raw)?.toPath()?)) })
+            .collect::<NativeResult<Vec<_>>>()?;
+        for path in inputs {
+            let prefix = absolute_prefix(&path)?;
+            let mut total_het_depth = 0i64;
+            for bean in read_rows(prefix, true)? {
+                let mut detail = calling_metric(&bean, true)?;
+                detail.calculateFromDerivedFields();
+                total_het_depth = total_het_depth.wrapping_add(detail.TOTAL_HET_DEPTH);
+                samples
+                    .compute_if_absent(detail.SAMPLE_ALIAS.clone(), Detail::default)
+                    .merge(&detail)?;
+            }
+
+            let rows = read_rows(prefix, false)?;
+            if rows.len() != 1 {
+                return Err(format!(
+                    "picard.PicardException: Expected 1 row in the summary metrics file but saw {}",
+                    rows.len()
+                )
+                .into());
+            }
+            let mut shard = calling_metric(&rows[0], false)?.summary;
+            shard.calculateFromDerivedFields(total_het_depth);
+            summary.merge(&shard)?;
+        }
+
+        write_metrics(
+            &self.headers,
+            &detail_path,
+            samples.into_values().map(|mut row| {
+                row.calculateDerivedFields();
+                row.as_metric()
+            }),
+        )?;
+        summary.calculateDerivedFields();
+        write_metrics(&self.headers, &summary_path, [summary.as_metric()])?;
+        Ok(0)
+    }
+}
+
+fn absolute_prefix(path: &std::path::Path) -> NativeResult<&str> {
+    let raw = path.to_str().ok_or("Non-UTF8 file name")?;
+    let trimmed = raw.trim_end_matches('/');
+    Ok(if trimmed.is_empty() { "/" } else { trimmed })
+}
+
+fn read_rows(prefix: &str, detail: bool) -> NativeResult<Vec<MetricBase>> {
+    let path = format!("{prefix}{}", suffix(detail));
+    IOUtil::assertFileIsReadable(&path)?;
+    // Parse the complete file (including any histograms) before casting a
+    // row. This also supplies defaults for columns absent in older files.
+    match read_native_beans(&path) {
+        Ok(rows) => Ok(rows),
+        Err(e) if e.kind() != io::ErrorKind::InvalidData => Err(format!(
+            "picard.PicardException: Cannot read from metrics files with prefix {prefix}."
+        )
+        .into()),
+        Err(e) => {
+            let msg = e.to_string();
+            if let Some(name) = msg.strip_prefix("Could not locate class with name ")
+                && !name.contains('.')
+            {
+                let n = name.encode_utf16().count();
+                return Err(format!(
+                    "java.lang.StringIndexOutOfBoundsException: begin -1, end {n}, length {n}"
+                )
+                .into());
+            }
+            let class = if msg.starts_with("Don't know how to convert a String to a ") {
+                "java.security.InvalidParameterException"
+            } else if msg.starts_with("For input string:") {
+                "java.lang.NumberFormatException"
+            } else if msg.starts_with("Index ") {
+                "java.lang.ArrayIndexOutOfBoundsException"
+            } else if msg.starts_with("Consecutive header") || msg.starts_with("Header class must")
+            {
+                "java.lang.IllegalStateException"
+            } else {
+                "htsjdk.samtools.SAMException"
+            };
+            Err(format!("{class}: {msg}").into())
+        }
+    }
+}
+
+const DETAIL_CLASS: &str = "picard.vcf.CollectVariantCallingMetrics$VariantCallingDetailMetrics";
+const SUMMARY_CLASS: &str = "picard.vcf.CollectVariantCallingMetrics$VariantCallingSummaryMetrics";
+
+// A detail instance is also a summary. The reverse cast is illegal.
+fn calling_metric(bean: &MetricBase, detail: bool) -> NativeResult<Detail> {
+    let name = bean.getClassName();
+    if name != DETAIL_CLASS && (detail || name != SUMMARY_CLASS) {
+        let target = if detail { DETAIL_CLASS } else { SUMMARY_CLASS };
+        return Err(format!("java.lang.ClassCastException: class {name} cannot be cast to class {target} ({name} and {target} are in unnamed module of loader 'app')").into());
+    }
+    let mut row = Detail::default();
+    for field in bean.fields() {
+        match (field.name.as_str(), &field.value) {
+            ("SAMPLE_ALIAS", FormatValue::Null) => (),
+            ("SAMPLE_ALIAS", FormatValue::String(s)) => row.SAMPLE_ALIAS = Some(s.clone()),
+            ("TOTAL_SNPS", FormatValue::Long(v)) => row.TOTAL_SNPS = *v,
+            ("NUM_IN_DB_SNP", FormatValue::Long(v)) => row.NUM_IN_DB_SNP = *v,
+            ("NOVEL_SNPS", FormatValue::Long(v)) => row.NOVEL_SNPS = *v,
+            ("FILTERED_SNPS", FormatValue::Long(v)) => row.FILTERED_SNPS = *v,
+            ("PCT_DBSNP", FormatValue::Float(v)) => row.PCT_DBSNP = *v,
+            ("DBSNP_TITV", FormatValue::Double(v)) => row.DBSNP_TITV = *v,
+            ("NOVEL_TITV", FormatValue::Double(v)) => row.NOVEL_TITV = *v,
+            ("TOTAL_INDELS", FormatValue::Long(v)) => row.TOTAL_INDELS = *v,
+            ("NOVEL_INDELS", FormatValue::Long(v)) => row.NOVEL_INDELS = *v,
+            ("FILTERED_INDELS", FormatValue::Long(v)) => row.FILTERED_INDELS = *v,
+            ("PCT_DBSNP_INDELS", FormatValue::Float(v)) => row.PCT_DBSNP_INDELS = *v,
+            ("NUM_IN_DB_SNP_INDELS", FormatValue::Long(v)) => row.NUM_IN_DB_SNP_INDELS = *v,
+            ("DBSNP_INS_DEL_RATIO", FormatValue::Double(v)) => row.DBSNP_INS_DEL_RATIO = *v,
+            ("NOVEL_INS_DEL_RATIO", FormatValue::Double(v)) => row.NOVEL_INS_DEL_RATIO = *v,
+            ("TOTAL_MULTIALLELIC_SNPS", FormatValue::Double(v)) => row.TOTAL_MULTIALLELIC_SNPS = *v,
+            ("NUM_IN_DB_SNP_MULTIALLELIC", FormatValue::Double(v)) => {
+                row.NUM_IN_DB_SNP_MULTIALLELIC = *v
+            }
+            ("TOTAL_COMPLEX_INDELS", FormatValue::Double(v)) => row.TOTAL_COMPLEX_INDELS = *v,
+            ("NUM_IN_DB_SNP_COMPLEX_INDELS", FormatValue::Double(v)) => {
+                row.NUM_IN_DB_SNP_COMPLEX_INDELS = *v
+            }
+            ("SNP_REFERENCE_BIAS", FormatValue::Double(v)) => row.SNP_REFERENCE_BIAS = *v,
+            ("NUM_SINGLETONS", FormatValue::Long(v)) => row.NUM_SINGLETONS = *v,
+            ("HET_HOMVAR_RATIO", FormatValue::Double(v)) => row.HET_HOMVAR_RATIO = *v,
+            ("PCT_GQ0_VARIANTS", FormatValue::Double(v)) => row.PCT_GQ0_VARIANTS = *v,
+            ("TOTAL_GQ0_VARIANTS", FormatValue::Long(v)) => row.TOTAL_GQ0_VARIANTS = *v,
+            ("TOTAL_HET_DEPTH", FormatValue::Long(v)) => row.TOTAL_HET_DEPTH = *v,
+            (column, _) => return Err(format!(
+                "htsjdk.samtools.SAMException: Error setting field {column} on class of type {name}"
+            )
+            .into()),
+        }
+    }
+    Ok(row)
+}
+
+// The launcher uses this conservative preflight check on the legacy
+// command path. Native metric parsing above accepts the full bean schema.
 const OLD: &str = "SAMPLE_ALIAS\tHET_HOMVAR_RATIO\tTOTAL_HET_DEPTH";
-const SUMMARY: &str = concat!(
-    "TOTAL_SNPS\tNUM_IN_DB_SNP\tNOVEL_SNPS\tFILTERED_SNPS\tPCT_DBSNP\tDBSNP_TITV\tNOVEL_TITV",
-    "\tTOTAL_INDELS\tNOVEL_INDELS\tFILTERED_INDELS\tPCT_DBSNP_INDELS\tNUM_IN_DB_SNP_INDELS",
-    "\tDBSNP_INS_DEL_RATIO\tNOVEL_INS_DEL_RATIO\tTOTAL_MULTIALLELIC_SNPS\tNUM_IN_DB_SNP_MULTIALLELIC",
-    "\tTOTAL_COMPLEX_INDELS\tNUM_IN_DB_SNP_COMPLEX_INDELS\tSNP_REFERENCE_BIAS\tNUM_SINGLETONS"
-);
-
-#[derive(Default)]
-pub struct AccumulateVariantCallingMetrics;
-
 pub fn suffix(detail: bool) -> &'static str {
     if detail {
         ".variant_calling_detail_metrics"
@@ -48,16 +187,16 @@ pub fn suffix(detail: bool) -> &'static str {
         ".variant_calling_summary_metrics"
     }
 }
-fn bean(detail: bool) -> String {
-    let kind = if detail { "Detail" } else { "Summary" };
-    format!("{}$VariantCalling{kind}Metrics", collect::CLASS)
+fn bean(detail: bool) -> &'static str {
+    if detail { DETAIL_CLASS } else { SUMMARY_CLASS }
 }
 fn columns(detail: bool) -> String {
     if detail {
-        format!("{DETAIL}\t{SUMMARY}")
+        Detail::columns()
     } else {
-        SUMMARY.into()
+        Summary::columns()
     }
+    .join("\t")
 }
 
 fn kind(name: &str) -> FormatType<'static> {
@@ -112,7 +251,7 @@ pub fn supports(data: &[u8], detail: bool) -> bool {
     let Some(header) = lines.next() else {
         return false;
     };
-    if header != columns(detail) && !(detail && header == format!("{OLD}\t{SUMMARY}")) {
+    if header != columns(detail) && !(detail && header == format!("{OLD}\t{}", columns(false))) {
         return false;
     }
     let fields: Vec<_> = header.split('\t').collect();
@@ -154,213 +293,282 @@ pub fn supports(data: &[u8], detail: bool) -> bool {
     true
 }
 
-fn load<T: Transport>(
-    ch: &mut Channel<T>,
-    prefix: &str,
-    detail: bool,
-) -> Result<Vec<MetricBase>, Fault> {
-    let path = format!("{prefix}{}", suffix(detail));
-    bytes::assert_file_is_readable(ch, &JavaString::of(&path))?;
-    let data = std::fs::read(&path).map_err(|_| {
-        picard_exception(
-            ch,
-            &JavaString::of(&format!(
-                "Cannot read from metrics files with prefix {prefix}."
-            )),
-        )
-    })?;
-    let mut metrics = MetricsFile::<i32>::new();
-    metrics.registerSchema(MetricSchema::new(
-        bean(detail),
-        columns(detail)
-            .split('\t')
-            .map(|s| MetricColumn::new(s, kind(s))),
-    ));
-    metrics
-        .read(data.as_slice())
-        .map_err(|e| Fault::Internal(format!("preflighted metrics changed: {e}")))?;
-    Ok(metrics.getMetrics().to_vec())
+// Java's get/put and computeIfAbsent disagree both on the placement of
+// a new node in a list bin and on the point at which they resize. These
+// details determine sample order in the metrics files. The native lookup
+// index is never enumerated, so its random seed cannot affect output.
+#[derive(Debug)]
+pub(super) struct SampleMap<T> {
+    bins: Vec<Bin>,
+    nodes: Vec<Node>,
+    data: Vec<Option<T>>,
+    index: HashMap<String, usize>,
+    null: Option<usize>,
 }
 
-// VariantCallingSummaryMetrics.calculateFromDerivedFields. Recover the
-// integer observations for each shard before adding them to the totals.
-fn merge<T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    sum: &mut Counts,
-    metric: &MetricBase,
-    summary_depth: Option<i64>,
-) -> Result<i64, Fault> {
-    // RuHTSJDK returns schema order (DETAIL followed by SUMMARY, or
-    // SUMMARY alone), filling in any missing primitive fields with zero.
-    let fields = metric.fields();
-    let detail = summary_depth.is_none();
-    let first = if detail { 5 } else { 0 };
-    let long = |i: usize| match fields[i].value {
-        FormatValue::Long(n) => n,
-        _ => 0,
-    };
-    let double = |i: usize| match fields[i].value {
-        FormatValue::Double(n) => n,
-        _ => 0.,
-    };
-    let n = |i: usize| long(first + i);
-    let f = |i: usize| double(first + i);
-    let depth = summary_depth.unwrap_or_else(|| long(4));
-    let invert = |x: i64, r: f64| if r.is_nan() { 0. } else { x as f64 / (r + 1.) };
-    let args = [
-        invert(n(2), f(6)),
-        invert(n(1), f(5)),
-        invert(n(8), f(13)),
-        invert(n(11), f(12)),
-        if f(18).is_nan() {
-            0.
-        } else {
-            depth as f64 * f(18)
-        },
-        if detail { invert(n(0), double(1)) } else { 0. },
-    ];
-    let values = functions::math(ch, caps, functions::Function::Round, &args)?;
-    for i in 0..2 {
-        let tv = values[i] as i64;
-        let del = values[2 + i] as i64;
-        sum.transversions[i] += tv;
-        sum.transitions[i] += n([2, 1][i]) - tv;
-        sum.deletions[i] += del;
-        sum.insertions[i] += n([8, 11][i]) - del;
+impl<T> SampleMap<T> {
+    pub(super) fn new() -> Self {
+        Self::with_capacity(16)
     }
-    sum.snps += n(0);
-    sum.db_snps += n(1);
-    sum.filtered_snps += n(3);
-    sum.indels += n(7);
-    sum.filtered_indels += n(9);
-    sum.db_indels += n(11);
-    sum.multi += f(14);
-    sum.db_multi += f(15);
-    sum.complex += f(16);
-    sum.db_complex += f(17);
-    sum.singletons += n(19);
-    sum.ref_obs += values[4] as i64;
-    sum.alt_obs += depth - values[4] as i64;
-    if detail {
-        sum.hom_var += values[5] as i64;
-        sum.het += n(0) - values[5] as i64;
-        sum.gq0 += long(3);
-    }
-    Ok(depth)
-}
 
-fn finish<T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    m: &Counts,
-    name: Option<&str>,
-) -> Result<Vec<Value>, Fault> {
-    use Value::{Long, Str};
-    let depth = m.ref_obs + m.alt_obs;
-    let ratio = |x: i64, y: i64| (false, x as f64, y as f64);
-    let guarded = |x, y| if y > 0 { ratio(x, y) } else { ratio(0, 1) };
-    let numbers = [
-        ratio(m.het, m.hom_var),
-        ratio(m.gq0, m.het + m.hom_var),
-        (true, m.db_snps as f64, m.snps as f64),
-        guarded(m.transitions[1], m.transversions[1]),
-        guarded(m.transitions[0], m.transversions[0]),
-        (true, m.db_indels as f64, m.indels as f64),
-        guarded(m.insertions[1], m.deletions[1]),
-        guarded(m.insertions[0], m.deletions[0]),
-        (false, m.multi, 1.),
-        (false, m.db_multi, 1.),
-        (false, m.complex, 1.),
-        (false, m.db_complex, 1.),
-        ratio(m.ref_obs, depth),
-    ];
-    let decimals = functions::metric_ratios(ch, caps, &numbers)?;
-    let cells = |range: std::ops::Range<usize>| decimals[range].iter().cloned().map(Str);
-    let mut row = Vec::new();
-    if let Some(name) = name {
-        row.push(Str(JavaString::of(name)));
-        row.extend(cells(0..2));
-        row.extend([Long(m.gq0), Long(depth)]);
+    pub(super) fn with_capacity(n: usize) -> Self {
+        let capacity = n.min(1 << 30).next_power_of_two();
+        Self {
+            bins: (0..capacity).map(|_| Bin::default()).collect(),
+            nodes: Vec::new(),
+            data: Vec::new(),
+            index: HashMap::new(),
+            null: None,
+        }
     }
-    row.extend([m.snps, m.db_snps, m.snps - m.db_snps, m.filtered_snps].map(Long));
-    row.extend(cells(2..5));
-    row.extend([m.indels, m.indels - m.db_indels, m.filtered_indels].map(Long));
-    row.extend(cells(5..6));
-    row.push(Long(m.db_indels));
-    row.extend(cells(6..13));
-    row.push(Long(m.singletons));
-    Ok(row)
-}
 
-impl<T: Transport> Program<T> for AccumulateVariantCallingMetrics {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let output = JavaString::of(&file(clp, CLASS, "OUTPUT")?);
-        let prefix = runtime::file_absolute_path(clp.ch, &output)?;
-        let [detail_out, summary_out] =
-            [true, false].map(|d| JavaString::of(&format!("{prefix}{}", suffix(d))));
-        bytes::assert_file_is_writable(clp.ch, &detail_out)?;
-        bytes::assert_file_is_writable(clp.ch, &summary_out)?;
-        let Value::List(inputs) = field(clp, CLASS, "INPUT")? else {
-            return Err(Fault::Internal("missing input".into()));
+    pub(super) fn compute_if_absent(
+        &mut self,
+        key: Option<String>,
+        new: impl FnOnce() -> T,
+    ) -> &mut T {
+        self.lookup(key, new, true)
+    }
+
+    pub(super) fn get_or_insert(&mut self, key: Option<String>, new: impl FnOnce() -> T) -> &mut T {
+        self.lookup(key, new, false)
+    }
+
+    pub(super) fn get_or_insert_str(&mut self, key: &str, new: impl FnOnce() -> T) -> &mut T {
+        if let Some(&id) = self.index.get(key) {
+            return self.data[id].as_mut().expect("occupied sample");
+        }
+        self.get_or_insert(Some(key.to_owned()), new)
+    }
+
+    fn lookup(&mut self, key: Option<String>, new: impl FnOnce() -> T, compute: bool) -> &mut T {
+        if compute && self.nodes.len() > self.bins.len() * 3 / 4 {
+            self.resize();
+        }
+        let found = match &key {
+            Some(s) => self.index.get(s).copied(),
+            None => self.null,
         };
-        let paths = inputs
-            .into_iter()
-            .map(|v| {
-                let Value::HtsPath { raw, .. } = v else {
-                    return Err(Fault::Internal("invalid metrics prefix".into()));
-                };
-                let path = PicardHtsPath::new(raw).to_file(clp.ch)?;
-                Ok(runtime::file_absolute_path(clp.ch, &path)?.to_string_lossy())
-            })
-            .collect::<Result<Vec<_>, Fault>>()?;
-        let caps = order_caps(clp.ch)?;
-        let mut h = History::new();
-        let map = h.map(None);
-        let mut names = Vec::new();
-        let mut samples = BTreeMap::new();
-        let mut total = Counts::default();
-        for path in paths {
-            let mut depth = 0;
-            for row in load(clp.ch, &path, true)? {
-                let FormatValue::String(name) = &row.fields()[0].value else {
-                    return Err(Fault::Internal("missing sample".into()));
-                };
-                let key = h.key(Key::Value(Value::Str(JavaString::of(name))));
-                h.compute_if_absent(map, key);
-                names.push(name.clone());
-                depth += merge(
-                    clp.ch,
-                    &caps,
-                    samples.entry(name.clone()).or_default(),
-                    &row,
-                    None,
-                )?;
-            }
-            let rows = load(clp.ch, &path, false)?;
-            if rows.len() != 1 {
-                return Err(picard_exception(
-                    clp.ch,
-                    &JavaString::of(&format!(
-                        "Expected 1 row in the summary metrics file but saw {}",
-                        rows.len()
-                    )),
-                ));
-            }
-            merge(clp.ch, &caps, &mut total, &rows[0], Some(depth))?;
+        if let Some(id) = found {
+            return self.data[id].as_mut().expect("occupied sample");
         }
-        h.ask(map);
-        let mut detail = Report::default();
-        for &i in &functions::orders(clp.ch, &caps, &[h])?[0][0] {
-            let name = &names[i as usize];
-            detail
-                .rows
-                .push(finish(clp.ch, &caps, &samples[name], Some(name))?);
+        let id = self.nodes.len();
+        let value = new();
+        let hash = key.java_hash() as u32;
+        let hash = (hash ^ (hash >> 16)) as i32;
+        if let Some(s) = &key {
+            self.index.insert(s.clone(), id);
+        } else {
+            self.null = Some(id);
         }
-        detail.write(clp, &detail_out, &bean(true), &columns(true), "")?;
-        let mut summary = Report::default();
-        summary.rows.push(finish(clp.ch, &caps, &total, None)?);
-        summary.write(clp, &summary_out, &bean(false), SUMMARY, "")?;
-        Ok(0)
+        self.data.push(Some(value));
+        self.nodes.push(Node {
+            key,
+            hash,
+            parent: NIL,
+            child: [NIL; 2],
+            red: false,
+        });
+        let n = self.bins.len();
+        let bin = &mut self.bins[hash as usize & (n - 1)];
+        if compute && !bin.tree {
+            bin.ids.insert(0, id);
+        } else {
+            bin.add(&mut self.nodes, id);
+        }
+        let collision = !bin.tree && bin.ids.len() >= if compute { 8 } else { 9 };
+        if collision {
+            if n >= 64 {
+                bin.treeify(&mut self.nodes);
+            } else {
+                self.resize();
+            }
+        }
+        if !compute && self.nodes.len() > self.bins.len() * 3 / 4 {
+            self.resize();
+        }
+        self.data[id].as_mut().expect("new sample")
     }
+
+    fn resize(&mut self) {
+        let n = self.bins.len();
+        if n >= 1 << 30 {
+            return;
+        }
+        self.bins.resize_with(2 * n, Bin::default);
+        for i in 0..n {
+            let old = std::mem::take(&mut self.bins[i]);
+            for id in old.ids {
+                let b = self.nodes[id].hash as usize & (2 * n - 1);
+                self.bins[b].ids.push(id);
+            }
+            if old.tree {
+                let split = !self.bins[i].ids.is_empty() && !self.bins[i + n].ids.is_empty();
+                for b in [i, i + n] {
+                    if self.bins[b].ids.len() > 6 {
+                        if split {
+                            self.bins[b].treeify(&mut self.nodes);
+                        } else {
+                            self.bins[b].tree = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &T> {
+        self.bins
+            .iter()
+            .flat_map(|b| &b.ids)
+            .map(|&id| self.data[id].as_ref().expect("occupied sample"))
+    }
+
+    pub(super) fn into_values(self) -> impl Iterator<Item = T> {
+        let mut data = self.data;
+        self.bins
+            .into_iter()
+            .flat_map(|b| b.ids)
+            .map(move |id| data[id].take().expect("occupied sample"))
+    }
+}
+
+// Java HashMap traverses a tree bin in linked order. New nodes follow
+// their insertion parent, then the balanced root moves to the front.
+// String keys use signed spread hashes and UTF-16 comparison for ties.
+const NIL: usize = usize::MAX;
+#[derive(Debug)]
+struct Node {
+    key: Option<String>,
+    hash: i32,
+    parent: usize,
+    child: [usize; 2],
+    red: bool,
+}
+
+#[derive(Default, Debug)]
+struct Bin {
+    ids: Vec<usize>,
+    tree: bool,
+}
+
+impl Bin {
+    fn promote(&mut self, root: usize) {
+        let pos = self
+            .ids
+            .iter()
+            .position(|&id| id == root)
+            .expect("bin root");
+        self.ids[..=pos].rotate_right(1);
+    }
+
+    fn treeify(&mut self, nodes: &mut [Node]) {
+        let mut root = NIL;
+        for &id in &self.ids {
+            attach(nodes, &mut root, id);
+        }
+        self.promote(root);
+        self.tree = true;
+    }
+
+    fn add(&mut self, nodes: &mut [Node], id: usize) {
+        if self.tree {
+            let mut root = self.ids[0];
+            let parent = attach(nodes, &mut root, id);
+            let pos = self
+                .ids
+                .iter()
+                .position(|&n| n == parent)
+                .expect("bin parent");
+            self.ids.insert(pos + 1, id);
+            self.promote(root);
+        } else {
+            self.ids.push(id);
+        }
+    }
+}
+
+fn rotate(nodes: &mut [Node], root: &mut usize, old: usize, side: usize) {
+    let top = nodes[old].child[side];
+    let parent = nodes[old].parent;
+    let middle = nodes[top].child[1 - side];
+    nodes[old].child[side] = middle;
+    if middle != NIL {
+        nodes[middle].parent = old;
+    }
+    nodes[top].parent = parent;
+    if parent == NIL {
+        *root = top;
+    } else {
+        let branch = usize::from(nodes[parent].child[1] == old);
+        nodes[parent].child[branch] = top;
+    }
+    nodes[top].child[1 - side] = old;
+    nodes[old].parent = top;
+}
+
+fn attach(nodes: &mut [Node], root: &mut usize, id: usize) -> usize {
+    let mut cursor = *root;
+    let mut parent = NIL;
+    let mut side = 0;
+    while cursor != NIL {
+        parent = cursor;
+        let key = &nodes[id];
+        let other = &nodes[parent];
+        side = usize::from(
+            key.hash
+                .cmp(&other.hash)
+                .then_with(|| {
+                    key.key
+                        .as_deref()
+                        .map(str::encode_utf16)
+                        .into_iter()
+                        .flatten()
+                        .cmp(
+                            other
+                                .key
+                                .as_deref()
+                                .map(str::encode_utf16)
+                                .into_iter()
+                                .flatten(),
+                        )
+                })
+                .is_gt(),
+        );
+        cursor = other.child[side];
+    }
+    nodes[id].child = [NIL; 2];
+    nodes[id].parent = parent;
+    nodes[id].red = true;
+    if parent == NIL {
+        *root = id;
+    } else {
+        nodes[parent].child[side] = id;
+    }
+    let mut x = id;
+    while x != *root && nodes[nodes[x].parent].red {
+        let p = nodes[x].parent;
+        let g = nodes[p].parent;
+        let d = usize::from(nodes[g].child[1] == p);
+        let uncle = nodes[g].child[1 - d];
+        if uncle != NIL && nodes[uncle].red {
+            nodes[p].red = false;
+            nodes[uncle].red = false;
+            nodes[g].red = true;
+            x = g;
+        } else {
+            let pivot = if nodes[p].child[d] == x {
+                p
+            } else {
+                rotate(nodes, root, p, 1 - d);
+                x
+            };
+            nodes[pivot].red = false;
+            nodes[g].red = true;
+            rotate(nodes, root, g, d);
+            break;
+        }
+    }
+    nodes[*root].red = false;
+    parent
 }

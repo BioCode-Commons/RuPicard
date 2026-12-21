@@ -72,7 +72,6 @@ module	helpers	crates/core/src/helpers/hts_sort.rs	T01
 module	helpers	crates/core/src/helpers/hts_wgs.rs	T19
 module	helpers	crates/core/src/helpers/hts_intervals.rs	T06
 module	helpers	crates/core/src/helpers/hts_records3.rs	T03
-module	helpers	crates/core/src/helpers/hts_vcf3.rs	T26
 module	helpers	crates/core/src/helpers/hts_metrics3.rs	T30
 module	helpers	crates/core/src/helpers/hts_fingerprint.rs	T25
 module	helpers	crates/core/src/helpers/hts_dupmisc.rs	T30
@@ -81,7 +80,6 @@ module	cli	crates/rupicard/src/bin/rupicard_precheck.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/precheck.rs	P0-LAUNCH
 module	helpers	crates/core/src/helpers/hts_precheck.rs	T02
 module	helpers	crates/core/src/helpers/hts_illumina.rs	T33C
-module	helpers	crates/core/src/helpers/hts_vcfindex.rs	T05
 module	helpers	crates/core/src/helpers/hts_runfolder.rs	T33C
 module	helpers	crates/core/src/helpers/hts_batch.rs	T10
 module	math	Commons Math/src/combinatorics.rs	CommonsMath
@@ -91,3 +89,8 @@ module	math	Commons Math/src/inference.rs	CommonsMath
 module	math-private	Commons Math/src/logarithm.rs	CommonsMath
 module	math	Commons Math/src/random.rs	CommonsMath
 module	math	Commons Math/src/special.rs	CommonsMath
+module	inline	crates/jdk/src/java/lang/double.rs#rendering	B4J
+macro	crates/core/src/picard/arrays/collect_arrays_variant_calling_metrics.rs	merge_equal	T32B
+macro	crates/core/src/picard/arrays/illumina/arrays_control_info.rs	controls	T32B
+macro	crates/core/src/picard/arrays/illumina/infinium_vcf_fields.rs	genotype_fields	T32B
+module	inline	crates/core/src/picard/arrays/illumina/infinium_gtc_file.rs#legacy	T32A

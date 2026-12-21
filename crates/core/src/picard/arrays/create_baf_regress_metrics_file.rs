@@ -1,171 +1,174 @@
-//! CreateBafRegressMetricsFile. The output argument is a prefix. Stock
-//! checks the derived path first but does not truncate until all rows parse.
-use crate::helpers::{
-    hts_records::{exception, file},
-    hts_wgs::{Metrics, caps},
-};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::picard_exception::{picard_exception, picard_exception_from};
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{
-    bytes,
-    functions::{self, Function},
-    runtime::{self, Number},
-};
-use std::fs::File;
-use std::io::{BufRead, BufReader};
+//! Port of picard/arrays/CreateBafRegressMetricsFile.java (owner T07).
+// Copyright (c) 2020 The Broad Institute. See licenses/picard-LICENSE.txt.
 
-const CLASS: &str = "picard.arrays.CreateBafRegressMetricsFile";
-const HEADER: &str = "sample\testimate\tstderr\ttval\tpval\tcallrate\tNhom";
-const COLUMNS: &str = "SAMPLE\tESTIMATE\tSTDERR\tTVAL\tPVAL\tLOG10_PVAL\tCALL_RATE\tNHOM";
+use super::baf_regress_metrics::BafRegressMetrics;
+use crate::picard::cmdline::command_line_program::NativeResult;
+use ruhtsjdk::htsjdk::samtools::{
+    metrics::{Header, MetricsFile},
+    util::{BufferedLineReader, FormatUtil, FormatValue, IOUtil},
+};
+use rupicard_jdk::java::lang::{double::parseDouble, integer::parseInt, j_str::JStr};
+use std::{
+    fs::File,
+    io::{self, BufWriter, Write},
+};
 
 #[derive(Default)]
 pub struct CreateBafRegressMetricsFile;
 
-struct Row {
-    sample: JavaString,
-    estimate: f64,
-    stderr: f64,
-    tval: f64,
-    pval: f64,
-    call_rate: f64,
-    nhom: i32,
+const HEADER: &str = "sample\testimate\tstderr\ttval\tpval\tcallrate\tNhom";
+
+impl CreateBafRegressMetricsFile {
+    pub const FILE_EXTENSION: &'static str = "bafregress_metrics";
+
+    #[allow(non_snake_case)]
+    pub fn doWork(input: &str, output: &str, headers: &MetricsFile<i32>) -> NativeResult<i32> {
+        let output = check_paths(input, output, Self::FILE_EXTENSION)?;
+        let read_error = |e: io::Error| {
+            format!(
+                "picard.PicardException: Error parsing bafRegress Output\nCaused by: java.io.IOException: {e}"
+            )
+        };
+        let mut reader = BufferedLineReader::new(File::open(input).map_err(read_error)?);
+        let header = reader.readLine().map_err(read_error)?.ok_or(
+            "java.lang.NullPointerException: Cannot invoke \"String.equals(Object)\" because \"line\" is null"
+        )?;
+        if header != HEADER {
+            return Err(format!(
+                "picard.PicardException: Unrecognized header line: '{header}' in {}",
+                std::env::current_dir()?.join(input).display()
+            )
+            .into());
+        }
+
+        let mut rows = Vec::new();
+        while let Some(line) = reader.readLine().map_err(read_error)? {
+            // String.split("\\s+") retains a leading empty field and drops
+            // all trailing empty fields. An empty input has no match at all.
+            let mut entries: Vec<_> = line.split(space).filter(|s| !s.is_empty()).collect();
+            if line.is_empty() || (line.starts_with(space) && !entries.is_empty()) {
+                entries.insert(0, "");
+            }
+            let [sample, estimate, stderr, tval, pval, rate, nhom] = entries.as_slice() else {
+                return Err(format!(
+                    "picard.PicardException: Error parsing bafRegress Output\nCaused by: java.io.IOException: Invalid number of entries ({}) in line: {line}",
+                    entries.len()
+                ).into());
+            };
+            let estimate = double(estimate)?;
+            let stderr = double(stderr)?;
+            let tval = double(tval)?;
+            let pval = double(pval)?;
+            rows.push(BafRegressMetrics {
+                SAMPLE: Some((*sample).to_owned()),
+                ESTIMATE: estimate,
+                STDERR: stderr,
+                TVAL: tval,
+                PVAL: pval,
+                // Math.log10 accepts signed zero, negative inputs and NaN.
+                LOG10_PVAL: pval.log10(),
+                CALL_RATE: double(rate)?,
+                NHOM: integer(nhom)?,
+            });
+        }
+        write_rows(
+            &output,
+            headers,
+            BafRegressMetrics::BEAN,
+            BafRegressMetrics::COLUMNS,
+            rows.into_iter().map(BafRegressMetrics::into_values),
+        )?;
+        Ok(0)
+    }
 }
 
-// Read the common decimal subset locally. Ask the JVM about any
-// nondecimal spelling, overflow of an integer or malformed number, so
-// the NumberFormatException (when present) is the original one.
-fn double<T: Transport>(ch: &mut Channel<T>, s: &JavaString) -> Result<f64, Fault> {
-    let text = s.to_string_lossy();
+// These two array commands share the FileReader and numeric conventions.
+pub(super) fn check_paths(input: &str, prefix: &str, extension: &str) -> NativeResult<String> {
+    IOUtil::assertFileIsReadable(input).map_err(|e| format!("{}: {e}", e.className()))?;
+    // java.io.File removes trailing separators except on the root itself.
+    let trimmed = prefix.trim_end_matches('/');
+    let basename = if !prefix.is_empty() && trimmed.is_empty() {
+        "/"
+    } else {
+        trimmed
+    };
+    let output = format!("{basename}.{extension}");
+    IOUtil::assertFileIsWritable(&output).map_err(|e| format!("{}: {e}", e.className()))?;
+    Ok(output)
+}
+
+pub(super) fn space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
+}
+
+pub(super) fn double(text: &str) -> NativeResult<f64> {
     if text
         .bytes()
         .all(|b| matches!(b, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E'))
-        && let Ok(x) = text.parse::<f64>()
+        && let Ok(value) = text.parse::<f64>()
     {
-        return Ok(x);
+        return Ok(value);
     }
-    match runtime::parse_number(ch, Number::Double, s)? {
-        Value::Double(bits) => Ok(f64::from_bits(bits)),
-        _ => Err(Fault::Internal("expected double".into())),
-    }
-}
-fn integer<T: Transport>(ch: &mut Channel<T>, s: &JavaString) -> Result<i32, Fault> {
-    if let Ok(n) = s.to_string_lossy().parse::<i32>() {
-        return Ok(n);
-    }
-    match runtime::parse_number(ch, Number::Integer, s)? {
-        Value::Int(n) => Ok(n),
-        _ => Err(Fault::Internal("expected integer".into())),
-    }
+    Ok(parseDouble(&JStr::from(text))?)
 }
 
-fn parse<T: Transport>(
-    ch: &mut Channel<T>,
-    limits: &Caps,
-    lines: &[JavaString],
-    rows: &mut Vec<Row>,
-) -> Result<(), Fault> {
-    let split = functions::split(ch, limits, r"\s+", None, lines)?;
-    for (line, fields) in lines.iter().zip(split.values) {
-        let [sample, estimate, stderr, tval, pval, rate, nhom] = fields.as_slice() else {
-            let msg = runtime::format(
-                ch,
-                "Invalid number of entries (%d) in line: %s",
-                &[Value::Int(fields.len() as i32), Value::Str(line.clone())],
+pub(super) fn integer(text: &str) -> NativeResult<i32> {
+    if let Ok(value) = text.parse::<i32>() {
+        return Ok(value);
+    }
+    Ok(parseInt(&JStr::from(text))?)
+}
+
+/// MetricsFile layout for fixed columns and no histograms. Keep only typed
+/// rows in memory while parsing, instead of allocating a separate schema
+/// for every sample. Opening the output must wait for the last input row.
+pub(super) fn write_rows<const N: usize>(
+    path: &str,
+    headers: &MetricsFile<i32>,
+    bean: &str,
+    columns: [&str; N],
+    rows: impl ExactSizeIterator<Item = [FormatValue; N]>,
+) -> NativeResult<()> {
+    type Report = MetricsFile<i32>;
+    let file = File::create(path).map_err(|_| {
+        let absolute = std::env::current_dir().unwrap_or_default().join(path);
+        format!(
+            "htsjdk.samtools.SAMException: Could not write metrics to file: {}",
+            absolute.display()
+        )
+    })?;
+    let mut writer = BufWriter::new(file);
+    let write = || -> io::Result<()> {
+        for h in headers.getHeaders() {
+            writeln!(
+                writer,
+                "{}{}",
+                Report::MAJOR_HEADER_PREFIX,
+                h.getClassName()
             )?;
-            return Err(
-                match exception(ch, "java.io.IOException", Some(msg.to_string_lossy())) {
-                    Fault::Thrown(cause) => picard_exception_from(
-                        ch,
-                        &JavaString::of("Error parsing bafRegress Output"),
-                        &cause,
-                    ),
-                    fault => fault,
-                },
-            );
-        };
-        rows.push(Row {
-            sample: sample.clone(),
-            estimate: double(ch, estimate)?,
-            stderr: double(ch, stderr)?,
-            tval: double(ch, tval)?,
-            pval: double(ch, pval)?,
-            call_rate: double(ch, rate)?,
-            nhom: integer(ch, nhom)?,
-        });
-    }
-    match split.thrown {
-        Some(e) => Err(Fault::Thrown(e)),
-        None => Ok(()),
-    }
-}
-
-impl<T: Transport> Program<T> for CreateBafRegressMetricsFile {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = file(clp, CLASS, "INPUT")?;
-        let prefix = file(clp, CLASS, "OUTPUT")?;
-        let output = JavaString::of(&format!("{prefix}.bafregress_metrics"));
-        bytes::assert_file_is_writable(clp.ch, &output)?;
-        // input-regular preflight opens this file. There is no FileReader
-        // service to reproduce a subsequent filesystem failure.
-        let read_error = |e| Fault::Internal(format!("reading {input}: {e}"));
-        let reader = BufReader::new(File::open(&input).map_err(read_error)?);
-        let limits = caps(clp.ch)?;
-        let mut rows = Vec::new();
-        let mut pending = Vec::new();
-        let mut header = false;
-        for bytes in reader.split(b'\n') {
-            let bytes = bytes.map_err(read_error)?;
-            let chunk = String::from_utf8_lossy(bytes.strip_suffix(b"\r").unwrap_or(&bytes));
-            for line in chunk.split('\r') {
-                if !header {
-                    if line != HEADER {
-                        let abs = runtime::file_absolute_path(clp.ch, &JavaString::of(&input))?;
-                        let msg =
-                            JavaString::of(&format!("Unrecognized header line: '{line}' in {abs}"));
-                        return Err(picard_exception(clp.ch, &msg));
-                    }
-                    header = true;
-                } else {
-                    pending.push(JavaString::of(line));
-                    if pending.len() >= 1024 {
-                        parse(clp.ch, &limits, &pending, &mut rows)?;
-                        pending.clear();
-                    }
+            writeln!(
+                writer,
+                "{}{}",
+                Report::MINOR_HEADER_PREFIX,
+                h.toString().as_deref().unwrap_or("null")
+            )?;
+        }
+        writeln!(writer)?;
+        if rows.len() != 0 {
+            writeln!(writer, "{}{bean}", Report::METRIC_HEADER)?;
+            writeln!(writer, "{}", columns.join("\t"))?;
+            let format = FormatUtil::new();
+            for row in rows {
+                for (i, value) in row.iter().enumerate() {
+                    writer.write_all(format.format(value).as_bytes())?;
+                    writer.write_all(if i + 1 == N { b"\n" } else { b"\t" })?;
                 }
             }
+            writer.flush()?;
         }
-        if !header {
-            return Err(exception(
-                clp.ch,
-                "java.lang.NullPointerException",
-                Some("Cannot invoke \"String.equals(Object)\" because \"line\" is null".into()),
-            ));
-        }
-        parse(clp.ch, &limits, &pending, &mut rows)?;
-        // Math.log10 has no side effects or exception for any parsed input.
-        let values: Vec<_> = rows.iter().map(|row| row.pval).collect();
-        let logs = functions::math(clp.ch, &limits, Function::Log10, &values)?;
-        let mut out = Metrics::open(clp, &output)?;
-        if !rows.is_empty() {
-            out.bean("picard.arrays.BafRegressMetrics", COLUMNS)?;
-        }
-        for (r, log) in rows.into_iter().zip(logs) {
-            out.row([
-                Value::Str(r.sample),
-                Value::double(r.estimate),
-                Value::double(r.stderr),
-                Value::double(r.tval),
-                Value::double(r.pval),
-                Value::double(log),
-                Value::double(r.call_rate),
-                Value::Int(r.nhom),
-            ])?;
-        }
-        out.finish(false)?;
-        Ok(0)
-    }
+        writer.write_all(b"\n\n")?;
+        writer.flush()
+    };
+    write().map_err(|_| "htsjdk.samtools.SAMException: Could not write metrics file.")?;
+    Ok(())
 }

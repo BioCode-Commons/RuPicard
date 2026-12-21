@@ -323,10 +323,6 @@ impl VcfBlocks {
         }
     }
 
-    pub(super) fn decoded(&self) -> &[u8] {
-        &self.decoded
-    }
-
     fn frame(&mut self, file: &mut impl Read) -> io::Result<usize> {
         let h = Bgzf::BLOCK_HEADER_LENGTH;
         file.read_exact(&mut self.member[..h])?;
@@ -369,19 +365,6 @@ impl VcfBlocks {
                 .gunzip
                 .decompressInto(&blocks.member[..size], &mut blocks.decoded)?;
         }
-    }
-
-    // The Tabix data reader, unlike precheck, ignores CRCs and accepts
-    // unused deflate payload bytes. Both must check the actual ISIZE.
-    pub(super) fn tabix(&mut self, file: &mut impl Read) -> io::Result<&[u8]> {
-        let size = self.frame(file)?;
-        if size == 0 {
-            return Ok(&[]);
-        }
-        self.gunzip.setCheckCrcs(false);
-        self.gunzip
-            .decompressInto(&self.member[..size], &mut self.decoded)?;
-        Ok(&self.decoded)
     }
 
     pub(super) fn next(&mut self, file: &mut impl Read) -> io::Result<&[u8]> {

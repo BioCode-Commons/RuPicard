@@ -518,34 +518,34 @@ annotation/SortGff.java	SortGff$Gff3SortingCollectionCodec	setOutputStream	Outpu
 annotation/SortGff.java	SortGff$Gff3SortingCollectionCodec	setInputStream	InputStream	void	239	242	true	-
 annotation/SortGff.java	SortGff$Gff3SortingCollectionCodec	decode		Gff3Feature	244	259	true	-
 annotation/SortGff.java	SortGff$Gff3SortingCollectionCodec	encode	Gff3Feature	void	261	271	true	-
-arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	<init>	DbSnpBitSetUtil.DbSnpBitSets	null	86	88	true	-
-arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	setup	VCFHeader	void	90	114	true	-
-arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	getOptionalGenderStringFromVcfOtherHeaderLine	VCFHeader,String	String	116	122	true	-
-arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	accumulate	VariantContext	void	124	132	true	-
-arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	updateDetailMetric	CollectArraysVariantCallingMetrics.ArraysVariantCallingDetailMetrics,Genotype,VariantContext,boolean	void	134	180	true	-
-arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	result		Result	182	185	true	-
-arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator$Result	<init>	CollectArraysVariantCallingMetrics.ArraysVariantCallingSummaryMetrics,Collection<CollectArraysVariantCallingMetrics.ArraysVariantCallingDetailMetrics>	null	191	194	true	-
-arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator$Result	merge	Collection<Result>	Result	199	222	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics	doWork		int	76	132	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics	parseControlHeaderString	String	ArraysControlInfo	134	137	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics	getValueFromVcfOtherHeaderLine	VCFHeader,String	String	139	146	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics	customCommandLineValidation		String[]	148	166	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysVariantCallingSummaryMetrics	getFileExtension		String	262	262	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysVariantCallingSummaryMetrics	calculateDerivedFields		void	264	269	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysVariantCallingSummaryMetrics	foldInto	ArraysVariantCallingSummaryMetrics,Collection<ArraysVariantCallingDetailMetrics>	void	271	273	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysControlCodesSummaryMetrics	<init>		null	304	305	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysControlCodesSummaryMetrics	<init>	String,String,int,int	null	307	312	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysControlCodesSummaryMetrics	getFileExtension		String	314	314	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysVariantCallingDetailMetrics	calculateDerivedFields		void	467	475	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysVariantCallingDetailMetrics	getFileExtension		String	477	477	true	-
-arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics	getSexConcordance	String,String,String	boolean	480	496	true	-
-arrays/CombineGenotypingArrayVcfs.java	CombineGenotypingArrayVcfs	<init>		null	86	88	true	-
-arrays/CombineGenotypingArrayVcfs.java	CombineGenotypingArrayVcfs	doWork		int	113	179	true	-
-arrays/CombineGenotypingArrayVcfs.java	CombineGenotypingArrayVcfs	merge	List<VariantContext>	VariantContext	187	269	true	-
-arrays/CombineGenotypingArrayVcfs.java	CombineGenotypingArrayVcfs	checkThatAllelesMatch	VariantContext,VariantContext	void	271	283	true	-
-arrays/CreateBafRegressMetricsFile.java	CreateBafRegressMetricsFile	doWork		int	75	112	true	-
-arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	CreateVerifyIDIntensityContaminationMetricsFile	doWork		int	75	109	true	-
-arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	CreateVerifyIDIntensityContaminationMetricsFile	lineMatch	String,Pattern	Matcher	111	117	true	-
+arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	<init>	DbSnpBitSetUtil.DbSnpBitSets	null	86	88	true	ArraysCallingMetricAccumulator::new
+arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	setup	VCFHeader	void	90	114	true	ArraysCallingMetricAccumulator::setup
+arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	getOptionalGenderStringFromVcfOtherHeaderLine	VCFHeader,String	String	116	122	true	ArraysCallingMetricAccumulator::getOptionalGenderStringFromVcfOtherHeaderLine
+arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	accumulate	VariantContext	void	124	132	true	ArraysCallingMetricAccumulator::accumulate
+arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	updateDetailMetric	CollectArraysVariantCallingMetrics.ArraysVariantCallingDetailMetrics,Genotype,VariantContext,boolean	void	134	180	true	ArraysCallingMetricAccumulator::updateDetailMetric
+arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator	result		Result	182	185	true	ArraysCallingMetricAccumulator::result
+arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator$Result	<init>	CollectArraysVariantCallingMetrics.ArraysVariantCallingSummaryMetrics,Collection<CollectArraysVariantCallingMetrics.ArraysVariantCallingDetailMetrics>	null	191	194	true	ArraysCallingResult::new
+arrays/ArraysCallingMetricAccumulator.java	ArraysCallingMetricAccumulator$Result	merge	Collection<Result>	Result	199	222	true	ArraysCallingResult::merge
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics	doWork		int	76	132	true	CollectArraysVariantCallingMetrics::doWork
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics	parseControlHeaderString	String	ArraysControlInfo	134	137	true	CollectArraysVariantCallingMetrics::parseControlHeaderString
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics	getValueFromVcfOtherHeaderLine	VCFHeader,String	String	139	146	true	CollectArraysVariantCallingMetrics::getValueFromVcfOtherHeaderLine
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics	customCommandLineValidation		String[]	148	166	true	CollectArraysVariantCallingMetrics::customCommandLineValidation
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysVariantCallingSummaryMetrics	getFileExtension		String	262	262	true	ArraysVariantCallingSummaryMetrics::getFileExtension
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysVariantCallingSummaryMetrics	calculateDerivedFields		void	264	269	true	ArraysVariantCallingSummaryMetrics::calculateDerivedFields
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysVariantCallingSummaryMetrics	foldInto	ArraysVariantCallingSummaryMetrics,Collection<ArraysVariantCallingDetailMetrics>	void	271	273	true	ArraysVariantCallingSummaryMetrics::foldInto
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysControlCodesSummaryMetrics	<init>		null	304	305	true	ArraysControlCodesSummaryMetrics::new
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysControlCodesSummaryMetrics	<init>	String,String,int,int	null	307	312	true	ArraysControlCodesSummaryMetrics::withValues
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysControlCodesSummaryMetrics	getFileExtension		String	314	314	true	ArraysControlCodesSummaryMetrics::getFileExtension
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysVariantCallingDetailMetrics	calculateDerivedFields		void	467	475	true	ArraysVariantCallingDetailMetrics::calculateDerivedFields
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics$ArraysVariantCallingDetailMetrics	getFileExtension		String	477	477	true	ArraysVariantCallingDetailMetrics::getFileExtension
+arrays/CollectArraysVariantCallingMetrics.java	CollectArraysVariantCallingMetrics	getSexConcordance	String,String,String	boolean	480	496	true	CollectArraysVariantCallingMetrics::getSexConcordance
+arrays/CombineGenotypingArrayVcfs.java	CombineGenotypingArrayVcfs	<init>		null	86	88	true	CombineGenotypingArrayVcfs::new
+arrays/CombineGenotypingArrayVcfs.java	CombineGenotypingArrayVcfs	doWork		int	113	179	true	CombineGenotypingArrayVcfs::doWork
+arrays/CombineGenotypingArrayVcfs.java	CombineGenotypingArrayVcfs	merge	List<VariantContext>	VariantContext	187	269	true	CombineGenotypingArrayVcfs::merge
+arrays/CombineGenotypingArrayVcfs.java	CombineGenotypingArrayVcfs	checkThatAllelesMatch	VariantContext,VariantContext	void	271	283	true	CombineGenotypingArrayVcfs::checkThatAllelesMatch
+arrays/CreateBafRegressMetricsFile.java	CreateBafRegressMetricsFile	doWork		int	75	112	true	CreateBafRegressMetricsFile::doWork
+arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	CreateVerifyIDIntensityContaminationMetricsFile	doWork		int	75	109	true	CreateVerifyIDIntensityContaminationMetricsFile::doWork
+arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	CreateVerifyIDIntensityContaminationMetricsFile	lineMatch	String,Pattern	Matcher	111	117	true	CreateVerifyIDIntensityContaminationMetricsFile::lineMatch
 arrays/GtcToVcf.java	GtcToVcf	requiresReference		boolean	169	172	true	-
 arrays/GtcToVcf.java	GtcToVcf	doWork		int	174	224	true	-
 arrays/GtcToVcf.java	GtcToVcf	customCommandLineValidation		String[]	226	251	true	-
@@ -560,33 +560,33 @@ arrays/GtcToVcf.java	GtcToVcf	getGenotype	String,InfiniumGTCRecord,IlluminaManif
 arrays/GtcToVcf.java	GtcToVcf	formatFloatForVcf	float	String	510	515	true	-
 arrays/GtcToVcf.java	GtcToVcf	writeVcf	SortingCollection<VariantContext>,File,SAMSequenceDictionary,VCFHeader	void	521	542	true	-
 arrays/GtcToVcf.java	GtcToVcf	createVCFHeader	Build37ExtendedIlluminaManifest,InfiniumGTCFile,String,Sex,File,File,SAMSequenceDictionary	VCFHeader	544	648	true	-
-arrays/MergePedIntoVcf.java	MergePedIntoVcf	doWork		int	128	148	true	-
-arrays/MergePedIntoVcf.java	MergePedIntoVcf	parseZCallThresholds		void	150	169	true	-
-arrays/MergePedIntoVcf.java	MergePedIntoVcf	addAdditionalHeaderFields	VCFHeader	void	171	178	true	-
-arrays/MergePedIntoVcf.java	MergePedIntoVcf	writeVcf	CloseableIterator<VariantContext>,File,SAMSequenceDictionary,VCFHeader,ZCallPedFile	void	184	227	true	-
-arrays/MergePedIntoVcf.java	MergePedIntoVcf	buildNewAllelesFromZCall	String,Map<String, Object>	List<Allele>	229	239	true	-
-arrays/MergePedIntoVcf.java	MergePedIntoVcf	translateAllele	String,String,char	Allele	241	253	true	-
-arrays/MergePedIntoVcf.java	MergePedIntoVcf	formatAllele	String	Allele	255	263	true	-
-arrays/VcfToAdpc.java	VcfToAdpc	doWork		int	99	157	true	-
-arrays/VcfToAdpc.java	VcfToAdpc	writeTextToFile	File,String	void	159	164	true	-
-arrays/VcfToAdpc.java	VcfToAdpc	getIlluminaGenotype	Genotype,VariantContext	IlluminaGenotype	166	202	true	-
-arrays/VcfToAdpc.java	VcfToAdpc	getUnsignedShortAttributeAsInt	Genotype,String	int	204	214	true	-
-arrays/VcfToAdpc.java	VcfToAdpc	getFloatAttribute	Genotype,String	Float	216	222	true	-
-arrays/VcfToAdpc.java	VcfToAdpc	getRequiredAttribute	Genotype,String	Object	224	230	true	-
-arrays/VcfToAdpc.java	VcfToAdpc	getFloatAttribute	VariantContext,String	float	232	234	true	-
-arrays/VcfToAdpc.java	VcfToAdpc	getStringAttribute	VariantContext,String	String	236	238	true	-
-arrays/VcfToAdpc.java	VcfToAdpc	getRequiredAttribute	VariantContext,String	Object	240	246	true	-
-arrays/ZCallPedFile.java	ZCallPedFile	addAllele	String,String	void	42	44	true	-
-arrays/ZCallPedFile.java	ZCallPedFile	getAlleles	String	String	46	48	true	-
-arrays/ZCallPedFile.java	ZCallPedFile	fromFile	File,File	ZCallPedFile	75	105	true	-
-arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	<init>	String,String,int,int	null	37	42	true	-
-arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	getCategory		String	69	71	true	-
-arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	getControl		String	73	75	true	-
-arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	toString		String	77	80	true	-
-arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	getGreen		int	82	84	true	-
-arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	getRed		int	86	88	true	-
-arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	fullString		String	90	92	true	-
-arrays/illumina/BpmToNormalizationManifestCsv.java	BpmToNormalizationManifestCsv	doWork		int	52	95	true	-
+arrays/MergePedIntoVcf.java	MergePedIntoVcf	doWork		int	128	148	true	MergePedIntoVcf::doWork
+arrays/MergePedIntoVcf.java	MergePedIntoVcf	parseZCallThresholds		void	150	169	true	MergePedIntoVcf::parseZCallThresholds
+arrays/MergePedIntoVcf.java	MergePedIntoVcf	addAdditionalHeaderFields	VCFHeader	void	171	178	true	MergePedIntoVcf::addAdditionalHeaderFields
+arrays/MergePedIntoVcf.java	MergePedIntoVcf	writeVcf	CloseableIterator<VariantContext>,File,SAMSequenceDictionary,VCFHeader,ZCallPedFile	void	184	227	true	MergePedIntoVcf::writeVcf
+arrays/MergePedIntoVcf.java	MergePedIntoVcf	buildNewAllelesFromZCall	String,Map<String, Object>	List<Allele>	229	239	true	MergePedIntoVcf::buildNewAllelesFromZCall
+arrays/MergePedIntoVcf.java	MergePedIntoVcf	translateAllele	String,String,char	Allele	241	253	true	MergePedIntoVcf::translateAllele
+arrays/MergePedIntoVcf.java	MergePedIntoVcf	formatAllele	String	Allele	255	263	true	MergePedIntoVcf::formatAllele
+arrays/VcfToAdpc.java	VcfToAdpc	doWork		int	99	157	true	VcfToAdpc::doWork
+arrays/VcfToAdpc.java	VcfToAdpc	writeTextToFile	File,String	void	159	164	true	VcfToAdpc::writeTextToFile
+arrays/VcfToAdpc.java	VcfToAdpc	getIlluminaGenotype	Genotype,VariantContext	IlluminaGenotype	166	202	true	VcfToAdpc::getIlluminaGenotype
+arrays/VcfToAdpc.java	VcfToAdpc	getUnsignedShortAttributeAsInt	Genotype,String	int	204	214	true	VcfToAdpc::getUnsignedShortAttributeAsInt
+arrays/VcfToAdpc.java	VcfToAdpc	getFloatAttribute	Genotype,String	Float	216	222	true	VcfToAdpc::getFloatAttribute
+arrays/VcfToAdpc.java	VcfToAdpc	getRequiredAttribute	Genotype,String	Object	224	230	true	VcfToAdpc::getRequiredAttribute
+arrays/VcfToAdpc.java	VcfToAdpc	getFloatAttribute	VariantContext,String	float	232	234	true	VcfToAdpc::getContextFloatAttribute
+arrays/VcfToAdpc.java	VcfToAdpc	getStringAttribute	VariantContext,String	String	236	238	true	VcfToAdpc::getStringAttribute
+arrays/VcfToAdpc.java	VcfToAdpc	getRequiredAttribute	VariantContext,String	Object	240	246	true	VcfToAdpc::getRequiredContextAttribute
+arrays/ZCallPedFile.java	ZCallPedFile	addAllele	String,String	void	42	44	true	ZCallPedFile::addAllele
+arrays/ZCallPedFile.java	ZCallPedFile	getAlleles	String	String	46	48	true	ZCallPedFile::getAlleles
+arrays/ZCallPedFile.java	ZCallPedFile	fromFile	File,File	ZCallPedFile	75	105	true	ZCallPedFile::fromFile
+arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	<init>	String,String,int,int	null	37	42	true	ArraysControlInfo::new
+arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	getCategory		String	69	71	true	ArraysControlInfo::getCategory
+arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	getControl		String	73	75	true	ArraysControlInfo::getControl
+arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	toString		String	77	80	true	ArraysControlInfo::toString
+arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	getGreen		int	82	84	true	ArraysControlInfo::getGreen
+arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	getRed		int	86	88	true	ArraysControlInfo::getRed
+arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	fullString		String	90	92	true	ArraysControlInfo::fullString
+arrays/illumina/BpmToNormalizationManifestCsv.java	BpmToNormalizationManifestCsv	doWork		int	52	95	true	BpmToNormalizationManifestCsv::doWork
 arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	getAllPossibleHeaderNames		String[]	80	83	true	-
 arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	<init>	File	null	85	87	true	-
 arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	extendedIterator		Iterator<Build37ExtendedIlluminaManifestRecord>	89	108	true	-
@@ -651,55 +651,55 @@ arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManife
 arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	generateLocusToRsidMap	File,IntervalList	Map<String, String>	652	670	true	-
 arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	writeExtendedIlluminaManifestHeaders	IlluminaManifest,BufferedWriter	void	672	718	true	-
 arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	addHeaderLine	BufferedWriter,int,String[]	void	720	725	true	-
-arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	<init>	File	null	66	69	true	-
-arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	writeHeaderData		void	71	73	true	-
-arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	write	Iterable<Record>	void	75	79	true	-
-arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	write	Record	void	81	83	true	-
-arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	close		void	85	88	true	-
-arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter$Record	<init>	int,int,Float,Float,float,IlluminaGenotype	null	98	105	true	-
-arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter$Record	write	DataOutputStream	void	107	114	true	-
-arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	<init>	File	null	32	35	true	-
-arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	close		void	37	40	true	-
-arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	parse		void	47	80	true	-
-arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	readData		void	82	122	true	-
-arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	parseLocusEntry		IlluminaBPMLocusEntry	124	185	true	-
-arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	getManifestName		String	187	189	true	-
-arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	getControlConfig		String	191	193	true	-
-arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	getLocusEntries		IlluminaBPMLocusEntry[]	195	197	true	-
-arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	getAllNormalizationIds		int[]	199	201	true	-
-arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	getUniqueNormalizationIds		Integer[]	203	205	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	<init>		null	79	113	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getVersion		int	115	117	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getIlmnId		String	119	121	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getName		String	123	125	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getIndex		int	127	129	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getIlmnStrand		IlluminaManifestRecord.IlluminaStrand	131	133	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSnp		String	135	137	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getChrom		String	139	141	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getPloidy		String	143	145	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSpecies		String	147	149	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getMapInfo		int	151	153	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getCustomerStrand		String	155	157	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getAddressA		int	159	161	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getAlleleAProbeSeq		String	163	165	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getAddressB		int	167	169	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getAlleleBProbeSeq		String	171	173	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getGenomeBuild		String	175	177	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSource		String	179	181	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSourceVersion		String	183	185	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSourceStrand		IlluminaManifestRecord.IlluminaStrand	187	189	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSourceSeq		String	191	193	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getTopGenomicSeq		String	195	197	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getExpClusters		int	199	201	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	isIntensityOnly		boolean	203	205	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getAssayType		int	207	209	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getFracA		float	211	213	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getFracC		float	215	217	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getFracT		float	219	221	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getFracG		float	223	225	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getRefStrand		Strand	227	229	true	-
-arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getNormalizationId		int	231	233	true	-
-arrays/illumina/IlluminaGenotype.java	IlluminaGenotype	<init>	int	null	35	37	true	-
+arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	<init>	File	null	66	69	true	IlluminaAdpcFileWriter::new
+arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	writeHeaderData		void	71	73	true	IlluminaAdpcFileWriter::writeHeaderData
+arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	write	Iterable<Record>	void	75	79	true	IlluminaAdpcFileWriter::writeAll
+arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	write	Record	void	81	83	true	IlluminaAdpcFileWriter::write
+arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	close		void	85	88	true	IlluminaAdpcFileWriter::close
+arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter$Record	<init>	int,int,Float,Float,float,IlluminaGenotype	null	98	105	true	Record::new
+arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter$Record	write	DataOutputStream	void	107	114	true	Record::write
+arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	<init>	File	null	32	35	true	IlluminaBPMFile::new
+arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	close		void	37	40	true	IlluminaBPMFile::close
+arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	parse		void	47	80	true	IlluminaBPMFile::parse
+arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	readData		void	82	122	true	IlluminaBPMFile::readData
+arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	parseLocusEntry		IlluminaBPMLocusEntry	124	185	true	IlluminaBPMFile::parseLocusEntry
+arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	getManifestName		String	187	189	true	IlluminaBPMFile::getManifestName
+arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	getControlConfig		String	191	193	true	IlluminaBPMFile::getControlConfig
+arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	getLocusEntries		IlluminaBPMLocusEntry[]	195	197	true	IlluminaBPMFile::getLocusEntries
+arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	getAllNormalizationIds		int[]	199	201	true	IlluminaBPMFile::getAllNormalizationIds
+arrays/illumina/IlluminaBPMFile.java	IlluminaBPMFile	getUniqueNormalizationIds		Integer[]	203	205	true	IlluminaBPMFile::getUniqueNormalizationIds
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	<init>		null	79	113	true	IlluminaBPMLocusEntry::new
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getVersion		int	115	117	true	IlluminaBPMLocusEntry::getVersion
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getIlmnId		String	119	121	true	IlluminaBPMLocusEntry::getIlmnId
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getName		String	123	125	true	IlluminaBPMLocusEntry::getName
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getIndex		int	127	129	true	IlluminaBPMLocusEntry::getIndex
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getIlmnStrand		IlluminaManifestRecord.IlluminaStrand	131	133	true	IlluminaBPMLocusEntry::getIlmnStrand
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSnp		String	135	137	true	IlluminaBPMLocusEntry::getSnp
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getChrom		String	139	141	true	IlluminaBPMLocusEntry::getChrom
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getPloidy		String	143	145	true	IlluminaBPMLocusEntry::getPloidy
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSpecies		String	147	149	true	IlluminaBPMLocusEntry::getSpecies
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getMapInfo		int	151	153	true	IlluminaBPMLocusEntry::getMapInfo
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getCustomerStrand		String	155	157	true	IlluminaBPMLocusEntry::getCustomerStrand
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getAddressA		int	159	161	true	IlluminaBPMLocusEntry::getAddressA
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getAlleleAProbeSeq		String	163	165	true	IlluminaBPMLocusEntry::getAlleleAProbeSeq
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getAddressB		int	167	169	true	IlluminaBPMLocusEntry::getAddressB
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getAlleleBProbeSeq		String	171	173	true	IlluminaBPMLocusEntry::getAlleleBProbeSeq
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getGenomeBuild		String	175	177	true	IlluminaBPMLocusEntry::getGenomeBuild
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSource		String	179	181	true	IlluminaBPMLocusEntry::getSource
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSourceVersion		String	183	185	true	IlluminaBPMLocusEntry::getSourceVersion
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSourceStrand		IlluminaManifestRecord.IlluminaStrand	187	189	true	IlluminaBPMLocusEntry::getSourceStrand
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getSourceSeq		String	191	193	true	IlluminaBPMLocusEntry::getSourceSeq
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getTopGenomicSeq		String	195	197	true	IlluminaBPMLocusEntry::getTopGenomicSeq
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getExpClusters		int	199	201	true	IlluminaBPMLocusEntry::getExpClusters
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	isIntensityOnly		boolean	203	205	true	IlluminaBPMLocusEntry::isIntensityOnly
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getAssayType		int	207	209	true	IlluminaBPMLocusEntry::getAssayType
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getFracA		float	211	213	true	IlluminaBPMLocusEntry::getFracA
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getFracC		float	215	217	true	IlluminaBPMLocusEntry::getFracC
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getFracT		float	219	221	true	IlluminaBPMLocusEntry::getFracT
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getFracG		float	223	225	true	IlluminaBPMLocusEntry::getFracG
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getRefStrand		Strand	227	229	true	IlluminaBPMLocusEntry::getRefStrand
+arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getNormalizationId		int	231	233	true	IlluminaBPMLocusEntry::getNormalizationId
+arrays/illumina/IlluminaGenotype.java	IlluminaGenotype	<init>	int	null	35	37	true	IlluminaGenotype::initCode
 arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAllPossibleHeaderNames		String[]	137	139	true	-
 arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAssayHeaderNames		String[]	141	143	true	-
 arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAssayHeaderNameToIndex		Map<String, Integer>	145	147	true	-
@@ -772,161 +772,161 @@ arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getMajorGenom
 arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getHgGenomeBuild	String	String	356	360	true	-
 arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIndex		int	362	364	true	-
 arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	toString		String	366	374	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	<init>	DataInputStream,boolean	null	50	59	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseString		String	69	93	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	byteArrayToCharArray	byte[]	char[]	95	101	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseByteArray	InfiniumFileTOC	byte[]	110	118	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseByteArrayAsInts	int	int[]	126	132	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	byteArrayToInt	byte[]	int	143	149	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	shortToByteArray	short	byte[]	157	162	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	byteArrayToFloat	byte[]	float	170	176	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	floatToByteArray	float	byte[]	186	194	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseFloat		float	202	206	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	writeUnsignedShort	DataOutputStream,int	void	213	219	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	writeFloat	DataOutputStream,float	void	225	228	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseFloat	InfiniumFileTOC	float	237	242	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseUnsignedShortArray	InfiniumFileTOC	int[]	252	263	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseShort	InfiniumFileTOC	int	265	268	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseShort		int	270	274	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseInt	InfiniumFileTOC	int	276	279	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseString	InfiniumFileTOC	String	288	291	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseFloatArray	InfiniumFileTOC	float[]	300	309	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	readStreamIntoByteArray	InputStream	byte[]	319	325	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	getIdentifier		String	327	329	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	setIdentifier	String	void	331	333	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	getNumberOfEntries		int	335	337	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	setNumberOfEntries	int	void	339	341	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	getFileVersion		int	343	345	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	setFileVersion	int	void	347	349	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	getTableOfContents		InfiniumFileTOC[]	357	371	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseInt		int	373	375	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseByte		byte	377	379	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	skipFloats	int	void	381	383	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	skipFloat		void	385	387	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	skipBoolean		void	389	391	true	-
-arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	skipString		void	393	396	true	-
-arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	<init>	File	null	72	75	true	-
-arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	close		void	77	80	true	-
-arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	parse		void	82	89	true	-
-arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	readFileData		void	91	132	true	-
-arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	initializeArrays	int	void	134	145	true	-
-arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	parseInts	int[]	void	147	151	true	-
-arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	parseFloats	float[]	void	153	157	true	-
-arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	readHeaderData		void	159	172	true	-
-arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	getManifestName		String	174	176	true	-
-arrays/illumina/InfiniumFileTOC.java	InfiniumFileTOC	getTableOfContentsId		short	34	36	true	-
-arrays/illumina/InfiniumFileTOC.java	InfiniumFileTOC	setTableOfContentsId	short	void	38	40	true	-
-arrays/illumina/InfiniumFileTOC.java	InfiniumFileTOC	getOffset		int	42	44	true	-
-arrays/illumina/InfiniumFileTOC.java	InfiniumFileTOC	setOffset	int	void	46	48	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	<init>	File,File	null	162	167	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	close		void	169	172	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	loadNormalizationIds	File	void	174	182	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	calculateStatistics		void	183	185	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	calculateRandTheta		void	187	196	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parse		void	203	236	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	normalizeIntensities		void	238	276	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getAllNormIndex	int	int	278	288	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	readData	DataInputStream,InfiniumFileTOC	void	297	396	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parseExtendedSampleData	InfiniumFileTOC	void	398	403	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parseScannerInfo	InfiniumFileTOC	void	411	417	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parseGenotypes	InfiniumFileTOC	byte[]	426	449	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parseBaseCalls	InfiniumFileTOC	byte[][]	458	473	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parseTransformations	InfiniumFileTOC	void	481	503	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	normalizeAndCalculateStatistics		void	505	508	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRecord	int	InfiniumGTCRecord	510	523	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getHetPercent		double	525	527	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getSampleName		String	529	531	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getSamplePlate		String	533	535	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getSampleWell		String	537	539	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getClusterFile		String	541	543	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getSnpManifest		String	545	547	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getImagingDate		String	549	551	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getAutoCallDate		String	553	555	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getAutoCallVersion		String	557	559	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawControlXIntensities		int[]	561	563	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawControlYIntensities		int[]	565	567	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getScannerName		String	569	571	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getPmtGreen		int	573	575	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getPmtRed		int	577	579	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getScannerVersion		String	581	583	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getImagingUser		String	585	587	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getCallRate		double	589	591	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getGender		String	593	595	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNumberOfSnps		int	597	599	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNumCalls		int	601	603	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNumNoCalls		int	605	607	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawControlXIntensity	int	int	609	611	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawControlYIntensity	int	int	613	615	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getPloidy		int	617	619	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getPloidyType		int	621	623	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP05Red		int	625	625	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP50Red		int	627	627	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP95Red		int	629	629	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP05Green		int	631	631	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP50Green		int	633	633	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP95Green		int	635	635	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getLogRDev		float	637	639	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP10GC		float	641	643	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP50GC		float	645	647	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNumIntensityOnly		int	649	651	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getAaCalls		long	653	655	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getBbCalls		long	657	659	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getSentrixBarcode		String	661	663	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getDx		int	665	667	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getBaseCalls		byte[][]	669	671	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getAbCalls		int	673	675	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawXIntensities		int[]	677	679	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawYIntensities		int[]	681	683	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNormalizedXIntensities		float[]	685	687	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNormalizedYIntensities		float[]	689	691	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getbAlleleFreqs		float[]	693	695	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getLogRRatios		float[]	697	699	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRIlmn		float[]	701	703	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getThetaIlmn		float[]	705	707	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getGenotypeBytes		byte[]	709	711	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getGenotypeScores		float[]	713	715	true	-
-arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile$IntensityPercentiles	<init>	int,int,int	null	725	729	true	-
-arrays/illumina/InfiniumGTCRecord.java	InfiniumGTCRecord	<init>	int,int,byte,float,float,float,float,float,float,float	null	17	30	true	-
-arrays/illumina/InfiniumGTCRecord.java	InfiniumGTCRecord	<init>	String	null	32	44	true	-
-arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	<init>	File	null	67	69	true	-
-arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	parse	File	void	71	105	true	-
-arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	getAllNormIds		Integer[]	107	109	true	-
-arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	getNormIds		int[]	111	113	true	-
-arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	getChromosomes		byte[]	115	117	true	-
-arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	getPositions		long[]	119	121	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getVersion		int	43	45	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setVersion	int	void	47	49	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getOffsetX		float	51	53	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setOffsetX	float	void	55	57	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getOffsetY		float	59	61	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setOffsetY	float	void	63	65	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getScaleX		float	67	69	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setScaleX	float	void	71	73	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getScaleY		float	75	77	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setScaleY	float	void	79	81	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getShear		float	83	85	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setShear	float	void	87	89	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getTheta		float	91	93	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setTheta	float	void	95	97	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved1		float	99	101	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved1	float	void	103	105	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved2		float	107	109	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved2	float	void	111	113	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved3		float	115	117	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved3	float	void	119	121	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved4		float	123	125	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved4	float	void	127	129	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved5		float	131	133	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved5	float	void	135	137	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved6		float	139	141	true	-
-arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved6	float	void	143	145	true	-
-arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields$GENOTYPE_VALUES	<init>	int	null	129	131	true	-
-arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getValueFromVcfOtherHeaderLine	VCFHeader,String	String	135	142	true	-
-arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getDateFromVcfOtherHeaderLine	VCFHeader,String,SimpleDateFormat	Iso8601Date	144	151	true	-
-arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getOptionalDoubleFromVcfOtherHeaderLine	VCFHeader,String	Double	153	156	true	-
-arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getIntegerFromVcfOtherHeaderLine	VCFHeader,String	Integer	158	165	true	-
-arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getOptionalIntegerFromVcfOtherHeaderLine	VCFHeader,String	Integer	167	170	true	-
-arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getOptionalValueFromVcfOtherHeaderLine	VCFHeader,String	String	172	179	true	-
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	<init>	DataInputStream,boolean	null	50	59	true	InfiniumDataFile::new
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseString		String	69	93	true	InfiniumDataFile::parseString
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	byteArrayToCharArray	byte[]	char[]	95	101	true	InfiniumDataFile::byteArrayToCharArray
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseByteArray	InfiniumFileTOC	byte[]	110	118	true	InfiniumDataFile::parseByteArray
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseByteArrayAsInts	int	int[]	126	132	true	InfiniumDataFile::parseByteArrayAsInts
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	byteArrayToInt	byte[]	int	143	149	true	InfiniumDataFile::byteArrayToInt
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	shortToByteArray	short	byte[]	157	162	true	InfiniumDataFile::shortToByteArray
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	byteArrayToFloat	byte[]	float	170	176	true	InfiniumDataFile::byteArrayToFloat
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	floatToByteArray	float	byte[]	186	194	true	InfiniumDataFile::floatToByteArray
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseFloat		float	202	206	true	InfiniumDataFile::parseFloat
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	writeUnsignedShort	DataOutputStream,int	void	213	219	true	InfiniumDataFile::writeUnsignedShort
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	writeFloat	DataOutputStream,float	void	225	228	true	InfiniumDataFile::writeFloat
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseFloat	InfiniumFileTOC	float	237	242	true	InfiniumDataFile::parseFloatAt
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseUnsignedShortArray	InfiniumFileTOC	int[]	252	263	true	InfiniumDataFile::parseUnsignedShortArray
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseShort	InfiniumFileTOC	int	265	268	true	InfiniumDataFile::parseShortAt
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseShort		int	270	274	true	InfiniumDataFile::parseShort
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseInt	InfiniumFileTOC	int	276	279	true	InfiniumDataFile::parseIntAt
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseString	InfiniumFileTOC	String	288	291	true	InfiniumDataFile::parseStringAt
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseFloatArray	InfiniumFileTOC	float[]	300	309	true	InfiniumDataFile::parseFloatArray
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	readStreamIntoByteArray	InputStream	byte[]	319	325	true	InfiniumDataFile::readStreamIntoByteArray
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	getIdentifier		String	327	329	true	InfiniumDataFile::getIdentifier
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	setIdentifier	String	void	331	333	true	InfiniumDataFile::setIdentifier
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	getNumberOfEntries		int	335	337	true	InfiniumDataFile::getNumberOfEntries
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	setNumberOfEntries	int	void	339	341	true	InfiniumDataFile::setNumberOfEntries
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	getFileVersion		int	343	345	true	InfiniumDataFile::getFileVersion
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	setFileVersion	int	void	347	349	true	InfiniumDataFile::setFileVersion
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	getTableOfContents		InfiniumFileTOC[]	357	371	true	InfiniumDataFile::getTableOfContents
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseInt		int	373	375	true	InfiniumDataFile::parseInt
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseByte		byte	377	379	true	InfiniumDataFile::parseByte
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	skipFloats	int	void	381	383	true	InfiniumDataFile::skipFloats
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	skipFloat		void	385	387	true	InfiniumDataFile::skipFloat
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	skipBoolean		void	389	391	true	InfiniumDataFile::skipBoolean
+arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	skipString		void	393	396	true	InfiniumDataFile::skipString
+arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	<init>	File	null	72	75	true	InfiniumEGTFile::new
+arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	close		void	77	80	true	InfiniumEGTFile::close
+arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	parse		void	82	89	true	InfiniumEGTFile::parse
+arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	readFileData		void	91	132	true	InfiniumEGTFile::readFileData
+arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	initializeArrays	int	void	134	145	true	InfiniumEGTFile::initializeArrays
+arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	parseInts	int[]	void	147	151	true	InfiniumEGTFile::parseInts
+arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	parseFloats	float[]	void	153	157	true	InfiniumEGTFile::parseFloats
+arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	readHeaderData		void	159	172	true	InfiniumEGTFile::readHeaderData
+arrays/illumina/InfiniumEGTFile.java	InfiniumEGTFile	getManifestName		String	174	176	true	InfiniumEGTFile::getManifestName
+arrays/illumina/InfiniumFileTOC.java	InfiniumFileTOC	getTableOfContentsId		short	34	36	true	InfiniumFileTOC::getTableOfContentsId
+arrays/illumina/InfiniumFileTOC.java	InfiniumFileTOC	setTableOfContentsId	short	void	38	40	true	InfiniumFileTOC::setTableOfContentsId
+arrays/illumina/InfiniumFileTOC.java	InfiniumFileTOC	getOffset		int	42	44	true	InfiniumFileTOC::getOffset
+arrays/illumina/InfiniumFileTOC.java	InfiniumFileTOC	setOffset	int	void	46	48	true	InfiniumFileTOC::setOffset
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	<init>	File,File	null	162	167	true	InfiniumGTCFile::new
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	close		void	169	172	true	InfiniumGTCFile::close
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	loadNormalizationIds	File	void	174	182	true	InfiniumGTCFile::loadNormalizationIds
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	calculateStatistics		void	183	185	true	InfiniumGTCFile::calculateStatistics
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	calculateRandTheta		void	187	196	true	InfiniumGTCFile::calculateRandTheta
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parse		void	203	236	true	InfiniumGTCFile::parse
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	normalizeIntensities		void	238	276	true	InfiniumGTCFile::normalizeIntensities
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getAllNormIndex	int	int	278	288	true	InfiniumGTCFile::getAllNormIndex
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	readData	DataInputStream,InfiniumFileTOC	void	297	396	true	InfiniumGTCFile::readData
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parseExtendedSampleData	InfiniumFileTOC	void	398	403	true	InfiniumGTCFile::parseExtendedSampleData
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parseScannerInfo	InfiniumFileTOC	void	411	417	true	InfiniumGTCFile::parseScannerInfo
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parseGenotypes	InfiniumFileTOC	byte[]	426	449	true	InfiniumGTCFile::parseGenotypes
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parseBaseCalls	InfiniumFileTOC	byte[][]	458	473	true	InfiniumGTCFile::parseBaseCalls
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	parseTransformations	InfiniumFileTOC	void	481	503	true	InfiniumGTCFile::parseTransformations
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	normalizeAndCalculateStatistics		void	505	508	true	InfiniumGTCFile::normalizeAndCalculateStatistics
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRecord	int	InfiniumGTCRecord	510	523	true	InfiniumGTCFile::getRecord
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getHetPercent		double	525	527	true	InfiniumGTCFile::getHetPercent
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getSampleName		String	529	531	true	InfiniumGTCFile::getSampleName
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getSamplePlate		String	533	535	true	InfiniumGTCFile::getSamplePlate
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getSampleWell		String	537	539	true	InfiniumGTCFile::getSampleWell
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getClusterFile		String	541	543	true	InfiniumGTCFile::getClusterFile
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getSnpManifest		String	545	547	true	InfiniumGTCFile::getSnpManifest
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getImagingDate		String	549	551	true	InfiniumGTCFile::getImagingDate
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getAutoCallDate		String	553	555	true	InfiniumGTCFile::getAutoCallDate
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getAutoCallVersion		String	557	559	true	InfiniumGTCFile::getAutoCallVersion
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawControlXIntensities		int[]	561	563	true	InfiniumGTCFile::getRawControlXIntensities
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawControlYIntensities		int[]	565	567	true	InfiniumGTCFile::getRawControlYIntensities
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getScannerName		String	569	571	true	InfiniumGTCFile::getScannerName
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getPmtGreen		int	573	575	true	InfiniumGTCFile::getPmtGreen
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getPmtRed		int	577	579	true	InfiniumGTCFile::getPmtRed
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getScannerVersion		String	581	583	true	InfiniumGTCFile::getScannerVersion
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getImagingUser		String	585	587	true	InfiniumGTCFile::getImagingUser
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getCallRate		double	589	591	true	InfiniumGTCFile::getCallRate
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getGender		String	593	595	true	InfiniumGTCFile::getGender
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNumberOfSnps		int	597	599	true	InfiniumGTCFile::getNumberOfSnps
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNumCalls		int	601	603	true	InfiniumGTCFile::getNumCalls
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNumNoCalls		int	605	607	true	InfiniumGTCFile::getNumNoCalls
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawControlXIntensity	int	int	609	611	true	InfiniumGTCFile::getRawControlXIntensity
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawControlYIntensity	int	int	613	615	true	InfiniumGTCFile::getRawControlYIntensity
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getPloidy		int	617	619	true	InfiniumGTCFile::getPloidy
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getPloidyType		int	621	623	true	InfiniumGTCFile::getPloidyType
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP05Red		int	625	625	true	InfiniumGTCFile::getP05Red
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP50Red		int	627	627	true	InfiniumGTCFile::getP50Red
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP95Red		int	629	629	true	InfiniumGTCFile::getP95Red
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP05Green		int	631	631	true	InfiniumGTCFile::getP05Green
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP50Green		int	633	633	true	InfiniumGTCFile::getP50Green
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP95Green		int	635	635	true	InfiniumGTCFile::getP95Green
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getLogRDev		float	637	639	true	InfiniumGTCFile::getLogRDev
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP10GC		float	641	643	true	InfiniumGTCFile::getP10GC
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getP50GC		float	645	647	true	InfiniumGTCFile::getP50GC
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNumIntensityOnly		int	649	651	true	InfiniumGTCFile::getNumIntensityOnly
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getAaCalls		long	653	655	true	InfiniumGTCFile::getAaCalls
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getBbCalls		long	657	659	true	InfiniumGTCFile::getBbCalls
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getSentrixBarcode		String	661	663	true	InfiniumGTCFile::getSentrixBarcode
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getDx		int	665	667	true	InfiniumGTCFile::getDx
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getBaseCalls		byte[][]	669	671	true	InfiniumGTCFile::getBaseCalls
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getAbCalls		int	673	675	true	InfiniumGTCFile::getAbCalls
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawXIntensities		int[]	677	679	true	InfiniumGTCFile::getRawXIntensities
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRawYIntensities		int[]	681	683	true	InfiniumGTCFile::getRawYIntensities
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNormalizedXIntensities		float[]	685	687	true	InfiniumGTCFile::getNormalizedXIntensities
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getNormalizedYIntensities		float[]	689	691	true	InfiniumGTCFile::getNormalizedYIntensities
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getbAlleleFreqs		float[]	693	695	true	InfiniumGTCFile::getbAlleleFreqs
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getLogRRatios		float[]	697	699	true	InfiniumGTCFile::getLogRRatios
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getRIlmn		float[]	701	703	true	InfiniumGTCFile::getRIlmn
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getThetaIlmn		float[]	705	707	true	InfiniumGTCFile::getThetaIlmn
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getGenotypeBytes		byte[]	709	711	true	InfiniumGTCFile::getGenotypeBytes
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile	getGenotypeScores		float[]	713	715	true	InfiniumGTCFile::getGenotypeScores
+arrays/illumina/InfiniumGTCFile.java	InfiniumGTCFile$IntensityPercentiles	<init>	int,int,int	null	725	729	true	IntensityPercentiles::new
+arrays/illumina/InfiniumGTCRecord.java	InfiniumGTCRecord	<init>	int,int,byte,float,float,float,float,float,float,float	null	17	30	true	InfiniumGTCRecord::new
+arrays/illumina/InfiniumGTCRecord.java	InfiniumGTCRecord	<init>	String	null	32	44	true	InfiniumGTCRecord::fromCsv
+arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	<init>	File	null	67	69	true	InfiniumNormalizationManifest::new
+arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	parse	File	void	71	105	true	InfiniumNormalizationManifest::parse
+arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	getAllNormIds		Integer[]	107	109	true	InfiniumNormalizationManifest::getAllNormIds
+arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	getNormIds		int[]	111	113	true	InfiniumNormalizationManifest::getNormIds
+arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	getChromosomes		byte[]	115	117	true	InfiniumNormalizationManifest::getChromosomes
+arrays/illumina/InfiniumNormalizationManifest.java	InfiniumNormalizationManifest	getPositions		long[]	119	121	true	InfiniumNormalizationManifest::getPositions
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getVersion		int	43	45	true	InfiniumTransformation::getVersion
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setVersion	int	void	47	49	true	InfiniumTransformation::setVersion
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getOffsetX		float	51	53	true	InfiniumTransformation::getOffsetX
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setOffsetX	float	void	55	57	true	InfiniumTransformation::setOffsetX
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getOffsetY		float	59	61	true	InfiniumTransformation::getOffsetY
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setOffsetY	float	void	63	65	true	InfiniumTransformation::setOffsetY
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getScaleX		float	67	69	true	InfiniumTransformation::getScaleX
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setScaleX	float	void	71	73	true	InfiniumTransformation::setScaleX
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getScaleY		float	75	77	true	InfiniumTransformation::getScaleY
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setScaleY	float	void	79	81	true	InfiniumTransformation::setScaleY
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getShear		float	83	85	true	InfiniumTransformation::getShear
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setShear	float	void	87	89	true	InfiniumTransformation::setShear
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getTheta		float	91	93	true	InfiniumTransformation::getTheta
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setTheta	float	void	95	97	true	InfiniumTransformation::setTheta
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved1		float	99	101	true	InfiniumTransformation::getReserved1
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved1	float	void	103	105	true	InfiniumTransformation::setReserved1
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved2		float	107	109	true	InfiniumTransformation::getReserved2
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved2	float	void	111	113	true	InfiniumTransformation::setReserved2
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved3		float	115	117	true	InfiniumTransformation::getReserved3
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved3	float	void	119	121	true	InfiniumTransformation::setReserved3
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved4		float	123	125	true	InfiniumTransformation::getReserved4
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved4	float	void	127	129	true	InfiniumTransformation::setReserved4
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved5		float	131	133	true	InfiniumTransformation::getReserved5
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved5	float	void	135	137	true	InfiniumTransformation::setReserved5
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	getReserved6		float	139	141	true	InfiniumTransformation::getReserved6
+arrays/illumina/InfiniumTransformation.java	InfiniumTransformation	setReserved6	float	void	143	145	true	InfiniumTransformation::setReserved6
+arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields$GENOTYPE_VALUES	<init>	int	null	129	131	true	GENOTYPE_VALUES::initCode
+arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getValueFromVcfOtherHeaderLine	VCFHeader,String	String	135	142	true	InfiniumVcfFields::getValueFromVcfOtherHeaderLine
+arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getDateFromVcfOtherHeaderLine	VCFHeader,String,SimpleDateFormat	Iso8601Date	144	151	true	InfiniumVcfFields::getDateFromVcfOtherHeaderLine
+arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getOptionalDoubleFromVcfOtherHeaderLine	VCFHeader,String	Double	153	156	true	InfiniumVcfFields::getOptionalDoubleFromVcfOtherHeaderLine
+arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getIntegerFromVcfOtherHeaderLine	VCFHeader,String	Integer	158	165	true	InfiniumVcfFields::getIntegerFromVcfOtherHeaderLine
+arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getOptionalIntegerFromVcfOtherHeaderLine	VCFHeader,String	Integer	167	170	true	InfiniumVcfFields::getOptionalIntegerFromVcfOtherHeaderLine
+arrays/illumina/InfiniumVcfFields.java	InfiniumVcfFields	getOptionalValueFromVcfOtherHeaderLine	VCFHeader,String	String	172	179	true	InfiniumVcfFields::getOptionalValueFromVcfOtherHeaderLine
 cmdline/CommandLineDefaults.java	CommandLineDefaults	getStringProperty	String,String	String	25	27	true	CommandLineDefaults::getStringProperty
 cmdline/CommandLineDefaults.java	CommandLineDefaults	getBooleanProperty	String,boolean	boolean	30	33	true	CommandLineDefaults::getBooleanProperty
 cmdline/CommandLineDefaults.java	CommandLineDefaults	getIntProperty	String,int	int	36	39	true	CommandLineDefaults::getIntProperty
@@ -2230,25 +2230,25 @@ nio/PicardIOUtils.java	PicardIOUtils	deleteOnExit	Path	void	21	23	true	-
 nio/PicardIOUtils.java	PicardIOUtils	createTempFile	String,String	File	33	35	true	-
 nio/PicardIOUtils.java	PicardIOUtils	createTempFileInDirectory	String,String,File	File	48	63	true	-
 nio/PicardIOUtils.java	PicardIOUtils	deleteRecursively	Path	void	69	71	true	-
-pedigree/PedFile.java	PedFile	<init>	boolean	null	32	35	true	-
-pedigree/PedFile.java	PedFile	add	PedTrio	void	38	40	true	-
-pedigree/PedFile.java	PedFile	write	File	void	45	70	true	-
-pedigree/PedFile.java	PedFile	fromFile	File,boolean	PedFile	75	97	true	-
-pedigree/PedFile.java	PedFile	removeIncompleteTrios		PedFile	102	110	true	-
-pedigree/PedFile.java	PedFile$PedTrio	<init>	String,String,String,String,Sex,Number	null	121	133	true	-
-pedigree/PedFile.java	PedFile$PedTrio	hasBothParents		boolean	136	138	true	-
-pedigree/PedFile.java	PedFile$PedTrio	getFamilyId		String	140	140	true	-
-pedigree/PedFile.java	PedFile$PedTrio	getIndividualId		String	141	141	true	-
-pedigree/PedFile.java	PedFile$PedTrio	getPaternalId		String	142	142	true	-
-pedigree/PedFile.java	PedFile$PedTrio	getMaternalId		String	143	143	true	-
-pedigree/PedFile.java	PedFile$PedTrio	getSex		Sex	144	144	true	-
-pedigree/PedFile.java	PedFile$PedTrio	getPhenotype		Number	145	145	true	-
-pedigree/PedFile.java	PedFile	fromSexMap	Map<String, Sex>	PedFile	152	166	true	-
-pedigree/Sex.java	Sex	<init>	String,int	null	23	26	true	-
-pedigree/Sex.java	Sex	toCode		int	29	29	true	-
-pedigree/Sex.java	Sex	fromCode	int	Sex	32	36	true	-
-pedigree/Sex.java	Sex	toSymbol		String	39	41	true	-
-pedigree/Sex.java	Sex	fromString	String	Sex	44	51	true	-
+pedigree/PedFile.java	PedFile	<init>	boolean	null	32	35	true	PedFile::new
+pedigree/PedFile.java	PedFile	add	PedTrio	void	38	40	true	PedFile::add
+pedigree/PedFile.java	PedFile	write	File	void	45	70	true	PedFile::write
+pedigree/PedFile.java	PedFile	fromFile	File,boolean	PedFile	75	97	true	PedFile::fromFile
+pedigree/PedFile.java	PedFile	removeIncompleteTrios		PedFile	102	110	true	PedFile::removeIncompleteTrios
+pedigree/PedFile.java	PedFile$PedTrio	<init>	String,String,String,String,Sex,Number	null	121	133	true	PedTrio::new
+pedigree/PedFile.java	PedFile$PedTrio	hasBothParents		boolean	136	138	true	PedTrio::hasBothParents
+pedigree/PedFile.java	PedFile$PedTrio	getFamilyId		String	140	140	true	PedTrio::getFamilyId
+pedigree/PedFile.java	PedFile$PedTrio	getIndividualId		String	141	141	true	PedTrio::getIndividualId
+pedigree/PedFile.java	PedFile$PedTrio	getPaternalId		String	142	142	true	PedTrio::getPaternalId
+pedigree/PedFile.java	PedFile$PedTrio	getMaternalId		String	143	143	true	PedTrio::getMaternalId
+pedigree/PedFile.java	PedFile$PedTrio	getSex		Sex	144	144	true	PedTrio::getSex
+pedigree/PedFile.java	PedFile$PedTrio	getPhenotype		Number	145	145	true	PedTrio::getPhenotype
+pedigree/PedFile.java	PedFile	fromSexMap	Map<String, Sex>	PedFile	152	166	true	PedFile::fromSexMap
+pedigree/Sex.java	Sex	<init>	String,int	null	23	26	true	Sex::initCode
+pedigree/Sex.java	Sex	toCode		int	29	29	true	Sex::toCode
+pedigree/Sex.java	Sex	fromCode	int	Sex	32	36	true	Sex::fromCode
+pedigree/Sex.java	Sex	toSymbol		String	39	41	true	Sex::toSymbol
+pedigree/Sex.java	Sex	fromString	String	Sex	44	51	true	Sex::fromString
 reference/ExtractSequences.java	ExtractSequences	requiresReference		boolean	84	87	true	ExtractSequences::requiresReference
 reference/ExtractSequences.java	ExtractSequences	doWork		int	89	131	true	ExtractSequences::doWork
 reference/NonNFastaSize.java	NonNFastaSize	doWork		int	81	125	true	NonNFastaSize::doWork
@@ -3201,22 +3201,22 @@ util/ClippingUtility.java	ClippingUtility	findIndexOfClipSequence	byte[],byte[],
 util/CsvInputParser.java	CsvInputParser	<init>	boolean,InputStream[]	null	12	14	true	CsvInputParser::streams
 util/CsvInputParser.java	CsvInputParser	<init>	boolean,File[]	null	21	23	true	CsvInputParser::files
 util/CsvInputParser.java	CsvInputParser	isDelimiter	byte	boolean	31	34	true	CsvInputParser::isDelimiter
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>		null	63	63	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	File,SAMSequenceDictionary	null	66	68	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	Path,SAMSequenceDictionary	null	71	73	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	File,SAMSequenceDictionary,Collection<VariantType>	null	76	80	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	Path,SAMSequenceDictionary,Collection<VariantType>	null	83	87	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	File,SAMSequenceDictionary,Collection<VariantType>,IntervalList	null	91	96	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	Path,SAMSequenceDictionary,Collection<VariantType>,IntervalList	null	99	104	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	File,SAMSequenceDictionary,Collection<VariantType>,IntervalList,Optional<Log>	null	120	127	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	Path,SAMSequenceDictionary,Collection<VariantType>,IntervalList,Optional<Log>	null	143	153	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	createSnpAndIndelBitSets	File,SAMSequenceDictionary	DbSnpBitSets	156	159	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	createSnpAndIndelBitSets	File,SAMSequenceDictionary,IntervalList	DbSnpBitSets	163	167	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	createSnpAndIndelBitSets	PicardHtsPath,SAMSequenceDictionary,IntervalList	DbSnpBitSets	171	175	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	createSnpAndIndelBitSets	File,SAMSequenceDictionary,IntervalList,Optional<Log>	DbSnpBitSets	180	186	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	createSnpAndIndelBitSets	PicardHtsPath,SAMSequenceDictionary,IntervalList,Optional<Log>	DbSnpBitSets	193	206	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	loadVcf	PicardHtsPath,SAMSequenceDictionary,Map<DbSnpBitSetUtil, Set<VariantType>>,IntervalList,Optional<Log>	void	209	260	true	-
-util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	isDbSnpSite	String,int	boolean	265	270	true	-
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>		null	63	63	true	DbSnpBitSetUtil::new
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	File,SAMSequenceDictionary	null	66	68	true	DbSnpBitSetUtil::fromFile
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	Path,SAMSequenceDictionary	null	71	73	true	DbSnpBitSetUtil::fromPath
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	File,SAMSequenceDictionary,Collection<VariantType>	null	76	80	true	DbSnpBitSetUtil::fromFileWithTypes
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	Path,SAMSequenceDictionary,Collection<VariantType>	null	83	87	true	DbSnpBitSetUtil::fromPathWithTypes
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	File,SAMSequenceDictionary,Collection<VariantType>,IntervalList	null	91	96	true	DbSnpBitSetUtil::fromFileWithIntervals
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	Path,SAMSequenceDictionary,Collection<VariantType>,IntervalList	null	99	104	true	DbSnpBitSetUtil::fromPathWithIntervals
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	File,SAMSequenceDictionary,Collection<VariantType>,IntervalList,Optional<Log>	null	120	127	true	DbSnpBitSetUtil::fromFileWithLog
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	<init>	Path,SAMSequenceDictionary,Collection<VariantType>,IntervalList,Optional<Log>	null	143	153	true	DbSnpBitSetUtil::fromPathWithLog
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	createSnpAndIndelBitSets	File,SAMSequenceDictionary	DbSnpBitSets	156	159	true	DbSnpBitSetUtil::createSnpAndIndelBitSets
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	createSnpAndIndelBitSets	File,SAMSequenceDictionary,IntervalList	DbSnpBitSets	163	167	true	DbSnpBitSetUtil::createSnpAndIndelBitSetsWithIntervals
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	createSnpAndIndelBitSets	PicardHtsPath,SAMSequenceDictionary,IntervalList	DbSnpBitSets	171	175	true	DbSnpBitSetUtil::createSnpAndIndelBitSetsFromPath
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	createSnpAndIndelBitSets	File,SAMSequenceDictionary,IntervalList,Optional<Log>	DbSnpBitSets	180	186	true	DbSnpBitSetUtil::createSnpAndIndelBitSetsWithLog
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	createSnpAndIndelBitSets	PicardHtsPath,SAMSequenceDictionary,IntervalList,Optional<Log>	DbSnpBitSets	193	206	true	DbSnpBitSetUtil::createSnpAndIndelBitSetsFromPathWithLog
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	loadVcf	PicardHtsPath,SAMSequenceDictionary,Map<DbSnpBitSetUtil, Set<VariantType>>,IntervalList,Optional<Log>	void	209	260	true	DbSnpBitSetUtil::loadVcf
+util/DbSnpBitSetUtil.java	DbSnpBitSetUtil	isDbSnpSite	String,int	boolean	265	270	true	DbSnpBitSetUtil::isDbSnpSite
 util/DelimitedTextFileWithHeaderIterator.java	DelimitedTextFileWithHeaderIterator$Row	<init>	String[],String	null	25	28	true	Row::new
 util/DelimitedTextFileWithHeaderIterator.java	DelimitedTextFileWithHeaderIterator$Row	getFields		String[]	33	35	true	Row::getFields
 util/DelimitedTextFileWithHeaderIterator.java	DelimitedTextFileWithHeaderIterator$Row	getField	String	String	37	41	true	Row::getField
@@ -3325,20 +3325,20 @@ util/IntervalListTools.java	IntervalListTools$IntervalListInputType	toString		St
 util/Iterators.java	Iterators	atomicIteratorOf	Iterable<E>	AtomicIterator<E>	11	13	true	atomic_iterator_of
 util/Iterators.java	Iterators	atomicIteratorOf	Iterator<E>	AtomicIterator<E>	15	22	true	atomic_iterator_of_iterator
 util/LiftOverIntervalList.java	LiftOverIntervalList	doWork		int	134	185	true	LiftOverIntervalList::doWork
-util/LiftoverUtils.java	LiftoverUtils	liftVariant	VariantContext,Interval,ReferenceSequence,boolean,boolean	VariantContext	80	128	true	-
-util/LiftoverUtils.java	LiftoverUtils	allelesToStringList	List<Allele>	List<String>	138	142	true	-
-util/LiftoverUtils.java	LiftoverUtils	liftSimpleVariantContext	VariantContext,Interval	VariantContextBuilder	144	156	true	-
-util/LiftoverUtils.java	LiftoverUtils	reverseComplementVariantContext	VariantContext,Interval,ReferenceSequence	VariantContextBuilder	158	185	true	-
-util/LiftoverUtils.java	LiftoverUtils	isIndelForLiftover	VariantContext	boolean	187	199	true	-
-util/LiftoverUtils.java	LiftoverUtils	reverseComplementAlleles	List<Allele>	List<Allele>	201	206	true	-
-util/LiftoverUtils.java	LiftoverUtils	reverseComplement	Allele	Allele	208	214	true	-
-util/LiftoverUtils.java	LiftoverUtils	fixGenotypes	GenotypesContext,List<Allele>,List<Allele>	GenotypesContext	216	248	true	-
-util/LiftoverUtils.java	LiftoverUtils	swapRefAlt	VariantContext,Collection<String>,Collection<String>	VariantContext	258	325	true	-
-util/LiftoverUtils.java	LiftoverUtils	referenceAlleleDiffersFromReferenceForIndel	List<Allele>,ReferenceSequence,int,int	boolean	336	343	true	-
-util/LiftoverUtils.java	LiftoverUtils	leftAlignVariant	VariantContextBuilder,int,int,List<Allele>,ReferenceSequence	void	353	476	true	-
-util/LiftoverUtils.java	LiftoverUtils	truncateBase	byte[],boolean	byte[]	478	482	true	-
-util/LiftoverUtils.java	LiftoverUtils	extendOneBase	byte[],byte	byte[]	484	486	true	-
-util/LiftoverUtils.java	LiftoverUtils	extendOneBase	byte[],byte,boolean	byte[]	489	496	true	-
+util/LiftoverUtils.java	LiftoverUtils	liftVariant	VariantContext,Interval,ReferenceSequence,boolean,boolean	VariantContext	80	128	true	LiftoverUtils::liftVariant
+util/LiftoverUtils.java	LiftoverUtils	allelesToStringList	List<Allele>	List<String>	138	142	true	LiftoverUtils::allelesToStringList
+util/LiftoverUtils.java	LiftoverUtils	liftSimpleVariantContext	VariantContext,Interval	VariantContextBuilder	144	156	true	LiftoverUtils::liftSimpleVariantContext
+util/LiftoverUtils.java	LiftoverUtils	reverseComplementVariantContext	VariantContext,Interval,ReferenceSequence	VariantContextBuilder	158	185	true	LiftoverUtils::reverseComplementVariantContext
+util/LiftoverUtils.java	LiftoverUtils	isIndelForLiftover	VariantContext	boolean	187	199	true	LiftoverUtils::isIndelForLiftover
+util/LiftoverUtils.java	LiftoverUtils	reverseComplementAlleles	List<Allele>	List<Allele>	201	206	true	LiftoverUtils::reverseComplementAlleles
+util/LiftoverUtils.java	LiftoverUtils	reverseComplement	Allele	Allele	208	214	true	LiftoverUtils::reverseComplement
+util/LiftoverUtils.java	LiftoverUtils	fixGenotypes	GenotypesContext,List<Allele>,List<Allele>	GenotypesContext	216	248	true	LiftoverUtils::fixGenotypes
+util/LiftoverUtils.java	LiftoverUtils	swapRefAlt	VariantContext,Collection<String>,Collection<String>	VariantContext	258	325	true	LiftoverUtils::swapRefAlt
+util/LiftoverUtils.java	LiftoverUtils	referenceAlleleDiffersFromReferenceForIndel	List<Allele>,ReferenceSequence,int,int	boolean	336	343	true	LiftoverUtils::referenceAlleleDiffersFromReferenceForIndel
+util/LiftoverUtils.java	LiftoverUtils	leftAlignVariant	VariantContextBuilder,int,int,List<Allele>,ReferenceSequence	void	353	476	true	LiftoverUtils::leftAlignVariant
+util/LiftoverUtils.java	LiftoverUtils	truncateBase	byte[],boolean	byte[]	478	482	true	LiftoverUtils::truncateBase
+util/LiftoverUtils.java	LiftoverUtils	extendOneBase	byte[],byte	byte[]	484	486	true	LiftoverUtils::extendOneBase
+util/LiftoverUtils.java	LiftoverUtils	extendOneBase	byte[],byte,boolean	byte[]	489	496	true	LiftoverUtils::extendOneBaseWithDirection
 util/MathUtil.java	MathUtil	<init>		null	46	47	true	MathUtil::new
 util/MathUtil.java	MathUtil	log10_1p	double	double	63	65	true	log10_1p
 util/MathUtil.java	MathUtil	mean	double[],int,int	double	70	77	true	mean_range
@@ -3471,7 +3471,7 @@ util/UnsignedTypeUtil.java	UnsignedTypeUtil	uByteToShort	byte	int	15	17	true	u_b
 util/UnsignedTypeUtil.java	UnsignedTypeUtil	uShortToInt	short	int	20	22	true	u_short_to_int
 util/UnsignedTypeUtil.java	UnsignedTypeUtil	uIntToLong	int	long	25	27	true	u_int_to_long
 util/UnsignedTypeUtil.java	UnsignedTypeUtil	uIntToFloat	int	float	29	31	true	u_int_to_float
-util/VariantType.java	VariantType	getVariantTypeFromOrdinal	int	VariantType	40	43	true	-
+util/VariantType.java	VariantType	getVariantTypeFromOrdinal	int	VariantType	40	43	true	VariantType::getVariantTypeFromOrdinal
 util/help/HelpConstants.java	HelpConstants	<init>		null	8	8	true	HelpConstants::new
 util/help/HelpConstants.java	HelpConstants	getSuperCategoryMap		Map<String, String>	59	83	true	HelpConstants::getSuperCategoryMap
 util/help/HelpConstants.java	HelpConstants	getSuperCategoryProperty	String	String	94	96	true	HelpConstants::getSuperCategoryProperty
@@ -3482,32 +3482,32 @@ util/help/PicardHelpDocWorkUnitHandler.java	PicardHelpDocWorkUnitHandler	addCust
 util/help/PicardHelpDoclet.java	PicardHelpDoclet	getIndexTemplateName		String	26	29	true	-
 util/help/PicardHelpDoclet.java	PicardHelpDoclet	createWorkUnit	Element,Class<?>,DocumentedFeature	DocWorkUnit	31	42	true	-
 util/help/PicardHelpDoclet.java	PicardHelpDoclet	getGroupMap	DocWorkUnit	Map<String, String>	50	61	true	-
-vcf/AccumulateVariantCallingMetrics.java	AccumulateVariantCallingMetrics	doWork		int	66	135	true	-
+vcf/AccumulateVariantCallingMetrics.java	AccumulateVariantCallingMetrics	doWork		int	66	135	true	AccumulateVariantCallingMetrics::doWork
 vcf/ByIntervalListVariantContextIterator.java	ByIntervalListVariantContextIterator	<init>	VCFFileReader,IntervalList	null	31	35	true	ByIntervalListVariantContextIterator::new
 vcf/ByIntervalListVariantContextIterator.java	ByIntervalListVariantContextIterator	overlapsInterval	VariantContext,Interval	boolean	38	42	true	ByIntervalListVariantContextIterator::overlapsInterval
 vcf/ByIntervalListVariantContextIterator.java	ByIntervalListVariantContextIterator	advance		void	45	58	true	ByIntervalListVariantContextIterator::advance
 vcf/ByIntervalListVariantContextIterator.java	ByIntervalListVariantContextIterator	hasNext		boolean	60	62	true	ByIntervalListVariantContextIterator::hasNext
 vcf/ByIntervalListVariantContextIterator.java	ByIntervalListVariantContextIterator	next		VariantContext	64	68	true	ByIntervalListVariantContextIterator::next
 vcf/ByIntervalListVariantContextIterator.java	ByIntervalListVariantContextIterator	remove		void	70	72	true	ByIntervalListVariantContextIterator::remove
-vcf/CallingMetricAccumulator.java	CallingMetricAccumulator$Result	<init>	VariantCallingSummaryMetrics,Collection<VariantCallingDetailMetrics>	null	57	60	true	-
-vcf/CallingMetricAccumulator.java	CallingMetricAccumulator$Result	merge	Collection<Result>	Result	62	87	true	-
-vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	<init>	DbSnpBitSetUtil.DbSnpBitSets	null	107	109	true	-
-vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	setup	VCFHeader	void	111	114	true	-
-vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	accumulate	VariantContext	void	117	130	true	-
-vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	getSingletonSample	VariantContext	String	136	159	true	-
-vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	result		Result	161	167	true	-
-vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	isVariantExcluded	VariantContext	boolean	170	174	true	-
-vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	updateDetailMetric	VariantCallingDetailMetrics,Genotype,VariantContext,boolean	void	176	192	true	-
-vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	updateSummaryMetric	VariantCallingSummaryMetrics,Genotype,VariantContext,boolean	void	195	279	true	-
-vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics	doWork		int	85	142	true	-
-vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingSummaryMetrics	getFileExtension		String	235	237	true	-
-vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingSummaryMetrics	calculateDerivedFields		void	239	258	true	-
-vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingSummaryMetrics	calculateFromDerivedFields	long	void	260	271	true	-
-vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingSummaryMetrics	foldInto	T,Collection<T>	void	273	275	true	-
-vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics	invertFromRatio	long,Double	long	285	287	true	-
-vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingDetailMetrics	getFileExtension		String	326	328	true	-
-vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingDetailMetrics	calculateDerivedFields		void	330	337	true	-
-vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingDetailMetrics	calculateFromDerivedFields		void	339	344	true	-
+vcf/CallingMetricAccumulator.java	CallingMetricAccumulator$Result	<init>	VariantCallingSummaryMetrics,Collection<VariantCallingDetailMetrics>	null	57	60	true	CallingResult::new
+vcf/CallingMetricAccumulator.java	CallingMetricAccumulator$Result	merge	Collection<Result>	Result	62	87	true	CallingResult::merge
+vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	<init>	DbSnpBitSetUtil.DbSnpBitSets	null	107	109	true	CallingMetricAccumulator::new
+vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	setup	VCFHeader	void	111	114	true	CallingMetricAccumulator::setup
+vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	accumulate	VariantContext	void	117	130	true	CallingMetricAccumulator::accumulate
+vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	getSingletonSample	VariantContext	String	136	159	true	CallingMetricAccumulator::getSingletonSample
+vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	result		Result	161	167	true	CallingMetricAccumulator::result
+vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	isVariantExcluded	VariantContext	boolean	170	174	true	CallingMetricAccumulator::isVariantExcluded
+vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	updateDetailMetric	VariantCallingDetailMetrics,Genotype,VariantContext,boolean	void	176	192	true	CallingMetricAccumulator::updateDetailMetric
+vcf/CallingMetricAccumulator.java	CallingMetricAccumulator	updateSummaryMetric	VariantCallingSummaryMetrics,Genotype,VariantContext,boolean	void	195	279	true	CallingMetricAccumulator::updateSummaryMetric
+vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics	doWork		int	85	142	true	CollectVariantCallingMetrics::doWork
+vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingSummaryMetrics	getFileExtension		String	235	237	true	VariantCallingSummaryMetrics::getFileExtension
+vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingSummaryMetrics	calculateDerivedFields		void	239	258	true	VariantCallingSummaryMetrics::calculateDerivedFields
+vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingSummaryMetrics	calculateFromDerivedFields	long	void	260	271	true	VariantCallingSummaryMetrics::calculateFromDerivedFields
+vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingSummaryMetrics	foldInto	T,Collection<T>	void	273	275	true	VariantCallingSummaryMetrics::foldInto
+vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics	invertFromRatio	long,Double	long	285	287	true	CollectVariantCallingMetrics::invertFromRatio
+vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingDetailMetrics	getFileExtension		String	326	328	true	VariantCallingDetailMetrics::getFileExtension
+vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingDetailMetrics	calculateDerivedFields		void	330	337	true	VariantCallingDetailMetrics::calculateDerivedFields
+vcf/CollectVariantCallingMetrics.java	CollectVariantCallingMetrics$VariantCallingDetailMetrics	calculateFromDerivedFields		void	339	344	true	VariantCallingDetailMetrics::calculateFromDerivedFields
 vcf/FixVcfHeader.java	FixVcfHeader	customCommandLineValidation		String[]	110	114	true	FixVcfHeader::customCommandLineValidation
 vcf/FixVcfHeader.java	FixVcfHeader	doWork		int	116	219	true	FixVcfHeader::doWork
 vcf/FixVcfHeader.java	FixVcfHeader	enforceSameSamples	VCFHeader,VCFHeader	void	221	232	true	FixVcfHeader::enforceSameSamples
@@ -3588,16 +3588,16 @@ vcf/GenotypeConcordanceStates.java	GenotypeConcordanceStates$TruthAndCallStates	
 vcf/GenotypeConcordanceStates.java	GenotypeConcordanceStates$TruthAndCallStates	compareTo	TruthAndCallStates	int	197	202	true	TruthAndCallStates::compareTo
 vcf/GenotypeConcordanceSummaryMetrics.java	GenotypeConcordanceSummaryMetrics	<init>		null	18	19	true	GenotypeConcordanceSummaryMetrics::new
 vcf/GenotypeConcordanceSummaryMetrics.java	GenotypeConcordanceSummaryMetrics	<init>	VariantContext.Type,GenotypeConcordanceCounts,String,String,boolean	null	21	46	true	GenotypeConcordanceSummaryMetrics::fromCounts
-vcf/GvcfMetricAccumulator.java	GvcfMetricAccumulator	<init>	DbSnpBitSetUtil.DbSnpBitSets	null	44	46	true	-
-vcf/GvcfMetricAccumulator.java	GvcfMetricAccumulator	setup	VCFHeader	void	48	55	true	-
-vcf/GvcfMetricAccumulator.java	GvcfMetricAccumulator	accumulate	VariantContext	void	57	63	true	-
-vcf/LiftoverVcf.java	LiftoverVcf	makeReferenceArgumentCollection		ReferenceArgumentCollection	289	302	true	-
-vcf/LiftoverVcf.java	LiftoverVcf$makeReferenceArgumentCollection_L289$anonymous1_L291	getReferenceFile		File	297	300	true	-
-vcf/LiftoverVcf.java	LiftoverVcf	doWork		int	304	515	true	-
-vcf/LiftoverVcf.java	LiftoverVcf	rejectVariant	VariantContext,String	void	517	521	true	-
-vcf/LiftoverVcf.java	LiftoverVcf	trackLiftedVariantContig	Map<String, Long>,String	void	523	530	true	-
-vcf/LiftoverVcf.java	LiftoverVcf	addAndTrack	VariantContext,VariantContext	void	532	540	true	-
-vcf/LiftoverVcf.java	LiftoverVcf	tryToAddVariant	VariantContext,ReferenceSequence,VariantContext	void	549	586	true	-
+vcf/GvcfMetricAccumulator.java	GvcfMetricAccumulator	<init>	DbSnpBitSetUtil.DbSnpBitSets	null	44	46	true	GvcfMetricAccumulator::new
+vcf/GvcfMetricAccumulator.java	GvcfMetricAccumulator	setup	VCFHeader	void	48	55	true	GvcfMetricAccumulator::setup
+vcf/GvcfMetricAccumulator.java	GvcfMetricAccumulator	accumulate	VariantContext	void	57	63	true	GvcfMetricAccumulator::accumulate
+vcf/LiftoverVcf.java	LiftoverVcf	makeReferenceArgumentCollection		ReferenceArgumentCollection	289	302	true	LiftoverVcf::makeReferenceArgumentCollection
+vcf/LiftoverVcf.java	LiftoverVcf$makeReferenceArgumentCollection_L289$anonymous1_L291	getReferenceFile		File	297	300	true	ReferenceArguments::getReferenceFile
+vcf/LiftoverVcf.java	LiftoverVcf	doWork		int	304	515	true	LiftoverVcf::doWork
+vcf/LiftoverVcf.java	LiftoverVcf	rejectVariant	VariantContext,String	void	517	521	true	LiftoverVcf::rejectVariant
+vcf/LiftoverVcf.java	LiftoverVcf	trackLiftedVariantContig	Map<String, Long>,String	void	523	530	true	LiftoverVcf::trackLiftedVariantContig
+vcf/LiftoverVcf.java	LiftoverVcf	addAndTrack	VariantContext,VariantContext	void	532	540	true	LiftoverVcf::addAndTrack
+vcf/LiftoverVcf.java	LiftoverVcf	tryToAddVariant	VariantContext,ReferenceSequence,VariantContext	void	549	586	true	LiftoverVcf::tryToAddVariant
 vcf/MakeSitesOnlyVcf.java	MakeSitesOnlyVcf	<init>		null	79	81	true	MakeSitesOnlyVcf::new
 vcf/MakeSitesOnlyVcf.java	MakeSitesOnlyVcf	doWork		int	83	125	true	MakeSitesOnlyVcf::doWork
 vcf/MakeSitesOnlyVcf.java	MakeSitesOnlyVcf	subsetToSamplesWithOriginalAnnotations	VariantContext,Set<String>	VariantContext	128	133	true	MakeSitesOnlyVcf::subsetToSamplesWithOriginalAnnotations
@@ -3605,29 +3605,29 @@ vcf/MakeVcfSampleNameMap.java	MakeVcfSampleNameMap	doWork		int	72	110	true	MakeV
 vcf/MakeVcfSampleNameMap.java	MakeVcfSampleNameMap	getVariantPath	String	Path	112	118	true	MakeVcfSampleNameMap::getVariantPath
 vcf/MakeVcfSampleNameMap.java	MakeVcfSampleNameMap	getHeaderFromPath	Path	VCFHeader	120	130	true	MakeVcfSampleNameMap::getHeaderFromPath
 vcf/MakeVcfSampleNameMap.java	MakeVcfSampleNameMap	getReaderFromPath	Path	AbstractFeatureReader<VariantContext, LineIterator>	132	140	true	MakeVcfSampleNameMap::getReaderFromPath
-vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	parseIntervalLists	Set<String>	Set<Interval>	203	212	true	-
-vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	customCommandLineValidation		String[]	218	234	true	-
-vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	doWork		int	236	271	true	-
-vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	writeAllViolations	MendelianViolationDetector.Result	void	273	304	true	-
-vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	buildDetector		MendelianViolationDetector	306	318	true	-
-vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	generateTrioMetricsBase		List<MendelianViolationMetrics>	321	351	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	<init>	Set<String>,Set<String>,Set<String>,double,int,int,List<MendelianViolationMetrics>,List<Interval>,ProgressLogger	null	61	74	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$MendelianViolation	<init>	String	null	88	90	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$MendelianViolation	getDescription		String	92	94	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	accumulate	VariantContext	void	102	261	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	result		Result	263	266	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	isVariant	Genotype[]	boolean	269	275	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	isMendelianViolation	Genotype,Genotype,Genotype	boolean	278	286	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	isInPseudoAutosomalRegion	String,int	boolean	291	296	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	<init>	Collection<MendelianViolationMetrics>,MendelianViolationsByFamily	null	303	306	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	metrics		Collection<MendelianViolationMetrics>	308	310	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	violations		MendelianViolationsByFamily	313	315	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	merge	Collection<MendelianViolationDetector.Result>	MendelianViolationDetector.Result	317	326	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	mergeViolations	Collection<MendelianViolationsByFamily>	MendelianViolationsByFamily	328	338	true	-
-vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	mergeMetrics	Collection<Collection<MendelianViolationMetrics>>	Collection<MendelianViolationMetrics>	341	356	true	-
-vcf/MendelianViolations/MendelianViolationMetrics.java	MendelianViolationMetrics	getExtension		String	36	38	true	-
-vcf/MendelianViolations/MendelianViolationMetrics.java	MendelianViolationMetrics	calculateDerivedFields		void	83	88	true	-
-vcf/MendelianViolations/MendelianViolationsByFamily.java	MendelianViolationsByFamily	<init>		null	38	40	true	-
+vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	parseIntervalLists	Set<String>	Set<Interval>	203	212	true	FindMendelianViolations::parseIntervalLists
+vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	customCommandLineValidation		String[]	218	234	true	FindMendelianViolations::customCommandLineValidation
+vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	doWork		int	236	271	true	FindMendelianViolations::doWork
+vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	writeAllViolations	MendelianViolationDetector.Result	void	273	304	true	FindMendelianViolations::writeAllViolations
+vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	buildDetector		MendelianViolationDetector	306	318	true	FindMendelianViolations::buildDetector
+vcf/MendelianViolations/FindMendelianViolations.java	FindMendelianViolations	generateTrioMetricsBase		List<MendelianViolationMetrics>	321	351	true	FindMendelianViolations::generateTrioMetricsBase
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	<init>	Set<String>,Set<String>,Set<String>,double,int,int,List<MendelianViolationMetrics>,List<Interval>,ProgressLogger	null	61	74	true	MendelianViolationDetector::new
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$MendelianViolation	<init>	String	null	88	90	true	MendelianViolation::initDescription
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$MendelianViolation	getDescription		String	92	94	true	MendelianViolation::getDescription
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	accumulate	VariantContext	void	102	261	true	MendelianViolationDetector::accumulate
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	result		Result	263	266	true	MendelianViolationDetector::result
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	isVariant	Genotype[]	boolean	269	275	true	MendelianViolationDetector::isVariant
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	isMendelianViolation	Genotype,Genotype,Genotype	boolean	278	286	true	MendelianViolationDetector::isMendelianViolation
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector	isInPseudoAutosomalRegion	String,int	boolean	291	296	true	MendelianViolationDetector::isInPseudoAutosomalRegion
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	<init>	Collection<MendelianViolationMetrics>,MendelianViolationsByFamily	null	303	306	true	DetectorResult::new
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	metrics		Collection<MendelianViolationMetrics>	308	310	true	DetectorResult::metrics
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	violations		MendelianViolationsByFamily	313	315	true	DetectorResult::violations
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	merge	Collection<MendelianViolationDetector.Result>	MendelianViolationDetector.Result	317	326	true	DetectorResult::merge
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	mergeViolations	Collection<MendelianViolationsByFamily>	MendelianViolationsByFamily	328	338	true	DetectorResult::mergeViolations
+vcf/MendelianViolations/MendelianViolationDetector.java	MendelianViolationDetector$Result	mergeMetrics	Collection<Collection<MendelianViolationMetrics>>	Collection<MendelianViolationMetrics>	341	356	true	DetectorResult::mergeMetrics
+vcf/MendelianViolations/MendelianViolationMetrics.java	MendelianViolationMetrics	getExtension		String	36	38	true	MendelianViolationMetrics::getExtension
+vcf/MendelianViolations/MendelianViolationMetrics.java	MendelianViolationMetrics	calculateDerivedFields		void	83	88	true	MendelianViolationMetrics::calculateDerivedFields
+vcf/MendelianViolations/MendelianViolationsByFamily.java	MendelianViolationsByFamily	<init>		null	38	40	true	MendelianViolationsByFamily::new
 vcf/MergeVcfs.java	MergeVcfs	<init>		null	162	164	true	MergeVcfs::new
 vcf/MergeVcfs.java	MergeVcfs	doWork		int	166	247	true	MergeVcfs::doWork
 vcf/PairedVariantSubContextIterator.java	PairedVariantSubContextIterator	<init>	Iterator<VariantContext>,String,Iterator<VariantContext>,String,SAMSequenceDictionary	null	48	56	true	PairedVariantSubContextIterator::new
@@ -3650,74 +3650,74 @@ vcf/UpdateVcfSequenceDictionary.java	UpdateVcfSequenceDictionary	doWork		int	72	
 vcf/VcfFormatConverter.java	VcfFormatConverter	<init>		null	86	88	true	VcfFormatConverter::new
 vcf/VcfFormatConverter.java	VcfFormatConverter	doWork		int	90	126	true	VcfFormatConverter::doWork
 vcf/VcfToIntervalList.java	VcfToIntervalList	doWork		int	100	122	true	VcfToIntervalList::doWork
-vcf/VcfUtils.java	VcfUtils	isVariantFile	File	boolean	15	21	true	-
-vcf/filter/AlleleBalanceFilter.java	AlleleBalanceFilter	<init>	double	null	48	50	true	-
-vcf/filter/AlleleBalanceFilter.java	AlleleBalanceFilter	headerLines		List<VCFFilterHeaderLine>	54	57	true	-
-vcf/filter/AlleleBalanceFilter.java	AlleleBalanceFilter	filter	VariantContext	String	59	84	true	-
-vcf/filter/DepthFilter.java	DepthFilter	<init>	int	null	35	37	true	-
-vcf/filter/DepthFilter.java	DepthFilter	filter	VariantContext,Genotype	String	39	43	true	-
-vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	<init>	Iterator<VariantContext>,Collection<VariantFilter>,Collection<GenotypeFilter>	null	62	68	true	-
-vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	next		VariantContext	74	129	true	-
-vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	hasNext		boolean	131	131	true	-
-vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	close		void	132	132	true	-
-vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	remove		void	133	133	true	-
+vcf/VcfUtils.java	VcfUtils	isVariantFile	File	boolean	15	21	true	VcfUtils::isVariantFile
+vcf/filter/AlleleBalanceFilter.java	AlleleBalanceFilter	<init>	double	null	48	50	true	AlleleBalanceFilter::new
+vcf/filter/AlleleBalanceFilter.java	AlleleBalanceFilter	headerLines		List<VCFFilterHeaderLine>	54	57	true	AlleleBalanceFilter::headerLines
+vcf/filter/AlleleBalanceFilter.java	AlleleBalanceFilter	filter	VariantContext	String	59	84	true	AlleleBalanceFilter::filter
+vcf/filter/DepthFilter.java	DepthFilter	<init>	int	null	35	37	true	DepthFilter::new
+vcf/filter/DepthFilter.java	DepthFilter	filter	VariantContext,Genotype	String	39	43	true	DepthFilter::filter
+vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	<init>	Iterator<VariantContext>,Collection<VariantFilter>,Collection<GenotypeFilter>	null	62	68	true	FilterApplyingVariantIterator::new
+vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	next		VariantContext	74	129	true	FilterApplyingVariantIterator::next
+vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	hasNext		boolean	131	131	true	FilterApplyingVariantIterator::hasNext
+vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	close		void	132	132	true	FilterApplyingVariantIterator::close
+vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	remove		void	133	133	true	FilterApplyingVariantIterator::remove
 vcf/filter/FilterVcf.java	FilterVcf	<init>		null	93	93	true	-
 vcf/filter/FilterVcf.java	FilterVcf	doWork		int	98	158	true	-
 vcf/filter/FilterVcf.java	FilterVcf	isVcfOrBcf	File	boolean	160	163	true	-
 vcf/filter/FilterVcf.java	FilterVcf$VariantContextJavascriptFilter	<init>	File,VCFHeader	null	174	181	true	-
 vcf/filter/FilterVcf.java	FilterVcf$VariantContextJavascriptFilter	filter	VariantContext	String	187	190	true	-
 vcf/filter/FilterVcf.java	FilterVcf$VariantContextJavascriptFilter	headerLines		List<VCFFilterHeaderLine>	192	196	true	-
-vcf/filter/FisherStrandFilter.java	FisherStrandFilter	<init>	double	null	41	43	true	-
-vcf/filter/FisherStrandFilter.java	FisherStrandFilter	headerLines		List<VCFFilterHeaderLine>	45	48	true	-
-vcf/filter/FisherStrandFilter.java	FisherStrandFilter	filter	VariantContext	String	50	54	true	-
-vcf/filter/GenotypeFilter.java	GenotypeFilter	filter	VariantContext,Genotype	String	37	37	false	-
-vcf/filter/GenotypeQualityFilter.java	GenotypeQualityFilter	<init>	int	null	37	39	true	-
-vcf/filter/GenotypeQualityFilter.java	GenotypeQualityFilter	filter	VariantContext,Genotype	String	41	45	true	-
-vcf/filter/QdFilter.java	QdFilter	<init>	double	null	42	44	true	-
-vcf/filter/QdFilter.java	QdFilter	filter	VariantContext	String	46	56	true	-
-vcf/filter/QdFilter.java	QdFilter	headerLines		List<VCFFilterHeaderLine>	58	61	true	-
-vcf/filter/VariantFilter.java	VariantFilter	filter	VariantContext	String	40	40	false	-
-vcf/filter/VariantFilter.java	VariantFilter	headerLines		List<VCFFilterHeaderLine>	43	43	false	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor	start		void	46	46	false	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor	awaitCompletion		void	49	49	false	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor	accumulators		Collection<ACCUMULATOR>	52	52	false	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased	<init>	int,VariantIteratorProducer,VariantProcessor.AccumulatorGenerator<A, R>	null	75	84	true	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased	start		void	87	96	true	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased	accumulators		Collection<A>	98	100	true	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased	awaitCompletion		void	102	112	true	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased$MultiException	<init>	List<Throwable>	null	117	119	true	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased$MultiException	getMessage		String	121	125	true	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased$Worker	<init>	VariantProcessor.Accumulator	null	132	134	true	-
-vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased$Worker	run		void	136	156	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	iterators		Iterable<CloseableIterator<VariantContext>>	63	63	false	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	close		void	66	66	false	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	byHundredMegabaseChunksWithOnTheFlyFilteringByInterval	List<File>,IntervalList	VariantIteratorProducer	72	74	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	byHundredMegabasePathChunksWithOnTheFlyFilteringByInterval	List<PicardHtsPath>,IntervalList	VariantIteratorProducer	80	82	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	byHundredMegabaseChunks	List<File>	VariantIteratorProducer	85	87	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	byHundredMegabasePathChunks	List<PicardHtsPath>	VariantIteratorProducer	90	92	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe	<init>	VcfPathSegmentGenerator,List<PicardHtsPath>	null	120	122	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe	<init>	VcfPathSegmentGenerator,List<PicardHtsPath>,IntervalList	null	124	165	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe	iteratorForSegment	VcfPathSegment	CloseableIterator<VariantContext>	192	205	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe	iterators		Iterable<CloseableIterator<VariantContext>>	207	210	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe	close		void	212	219	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe$NonUniqueVariantPredicate	<init>	VcfPathSegment	null	231	233	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe$NonUniqueVariantPredicate	apply	VariantContext	boolean	235	259	true	-
-vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe$OverlapsPredicate	apply	VariantContext	boolean	264	269	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Accumulator	accumulate	VariantContext	void	60	60	false	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Accumulator	result		RESULT	62	62	false	-
-vcf/processor/VariantProcessor.java	VariantProcessor$AccumulatorGenerator	build		ACCUMULATOR	71	71	false	-
-vcf/processor/VariantProcessor.java	VariantProcessor$ResultMerger	merge	Collection<RESULT>	RESULT	80	80	false	-
-vcf/processor/VariantProcessor.java	VariantProcessor	<init>	ResultMerger<RESULT>,VariantAccumulatorExecutor<ACCUMULATOR, RESULT>	null	87	92	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor	process		RESULT	94	107	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Builder	<init>	AccumulatorGenerator<A, R>	null	117	119	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Builder	multithreadingBy	int	Builder<A, R>	121	125	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Builder	withInput	File[]	Builder<A, R>	127	130	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Builder	withInput	PicardHtsPath[]	Builder<A, R>	132	135	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Builder	limitingProcessedRegionsTo	IntervalList	Builder<A, R>	137	141	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Builder	combiningResultsBy	ResultMerger<R>	Builder<A, R>	143	147	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Builder	generatingAccumulatorsBy	AccumulatorGenerator<A, R>	Builder<A, R>	149	151	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Builder	build		VariantProcessor<R, A>	153	162	true	-
-vcf/processor/VariantProcessor.java	VariantProcessor$Builder	composeVcfIteratorProducerFromBuilderArguments		VariantIteratorProducer	164	177	true	-
+vcf/filter/FisherStrandFilter.java	FisherStrandFilter	<init>	double	null	41	43	true	FisherStrandFilter::new
+vcf/filter/FisherStrandFilter.java	FisherStrandFilter	headerLines		List<VCFFilterHeaderLine>	45	48	true	FisherStrandFilter::headerLines
+vcf/filter/FisherStrandFilter.java	FisherStrandFilter	filter	VariantContext	String	50	54	true	FisherStrandFilter::filter
+vcf/filter/GenotypeFilter.java	GenotypeFilter	filter	VariantContext,Genotype	String	37	37	false	GenotypeFilter::filter
+vcf/filter/GenotypeQualityFilter.java	GenotypeQualityFilter	<init>	int	null	37	39	true	GenotypeQualityFilter::new
+vcf/filter/GenotypeQualityFilter.java	GenotypeQualityFilter	filter	VariantContext,Genotype	String	41	45	true	GenotypeQualityFilter::filter
+vcf/filter/QdFilter.java	QdFilter	<init>	double	null	42	44	true	QdFilter::new
+vcf/filter/QdFilter.java	QdFilter	filter	VariantContext	String	46	56	true	QdFilter::filter
+vcf/filter/QdFilter.java	QdFilter	headerLines		List<VCFFilterHeaderLine>	58	61	true	QdFilter::headerLines
+vcf/filter/VariantFilter.java	VariantFilter	filter	VariantContext	String	40	40	false	VariantFilter::filter
+vcf/filter/VariantFilter.java	VariantFilter	headerLines		List<VCFFilterHeaderLine>	43	43	false	VariantFilter::headerLines
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor	start		void	46	46	false	VariantAccumulatorExecutor::start
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor	awaitCompletion		void	49	49	false	VariantAccumulatorExecutor::awaitCompletion
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor	accumulators		Collection<ACCUMULATOR>	52	52	false	VariantAccumulatorExecutor::accumulators
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased	<init>	int,VariantIteratorProducer,VariantProcessor.AccumulatorGenerator<A, R>	null	75	84	true	MultiThreadedChunkBased::new
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased	start		void	87	96	true	MultiThreadedChunkBased::start
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased	accumulators		Collection<A>	98	100	true	MultiThreadedChunkBased::accumulators
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased	awaitCompletion		void	102	112	true	MultiThreadedChunkBased::awaitCompletion
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased$MultiException	<init>	List<Throwable>	null	117	119	true	MultiException::new
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased$MultiException	getMessage		String	121	125	true	MultiException::getMessage
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased$Worker	<init>	VariantProcessor.Accumulator	null	132	134	true	Worker::new
+vcf/processor/VariantAccumulatorExecutor.java	VariantAccumulatorExecutor$MultiThreadedChunkBased$Worker	run		void	136	156	true	Worker::run
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	iterators		Iterable<CloseableIterator<VariantContext>>	63	63	false	VariantIteratorProducer::iterators
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	close		void	66	66	false	VariantIteratorProducer::close
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	byHundredMegabaseChunksWithOnTheFlyFilteringByInterval	List<File>,IntervalList	VariantIteratorProducer	72	74	true	VariantIteratorProducer::byHundredMegabaseChunksWithOnTheFlyFilteringByInterval
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	byHundredMegabasePathChunksWithOnTheFlyFilteringByInterval	List<PicardHtsPath>,IntervalList	VariantIteratorProducer	80	82	true	VariantIteratorProducer::byHundredMegabasePathChunksWithOnTheFlyFilteringByInterval
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	byHundredMegabaseChunks	List<File>	VariantIteratorProducer	85	87	true	VariantIteratorProducer::byHundredMegabaseChunks
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer	byHundredMegabasePathChunks	List<PicardHtsPath>	VariantIteratorProducer	90	92	true	VariantIteratorProducer::byHundredMegabasePathChunks
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe	<init>	VcfPathSegmentGenerator,List<PicardHtsPath>	null	120	122	true	Threadsafe::new
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe	<init>	VcfPathSegmentGenerator,List<PicardHtsPath>,IntervalList	null	124	165	true	Threadsafe::withIntervals
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe	iteratorForSegment	VcfPathSegment	CloseableIterator<VariantContext>	192	205	true	Threadsafe::iteratorForSegment
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe	iterators		Iterable<CloseableIterator<VariantContext>>	207	210	true	Threadsafe::iterators
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe	close		void	212	219	true	Threadsafe::close
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe$NonUniqueVariantPredicate	<init>	VcfPathSegment	null	231	233	true	NonUniqueVariantPredicate::new
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe$NonUniqueVariantPredicate	apply	VariantContext	boolean	235	259	true	NonUniqueVariantPredicate::apply
+vcf/processor/VariantIteratorProducer.java	VariantIteratorProducer$Threadsafe$OverlapsPredicate	apply	VariantContext	boolean	264	269	true	OverlapsPredicate::apply
+vcf/processor/VariantProcessor.java	VariantProcessor$Accumulator	accumulate	VariantContext	void	60	60	false	Accumulator::accumulate
+vcf/processor/VariantProcessor.java	VariantProcessor$Accumulator	result		RESULT	62	62	false	Accumulator::result
+vcf/processor/VariantProcessor.java	VariantProcessor$AccumulatorGenerator	build		ACCUMULATOR	71	71	false	AccumulatorGenerator::build
+vcf/processor/VariantProcessor.java	VariantProcessor$ResultMerger	merge	Collection<RESULT>	RESULT	80	80	false	ResultMerger::merge
+vcf/processor/VariantProcessor.java	VariantProcessor	<init>	ResultMerger<RESULT>,VariantAccumulatorExecutor<ACCUMULATOR, RESULT>	null	87	92	true	VariantProcessor::new
+vcf/processor/VariantProcessor.java	VariantProcessor	process		RESULT	94	107	true	VariantProcessor::process
+vcf/processor/VariantProcessor.java	VariantProcessor$Builder	<init>	AccumulatorGenerator<A, R>	null	117	119	true	Builder::new
+vcf/processor/VariantProcessor.java	VariantProcessor$Builder	multithreadingBy	int	Builder<A, R>	121	125	true	Builder::multithreadingBy
+vcf/processor/VariantProcessor.java	VariantProcessor$Builder	withInput	File[]	Builder<A, R>	127	130	true	Builder::withInput
+vcf/processor/VariantProcessor.java	VariantProcessor$Builder	withInput	PicardHtsPath[]	Builder<A, R>	132	135	true	Builder::withInputPaths
+vcf/processor/VariantProcessor.java	VariantProcessor$Builder	limitingProcessedRegionsTo	IntervalList	Builder<A, R>	137	141	true	Builder::limitingProcessedRegionsTo
+vcf/processor/VariantProcessor.java	VariantProcessor$Builder	combiningResultsBy	ResultMerger<R>	Builder<A, R>	143	147	true	Builder::combiningResultsBy
+vcf/processor/VariantProcessor.java	VariantProcessor$Builder	generatingAccumulatorsBy	AccumulatorGenerator<A, R>	Builder<A, R>	149	151	true	Builder::generatingAccumulatorsBy
+vcf/processor/VariantProcessor.java	VariantProcessor$Builder	build		VariantProcessor<R, A>	153	162	true	Builder::build
+vcf/processor/VariantProcessor.java	VariantProcessor$Builder	composeVcfIteratorProducerFromBuilderArguments		VariantIteratorProducer	164	177	true	Builder::composeVcfIteratorProducerFromBuilderArguments
 vcf/processor/VcfFileSegment.java	VcfFileSegment	start		int	39	39	false	VcfFileSegment::start
 vcf/processor/VcfFileSegment.java	VcfFileSegment	stop		int	40	40	false	VcfFileSegment::stop
 vcf/processor/VcfFileSegment.java	VcfFileSegment	contig		String	41	41	false	VcfFileSegment::contig

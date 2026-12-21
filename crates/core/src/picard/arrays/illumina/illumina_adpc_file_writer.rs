@@ -1,22 +1,120 @@
-//! Port of `picard/arrays/illumina/IlluminaAdpcFileWriter.java` (owner: T32A).
+//! Port of picard.arrays.illumina.IlluminaAdpcFileWriter.
+#![allow(non_snake_case)]
 
-use std::io::{self, Write};
-pub(crate) const HEADER: &[u8] = b"1234567890123456";
+use super::illumina_genotype::IlluminaGenotype;
+use crate::picard::cmdline::command_line_program::NativeResult;
+use std::{
+    borrow::Borrow,
+    fs::File,
+    io::{BufWriter, Write},
+    path::Path,
+};
 
-/// ADPC is sample-major, 18 little-endian bytes per marker. Missing
-/// normalized intensities and all other NaNs have a canonical NaN payload.
-pub(crate) fn write(
-    out: &mut impl Write,
-    raw: [u16; 2],
-    values: [f32; 3],
-    genotype: u16,
-) -> io::Result<()> {
-    for n in raw {
-        out.write_all(&n.to_le_bytes())?;
+const HEADER: &[u8; 16] = b"1234567890123456";
+
+#[derive(Debug)]
+pub struct IlluminaAdpcFileWriter {
+    output: Option<BufWriter<File>>,
+}
+
+impl IlluminaAdpcFileWriter {
+    pub fn new(file: impl AsRef<Path>) -> NativeResult<Self> {
+        let output = BufWriter::with_capacity(8192, File::create(file)?);
+        let mut writer = Self {
+            output: Some(output),
+        };
+        writer.writeHeaderData()?;
+        Ok(writer)
     }
-    for f in values {
-        let value = if f.is_nan() { f32::NAN } else { f };
-        out.write_all(&value.to_le_bytes())?;
+
+    fn stream(&mut self) -> NativeResult<&mut BufWriter<File>> {
+        self.output
+            .as_mut()
+            .ok_or_else(|| "java.io.IOException: Stream Closed".into())
     }
-    out.write_all(&genotype.to_le_bytes())
+
+    fn writeHeaderData(&mut self) -> NativeResult<()> {
+        self.stream()?.write_all(HEADER)?;
+        Ok(())
+    }
+
+    pub fn writeAll(
+        &mut self,
+        records: impl IntoIterator<Item = impl Borrow<Record>>,
+    ) -> NativeResult<()> {
+        for record in records {
+            self.write(record.borrow())?;
+        }
+        Ok(())
+    }
+
+    pub fn write(&mut self, record: &Record) -> NativeResult<()> {
+        record.write(self.stream()?)
+    }
+
+    pub fn close(&mut self) -> NativeResult<()> {
+        if let Some(mut output) = self.output.take() {
+            output.flush()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Record {
+    pub aIntensity: i32,
+    pub bIntensity: i32,
+    pub aNormalizedIntensity: f32,
+    pub bNormalizedIntensity: f32,
+    pub gcScore: f32,
+    pub genotype: Option<IlluminaGenotype>,
+}
+
+impl Record {
+    pub fn new(
+        a_intensity: i32,
+        b_intensity: i32,
+        a_normalized_intensity: Option<f32>,
+        b_normalized_intensity: Option<f32>,
+        gc_score: f32,
+        genotype: impl Into<Option<IlluminaGenotype>>,
+    ) -> Self {
+        Self {
+            aIntensity: a_intensity,
+            bIntensity: b_intensity,
+            aNormalizedIntensity: a_normalized_intensity.unwrap_or(f32::NAN),
+            bNormalizedIntensity: b_normalized_intensity.unwrap_or(f32::NAN),
+            gcScore: gc_score,
+            genotype: genotype.into(),
+        }
+    }
+
+    pub fn write(&self, output: &mut impl Write) -> NativeResult<()> {
+        // Validate immediately before writing each field. An invalid second
+        // intensity still leaves the first two bytes in the output stream.
+        for value in [self.aIntensity, self.bIntensity] {
+            let raw = u16::try_from(value).map_err(|_| {
+                format!(
+                    "picard.PicardException: Value {value} is out of range for a unsigned short"
+                )
+            })?;
+            output.write_all(&raw.to_le_bytes())?;
+        }
+        for value in [
+            self.aNormalizedIntensity,
+            self.bNormalizedIntensity,
+            self.gcScore,
+        ] {
+            // InfiniumDataFile.floatToByteArray uses Float.floatToIntBits.
+            let bits = if value.is_nan() {
+                0x7fc0_0000
+            } else {
+                value.to_bits()
+            };
+            output.write_all(&bits.to_le_bytes())?;
+        }
+        let genotype=self.genotype.ok_or("java.lang.NullPointerException: Cannot read field \"value\" because \"this.genotype\" is null")?;
+        output.write_all(&genotype.value().to_le_bytes())?;
+        Ok(())
+    }
 }

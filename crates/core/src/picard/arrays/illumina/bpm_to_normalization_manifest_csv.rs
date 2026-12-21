@@ -1,97 +1,93 @@
-//! Port of `picard/arrays/illumina/BpmToNormalizationManifestCsv.java` (owner: T32B).
+//! Port of picard.arrays.illumina.BpmToNormalizationManifestCsv.
+#![allow(non_snake_case)]
 
-use super::{
-    illumina_bpm_file::{self, Locus},
-    infinium_data_file::{self as data, Error, Input},
-    infinium_egt_file,
-};
-use crate::{
-    helpers::hts_vcf::file,
-    picard::cmdline::command_line_program::{Clp, Program},
-};
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::{bytes, runtime};
+use super::{illumina_bpm_file::IlluminaBPMFile, infinium_egt_file::InfiniumEGTFile};
+use crate::picard::cmdline::command_line_program::NativeResult;
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use std::{
     fs::File,
     io::{BufWriter, Write},
+    path::absolute,
 };
 
-const CLASS: &str = "picard.arrays.illumina.BpmToNormalizationManifestCsv";
-#[derive(Default)]
 pub struct BpmToNormalizationManifestCsv;
 
-fn write_csv<T: Transport>(
-    ch: &mut Channel<T>,
-    path: &JavaString,
-    loci: &[Locus],
-    scores: &[f32],
-) -> Result<(), Fault> {
-    let file = File::create(path.to_string_lossy()).map_err(|_| {
-        bytes::write_text(ch, bytes::Write::BufferedWriter, path, &[])
-            .err()
-            .unwrap_or_else(|| Fault::Internal("CSV opened after native failure".into()))
-    })?;
-    let mut out = BufWriter::new(file);
-    let io = |e| Fault::Internal(format!("CSV write failed: {e}"));
-    writeln!(
-        out,
-        "Index,Name,Chromosome,Position,GenTrain Score,SNP,ILMN Strand,Customer Strand,NormID"
-    )
-    .map_err(io)?;
-    for block in loci[..scores.len().min(loci.len())].chunks(256) {
-        let values: Vec<_> = block
-            .iter()
-            .map(|l| scores[l.index as usize] as f64)
-            .collect();
-        let scores = runtime::decimal_batch(ch, "0.0000", &values)?;
-        let mut args = Vec::with_capacity(block.len() * 9);
-        for (l, score) in block.iter().zip(scores) {
-            args.extend([
-                Value::Int(l.index + 1),
-                Value::str(&l.name),
-                Value::str(&l.chrom),
-                Value::Int(l.position),
-                Value::Str(score),
-                Value::str(&l.snp),
-                Value::str(&l.strand),
-                Value::str(&l.customer),
-                Value::Int(l.norm),
-            ]);
+fn io_context<T>(result: NativeResult<T>, action: &str, path: &str) -> NativeResult<T> {
+    result.map_err(|error| {
+        if error.is::<std::io::Error>() || error.to_string().starts_with("java.io.") {
+            let path = absolute(path).unwrap_or_else(|_| path.into());
+            format!(
+                "picard.PicardException: Error {action} file '{}'\nCaused by: {error}",
+                path.display()
+            )
+            .into()
+        } else {
+            error
         }
-        let text = runtime::format(
-            ch,
-            &"%d,%s,%s,%d,%s,%s,%s,%s,%d%n".repeat(block.len()),
-            &args,
-        )?;
-        out.write_all(text.to_string_lossy().as_bytes())
-            .map_err(io)?;
-    }
-    out.flush().map_err(io)?;
-    if scores.len() < loci.len() {
-        return Err(Error::Bounds(scores.len() as i32, scores.len()).fault(ch));
-    }
-    Ok(())
+    })
 }
 
-impl<T: Transport> Program<T> for BpmToNormalizationManifestCsv {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = file(clp, CLASS, "INPUT")?;
-        let cluster = file(clp, CLASS, "CLUSTER_FILE")?;
-        let output = file(clp, CLASS, "OUTPUT")?;
-        let ch = &mut *clp.ch;
-        bytes::assert_file_is_readable(ch, &input)?;
-        bytes::assert_file_is_readable(ch, &cluster)?;
-        bytes::assert_file_is_writable(ch, &output)?;
-        let result = data::read(ch, &cluster)
-            .and_then(|b| infinium_egt_file::scores(Input(&b)).map_err(|e| e.fault(ch)));
-        let scores = data::wrap_io(ch, &cluster, "reading cluster", result)?;
-        let loci = illumina_bpm_file::load(ch, &input)?;
-        let result = write_csv(ch, &output, &loci, &scores);
-        data::wrap_io(ch, &output, "writing bpm.csv", result)?;
+fn score(value: f32) -> String {
+    match value {
+        f32::INFINITY => "∞".into(),
+        f32::NEG_INFINITY => "-∞".into(),
+        // DecimalFormat expands the significant digits of the widened double.
+        // Beyond 2^53 its shortest representation can omit low integer digits.
+        x if x.is_finite() && f64::from(x.abs()) >= 9_007_199_254_740_992.0 => {
+            let text = rupicard_jdk::java::lang::double::toString(f64::from(x.abs()));
+            let (mantissa, exponent) = text.split_once('E').expect("large finite double");
+            let width = exponent.parse::<usize>().expect("positive exponent") + 1;
+            let digits = mantissa.replace('.', "");
+            let sign = if x.is_sign_negative() { "-" } else { "" };
+            format!("{sign}{digits:0<width$}.0000")
+        }
+        _ => format!("{:.4}", f64::from(value)),
+    }
+}
+
+impl BpmToNormalizationManifestCsv {
+    pub fn doWork(input: &str, cluster_file: &str, output: &str) -> NativeResult<i32> {
+        for path in [input, cluster_file] {
+            IOUtil::assertFileIsReadable(path).map_err(|e| format!("{}: {e}", e.className()))?;
+        }
+        IOUtil::assertFileIsWritable(output).map_err(|e| format!("{}: {e}", e.className()))?;
+        let clusters = io_context(
+            InfiniumEGTFile::new(cluster_file),
+            "reading cluster",
+            cluster_file,
+        )?;
+        let manifest = io_context(IlluminaBPMFile::new(input), "reading bpm", input)?;
+        let write = || -> NativeResult<()> {
+            let mut writer = BufWriter::new(File::create(output)?);
+            writeln!(
+                writer,
+                "Index,Name,Chromosome,Position,GenTrain Score,SNP,ILMN Strand,Customer Strand,NormID"
+            )?;
+            for locus in manifest.getLocusEntries() {
+                // Picard indexes by manifest position even if the EGT names disagree.
+                let Some(&value) = clusters.totalScore.get(locus.index as usize) else {
+                    // Java closes the writer on a failed lookup, preserving earlier rows.
+                    let _ = writer.flush();
+                    return Err(format!("java.lang.ArrayIndexOutOfBoundsException: Index {} out of bounds for length {}",locus.index,clusters.totalScore.len()).into());
+                };
+                writeln!(
+                    writer,
+                    "{},{},{},{},{},{},{},{},{}",
+                    locus.index + 1,
+                    locus.name,
+                    locus.chrom,
+                    locus.mapInfo,
+                    score(value),
+                    locus.snp,
+                    locus.ilmnStrand,
+                    locus.customerStrand,
+                    locus.normalizationId
+                )?;
+            }
+            writer.flush()?;
+            Ok(())
+        };
+        io_context(write(), "writing bpm.csv", output)?;
         Ok(0)
     }
 }

@@ -1,594 +1,490 @@
-//! Port of `picard/arrays/CollectArraysVariantCallingMetrics.java` (owner: T32B).
+//! Port of picard.arrays.CollectArraysVariantCallingMetrics.
+#![allow(non_snake_case)]
 
-use super::arrays_calling_metric_accumulator::{Accumulator, Counts, SUMMARY, Sites, WorkerError};
-use crate::{
-    helpers::{
-        hts_records::{exception, field},
-        hts_vcf::{file, read_error, unmapped},
-        hts_vcf2::Progress,
-        hts_wgs::Metrics,
-    },
-    picard::{
-        cmdline::command_line_program::{Clp, Program},
-        picard_exception::{picard_exception, picard_exception_from},
-        vcf::processor::variant_iterator_producer as segments,
+use super::{
+    arrays_calling_metric_accumulator::{ArraysCallingMetricAccumulator, ArraysCallingResult},
+    illumina::arrays_control_info::ArraysControlInfo,
+};
+use crate::picard::{
+    cmdline::command_line_program::NativeResult,
+    pedigree::sex::Sex,
+    util::db_snp_bit_set_util::DbSnpBitSetUtil,
+    vcf::{
+        collect_variant_calling_metrics::write_metrics, processor::variant_processor::Builder,
+        vcf_utils::open_variant_reader,
     },
 };
 use ruhtsjdk::htsjdk::{
-    samtools::{SAMSequenceDictionary, util::SequenceUtil},
-    variant::vcf::{VCFFileReader, VCFHeader, VCFReader},
+    samtools::{
+        metrics::{MetricBase, MetricField, MetricsFile},
+        util::{FormatValue, IOUtil, Iso8601Date},
+    },
+    variant::{
+        utils::SAMSequenceDictionaryExtractor,
+        vcf::{VCFHeader, VCFReader},
+    },
 };
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::{
-    bytes,
-    runtime::{self, Number},
-};
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc,
+use rupicard_jdk::java::lang::{integer::parseInt, j_str::JStr};
+use std::{
+    ops::{Deref, DerefMut},
+    path::Path,
+    sync::Arc,
+    thread,
 };
 
-const CLASS: &str = "picard.arrays.CollectArraysVariantCallingMetrics";
-const CONTROL: &[&str] = &[
-    "DNP(High)",
-    "DNP(Bgnd)",
-    "Biotin(High)",
-    "Biotin(Bgnd)",
-    "Extension(A)",
-    "Extension(T)",
-    "Extension(C)",
-    "Extension(G)",
-    "TargetRemoval",
-    "Hyb(High)",
-    "Hyb(Medium)",
-    "Hyb(Low)",
-    "String(PM)",
-    "String(MM)",
-    "NSB(Bgnd)Red",
-    "NSB(Bgnd)Purple",
-    "NSB(Bgnd)Blue",
-    "NSB(Bgnd)Green",
-    "NP(A)",
-    "NP(T)",
-    "NP(C)",
-    "NP(G)",
-    "Restore",
-];
-const DETAIL: &str = concat!(
-    "CHIP_WELL_BARCODE\tSAMPLE_ALIAS\tANALYSIS_VERSION\tCHIP_TYPE\tAUTOCALL_PF\tAUTOCALL_DATE\t",
-    "IMAGING_DATE\tIS_ZCALLED\tGTC_CALL_RATE\tAUTOCALL_GENDER\tFP_GENDER\tREPORTED_GENDER\t",
-    "GENDER_CONCORDANCE_PF\tHET_PCT\tCLUSTER_FILE_NAME\tP95_GREEN\tP95_RED\tAUTOCALL_VERSION\t",
-    "ZCALL_VERSION\tEXTENDED_MANIFEST_VERSION\tHET_HOMVAR_RATIO\tSCANNER_NAME\tPIPELINE_VERSION"
-);
-
-fn optional<'a>(h: &'a VCFHeader, key: &str) -> Option<&'a str> {
-    h.getOtherHeaderLine(key).and_then(|l| l.getValue())
+pub struct CollectArraysVariantCallingMetrics<'a> {
+    pub input: &'a str,
+    pub output: &'a str,
+    pub dbsnp: &'a str,
+    pub sequence_dictionary: Option<&'a str>,
+    pub num_processors: i32,
+    pub call_rate_pf_threshold: f64,
+    pub headers: MetricsFile<i32>,
 }
 
-fn required<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    h: &'a VCFHeader,
-    key: &str,
-) -> Result<&'a str, Fault> {
-    optional(h, key).ok_or_else(|| {
-        exception(
-            ch,
-            "java.lang.IllegalArgumentException",
-            Some(format!(
-                "Input VCF file is missing header line of type '{key}'"
-            )),
-        )
-    })
-}
-
-fn integer<T: Transport>(ch: &mut Channel<T>, text: &str) -> Result<Value, Fault> {
-    match text.parse::<i32>() {
-        Ok(x) => Ok(Value::Int(x)),
-        Err(_) => runtime::parse_number(ch, Number::Integer, &JavaString::of(text)),
-    }
-}
-
-fn controls<T: Transport>(ch: &mut Channel<T>, h: &VCFHeader) -> Result<Vec<Vec<Value>>, Fault> {
-    // Split the available prefix together. An earlier bad row must still
-    // raise before the first missing header.
-    let lines: Vec<_> = CONTROL
-        .iter()
-        .map_while(|k| optional(h, k).map(JavaString::of))
-        .collect();
-    let mut rows = vec![];
-    for tokens in runtime::split(ch, r"\|", 0, &lines)? {
-        let mut row = vec![];
-        for i in 0..4 {
-            let Some(token) = tokens.get(i) else {
-                let n = Value::Int(i as i32);
-                let text =
-                    runtime::format(ch, "Index %d out of bounds for length %d", &[n.clone(), n])?;
-                return Err(exception(
-                    ch,
-                    "java.lang.ArrayIndexOutOfBoundsException",
-                    Some(text.to_string_lossy()),
-                ));
-            };
-            row.push(if i < 2 {
-                Value::Str(token.clone())
-            } else {
-                integer(ch, &token.to_string_lossy())?
-            });
-        }
-        rows.push(row);
-    }
-    if let Some(key) = CONTROL.get(rows.len()) {
-        required(ch, h, key)?;
-    }
-    Ok(rows)
-}
-
-fn sex<T: Transport>(ch: &mut Channel<T>, s: Option<&str>) -> Result<&'static str, Fault> {
-    let Some(s) = s else { return Ok("N") };
-    for (name, symbol) in [
-        ("Male", "M"),
-        ("Female", "F"),
-        ("Unknown", "U"),
-        ("NotReported", "N"),
-    ] {
-        if name.eq_ignore_ascii_case(s) || symbol.eq_ignore_ascii_case(s) {
-            return Ok(symbol);
-        }
-    }
-    Err(picard_exception(
-        ch,
-        &JavaString::of(&format!("Unrecognized Sex string: {s}")),
-    ))
-}
-
-struct Metadata {
-    before_pf: Vec<Value>,
-    after_pf: Vec<Value>,
-    after_het: Vec<Value>,
-    after_ratio: Vec<Value>,
-}
-impl Metadata {
-    fn new<T: Transport>(ch: &mut Channel<T>, h: &VCFHeader) -> Result<Self, Fault> {
-        let opt = |key| optional(h, key).map_or(Value::Null, Value::str);
-        let alias = required(ch, h, "sampleAlias")?;
-        let version = optional(h, "analysisVersionNumber")
-            .map(|s| integer(ch, s))
-            .transpose()?
-            .unwrap_or(Value::Null);
-        let chip = required(ch, h, "arrayType")?;
-        let reported = sex(ch, optional(h, "expectedGender"))?;
-        let fingerprint = sex(ch, optional(h, "fingerprintGender"))?;
-        let rate = optional(h, "gtcCallRate")
-            .map(|s| runtime::parse_number(ch, Number::Double, &JavaString::of(s)))
-            .transpose()?
-            .unwrap_or(Value::Null);
-        let gender = required(ch, h, "autocallGender")?;
-        let autocall = sex(ch, Some(gender))?;
-        let version_auto = required(ch, h, "autocallVersion")?;
-        let dates = [
-            ("autocallDate", "MM/dd/yyyy HH:mm", ""),
-            ("imagingDate", "MM/dd/yyyy hh:mm:ss a", "America/New_York"),
-        ];
-        let texts: Vec<_> = dates
-            .iter()
-            .map_while(|(key, pattern, zone)| optional(h, key).map(|text| (*pattern, *zone, text)))
-            .collect();
-        let mut rendered = vec![];
-        for (i, date) in runtime::iso_dates(ch, &texts)?.into_iter().enumerate() {
-            let Some(date) = date else {
-                return Err(exception(
-                    ch,
-                    "java.lang.IllegalArgumentException",
-                    Some(format!(
-                        "Unrecognized date for '{}' in VCF header ({})",
-                        dates[i].0, texts[i].2
-                    )),
-                ));
-            };
-            rendered.push(Value::Str(date));
-        }
-        if let Some((key, _, _)) = dates.get(rendered.len()) {
-            required(ch, h, key)?;
-        }
-        let manifest = required(ch, h, "extendedIlluminaManifestVersion")?;
-        let zcalled = optional(h, "zcallThresholds").is_some_and(|s| !s.is_empty());
-        let cluster = required(ch, h, "clusterFile")?;
-        let green = required(ch, h, "p95Green")?;
-        let green = integer(ch, green)?;
-        let red = required(ch, h, "p95Red")?;
-        let red = integer(ch, red)?;
-        let scanner = required(ch, h, "scannerName")?;
-        let genders = [autocall, fingerprint, reported];
-        let count = |s| genders.iter().filter(|&&x| x == s).count();
-        let concordant = (count("F") > 1 && count("M") == 0) || (count("M") > 1 && count("F") == 0);
-        rendered.extend([
-            Value::Bool(zcalled),
-            rate,
-            Value::str(autocall),
-            Value::str(fingerprint),
-            Value::str(reported),
-            Value::Bool(concordant),
-        ]);
-        Ok(Self {
-            before_pf: vec![Value::str(alias), version, Value::str(chip)],
-            after_pf: rendered,
-            after_het: vec![
-                Value::str(cluster),
-                green,
-                red,
-                Value::str(version_auto),
-                opt("zcallVersion"),
-                Value::str(manifest),
-            ],
-            after_ratio: vec![Value::str(scanner), opt("pipelineVersion")],
-        })
-    }
-
-    fn detail(&self, name: &str, d: &Counts) -> Vec<Value> {
-        let mut row = vec![Value::str(name)];
-        row.extend_from_slice(&self.before_pf);
-        row.push(d.autocall_pf());
-        row.extend_from_slice(&self.after_pf);
-        row.push(d.het_pct());
-        row.extend_from_slice(&self.after_het);
-        row.push(d.het_ratio());
-        row.extend_from_slice(&self.after_ratio);
-        row.extend(d.fields());
-        row
-    }
-}
-
-// Both bit sets are populated from a full scan. Only the SNP set is
-// queried by this accumulator, and membership never iterates its keys.
-fn sites<T: Transport>(
-    ch: &mut Channel<T>,
-    path: &JavaString,
-    dict: Option<&SAMSequenceDictionary>,
-) -> Result<Sites, Fault> {
-    let mut reader = VCFFileReader::withRequirement(path.to_string_lossy(), false)
-        .map_err(|e| read_error(ch, path, e))?;
-    let db = reader
-        .getFileHeader()
-        .getSequenceDictionary()
-        .map_err(unmapped)?;
-    if let Err(e) = SequenceUtil::assertSequenceDictionariesEqual(db.as_ref(), dict) {
-        let uri = runtime::file_to_uri(ch, path)?.to_string_lossy();
-        return Err(match exception(ch, e.className(), Some(e.getMessage())) {
-            Fault::Thrown(t) => picard_exception_from(
-                ch,
-                &JavaString::of(&format!(
-                    "Sequence dictionary for (DBSNP: {uri}) does not match sequence dictionary for (INPUT)"
-                )),
-                &t,
-            ),
-            f => f,
-        });
-    }
-    let mut sites = Sites::new();
-    for rec in reader.iterator().map_err(|e| read_error(ch, path, e))? {
-        let v = rec.map_err(|e| read_error(ch, path, e))?;
-        if v.isSNP() {
-            sites
-                .entry(v.getContig().to_owned())
-                .or_default()
-                .extend(v.getStart()..=v.getEnd());
-        }
-    }
-    reader.close().map_err(|e| read_error(ch, path, e))?;
-    Ok(sites)
-}
-
-fn header<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<VCFHeader, Fault> {
-    let mut reader =
-        VCFFileReader::new(path.to_string_lossy()).map_err(|e| read_error(ch, path, e))?;
-    let h = reader.getFileHeader().clone();
-    reader.close().map_err(|e| read_error(ch, path, e))?;
-    Ok(h)
-}
-
-const WORKER: &str = "picard.vcf.processor.VariantAccumulatorExecutor$MultiThreadedChunkBased";
-
-enum Event {
-    Progress(bool, String, i32),
-    Failed(WorkerError),
-    Aborted(usize),
-}
-
-// One indexed reader per active worker. The atomic index assigns dictionary
-// segments in order, as VariantIteratorProducer does. ProgressLogger is
-// shared, and only the first record and each reporting point need the JVM.
-struct Work<'a> {
-    path: String,
-    segments: Vec<(&'a str, i32, i32)>,
-    next: AtomicUsize,
-    failed: AtomicBool,
-    count: Mutex<u64>,
-    sites: &'a Sites,
-}
-
-impl Work<'_> {
-    fn visit(
-        &self,
-        id: usize,
-        a: &mut Accumulator,
-        events: &mpsc::Sender<Event>,
-    ) -> Result<(), WorkerError> {
-        let mut reader = None;
-        while let Some(&(chrom, start, end)) =
-            self.segments.get(self.next.fetch_add(1, Ordering::Relaxed))
+impl CollectArraysVariantCallingMetrics<'_> {
+    pub fn doWork(&mut self) -> NativeResult<i32> {
+        for path in [Some(self.input), Some(self.dbsnp), self.sequence_dictionary]
+            .into_iter()
+            .flatten()
         {
-            let input = match &mut reader {
-                Some(r) => r,
-                None => reader.insert(VCFFileReader::new(&self.path)?),
-            };
-            let mut cursor = input.query(chrom, start, end)?;
-            for item in &mut cursor {
-                let vc = item?;
-                // A spanning variant is emitted in its first segment only.
-                if start != 1 && vc.getStart() < start {
-                    continue;
-                }
-                {
-                    let mut n = self
-                        .count
-                        .lock()
-                        .map_err(|_| WorkerError::Internal("progress lock"))?;
-                    *n += 1;
-                    if (*n == 1 || *n % 10_000 == 0)
-                        && events
-                            .send(Event::Progress(
-                                *n == 1,
-                                vc.getContig().to_owned(),
-                                vc.getStart(),
-                            ))
-                            .is_err()
-                    {
-                        return Ok(());
-                    }
-                }
-                a.accumulate(self.sites, &vc)?;
-            }
-            cursor.close();
-            if self.failed.load(Ordering::Acquire) {
-                let _ = events.send(Event::Aborted(id));
-                break;
-            }
+            IOUtil::assertFileIsReadable(path).map_err(|e| format!("{}: {e}", e.className()))?;
         }
-        if let Some(mut r) = reader {
-            r.close()?;
+        // An index is required even with a single thread.
+        let mut reader = open_variant_reader(Path::new(self.input), true)?;
+        let header = reader.getFileHeader().clone();
+        reader.close()?;
+        let dictionary = SAMSequenceDictionaryExtractor::extractDictionary(Path::new(
+            self.sequence_dictionary.unwrap_or(self.input),
+        ))?;
+        let dbsnp = Arc::new(DbSnpBitSetUtil::createSnpAndIndelBitSets(
+            Some(Path::new(self.dbsnp)),
+            dictionary.as_ref(),
+        )?);
+        let mut controls = Vec::with_capacity(ArraysControlInfo::CONTROL_INFO.len());
+        for entry in &ArraysControlInfo::CONTROL_INFO {
+            let value = Self::getValueFromVcfOtherHeaderLine(&header, entry.getControl())?;
+            let info = Self::parseControlHeaderString(value)?;
+            controls.push(ArraysControlCodesSummaryMetrics::withValues(
+                info.getControl(),
+                info.getCategory(),
+                info.getRed(),
+                info.getGreen(),
+            ));
         }
-        Ok(())
-    }
-}
 
-fn process<T: Transport>(
-    ch: &mut Channel<T>,
-    path: &JavaString,
-    dict: &SAMSequenceDictionary,
-    names: &[String],
-    sites: &Sites,
-    threads: usize,
-    progress: &mut Progress,
-) -> Result<Vec<Accumulator>, Fault> {
-    let mut segments = vec![];
-    for seq in dict.getSequences() {
-        let name = seq
-            .getSequenceName()
-            .ok_or_else(|| unmapped("unnamed contig"))?;
-        let len = seq.getSequenceLength();
-        for start in (1..=len).step_by(100_000_000) {
-            segments.push((name, start, start.saturating_add(99_999_999).min(len)));
-        }
-    }
-    let work = Work {
-        path: path.to_string_lossy(),
-        segments,
-        next: AtomicUsize::new(0),
-        failed: AtomicBool::new(false),
-        count: Mutex::new(0),
-        sites,
-    };
-    let mut workers: Vec<_> = (0..threads).map(|_| Accumulator::new(names)).collect();
-    std::thread::scope(|scope| {
-        let (tx, rx) = mpsc::channel();
-        for (id, a) in workers.iter_mut().enumerate() {
-            let tx = tx.clone();
-            let work = &work;
-            scope.spawn(move || {
-                if let Err(e) = work.visit(id, a, &tx) {
-                    work.failed.store(true, Ordering::Release);
-                    let _ = tx.send(Event::Failed(e));
-                }
-            });
-        }
-        drop(tx);
-        // The caller owns the only JVM channel. Deliver effects in observed
-        // order while the other workers finish their current segments.
-        let mut children = vec![];
-        let mut labels = None;
-        for event in rx {
-            match event {
-                Event::Progress(first, chrom, pos) => {
-                    let n = if first { 1 } else { progress.remaining() };
-                    progress.advance(ch, n, &chrom, pos)?;
-                }
-                Event::Failed(error) => {
-                    let fault = match error {
-                        WorkerError::Read(e) => read_error(ch, path, e),
-                        WorkerError::Genotype(class, msg) => exception(ch, &class, msg),
-                        WorkerError::Internal(msg) => unmapped(msg),
-                    };
-                    let Fault::Thrown(child) = fault else {
-                        return Err(fault);
-                    };
-                    runtime::log(
-                        ch,
-                        WORKER,
-                        runtime::Level::Error,
-                        Some(child.id),
-                        &[Value::str(
-                            "Unexpected exception encountered in child thread.",
-                        )],
-                    )?;
-                    children.push(child.id);
-                }
-                Event::Aborted(id) => {
-                    if labels.is_none() {
-                        labels = Some(runtime::worker_labels(ch, threads)?);
-                    }
-                    let label = &labels.as_ref().unwrap()[id];
-                    runtime::log(
-                        ch,
-                        WORKER,
-                        runtime::Level::Error,
-                        None,
-                        &[Value::str(&format!(
-                            "{label} aborting: observed error in another child thread."
-                        ))],
-                    )?;
-                }
-            }
-        }
-        if !children.is_empty() {
-            let t = runtime::new_throwable(
-                ch,
-                &format!("{WORKER}$MultiException"),
-                runtime::Arguments::Children(&children),
-            )?;
-            return Err(Fault::Thrown(t));
-        }
-        Ok(())
-    })?;
-    Ok(workers)
-}
+        let threshold = self.call_rate_pf_threshold;
+        let mut builder = Builder::<ArraysCallingMetricAccumulator, ArraysCallingResult>::generatingAccumulatorsBy(
+            move || {
+                let mut accumulator = ArraysCallingMetricAccumulator::new(Arc::clone(&dbsnp));
+                accumulator.setup(&header)?;
+                Ok(accumulator)
+            },
+        );
+        builder
+            .combiningResultsBy(move |parts| ArraysCallingResult::merge(parts, threshold))?
+            .withInput([self.input])?
+            .multithreadingBy(self.num_processors)?;
+        let result = builder.build()?.process()?;
 
-fn write<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    prefix: &str,
-    extension: &str,
-    bean: &str,
-    columns: &str,
-    mut rows: Vec<Vec<Value>>,
-) -> Result<(), Fault> {
-    // Format only after reduction. Each row crosses the boundary together,
-    // including float (not widened), boolean and null fields.
-    for row in &mut rows {
-        *row = runtime::metric_values(clp.ch, row)?
-            .into_iter()
-            .map(Value::Str)
-            .collect();
-    }
-    let mut file = Metrics::open(clp, &JavaString::of(&format!("{prefix}.{extension}")))?;
-    if !rows.is_empty() {
-        file.bean(&format!("{CLASS}${bean}"), columns)?;
-        for row in rows {
-            file.row(row)?;
-        }
-    }
-    file.finish(false)
-}
-
-#[derive(Default)]
-pub struct CollectArraysVariantCallingMetrics {
-    workers: usize,
-}
-impl<T: Transport> Program<T> for CollectArraysVariantCallingMetrics {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        let Value::Int(n) = field(clp, CLASS, "NUM_PROCESSORS")? else {
-            return Err(Fault::Internal("invalid NUM_PROCESSORS".into()));
-        };
-        // The active rules admit 0 (including the default) and 1.
-        self.workers = if n == 0 {
-            runtime::memory(clp.ch)?.processors.max(1) as usize
-        } else {
-            1
-        };
-        Ok(None)
-    }
-
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = file(clp, CLASS, "INPUT")?;
-        let db = file(clp, CLASS, "DBSNP")?;
-        let output = file(clp, CLASS, "OUTPUT")?;
-        let ch = &mut *clp.ch;
-        bytes::assert_file_is_readable(ch, &input)?;
-        bytes::assert_file_is_readable(ch, &db)?;
-        let h = header(ch, &input)?;
-        let dict = VCFFileReader::getSequenceDictionary(input.to_string_lossy())
-            .map_err(|e| read_error(ch, &input, e))?;
-        runtime::log(
-            ch,
-            CLASS,
-            runtime::Level::Info,
-            None,
-            &[Value::str("Loading dbSNP file.")],
+        // The original opens files only as it writes them. A later I/O
+        // failure must leave earlier metrics intact.
+        let prefix = std::path::absolute(self.output)?;
+        let filename = |extension: &str| format!("{}.{extension}", prefix.display());
+        write_metrics(
+            &self.headers,
+            &filename(ArraysVariantCallingDetailMetrics::getFileExtension()),
+            result
+                .details
+                .iter()
+                .map(ArraysVariantCallingDetailMetrics::as_metric),
         )?;
-        let db = sites(ch, &db, dict.as_ref())?;
-        runtime::log(
-            ch,
-            CLASS,
-            runtime::Level::Info,
-            None,
-            &[Value::str("Starting iteration of variants.")],
+        write_metrics(
+            &self.headers,
+            &filename(ArraysVariantCallingSummaryMetrics::getFileExtension()),
+            [result.summary.as_metric()],
         )?;
-        let controls = controls(ch, &h)?;
-        let segments = segments::dictionary(ch, &input)?;
-        let names = h.getGenotypeSamples();
-        let mut progress = Progress::new(
-            ch,
-            "picard.arrays.ArraysCallingMetricAccumulator",
-            10000,
-            "Processed",
-        )?;
-        let metadata = Metadata::new(ch, &h)?;
-        let workers = process(
-            ch,
-            &input,
-            &segments,
-            names,
-            &db,
-            self.workers,
-            &mut progress,
-        )?;
-        let mut a = Accumulator::new(names);
-        let (summary, order) = a.collapse(ch, names, &workers)?;
-        let details = order
-            .into_iter()
-            .map(|name| metadata.detail(&name, &a.samples[&name]))
-            .collect();
-        let prefix = runtime::file_absolute_path(ch, &output)?.to_string_lossy();
-        write(
-            clp,
-            &prefix,
-            "arrays_variant_calling_detail_metrics",
-            "ArraysVariantCallingDetailMetrics",
-            &format!("{DETAIL}\t{SUMMARY}"),
-            details,
-        )?;
-        write(
-            clp,
-            &prefix,
-            "arrays_variant_calling_summary_metrics",
-            "ArraysVariantCallingSummaryMetrics",
-            SUMMARY,
-            vec![summary.fields()],
-        )?;
-        write(
-            clp,
-            &prefix,
-            "arrays_control_code_summary_metrics",
-            "ArraysControlCodesSummaryMetrics",
-            "CONTROL\tCATEGORY\tRED\tGREEN",
-            controls,
+        write_metrics(
+            &self.headers,
+            &filename(ArraysControlCodesSummaryMetrics::getFileExtension()),
+            controls
+                .iter()
+                .map(ArraysControlCodesSummaryMetrics::as_metric),
         )?;
         Ok(0)
+    }
+
+    fn parseControlHeaderString(value: &str) -> NativeResult<ArraysControlInfo> {
+        let mut fields: Vec<_> = value.split('|').collect();
+        if !value.is_empty() {
+            while fields.last() == Some(&"") {
+                fields.pop();
+            }
+        }
+        let token = |index: usize| {
+            fields.get(index).copied().ok_or_else(|| {
+            format!("java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}",fields.len())
+        })
+        };
+        // Integer.valueOf is evaluated before accessing the following field.
+        Ok(ArraysControlInfo::new(
+            token(0)?,
+            token(1)?,
+            parseInt(&JStr::from(token(2)?))?,
+            parseInt(&JStr::from(token(3)?))?,
+        ))
+    }
+
+    fn getValueFromVcfOtherHeaderLine<'a>(
+        header: &'a VCFHeader,
+        key: &str,
+    ) -> NativeResult<&'a str> {
+        let line = header.getOtherHeaderLine(key).ok_or_else(|| {
+            format!("java.lang.IllegalArgumentException: Input VCF file is missing header line of type '{key}'")
+        })?;
+        Ok(line.getValue().ok_or(
+            "java.lang.NullPointerException: Cannot invoke \"String.split(String)\" because \"controlString\" is null"
+        )?)
+    }
+
+    pub fn customCommandLineValidation(&mut self) -> Option<Vec<String>> {
+        if self.num_processors <= 0 {
+            let available = thread::available_parallelism().map_or(1, |n| n.get() as i32);
+            self.num_processors = available.wrapping_add(self.num_processors).max(1);
+        }
+        // NaN compares false for both tests.
+        if self.call_rate_pf_threshold <= 0.0 || self.call_rate_pf_threshold > 1.0 {
+            return Some(vec![
+                "The parameter CALL_RATE_PF_THRESHOLD must be > 0 and <= 1.0".to_owned(),
+            ]);
+        }
+        None
+    }
+
+    pub fn getSexConcordance(
+        reported: Option<&str>,
+        fingerprint: Option<&str>,
+        autocall: Option<&str>,
+    ) -> NativeResult<bool> {
+        let mut male = 0;
+        let mut female = 0;
+        for text in [reported, fingerprint, autocall] {
+            match Sex::fromString(text)? {
+                Sex::Male => male += 1,
+                Sex::Female => female += 1,
+                Sex::Unknown | Sex::NotReported => {}
+            }
+        }
+        Ok((female > 1 && male == 0) || (male > 1 && female == 0))
+    }
+}
+
+fn optional<T: Clone + Into<FormatValue>>(v: &Option<T>) -> FormatValue {
+    v.clone().map_or(FormatValue::Null, Into::into)
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct ArraysVariantCallingSummaryMetrics {
+    pub NUM_ASSAYS: i64,
+    pub NUM_NON_FILTERED_ASSAYS: i64,
+    pub NUM_FILTERED_ASSAYS: i64,
+    pub NUM_ZEROED_OUT_ASSAYS: i64,
+    pub NUM_SNPS: i64,
+    pub NUM_INDELS: i64,
+    pub NUM_CALLS: i64,
+    pub NUM_AUTOCALL_CALLS: i64,
+    pub NUM_NO_CALLS: i64,
+    pub NUM_IN_DB_SNP: i64,
+    pub NOVEL_SNPS: i64,
+    pub PCT_DBSNP: f32,
+    pub CALL_RATE: f32,
+    pub AUTOCALL_CALL_RATE: f32,
+    pub NUM_SINGLETONS: i64,
+}
+
+impl ArraysVariantCallingSummaryMetrics {
+    pub fn getFileExtension() -> &'static str {
+        "arrays_variant_calling_summary_metrics"
+    }
+
+    pub fn calculateDerivedFields(&mut self) {
+        self.PCT_DBSNP = self.NUM_IN_DB_SNP as f32 / self.NUM_SNPS as f32;
+        self.NOVEL_SNPS = self.NUM_SNPS.wrapping_sub(self.NUM_IN_DB_SNP);
+        self.CALL_RATE = self.NUM_CALLS as f32 / self.NUM_NON_FILTERED_ASSAYS as f32;
+        self.AUTOCALL_CALL_RATE =
+            self.NUM_AUTOCALL_CALLS as f32 / self.NUM_NON_FILTERED_ASSAYS as f32;
+    }
+
+    // Both calls in Result.merge fold the same per-thread details. Only
+    // the detail target also merges metadata and the hidden het counters.
+    pub fn foldInto<T: ArraysMergeTarget>(
+        target: &mut T,
+        metrics: &[ArraysVariantCallingDetailMetrics],
+    ) -> NativeResult<()> {
+        for detail in metrics {
+            target.merge_detail(detail)?;
+        }
+        Ok(())
+    }
+
+    fn fields(&self) -> [MetricField; 15] {
+        [
+            MetricField::new("NUM_ASSAYS", self.NUM_ASSAYS),
+            MetricField::new("NUM_NON_FILTERED_ASSAYS", self.NUM_NON_FILTERED_ASSAYS),
+            MetricField::new("NUM_FILTERED_ASSAYS", self.NUM_FILTERED_ASSAYS),
+            MetricField::new("NUM_ZEROED_OUT_ASSAYS", self.NUM_ZEROED_OUT_ASSAYS),
+            MetricField::new("NUM_SNPS", self.NUM_SNPS),
+            MetricField::new("NUM_INDELS", self.NUM_INDELS),
+            MetricField::new("NUM_CALLS", self.NUM_CALLS),
+            MetricField::new("NUM_AUTOCALL_CALLS", self.NUM_AUTOCALL_CALLS),
+            MetricField::new("NUM_NO_CALLS", self.NUM_NO_CALLS),
+            MetricField::new("NUM_IN_DB_SNP", self.NUM_IN_DB_SNP),
+            MetricField::new("NOVEL_SNPS", self.NOVEL_SNPS),
+            MetricField::new("PCT_DBSNP", self.PCT_DBSNP),
+            MetricField::new("CALL_RATE", self.CALL_RATE),
+            MetricField::new("AUTOCALL_CALL_RATE", self.AUTOCALL_CALL_RATE),
+            MetricField::new("NUM_SINGLETONS", self.NUM_SINGLETONS),
+        ]
+    }
+
+    pub fn as_metric(&self) -> MetricBase {
+        MetricBase::withFields(
+            "picard.arrays.CollectArraysVariantCallingMetrics$ArraysVariantCallingSummaryMetrics",
+            self.fields(),
+        )
+    }
+}
+
+pub trait ArraysMergeTarget {
+    fn merge_detail(&mut self, other: &ArraysVariantCallingDetailMetrics) -> NativeResult<()>;
+}
+
+impl ArraysMergeTarget for ArraysVariantCallingSummaryMetrics {
+    fn merge_detail(&mut self, other: &ArraysVariantCallingDetailMetrics) -> NativeResult<()> {
+        self.NUM_ASSAYS = self.NUM_ASSAYS.wrapping_add(other.NUM_ASSAYS);
+        self.NUM_NON_FILTERED_ASSAYS = self
+            .NUM_NON_FILTERED_ASSAYS
+            .wrapping_add(other.NUM_NON_FILTERED_ASSAYS);
+        self.NUM_FILTERED_ASSAYS = self
+            .NUM_FILTERED_ASSAYS
+            .wrapping_add(other.NUM_FILTERED_ASSAYS);
+        self.NUM_ZEROED_OUT_ASSAYS = self
+            .NUM_ZEROED_OUT_ASSAYS
+            .wrapping_add(other.NUM_ZEROED_OUT_ASSAYS);
+        self.NUM_SNPS = self.NUM_SNPS.wrapping_add(other.NUM_SNPS);
+        self.NUM_INDELS = self.NUM_INDELS.wrapping_add(other.NUM_INDELS);
+        self.NUM_CALLS = self.NUM_CALLS.wrapping_add(other.NUM_CALLS);
+        self.NUM_AUTOCALL_CALLS = self
+            .NUM_AUTOCALL_CALLS
+            .wrapping_add(other.NUM_AUTOCALL_CALLS);
+        self.NUM_NO_CALLS = self.NUM_NO_CALLS.wrapping_add(other.NUM_NO_CALLS);
+        self.NUM_IN_DB_SNP = self.NUM_IN_DB_SNP.wrapping_add(other.NUM_IN_DB_SNP);
+        self.NOVEL_SNPS = self.NOVEL_SNPS.wrapping_add(other.NOVEL_SNPS);
+        self.NUM_SINGLETONS = self.NUM_SINGLETONS.wrapping_add(other.NUM_SINGLETONS);
+        Ok(())
+    }
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct ArraysControlCodesSummaryMetrics {
+    pub CONTROL: Option<String>,
+    pub CATEGORY: Option<String>,
+    pub RED: i32,
+    pub GREEN: i32,
+}
+
+impl ArraysControlCodesSummaryMetrics {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn withValues(control: &str, category: &str, red: i32, green: i32) -> Self {
+        Self {
+            CONTROL: Some(control.to_owned()),
+            CATEGORY: Some(category.to_owned()),
+            RED: red,
+            GREEN: green,
+        }
+    }
+
+    pub fn getFileExtension() -> &'static str {
+        "arrays_control_code_summary_metrics"
+    }
+
+    pub fn as_metric(&self) -> MetricBase {
+        MetricBase::withFields(
+            "picard.arrays.CollectArraysVariantCallingMetrics$ArraysControlCodesSummaryMetrics",
+            [
+                MetricField::new("CONTROL", optional(&self.CONTROL)),
+                MetricField::new("CATEGORY", optional(&self.CATEGORY)),
+                MetricField::new("RED", self.RED),
+                MetricField::new("GREEN", self.GREEN),
+            ],
+        )
+    }
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct ArraysVariantCallingDetailMetrics {
+    pub summary: ArraysVariantCallingSummaryMetrics,
+    pub CHIP_WELL_BARCODE: Option<String>,
+    pub SAMPLE_ALIAS: Option<String>,
+    pub ANALYSIS_VERSION: Option<i32>,
+    pub CHIP_TYPE: Option<String>,
+    pub AUTOCALL_PF: Option<bool>,
+    pub AUTOCALL_DATE: Option<Iso8601Date>,
+    pub IMAGING_DATE: Option<Iso8601Date>,
+    pub IS_ZCALLED: Option<bool>,
+    pub GTC_CALL_RATE: Option<f64>,
+    pub AUTOCALL_GENDER: Option<String>,
+    pub FP_GENDER: Option<String>,
+    pub REPORTED_GENDER: Option<String>,
+    pub GENDER_CONCORDANCE_PF: Option<bool>,
+    pub HET_PCT: f64,
+    pub CLUSTER_FILE_NAME: Option<String>,
+    pub P95_GREEN: Option<i32>,
+    pub P95_RED: Option<i32>,
+    pub AUTOCALL_VERSION: Option<String>,
+    pub ZCALL_VERSION: Option<String>,
+    pub EXTENDED_MANIFEST_VERSION: Option<String>,
+    pub HET_HOMVAR_RATIO: f64,
+    pub SCANNER_NAME: Option<String>,
+    pub PIPELINE_VERSION: Option<String>,
+    pub numHets: i64,
+    pub numHomVar: i64,
+    pub zcallThresholdsFile: Option<String>,
+}
+
+impl Deref for ArraysVariantCallingDetailMetrics {
+    type Target = ArraysVariantCallingSummaryMetrics;
+    fn deref(&self) -> &Self::Target {
+        &self.summary
+    }
+}
+impl DerefMut for ArraysVariantCallingDetailMetrics {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.summary
+    }
+}
+
+impl ArraysVariantCallingDetailMetrics {
+    pub fn calculateDerivedFields(&mut self, threshold: f64) -> NativeResult<()> {
+        self.summary.calculateDerivedFields();
+        self.HET_HOMVAR_RATIO = self.numHets as f64 / self.numHomVar as f64;
+        self.HET_PCT = self.numHets as f64 / self.NUM_CALLS as f64;
+        self.GENDER_CONCORDANCE_PF = Some(CollectArraysVariantCallingMetrics::getSexConcordance(
+            self.REPORTED_GENDER.as_deref(),
+            self.FP_GENDER.as_deref(),
+            self.AUTOCALL_GENDER.as_deref(),
+        )?);
+        self.IS_ZCALLED = Some(
+            self.zcallThresholdsFile
+                .as_ref()
+                .is_some_and(|s| !s.is_empty()),
+        );
+        self.AUTOCALL_PF = Some(f64::from(self.AUTOCALL_CALL_RATE) > threshold);
+        Ok(())
+    }
+
+    pub fn getFileExtension() -> &'static str {
+        "arrays_variant_calling_detail_metrics"
+    }
+
+    pub fn as_metric(&self) -> MetricBase {
+        let fields = [
+            MetricField::new("CHIP_WELL_BARCODE", optional(&self.CHIP_WELL_BARCODE)),
+            MetricField::new("SAMPLE_ALIAS", optional(&self.SAMPLE_ALIAS)),
+            MetricField::new("ANALYSIS_VERSION", optional(&self.ANALYSIS_VERSION)),
+            MetricField::new("CHIP_TYPE", optional(&self.CHIP_TYPE)),
+            MetricField::new("AUTOCALL_PF", optional(&self.AUTOCALL_PF)),
+            MetricField::new("AUTOCALL_DATE", optional(&self.AUTOCALL_DATE)),
+            MetricField::new("IMAGING_DATE", optional(&self.IMAGING_DATE)),
+            MetricField::new("IS_ZCALLED", optional(&self.IS_ZCALLED)),
+            MetricField::new("GTC_CALL_RATE", optional(&self.GTC_CALL_RATE)),
+            MetricField::new("AUTOCALL_GENDER", optional(&self.AUTOCALL_GENDER)),
+            MetricField::new("FP_GENDER", optional(&self.FP_GENDER)),
+            MetricField::new("REPORTED_GENDER", optional(&self.REPORTED_GENDER)),
+            MetricField::new(
+                "GENDER_CONCORDANCE_PF",
+                optional(&self.GENDER_CONCORDANCE_PF),
+            ),
+            MetricField::new("HET_PCT", self.HET_PCT),
+            MetricField::new("CLUSTER_FILE_NAME", optional(&self.CLUSTER_FILE_NAME)),
+            MetricField::new("P95_GREEN", optional(&self.P95_GREEN)),
+            MetricField::new("P95_RED", optional(&self.P95_RED)),
+            MetricField::new("AUTOCALL_VERSION", optional(&self.AUTOCALL_VERSION)),
+            MetricField::new("ZCALL_VERSION", optional(&self.ZCALL_VERSION)),
+            MetricField::new(
+                "EXTENDED_MANIFEST_VERSION",
+                optional(&self.EXTENDED_MANIFEST_VERSION),
+            ),
+            MetricField::new("HET_HOMVAR_RATIO", self.HET_HOMVAR_RATIO),
+            MetricField::new("SCANNER_NAME", optional(&self.SCANNER_NAME)),
+            MetricField::new("PIPELINE_VERSION", optional(&self.PIPELINE_VERSION)),
+        ];
+        MetricBase::withFields(
+            "picard.arrays.CollectArraysVariantCallingMetrics$ArraysVariantCallingDetailMetrics",
+            fields.into_iter().chain(self.summary.fields()),
+        )
+    }
+}
+
+fn unequal(name: &str, left: impl std::fmt::Display, right: impl std::fmt::Display) -> String {
+    format!(
+        "java.lang.IllegalStateException: Field {name} is annotated as @MergeByAssertEquals, but found two different values: {left} & {right}"
+    )
+}
+
+impl ArraysMergeTarget for ArraysVariantCallingDetailMetrics {
+    fn merge_detail(&mut self, other: &Self) -> NativeResult<()> {
+        // MergeableMetricBase first visits the declared fields, then the
+        // inherited ones. An absent field can be filled by a later partition.
+        macro_rules! merge_equal {
+            ($($field:ident),+ $(,)?) => {
+                $(
+                    match (&self.$field, &other.$field) {
+                        (None, Some(_)) => self.$field.clone_from(&other.$field),
+                        (Some(left), Some(right)) if left != right =>
+                            return Err(unequal(stringify!($field), left, right).into()),
+                        _ => {}
+                    }
+                )+
+            }
+        }
+        merge_equal!(
+            CHIP_WELL_BARCODE,
+            SAMPLE_ALIAS,
+            ANALYSIS_VERSION,
+            CHIP_TYPE,
+            AUTOCALL_DATE,
+            IMAGING_DATE
+        );
+        // java.lang.Double.equals canonicalizes NaNs and distinguishes ±0.
+        if let (Some(left), Some(right)) = (self.GTC_CALL_RATE, other.GTC_CALL_RATE) {
+            if left.to_bits() != right.to_bits() && !(left.is_nan() && right.is_nan()) {
+                use rupicard_jdk::java::lang::double::toString;
+                return Err(unequal("GTC_CALL_RATE", toString(left), toString(right)).into());
+            }
+        } else if self.GTC_CALL_RATE.is_none() {
+            self.GTC_CALL_RATE = other.GTC_CALL_RATE;
+        }
+        merge_equal!(
+            AUTOCALL_GENDER,
+            FP_GENDER,
+            REPORTED_GENDER,
+            GENDER_CONCORDANCE_PF,
+            CLUSTER_FILE_NAME,
+            P95_GREEN,
+            P95_RED,
+            AUTOCALL_VERSION,
+            ZCALL_VERSION,
+            EXTENDED_MANIFEST_VERSION,
+            SCANNER_NAME,
+            PIPELINE_VERSION,
+        );
+        self.numHets = self.numHets.wrapping_add(other.numHets);
+        self.numHomVar = self.numHomVar.wrapping_add(other.numHomVar);
+        merge_equal!(zcallThresholdsFile);
+        self.summary.merge_detail(other)
     }
 }
