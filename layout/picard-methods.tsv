@@ -546,20 +546,20 @@ arrays/CombineGenotypingArrayVcfs.java	CombineGenotypingArrayVcfs	checkThatAllel
 arrays/CreateBafRegressMetricsFile.java	CreateBafRegressMetricsFile	doWork		int	75	112	true	CreateBafRegressMetricsFile::doWork
 arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	CreateVerifyIDIntensityContaminationMetricsFile	doWork		int	75	109	true	CreateVerifyIDIntensityContaminationMetricsFile::doWork
 arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	CreateVerifyIDIntensityContaminationMetricsFile	lineMatch	String,Pattern	Matcher	111	117	true	CreateVerifyIDIntensityContaminationMetricsFile::lineMatch
-arrays/GtcToVcf.java	GtcToVcf	requiresReference		boolean	169	172	true	-
-arrays/GtcToVcf.java	GtcToVcf	doWork		int	174	224	true	-
-arrays/GtcToVcf.java	GtcToVcf	customCommandLineValidation		String[]	226	251	true	-
-arrays/GtcToVcf.java	GtcToVcf	setupAndGetManifest	InfiniumGTCFile	Build37ExtendedIlluminaManifest	253	274	true	-
-arrays/GtcToVcf.java	GtcToVcf	getFingerprintSex	File	Sex	276	287	true	-
-arrays/GtcToVcf.java	GtcToVcf	getGenderFromGtcFile	File,File	String	289	299	true	-
-arrays/GtcToVcf.java	GtcToVcf	fillContexts	SortingCollection<VariantContext>,InfiniumGTCFile,Build37ExtendedIlluminaManifest,InfiniumEGTFile	void	301	334	true	-
-arrays/GtcToVcf.java	GtcToVcf	makeVariantContext	Build37ExtendedIlluminaManifestRecord,InfiniumGTCRecord,InfiniumEGTFile,int,ProgressLogger	VariantContext	336	431	true	-
-arrays/GtcToVcf.java	GtcToVcf	polarToEuclidean	float,float,float,float	EuclideanValues	434	466	true	-
-arrays/GtcToVcf.java	GtcToVcf$EuclideanValues	<init>	float,float,float,float	null	471	476	true	-
-arrays/GtcToVcf.java	GtcToVcf	getGenotype	String,InfiniumGTCRecord,IlluminaManifestRecord,Allele,Allele	Genotype	479	508	true	-
-arrays/GtcToVcf.java	GtcToVcf	formatFloatForVcf	float	String	510	515	true	-
-arrays/GtcToVcf.java	GtcToVcf	writeVcf	SortingCollection<VariantContext>,File,SAMSequenceDictionary,VCFHeader	void	521	542	true	-
-arrays/GtcToVcf.java	GtcToVcf	createVCFHeader	Build37ExtendedIlluminaManifest,InfiniumGTCFile,String,Sex,File,File,SAMSequenceDictionary	VCFHeader	544	648	true	-
+arrays/GtcToVcf.java	GtcToVcf	requiresReference		boolean	169	172	true	GtcToVcf::requiresReference
+arrays/GtcToVcf.java	GtcToVcf	doWork		int	174	224	true	GtcToVcf::doWork
+arrays/GtcToVcf.java	GtcToVcf	customCommandLineValidation		String[]	226	251	true	GtcToVcf::customCommandLineValidation
+arrays/GtcToVcf.java	GtcToVcf	setupAndGetManifest	InfiniumGTCFile	Build37ExtendedIlluminaManifest	253	274	true	GtcToVcf::setupAndGetManifest
+arrays/GtcToVcf.java	GtcToVcf	getFingerprintSex	File	Sex	276	287	true	GtcToVcf::getFingerprintSex
+arrays/GtcToVcf.java	GtcToVcf	getGenderFromGtcFile	File,File	String	289	299	true	GtcToVcf::getGenderFromGtcFile
+arrays/GtcToVcf.java	GtcToVcf	fillContexts	SortingCollection<VariantContext>,InfiniumGTCFile,Build37ExtendedIlluminaManifest,InfiniumEGTFile	void	301	334	true	GtcToVcf::fillContexts
+arrays/GtcToVcf.java	GtcToVcf	makeVariantContext	Build37ExtendedIlluminaManifestRecord,InfiniumGTCRecord,InfiniumEGTFile,int,ProgressLogger	VariantContext	336	431	true	GtcToVcf::makeVariantContext
+arrays/GtcToVcf.java	GtcToVcf	polarToEuclidean	float,float,float,float	EuclideanValues	434	466	true	GtcToVcf::polarToEuclidean
+arrays/GtcToVcf.java	GtcToVcf$EuclideanValues	<init>	float,float,float,float	null	471	476	true	EuclideanValues::new
+arrays/GtcToVcf.java	GtcToVcf	getGenotype	String,InfiniumGTCRecord,IlluminaManifestRecord,Allele,Allele	Genotype	479	508	true	GtcToVcf::getGenotype
+arrays/GtcToVcf.java	GtcToVcf	formatFloatForVcf	float	String	510	515	true	GtcToVcf::formatFloatForVcf
+arrays/GtcToVcf.java	GtcToVcf	writeVcf	SortingCollection<VariantContext>,File,SAMSequenceDictionary,VCFHeader	void	521	542	true	GtcToVcf::writeVcf
+arrays/GtcToVcf.java	GtcToVcf	createVCFHeader	Build37ExtendedIlluminaManifest,InfiniumGTCFile,String,Sex,File,File,SAMSequenceDictionary	VCFHeader	544	648	true	GtcToVcf::createVCFHeader
 arrays/MergePedIntoVcf.java	MergePedIntoVcf	doWork		int	128	148	true	MergePedIntoVcf::doWork
 arrays/MergePedIntoVcf.java	MergePedIntoVcf	parseZCallThresholds		void	150	169	true	MergePedIntoVcf::parseZCallThresholds
 arrays/MergePedIntoVcf.java	MergePedIntoVcf	addAdditionalHeaderFields	VCFHeader	void	171	178	true	MergePedIntoVcf::addAdditionalHeaderFields
@@ -587,70 +587,70 @@ arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	getGreen		int	82	84	tru
 arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	getRed		int	86	88	true	ArraysControlInfo::getRed
 arrays/illumina/ArraysControlInfo.java	ArraysControlInfo	fullString		String	90	92	true	ArraysControlInfo::fullString
 arrays/illumina/BpmToNormalizationManifestCsv.java	BpmToNormalizationManifestCsv	doWork		int	52	95	true	BpmToNormalizationManifestCsv::doWork
-arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	getAllPossibleHeaderNames		String[]	80	83	true	-
-arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	<init>	File	null	85	87	true	-
-arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	extendedIterator		Iterator<Build37ExtendedIlluminaManifestRecord>	89	108	true	-
-arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest$extendedIterator_L89$anonymous1_L91	hasNext		boolean	95	97	true	-
-arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest$extendedIterator_L89$anonymous1_L91	next		Build37ExtendedIlluminaManifestRecord	99	102	true	-
-arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest$extendedIterator_L89$anonymous1_L91	remove		void	104	106	true	-
-arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	getExtendedManifestVersion		String	110	118	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	<init>	Map<String, Integer>,String[],int	null	111	132	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	<init>	IlluminaManifestRecord,Flag,String,Integer,String,String,String,String	null	134	150	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getAlleleA		Allele	152	160	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getAlleleB		Allele	162	170	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getRefAllele		Allele	172	180	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getReferenceStrand		Strand	182	182	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getB37Chr		String	184	186	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getB37Pos		Integer	188	190	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getSnpRefAllele		String	192	194	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getSnpAlleleA		String	196	198	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getSnpAlleleB		String	200	202	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getRsId		String	204	204	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	isFail		Boolean	206	208	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	isDupe		Boolean	210	212	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getFlag		Flag	214	216	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	setRsId	String	void	218	220	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	setDupe	boolean	void	222	228	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getLine		String	230	244	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	<init>	String,Map<String, ReferenceSequenceFile>,Map<String, File>	null	54	64	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	createRecord	IlluminaManifestRecord	Build37ExtendedIlluminaManifestRecord	66	115	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	processSnp	Build37ExtendedIlluminaManifestRecord,ReferenceSequenceFile	void	121	152	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	setReferenceStrand	Build37ExtendedIlluminaManifestRecord,ReferenceSequenceFile	void	162	209	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	processIndel	Build37ExtendedIlluminaManifestRecord,ReferenceSequenceFile	void	212	273	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	calculateIsInsertionOrDeletion	Build37ExtendedIlluminaManifestRecord,ReferenceSequenceFile,String,String,String	ImmutablePair<Boolean, Boolean>	275	309	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	calculateIsDeletion	String,String,boolean,String,String,String	ImmutablePair<Double, Integer>	322	341	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	calculateIsInsertion	String,String,String,String,String	ImmutablePair<Double, Integer>	355	368	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	illuminaLeftShift	String,String,String	ImmutablePair<String, String>	383	399	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	commonPrefixLength	String,String	int	409	418	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	commonSuffixLength	String,String	int	429	440	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	parseSourceSeq	String	Matcher	454	461	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	validateThatSequenceOnlyContainsACGTCharacters	String,String	void	463	467	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	liftOverToTargetBuild	Build37ExtendedIlluminaManifestRecord,IlluminaManifestRecord	void	472	504	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	getUnsupportedBuilds		Set<String>	506	508	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	isRefStrandDefinedInManifest		boolean	510	512	true	-
-arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	getSequenceAt	ReferenceSequenceFile,String,int,int	String	523	527	true	-
-arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	doWork		int	68	88	true	-
-arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	compareGTCFiles	InfiniumGTCFile,InfiniumGTCFile	void	90	117	true	-
-arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	compareVersions	Object,Object	void	119	124	true	-
-arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	compare	Object,Object,String	void	126	136	true	-
-arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	compareArrays	Object,Object,String	void	138	147	true	-
-arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	arrayDifferences	Object,Object,String,List<String>	int	149	178	true	-
-arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	compareArrayOfArrays	Object,Object,String	void	181	205	true	-
-arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	checkErrors	String,List<String>	void	207	213	true	-
-arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	checkNulls	Object,Object,String	boolean	215	231	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	makeReferenceArgumentCollection		ReferenceArgumentCollection	132	144	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest$makeReferenceArgumentCollection_L132$anonymous1_L134	getReferenceFile		File	139	142	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	doWork		int	146	290	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	flagDuplicates	List<Build37ExtendedIlluminaManifestRecord>	Set<Integer>	306	322	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	flagDuplicates	List<Build37ExtendedIlluminaManifestRecord>,Map<String, Float>	Set<Integer>	341	381	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	writeBadAssaysFile	File,List<Build37ExtendedIlluminaManifestRecord>	void	383	397	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest$ManifestStatistics	<init>	String	null	431	434	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest$ManifestStatistics	updateStatistics	Build37ExtendedIlluminaManifestRecord	void	436	521	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest$ManifestStatistics	logStatistics	File,String	void	523	598	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	customCommandLineValidation		String[]	601	642	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	generateLocusToRsidMap	File,IntervalList	Map<String, String>	652	670	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	writeExtendedIlluminaManifestHeaders	IlluminaManifest,BufferedWriter	void	672	718	true	-
-arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	addHeaderLine	BufferedWriter,int,String[]	void	720	725	true	-
+arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	getAllPossibleHeaderNames		String[]	80	83	true	Build37ExtendedIlluminaManifest::getAllPossibleHeaderNames
+arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	<init>	File	null	85	87	true	Build37ExtendedIlluminaManifest::new
+arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	extendedIterator		Iterator<Build37ExtendedIlluminaManifestRecord>	89	108	true	Build37ExtendedIlluminaManifest::extendedIterator
+arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest$extendedIterator_L89$anonymous1_L91	hasNext		boolean	95	97	true	ExtendedManifestIterator::hasNext
+arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest$extendedIterator_L89$anonymous1_L91	next		Build37ExtendedIlluminaManifestRecord	99	102	true	ExtendedManifestIterator::next
+arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest$extendedIterator_L89$anonymous1_L91	remove		void	104	106	true	ExtendedManifestIterator::remove
+arrays/illumina/Build37ExtendedIlluminaManifest.java	Build37ExtendedIlluminaManifest	getExtendedManifestVersion		String	110	118	true	Build37ExtendedIlluminaManifest::getExtendedManifestVersion
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	<init>	Map<String, Integer>,String[],int	null	111	132	true	Build37ExtendedIlluminaManifestRecord::new
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	<init>	IlluminaManifestRecord,Flag,String,Integer,String,String,String,String	null	134	150	true	Build37ExtendedIlluminaManifestRecord::from_record
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getAlleleA		Allele	152	160	true	Build37ExtendedIlluminaManifestRecord::getAlleleA
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getAlleleB		Allele	162	170	true	Build37ExtendedIlluminaManifestRecord::getAlleleB
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getRefAllele		Allele	172	180	true	Build37ExtendedIlluminaManifestRecord::getRefAllele
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getReferenceStrand		Strand	182	182	true	Build37ExtendedIlluminaManifestRecord::getReferenceStrand
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getB37Chr		String	184	186	true	Build37ExtendedIlluminaManifestRecord::getB37Chr
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getB37Pos		Integer	188	190	true	Build37ExtendedIlluminaManifestRecord::getB37Pos
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getSnpRefAllele		String	192	194	true	Build37ExtendedIlluminaManifestRecord::getSnpRefAllele
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getSnpAlleleA		String	196	198	true	Build37ExtendedIlluminaManifestRecord::getSnpAlleleA
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getSnpAlleleB		String	200	202	true	Build37ExtendedIlluminaManifestRecord::getSnpAlleleB
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getRsId		String	204	204	true	Build37ExtendedIlluminaManifestRecord::getRsId
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	isFail		Boolean	206	208	true	Build37ExtendedIlluminaManifestRecord::isFail
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	isDupe		Boolean	210	212	true	Build37ExtendedIlluminaManifestRecord::isDupe
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getFlag		Flag	214	216	true	Build37ExtendedIlluminaManifestRecord::getFlag
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	setRsId	String	void	218	220	true	Build37ExtendedIlluminaManifestRecord::setRsId
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	setDupe	boolean	void	222	228	true	Build37ExtendedIlluminaManifestRecord::setDupe
+arrays/illumina/Build37ExtendedIlluminaManifestRecord.java	Build37ExtendedIlluminaManifestRecord	getLine		String	230	244	true	Build37ExtendedIlluminaManifestRecord::getLine
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	<init>	String,Map<String, ReferenceSequenceFile>,Map<String, File>	null	54	64	true	Build37ExtendedIlluminaManifestRecordCreator::new
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	createRecord	IlluminaManifestRecord	Build37ExtendedIlluminaManifestRecord	66	115	true	Build37ExtendedIlluminaManifestRecordCreator::createRecord
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	processSnp	Build37ExtendedIlluminaManifestRecord,ReferenceSequenceFile	void	121	152	true	Build37ExtendedIlluminaManifestRecordCreator::processSnp
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	setReferenceStrand	Build37ExtendedIlluminaManifestRecord,ReferenceSequenceFile	void	162	209	true	Build37ExtendedIlluminaManifestRecordCreator::setReferenceStrand
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	processIndel	Build37ExtendedIlluminaManifestRecord,ReferenceSequenceFile	void	212	273	true	Build37ExtendedIlluminaManifestRecordCreator::processIndel
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	calculateIsInsertionOrDeletion	Build37ExtendedIlluminaManifestRecord,ReferenceSequenceFile,String,String,String	ImmutablePair<Boolean, Boolean>	275	309	true	Build37ExtendedIlluminaManifestRecordCreator::calculateIsInsertionOrDeletion
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	calculateIsDeletion	String,String,boolean,String,String,String	ImmutablePair<Double, Integer>	322	341	true	Build37ExtendedIlluminaManifestRecordCreator::calculateIsDeletion
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	calculateIsInsertion	String,String,String,String,String	ImmutablePair<Double, Integer>	355	368	true	Build37ExtendedIlluminaManifestRecordCreator::calculateIsInsertion
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	illuminaLeftShift	String,String,String	ImmutablePair<String, String>	383	399	true	Build37ExtendedIlluminaManifestRecordCreator::illuminaLeftShift
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	commonPrefixLength	String,String	int	409	418	true	Build37ExtendedIlluminaManifestRecordCreator::commonPrefixLength
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	commonSuffixLength	String,String	int	429	440	true	Build37ExtendedIlluminaManifestRecordCreator::commonSuffixLength
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	parseSourceSeq	String	Matcher	454	461	true	Build37ExtendedIlluminaManifestRecordCreator::parseSourceSeq
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	validateThatSequenceOnlyContainsACGTCharacters	String,String	void	463	467	true	Build37ExtendedIlluminaManifestRecordCreator::validateThatSequenceOnlyContainsACGTCharacters
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	liftOverToTargetBuild	Build37ExtendedIlluminaManifestRecord,IlluminaManifestRecord	void	472	504	true	Build37ExtendedIlluminaManifestRecordCreator::liftOverToTargetBuild
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	getUnsupportedBuilds		Set<String>	506	508	true	Build37ExtendedIlluminaManifestRecordCreator::getUnsupportedBuilds
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	isRefStrandDefinedInManifest		boolean	510	512	true	Build37ExtendedIlluminaManifestRecordCreator::isRefStrandDefinedInManifest
+arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java	Build37ExtendedIlluminaManifestRecordCreator	getSequenceAt	ReferenceSequenceFile,String,int,int	String	523	527	true	Build37ExtendedIlluminaManifestRecordCreator::getSequenceAt
+arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	doWork		int	68	88	true	CompareGtcFiles::doWork
+arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	compareGTCFiles	InfiniumGTCFile,InfiniumGTCFile	void	90	117	true	CompareGtcFiles::compareGTCFiles
+arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	compareVersions	Object,Object	void	119	124	true	CompareGtcFiles::compareVersions
+arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	compare	Object,Object,String	void	126	136	true	CompareGtcFiles::compare
+arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	compareArrays	Object,Object,String	void	138	147	true	CompareGtcFiles::compareArrays
+arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	arrayDifferences	Object,Object,String,List<String>	int	149	178	true	CompareGtcFiles::arrayDifferences
+arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	compareArrayOfArrays	Object,Object,String	void	181	205	true	CompareGtcFiles::compareArrayOfArrays
+arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	checkErrors	String,List<String>	void	207	213	true	CompareGtcFiles::checkErrors
+arrays/illumina/CompareGtcFiles.java	CompareGtcFiles	checkNulls	Object,Object,String	boolean	215	231	true	CompareGtcFiles::checkNulls
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	makeReferenceArgumentCollection		ReferenceArgumentCollection	132	144	true	CreateExtendedIlluminaManifest::makeReferenceArgumentCollection
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest$makeReferenceArgumentCollection_L132$anonymous1_L134	getReferenceFile		File	139	142	true	ReferenceArgumentCollection::getReferenceFile
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	doWork		int	146	290	true	CreateExtendedIlluminaManifest::doWork
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	flagDuplicates	List<Build37ExtendedIlluminaManifestRecord>	Set<Integer>	306	322	true	CreateExtendedIlluminaManifest::flagDuplicates
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	flagDuplicates	List<Build37ExtendedIlluminaManifestRecord>,Map<String, Float>	Set<Integer>	341	381	true	CreateExtendedIlluminaManifest::flagDuplicatesWithScores
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	writeBadAssaysFile	File,List<Build37ExtendedIlluminaManifestRecord>	void	383	397	true	CreateExtendedIlluminaManifest::writeBadAssaysFile
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest$ManifestStatistics	<init>	String	null	431	434	true	ManifestStatistics::new
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest$ManifestStatistics	updateStatistics	Build37ExtendedIlluminaManifestRecord	void	436	521	true	ManifestStatistics::updateStatistics
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest$ManifestStatistics	logStatistics	File,String	void	523	598	true	ManifestStatistics::logStatistics
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	customCommandLineValidation		String[]	601	642	true	CreateExtendedIlluminaManifest::customCommandLineValidation
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	generateLocusToRsidMap	File,IntervalList	Map<String, String>	652	670	true	CreateExtendedIlluminaManifest::generateLocusToRsidMap
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	writeExtendedIlluminaManifestHeaders	IlluminaManifest,BufferedWriter	void	672	718	true	CreateExtendedIlluminaManifest::writeExtendedIlluminaManifestHeaders
+arrays/illumina/CreateExtendedIlluminaManifest.java	CreateExtendedIlluminaManifest	addHeaderLine	BufferedWriter,int,String[]	void	720	725	true	CreateExtendedIlluminaManifest::addHeaderLine
 arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	<init>	File	null	66	69	true	IlluminaAdpcFileWriter::new
 arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	writeHeaderData		void	71	73	true	IlluminaAdpcFileWriter::writeHeaderData
 arrays/illumina/IlluminaAdpcFileWriter.java	IlluminaAdpcFileWriter	write	Iterable<Record>	void	75	79	true	IlluminaAdpcFileWriter::writeAll
@@ -700,78 +700,78 @@ arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getFracG		float
 arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getRefStrand		Strand	227	229	true	IlluminaBPMLocusEntry::getRefStrand
 arrays/illumina/IlluminaBPMLocusEntry.java	IlluminaBPMLocusEntry	getNormalizationId		int	231	233	true	IlluminaBPMLocusEntry::getNormalizationId
 arrays/illumina/IlluminaGenotype.java	IlluminaGenotype	<init>	int	null	35	37	true	IlluminaGenotype::initCode
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAllPossibleHeaderNames		String[]	137	139	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAssayHeaderNames		String[]	141	143	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAssayHeaderNameToIndex		Map<String, Integer>	145	147	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	<init>	File	null	149	155	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	<init>	File,int	null	157	163	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	init		void	165	176	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	iterator		Iterator<IlluminaManifestRecord>	178	201	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest$iterator_L178$anonymous1_L180	hasNext		boolean	186	192	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest$iterator_L178$anonymous1_L180	next		IlluminaManifestRecord	194	199	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	readHeader		void	203	236	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	validateManifestRecordHeader	String	void	238	255	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getManifestFileHeaderNames		String[]	257	259	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	advanceDataStream	FileInputStream,String	void	272	279	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	readLineFromStream	InputStream	String	288	301	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getManifestFile		File	305	307	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getManifestFileParser		CsvInputParser	309	311	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	setManifestFileParser	CsvInputParser	void	313	315	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getDescriptorFileName		String	317	319	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	setDescriptorFileName	String	void	321	323	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAssayFormat		String	325	327	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	setAssayFormat	String	void	329	331	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getDateManufactured		String	333	335	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	setDateManufactured	String	void	337	339	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	setLociCount	int	void	341	343	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getLociCount		int	345	347	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getNumAssays		int	349	351	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	setNumAssays	int	void	353	355	true	-
-arrays/illumina/IlluminaManifest.java	IlluminaManifest	getHeaderContents		List<String[]>	357	357	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	<init>	Map<String, Integer>,String[],int	null	91	124	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIlmnStrandFromManifest	Map<String, Integer>	IlluminaStrand	126	128	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getRefStrandFromManifest	Map<String, Integer>	Strand	130	136	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSourceStrandFromManifest	Map<String, Integer>	IlluminaStrand	138	140	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIlluminaStrandFromManifest	Map<String, Integer>,String	IlluminaStrand	142	148	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIntensityOnlyFromManifest	Map<String, Integer>	boolean	150	163	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getColumnValueIfPresentInManifest	Map<String, Integer>,String	String	165	168	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getColumnValue	Map<String, Integer>,String	String	170	172	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	parseIntOrNull	String	Integer	175	182	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	isValidManifestRecordLine	int,String[]	boolean	184	189	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	<init>	IlluminaManifestRecord	null	194	228	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getLine		String	230	232	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIlmnId		String	234	236	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getName		String	238	240	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIlmnStrand		IlluminaStrand	242	244	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSnp		String	246	248	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	isIndel		boolean	250	252	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	isAmbiguous		boolean	254	256	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	isSnp		boolean	258	260	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getAddressAId		String	262	264	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getAlleleAProbeSeq		String	266	268	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getAddressBId		String	270	272	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getAlleleBProbeSeq		String	274	276	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getGenomeBuild		String	278	280	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getMajorGenomeBuild		String	282	284	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getHgGenomeBuild		String	286	288	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	setHgGenomeBuild	String	void	290	292	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getChr		String	294	296	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getPosition		int	298	300	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getPloidy		String	302	304	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSpecies		String	306	308	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSource		String	310	312	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSourceVersion		String	314	316	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSourceStrand		IlluminaStrand	318	320	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSourceSeq		String	322	324	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getTopGenomicSeq		String	326	328	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getBeadSetId		int	330	332	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getExpClusters		String	334	336	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getRefStrand		Strand	338	338	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIntensityOnly		boolean	340	340	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getMajorGenomeBuild	String	String	342	354	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getHgGenomeBuild	String	String	356	360	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIndex		int	362	364	true	-
-arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	toString		String	366	374	true	-
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAllPossibleHeaderNames		String[]	137	139	true	IlluminaManifest::getAllPossibleHeaderNames
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAssayHeaderNames		String[]	141	143	true	IlluminaManifest::getAssayHeaderNames
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAssayHeaderNameToIndex		Map<String, Integer>	145	147	true	IlluminaManifest::getAssayHeaderNameToIndex
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	<init>	File	null	149	155	true	IlluminaManifest::new
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	<init>	File,int	null	157	163	true	IlluminaManifest::withNumAssays
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	init		void	165	176	true	IlluminaManifest::init
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	iterator		Iterator<IlluminaManifestRecord>	178	201	true	IlluminaManifest::iterator
+arrays/illumina/IlluminaManifest.java	IlluminaManifest$iterator_L178$anonymous1_L180	hasNext		boolean	186	192	true	ManifestIterator::hasNext
+arrays/illumina/IlluminaManifest.java	IlluminaManifest$iterator_L178$anonymous1_L180	next		IlluminaManifestRecord	194	199	true	ManifestIterator::next
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	readHeader		void	203	236	true	IlluminaManifest::readHeader
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	validateManifestRecordHeader	String	void	238	255	true	IlluminaManifest::validateManifestRecordHeader
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getManifestFileHeaderNames		String[]	257	259	true	IlluminaManifest::getManifestFileHeaderNames
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	advanceDataStream	FileInputStream,String	void	272	279	true	IlluminaManifest::advanceDataStream
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	readLineFromStream	InputStream	String	288	301	true	IlluminaManifest::readLineFromStream
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getManifestFile		File	305	307	true	IlluminaManifest::getManifestFile
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getManifestFileParser		CsvInputParser	309	311	true	IlluminaManifest::getManifestFileParser
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	setManifestFileParser	CsvInputParser	void	313	315	true	IlluminaManifest::setManifestFileParser
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getDescriptorFileName		String	317	319	true	IlluminaManifest::getDescriptorFileName
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	setDescriptorFileName	String	void	321	323	true	IlluminaManifest::setDescriptorFileName
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getAssayFormat		String	325	327	true	IlluminaManifest::getAssayFormat
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	setAssayFormat	String	void	329	331	true	IlluminaManifest::setAssayFormat
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getDateManufactured		String	333	335	true	IlluminaManifest::getDateManufactured
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	setDateManufactured	String	void	337	339	true	IlluminaManifest::setDateManufactured
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	setLociCount	int	void	341	343	true	IlluminaManifest::setLociCount
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getLociCount		int	345	347	true	IlluminaManifest::getLociCount
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getNumAssays		int	349	351	true	IlluminaManifest::getNumAssays
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	setNumAssays	int	void	353	355	true	IlluminaManifest::setNumAssays
+arrays/illumina/IlluminaManifest.java	IlluminaManifest	getHeaderContents		List<String[]>	357	357	true	IlluminaManifest::getHeaderContents
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	<init>	Map<String, Integer>,String[],int	null	91	124	true	IlluminaManifestRecord::new
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIlmnStrandFromManifest	Map<String, Integer>	IlluminaStrand	126	128	true	IlluminaManifestRecord::getIlmnStrandFromManifest
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getRefStrandFromManifest	Map<String, Integer>	Strand	130	136	true	IlluminaManifestRecord::getRefStrandFromManifest
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSourceStrandFromManifest	Map<String, Integer>	IlluminaStrand	138	140	true	IlluminaManifestRecord::getSourceStrandFromManifest
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIlluminaStrandFromManifest	Map<String, Integer>,String	IlluminaStrand	142	148	true	IlluminaManifestRecord::getIlluminaStrandFromManifest
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIntensityOnlyFromManifest	Map<String, Integer>	boolean	150	163	true	IlluminaManifestRecord::getIntensityOnlyFromManifest
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getColumnValueIfPresentInManifest	Map<String, Integer>,String	String	165	168	true	IlluminaManifestRecord::getColumnValueIfPresentInManifest
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getColumnValue	Map<String, Integer>,String	String	170	172	true	IlluminaManifestRecord::getColumnValue
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	parseIntOrNull	String	Integer	175	182	true	IlluminaManifestRecord::parseIntOrNull
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	isValidManifestRecordLine	int,String[]	boolean	184	189	true	IlluminaManifestRecord::isValidManifestRecordLine
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	<init>	IlluminaManifestRecord	null	194	228	true	IlluminaManifestRecord::copy
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getLine		String	230	232	true	IlluminaManifestRecord::getLine
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIlmnId		String	234	236	true	IlluminaManifestRecord::getIlmnId
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getName		String	238	240	true	IlluminaManifestRecord::getName
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIlmnStrand		IlluminaStrand	242	244	true	IlluminaManifestRecord::getIlmnStrand
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSnp		String	246	248	true	IlluminaManifestRecord::getSnp
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	isIndel		boolean	250	252	true	IlluminaManifestRecord::isIndel
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	isAmbiguous		boolean	254	256	true	IlluminaManifestRecord::isAmbiguous
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	isSnp		boolean	258	260	true	IlluminaManifestRecord::isSnp
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getAddressAId		String	262	264	true	IlluminaManifestRecord::getAddressAId
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getAlleleAProbeSeq		String	266	268	true	IlluminaManifestRecord::getAlleleAProbeSeq
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getAddressBId		String	270	272	true	IlluminaManifestRecord::getAddressBId
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getAlleleBProbeSeq		String	274	276	true	IlluminaManifestRecord::getAlleleBProbeSeq
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getGenomeBuild		String	278	280	true	IlluminaManifestRecord::getGenomeBuild
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getMajorGenomeBuild		String	282	284	true	IlluminaManifestRecord::getMajorGenomeBuild
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getHgGenomeBuild		String	286	288	true	IlluminaManifestRecord::getHgGenomeBuild
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	setHgGenomeBuild	String	void	290	292	true	IlluminaManifestRecord::setHgGenomeBuild
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getChr		String	294	296	true	IlluminaManifestRecord::getChr
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getPosition		int	298	300	true	IlluminaManifestRecord::getPosition
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getPloidy		String	302	304	true	IlluminaManifestRecord::getPloidy
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSpecies		String	306	308	true	IlluminaManifestRecord::getSpecies
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSource		String	310	312	true	IlluminaManifestRecord::getSource
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSourceVersion		String	314	316	true	IlluminaManifestRecord::getSourceVersion
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSourceStrand		IlluminaStrand	318	320	true	IlluminaManifestRecord::getSourceStrand
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getSourceSeq		String	322	324	true	IlluminaManifestRecord::getSourceSeq
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getTopGenomicSeq		String	326	328	true	IlluminaManifestRecord::getTopGenomicSeq
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getBeadSetId		int	330	332	true	IlluminaManifestRecord::getBeadSetId
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getExpClusters		String	334	336	true	IlluminaManifestRecord::getExpClusters
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getRefStrand		Strand	338	338	true	IlluminaManifestRecord::getRefStrand
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIntensityOnly		boolean	340	340	true	IlluminaManifestRecord::getIntensityOnly
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getMajorGenomeBuild	String	String	342	354	true	IlluminaManifestRecord::getMajorGenomeBuildFor
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getHgGenomeBuild	String	String	356	360	true	IlluminaManifestRecord::getHgGenomeBuildFor
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	getIndex		int	362	364	true	IlluminaManifestRecord::getIndex
+arrays/illumina/IlluminaManifestRecord.java	IlluminaManifestRecord	toString		String	366	374	true	IlluminaManifestRecord::toString
 arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	<init>	DataInputStream,boolean	null	50	59	true	InfiniumDataFile::new
 arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	parseString		String	69	93	true	InfiniumDataFile::parseString
 arrays/illumina/InfiniumDataFile.java	InfiniumDataFile	byteArrayToCharArray	byte[]	char[]	95	101	true	InfiniumDataFile::byteArrayToCharArray
@@ -1004,10 +1004,10 @@ cmdline/programgroups/VariantFilteringProgramGroup.java	VariantFilteringProgramG
 cmdline/programgroups/VariantFilteringProgramGroup.java	VariantFilteringProgramGroup	getDescription		String	14	15	true	VariantFilteringProgramGroup::getDescription
 cmdline/programgroups/VariantManipulationProgramGroup.java	VariantManipulationProgramGroup	getName		String	11	12	true	VariantManipulationProgramGroup::getName
 cmdline/programgroups/VariantManipulationProgramGroup.java	VariantManipulationProgramGroup	getDescription		String	14	15	true	VariantManipulationProgramGroup::getDescription
-fastq/BamToBfq.java	BamToBfq	doWork		int	124	137	true	-
-fastq/BamToBfq.java	BamToBfq	customCommandLineValidation		String[]	139	148	true	-
-fastq/BamToBfqWriter.java	BamToBfqWriter	<init>	File,File,String,Integer,Integer,boolean,String,boolean,boolean,Integer	null	10	12	true	-
-fastq/BamToBfqWriter.java	BamToBfqWriter	<init>	File,String,boolean,String,boolean	null	14	16	true	-
+fastq/BamToBfq.java	BamToBfq	doWork		int	124	137	true	BamToBfq::doWork
+fastq/BamToBfq.java	BamToBfq	customCommandLineValidation		String[]	139	148	true	BamToBfq::customCommandLineValidation
+fastq/BamToBfqWriter.java	BamToBfqWriter	<init>	File,File,String,Integer,Integer,boolean,String,boolean,boolean,Integer	null	10	12	true	BamToBfqWriter::new
+fastq/BamToBfqWriter.java	BamToBfqWriter	<init>	File,String,boolean,String,boolean	null	14	16	true	BamToBfqWriter::simple
 fastq/Casava18ReadNameEncoder.java	Casava18ReadNameEncoder	<init>	String,String,String	null	27	30	true	Casava18ReadNameEncoder::new
 fastq/Casava18ReadNameEncoder.java	Casava18ReadNameEncoder	encodeInt	int	String	33	36	true	Casava18ReadNameEncoder::encode_int
 fastq/Casava18ReadNameEncoder.java	Casava18ReadNameEncoder	generateReadName	ClusterData,Integer	String	38	66	true	Casava18ReadNameEncoder::generate_read_name
@@ -1018,17 +1018,17 @@ fastq/IlluminaReadNameEncoder.java	IlluminaReadNameEncoder	generateShortName	Clu
 fastq/IlluminaReadNameEncoder.java	IlluminaReadNameEncoder	generatePairNumberSuffix	Integer	String	29	34	true	IlluminaReadNameEncoder::generate_pair_number_suffix
 fastq/ReadNameEncoder.java	ReadNameEncoder	generateReadName	ClusterData,Integer	String	16	16	false	ReadNameEncoder::generate_read_name
 fastq/ReadNameEncoder.java	ReadNameEncoder	generateShortName	ClusterData	String	25	25	false	ReadNameEncoder::generate_short_name
-fastq/SamToBfqWriter.java	SamToBfqWriter	<init>	File,File,String,Integer,Integer,boolean,String,boolean,boolean,Integer	null	91	115	true	-
-fastq/SamToBfqWriter.java	SamToBfqWriter	<init>	File,String,boolean,String,boolean	null	127	130	true	-
-fastq/SamToBfqWriter.java	SamToBfqWriter	writeBfqFiles		void	135	162	true	-
-fastq/SamToBfqWriter.java	SamToBfqWriter	writePairedEndBfqs	Iterator<SAMRecord>,TagFilter,FailsVendorReadQualityFilter,SamRecordFilter[]	void	171	226	true	-
-fastq/SamToBfqWriter.java	SamToBfqWriter	writeSingleEndBfqs	Iterator<SAMRecord>,List<SamRecordFilter>	void	234	259	true	-
-fastq/SamToBfqWriter.java	SamToBfqWriter	initializeNextBfqFiles	int	void	266	284	true	-
-fastq/SamToBfqWriter.java	SamToBfqWriter	writeFastqRecord	BinaryCodec,SAMRecord	void	292	322	true	-
-fastq/SamToBfqWriter.java	SamToBfqWriter	encodeSeqsAndQuals	char[],char[],int	byte[]	324	374	true	-
-fastq/SamToBfqWriter.java	SamToBfqWriter	encodeBaseAndQuality	int,int	byte	376	378	true	-
-fastq/SamToBfqWriter.java	SamToBfqWriter	countWritableRecords		int	385	429	true	-
-fastq/SamToBfqWriter.java	SamToBfqWriter	getOutputFile	String,int,int	File	439	443	true	-
+fastq/SamToBfqWriter.java	SamToBfqWriter	<init>	File,File,String,Integer,Integer,boolean,String,boolean,boolean,Integer	null	91	115	true	SamToBfqWriter::new
+fastq/SamToBfqWriter.java	SamToBfqWriter	<init>	File,String,boolean,String,boolean	null	127	130	true	SamToBfqWriter::simple
+fastq/SamToBfqWriter.java	SamToBfqWriter	writeBfqFiles		void	135	162	true	SamToBfqWriter::writeBfqFiles
+fastq/SamToBfqWriter.java	SamToBfqWriter	writePairedEndBfqs	Iterator<SAMRecord>,TagFilter,FailsVendorReadQualityFilter,SamRecordFilter[]	void	171	226	true	SamToBfqWriter::writePairedEndBfqs
+fastq/SamToBfqWriter.java	SamToBfqWriter	writeSingleEndBfqs	Iterator<SAMRecord>,List<SamRecordFilter>	void	234	259	true	SamToBfqWriter::writeSingleEndBfqs
+fastq/SamToBfqWriter.java	SamToBfqWriter	initializeNextBfqFiles	int	void	266	284	true	SamToBfqWriter::initializeNextBfqFiles
+fastq/SamToBfqWriter.java	SamToBfqWriter	writeFastqRecord	BinaryCodec,SAMRecord	void	292	322	true	SamToBfqWriter::writeFastqRecord
+fastq/SamToBfqWriter.java	SamToBfqWriter	encodeSeqsAndQuals	char[],char[],int	byte[]	324	374	true	SamToBfqWriter::encodeSeqsAndQuals
+fastq/SamToBfqWriter.java	SamToBfqWriter	encodeBaseAndQuality	int,int	byte	376	378	true	SamToBfqWriter::encodeBaseAndQuality
+fastq/SamToBfqWriter.java	SamToBfqWriter	countWritableRecords		int	385	429	true	SamToBfqWriter::countWritableRecords
+fastq/SamToBfqWriter.java	SamToBfqWriter	getOutputFile	String,int,int	File	439	443	true	SamToBfqWriter::getOutputFile
 filter/CountingAdapterFilter.java	CountingAdapterFilter	<init>		null	37	37	true	-
 filter/CountingAdapterFilter.java	CountingAdapterFilter	reallyFilterOut	SAMRecord	boolean	39	40	true	-
 filter/CountingDuplicateFilter.java	CountingDuplicateFilter	reallyFilterOut	SAMRecord	boolean	31	32	true	CountingDuplicateFilter::reallyFilterOut
@@ -2514,17 +2514,17 @@ sam/SamAlignmentMerger.java	SamAlignmentMerger	isContaminant	HitsForInsert	boole
 sam/SamAlignmentMerger.java	SamAlignmentMerger	getForceSort		boolean	421	421	true	-
 sam/SamComparisonMetric.java	SamComparisonMetric	allVisitedAlignmentsEqual		boolean	81	83	true	-
 sam/SamComparisonMetric.java	SamComparisonMetric	updateMetric	SamComparison.AlignmentComparison	void	85	106	true	-
-sam/SamErrorMetric/BaseCalculator.java	BaseCalculator	getSuffix		String	42	42	false	-
-sam/SamErrorMetric/BaseCalculator.java	BaseCalculator	getMetric		ErrorMetric	47	47	false	-
-sam/SamErrorMetric/BaseCalculator.java	BaseCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	52	53	false	-
+sam/SamErrorMetric/BaseCalculator.java	BaseCalculator	getSuffix		String	42	42	false	BaseCalculator::getSuffix
+sam/SamErrorMetric/BaseCalculator.java	BaseCalculator	getMetric		ErrorMetric	47	47	false	BaseCalculator::getMetric
+sam/SamErrorMetric/BaseCalculator.java	BaseCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	52	53	false	BaseCalculator::addBase
 sam/SamErrorMetric/BaseErrorAggregation.java	BaseErrorAggregation	<init>	Supplier<CALCULATOR>,ReadBaseStratification.RecordAndOffsetStratifier	null	46	52	true	-
 sam/SamErrorMetric/BaseErrorAggregation.java	BaseErrorAggregation	addBase	SamLocusIterator.RecordAndOffset,SAMLocusAndReference	void	54	60	true	-
 sam/SamErrorMetric/BaseErrorAggregation.java	BaseErrorAggregation	getSuffix		String	62	64	true	-
 sam/SamErrorMetric/BaseErrorAggregation.java	BaseErrorAggregation	getMetrics		ErrorMetric[]	66	78	true	-
-sam/SamErrorMetric/BaseErrorCalculator.java	BaseErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	39	51	true	-
-sam/SamErrorMetric/BaseErrorMetric.java	BaseErrorMetric	calculateDerivedFields		void	44	47	true	-
-sam/SamErrorMetric/BaseErrorMetric.java	BaseErrorMetric	<init>	String,long,long	null	49	52	true	-
-sam/SamErrorMetric/BaseErrorMetric.java	BaseErrorMetric	<init>		null	55	56	true	-
+sam/SamErrorMetric/BaseErrorCalculator.java	BaseErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	39	51	true	BaseErrorCalculator::addBase
+sam/SamErrorMetric/BaseErrorMetric.java	BaseErrorMetric	calculateDerivedFields		void	44	47	true	BaseErrorMetric::calculateDerivedFields
+sam/SamErrorMetric/BaseErrorMetric.java	BaseErrorMetric	<init>	String,long,long	null	49	52	true	BaseErrorMetric::with_values
+sam/SamErrorMetric/BaseErrorMetric.java	BaseErrorMetric	<init>		null	55	56	true	BaseErrorMetric::new
 sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	requiresReference		boolean	251	254	true	-
 sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	customCommandLineValidation		String[]	256	300	true	-
 sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	initializeVcfDataSource		void	307	321	true	-
@@ -2544,107 +2544,107 @@ sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	addLocusBa
 sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	getAggregatorList		Collection<BaseErrorAggregation>	728	744	true	-
 sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	getIntervals	SAMSequenceDictionary	IntervalList	754	776	true	-
 sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	parseDirective	String	BaseErrorAggregation	788	821	true	-
-sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	<init>	String,long	null	52	55	true	-
-sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	<init>		null	58	59	true	-
-sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	setPriorError	double	void	61	63	true	-
-sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	computeQScore	long	int	69	71	true	-
-sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	computeQScore	long,long	int	77	80	true	-
+sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	<init>	String,long	null	52	55	true	ErrorMetric::with_values
+sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	<init>		null	58	59	true	ErrorMetric::new
+sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	setPriorError	double	void	61	63	true	ErrorMetric::setPriorError
+sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	computeQScore	long	int	69	71	true	ErrorMetric::computeQScore
+sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	computeQScore	long,long	int	77	80	true	ErrorMetric::computeQScoreWithTotal
 sam/SamErrorMetric/ErrorType.java	ErrorType	<init>	Supplier<? extends BaseCalculator>,String	null	47	50	true	-
 sam/SamErrorMetric/ErrorType.java	ErrorType	getErrorSupplier		Supplier<? extends BaseCalculator>	52	54	true	-
 sam/SamErrorMetric/ErrorType.java	ErrorType	getHelpDoc		String	58	61	true	-
-sam/SamErrorMetric/IndelErrorCalculator.java	IndelErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	57	74	true	-
-sam/SamErrorMetric/IndelErrorCalculator.java	IndelErrorCalculator	getSuffix		String	79	82	true	-
-sam/SamErrorMetric/IndelErrorCalculator.java	IndelErrorCalculator	getMetric		IndelErrorMetric	87	90	true	-
-sam/SamErrorMetric/IndelErrorMetric.java	IndelErrorMetric	calculateDerivedFields		void	73	78	true	-
-sam/SamErrorMetric/IndelErrorMetric.java	IndelErrorMetric	<init>	String,long,long,long,long,long	null	80	92	true	-
-sam/SamErrorMetric/IndelErrorMetric.java	IndelErrorMetric	<init>		null	95	96	true	-
-sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	calculateDerivedFields		void	70	76	true	-
-sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	<init>	String,long,long,long,long,long	null	78	90	true	-
-sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	<init>		null	93	93	true	-
+sam/SamErrorMetric/IndelErrorCalculator.java	IndelErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	57	74	true	IndelErrorCalculator::addBase
+sam/SamErrorMetric/IndelErrorCalculator.java	IndelErrorCalculator	getSuffix		String	79	82	true	IndelErrorCalculator::getSuffix
+sam/SamErrorMetric/IndelErrorCalculator.java	IndelErrorCalculator	getMetric		IndelErrorMetric	87	90	true	IndelErrorCalculator::getMetric
+sam/SamErrorMetric/IndelErrorMetric.java	IndelErrorMetric	calculateDerivedFields		void	73	78	true	IndelErrorMetric::calculateDerivedFields
+sam/SamErrorMetric/IndelErrorMetric.java	IndelErrorMetric	<init>	String,long,long,long,long,long	null	80	92	true	IndelErrorMetric::with_values
+sam/SamErrorMetric/IndelErrorMetric.java	IndelErrorMetric	<init>		null	95	96	true	IndelErrorMetric::new
+sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	calculateDerivedFields		void	70	76	true	OverlappingErrorMetric::calculateDerivedFields
+sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	<init>	String,long,long,long,long,long	null	78	90	true	OverlappingErrorMetric::with_values
+sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	<init>		null	93	93	true	OverlappingErrorMetric::new
 sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	updateReadNameSet	SamLocusIterator.LocusInfo	void	54	61	true	-
 sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	66	105	true	-
 sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	getSuffix		String	110	113	true	-
 sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	getMetric		OverlappingErrorMetric	118	122	true	-
 sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	areReadsMates	SAMRecord,SAMRecord	boolean	124	146	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	setGcCacheSize	int	void	66	68	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	setLongHomopolymer	int	void	73	75	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	setLocationBinSize	int	void	80	82	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$RecordAndOffsetStratifier	stratify	RecordAndOffset,SAMLocusAndReference	T	93	93	false	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$RecordAndOffsetStratifier	getSuffix		String	96	96	false	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$RecordStratifier	stratify	RecordAndOffset,SAMLocusAndReference	T	103	106	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$RecordStratifier	stratify	SAMRecord	T	108	108	false	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PositionBasedStratifier	stratify	RecordAndOffset,SAMLocusAndReference	Integer	115	118	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PositionBasedStratifier	stratify	SAMRecord	Integer	122	122	false	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	wrapStaticFunction	BiFunction<RecordAndOffset, SAMLocusAndReference, T>,String	RecordAndOffsetStratifier<T>	133	145	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$wrapStaticFunction_L133$anonymous1_L134	stratify	RecordAndOffset,SAMLocusAndReference	T	135	138	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$wrapStaticFunction_L133$anonymous1_L134	getSuffix		String	140	143	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	wrapStaticFunction	Function<RecordAndOffset, T>,String	RecordAndOffsetStratifier<T>	155	157	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	wrapStaticReadFunction	Function<SAMRecord, T>,String	RecordStratifier<T>	167	179	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$wrapStaticReadFunction_L167$anonymous2_L168	stratify	SAMRecord	T	169	172	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$wrapStaticReadFunction_L167$anonymous2_L168	getSuffix		String	174	177	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairStratifier	<init>	RecordAndOffsetStratifier<T>,RecordAndOffsetStratifier<R>	null	187	190	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairStratifier	stratify	RecordAndOffset,SAMLocusAndReference	Pair<T, R>	195	205	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairStratifier	getSuffix		String	207	210	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CollectionStratifier	<init>	Collection<RecordAndOffsetStratifier<?>>	null	219	235	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CollectionStratifier	stratify	RecordAndOffset,SAMLocusAndReference	Comparable	239	243	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CollectionStratifier	getSuffix		String	245	248	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	PairStratifierFactory	RecordAndOffsetStratifier<T>,RecordAndOffsetStratifier<S>,String	PairStratifier<T, S>	262	272	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairStratifierFactory_L262$anonymous3_L266	getSuffix		String	267	270	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$GCContentStratifier	stratify	SAMRecord	Double	288	297	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$GCContentStratifier	getSuffix		String	299	302	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$LongShortHomopolymerStratifier	stratify	RecordAndOffset,SAMLocusAndReference	LongShortHomopolymer	313	324	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$LongShortHomopolymerStratifier	<init>	int	null	326	328	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$LongShortHomopolymerStratifier	getSuffix		String	330	333	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ConsensusStratifier	stratify	SAMRecord	Consensus	357	393	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ConsensusStratifier	getSuffix		String	395	398	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$NsInReadStratifier	stratify	SAMRecord	Integer	408	427	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$NsInReadStratifier	getSuffix		String	429	432	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$BinnedReadCycleStratifier	stratify	RecordAndOffset,SAMLocusAndReference	CycleBin	439	446	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$BinnedReadCycleStratifier	getSuffix		String	448	451	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$MismatchesInReadStratifier	stratify	RecordAndOffset,SAMLocusAndReference	Integer	459	475	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$MismatchesInReadStratifier	getSuffix		String	477	480	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellTileStratifier	stratify	SAMRecord	Integer	488	497	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellTileStratifier	getSuffix		String	499	502	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellYStratifier	stratify	SAMRecord	Integer	510	519	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellYStratifier	getSuffix		String	522	525	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellXStratifier	stratify	SAMRecord	Integer	533	542	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellXStratifier	getSuffix		String	544	547	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CigarOperatorsInReadStratifier	<init>	CigarOperator	null	557	559	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CigarOperatorsInReadStratifier	stratify	SAMRecord	Integer	561	564	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CigarOperatorsInReadStratifier	getSuffix		String	566	569	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$IndelsInReadStratifier	stratify	SAMRecord	Integer	583	591	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$IndelsInReadStratifier	getSuffix		String	593	596	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$IndelLengthStratifier	stratify	RecordAndOffset,SAMLocusAndReference	Integer	604	607	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$IndelLengthStratifier	getSuffix		String	609	612	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$Stratifier	getHelpDoc		String	858	861	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$Stratifier	<init>	Supplier<RecordAndOffsetStratifier<?>>,String	null	865	868	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$Stratifier	makeStratifier		RecordAndOffsetStratifier<?>	870	872	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ReadOrdinality	of	SAMRecord	ReadOrdinality	882	887	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ProperPaired	of	SAMRecord	ProperPaired	908	929	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CycleBin	<init>	double,double	null	948	951	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CycleBin	valueOf	double	CycleBin	953	958	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ReadDirection	<init>	String	null	970	972	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ReadDirection	toString		String	974	977	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ReadDirection	of	SAMRecord	ReadDirection	979	981	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairOrientation	ofExplicit	boolean,boolean	PairOrientation	997	1003	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairOrientation	of	SAMRecord	PairOrientation	1005	1028	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyCigarOperatorsInRead	SAMRecord,CigarOperator	Integer	1073	1082	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifySurroundingContext	RecordAndOffset,SAMLocusAndReference,int,int	String	1090	1109	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyCycle	RecordAndOffset	int	1114	1124	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyHomopolymerLength	RecordAndOffset,SAMLocusAndReference	Integer	1126	1154	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyReadBase	RecordAndOffset,int	Character	1156	1166	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyReferenceBase	RecordAndOffset,SAMLocusAndReference	Character	1168	1177	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifySequenceBase	byte,Boolean	char	1179	1181	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyInsertLength	SAMRecord	Integer	1183	1187	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifySoftClippedBases	SAMRecord	Integer	1191	1199	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyBaseQuality	RecordAndOffset	Byte	1201	1203	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyMappingQuality	SAMRecord	int	1205	1207	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyReadGroup	SAMRecord	String	1209	1211	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyIndelLength	RecordAndOffset,SAMLocusAndReference	Integer	1213	1234	true	-
-sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	getIndelElement	RecordAndOffset	CigarElement	1236	1290	true	-
-sam/SamErrorMetric/SimpleErrorCalculator.java	SimpleErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	43	52	true	-
-sam/SamErrorMetric/SimpleErrorCalculator.java	SimpleErrorCalculator	getSuffix		String	57	60	true	-
-sam/SamErrorMetric/SimpleErrorCalculator.java	SimpleErrorCalculator	getMetric		BaseErrorMetric	65	68	true	-
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	setGcCacheSize	int	void	66	68	true	ReadBaseStratification::setGcCacheSize
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	setLongHomopolymer	int	void	73	75	true	ReadBaseStratification::setLongHomopolymer
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	setLocationBinSize	int	void	80	82	true	ReadBaseStratification::setLocationBinSize
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$RecordAndOffsetStratifier	stratify	RecordAndOffset,SAMLocusAndReference	T	93	93	false	RecordAndOffsetStratifier::stratify
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$RecordAndOffsetStratifier	getSuffix		String	96	96	false	RecordAndOffsetStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$RecordStratifier	stratify	RecordAndOffset,SAMLocusAndReference	T	103	106	true	RecordStratifier::stratify_at
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$RecordStratifier	stratify	SAMRecord	T	108	108	false	RecordStratifier::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PositionBasedStratifier	stratify	RecordAndOffset,SAMLocusAndReference	Integer	115	118	true	PositionBasedStratifier::stratify_at
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PositionBasedStratifier	stratify	SAMRecord	Integer	122	122	false	PositionBasedStratifier::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	wrapStaticFunction	BiFunction<RecordAndOffset, SAMLocusAndReference, T>,String	RecordAndOffsetStratifier<T>	133	145	true	ReadBaseStratification::wrapStaticFunction
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$wrapStaticFunction_L133$anonymous1_L134	stratify	RecordAndOffset,SAMLocusAndReference	T	135	138	true	StaticFunction::stratify
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$wrapStaticFunction_L133$anonymous1_L134	getSuffix		String	140	143	true	StaticFunction::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	wrapStaticFunction	Function<RecordAndOffset, T>,String	RecordAndOffsetStratifier<T>	155	157	true	ReadBaseStratification::wrapStaticFunctionAt
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	wrapStaticReadFunction	Function<SAMRecord, T>,String	RecordStratifier<T>	167	179	true	ReadBaseStratification::wrapStaticReadFunction
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$wrapStaticReadFunction_L167$anonymous2_L168	stratify	SAMRecord	T	169	172	true	StaticReadFunction::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$wrapStaticReadFunction_L167$anonymous2_L168	getSuffix		String	174	177	true	StaticReadFunction::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairStratifier	<init>	RecordAndOffsetStratifier<T>,RecordAndOffsetStratifier<R>	null	187	190	true	PairStratifier::new
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairStratifier	stratify	RecordAndOffset,SAMLocusAndReference	Pair<T, R>	195	205	true	PairStratifier::stratify
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairStratifier	getSuffix		String	207	210	true	PairStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CollectionStratifier	<init>	Collection<RecordAndOffsetStratifier<?>>	null	219	235	true	CollectionStratifier::new
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CollectionStratifier	stratify	RecordAndOffset,SAMLocusAndReference	Comparable	239	243	true	CollectionStratifier::stratify
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CollectionStratifier	getSuffix		String	245	248	true	CollectionStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	PairStratifierFactory	RecordAndOffsetStratifier<T>,RecordAndOffsetStratifier<S>,String	PairStratifier<T, S>	262	272	true	ReadBaseStratification::PairStratifierFactory
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairStratifierFactory_L262$anonymous3_L266	getSuffix		String	267	270	true	FixedSuffix::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$GCContentStratifier	stratify	SAMRecord	Double	288	297	true	GCContentStratifier::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$GCContentStratifier	getSuffix		String	299	302	true	GCContentStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$LongShortHomopolymerStratifier	stratify	RecordAndOffset,SAMLocusAndReference	LongShortHomopolymer	313	324	true	LongShortHomopolymerStratifier::stratify
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$LongShortHomopolymerStratifier	<init>	int	null	326	328	true	LongShortHomopolymerStratifier::new
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$LongShortHomopolymerStratifier	getSuffix		String	330	333	true	LongShortHomopolymerStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ConsensusStratifier	stratify	SAMRecord	Consensus	357	393	true	ConsensusStratifier::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ConsensusStratifier	getSuffix		String	395	398	true	ConsensusStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$NsInReadStratifier	stratify	SAMRecord	Integer	408	427	true	NsInReadStratifier::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$NsInReadStratifier	getSuffix		String	429	432	true	NsInReadStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$BinnedReadCycleStratifier	stratify	RecordAndOffset,SAMLocusAndReference	CycleBin	439	446	true	BinnedReadCycleStratifier::stratify
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$BinnedReadCycleStratifier	getSuffix		String	448	451	true	BinnedReadCycleStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$MismatchesInReadStratifier	stratify	RecordAndOffset,SAMLocusAndReference	Integer	459	475	true	MismatchesInReadStratifier::stratify
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$MismatchesInReadStratifier	getSuffix		String	477	480	true	MismatchesInReadStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellTileStratifier	stratify	SAMRecord	Integer	488	497	true	FlowCellTileStratifier::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellTileStratifier	getSuffix		String	499	502	true	FlowCellTileStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellYStratifier	stratify	SAMRecord	Integer	510	519	true	FlowCellYStratifier::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellYStratifier	getSuffix		String	522	525	true	FlowCellYStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellXStratifier	stratify	SAMRecord	Integer	533	542	true	FlowCellXStratifier::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$FlowCellXStratifier	getSuffix		String	544	547	true	FlowCellXStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CigarOperatorsInReadStratifier	<init>	CigarOperator	null	557	559	true	CigarOperatorsInReadStratifier::new
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CigarOperatorsInReadStratifier	stratify	SAMRecord	Integer	561	564	true	CigarOperatorsInReadStratifier::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CigarOperatorsInReadStratifier	getSuffix		String	566	569	true	CigarOperatorsInReadStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$IndelsInReadStratifier	stratify	SAMRecord	Integer	583	591	true	IndelsInReadStratifier::stratify_record
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$IndelsInReadStratifier	getSuffix		String	593	596	true	IndelsInReadStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$IndelLengthStratifier	stratify	RecordAndOffset,SAMLocusAndReference	Integer	604	607	true	IndelLengthStratifier::stratify
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$IndelLengthStratifier	getSuffix		String	609	612	true	IndelLengthStratifier::getSuffix
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$Stratifier	getHelpDoc		String	858	861	true	Stratifier::getHelpDoc
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$Stratifier	<init>	Supplier<RecordAndOffsetStratifier<?>>,String	null	865	868	true	Stratifier::new_entry
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$Stratifier	makeStratifier		RecordAndOffsetStratifier<?>	870	872	true	Stratifier::makeStratifier
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ReadOrdinality	of	SAMRecord	ReadOrdinality	882	887	true	ReadOrdinality::of
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ProperPaired	of	SAMRecord	ProperPaired	908	929	true	ProperPaired::of
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CycleBin	<init>	double,double	null	948	951	true	CycleBin::new
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$CycleBin	valueOf	double	CycleBin	953	958	true	CycleBin::valueOf
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ReadDirection	<init>	String	null	970	972	true	ReadDirection::new
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ReadDirection	toString		String	974	977	true	ReadDirection::toString
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$ReadDirection	of	SAMRecord	ReadDirection	979	981	true	ReadDirection::of
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairOrientation	ofExplicit	boolean,boolean	PairOrientation	997	1003	true	PairOrientation::ofExplicit
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification$PairOrientation	of	SAMRecord	PairOrientation	1005	1028	true	PairOrientation::of
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyCigarOperatorsInRead	SAMRecord,CigarOperator	Integer	1073	1082	true	ReadBaseStratification::stratifyCigarOperatorsInRead
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifySurroundingContext	RecordAndOffset,SAMLocusAndReference,int,int	String	1090	1109	true	ReadBaseStratification::stratifySurroundingContext
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyCycle	RecordAndOffset	int	1114	1124	true	ReadBaseStratification::stratifyCycle
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyHomopolymerLength	RecordAndOffset,SAMLocusAndReference	Integer	1126	1154	true	ReadBaseStratification::stratifyHomopolymerLength
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyReadBase	RecordAndOffset,int	Character	1156	1166	true	ReadBaseStratification::stratifyReadBase
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyReferenceBase	RecordAndOffset,SAMLocusAndReference	Character	1168	1177	true	ReadBaseStratification::stratifyReferenceBase
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifySequenceBase	byte,Boolean	char	1179	1181	true	ReadBaseStratification::stratifySequenceBase
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyInsertLength	SAMRecord	Integer	1183	1187	true	ReadBaseStratification::stratifyInsertLength
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifySoftClippedBases	SAMRecord	Integer	1191	1199	true	ReadBaseStratification::stratifySoftClippedBases
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyBaseQuality	RecordAndOffset	Byte	1201	1203	true	ReadBaseStratification::stratifyBaseQuality
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyMappingQuality	SAMRecord	int	1205	1207	true	ReadBaseStratification::stratifyMappingQuality
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyReadGroup	SAMRecord	String	1209	1211	true	ReadBaseStratification::stratifyReadGroup
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	stratifyIndelLength	RecordAndOffset,SAMLocusAndReference	Integer	1213	1234	true	ReadBaseStratification::stratifyIndelLength
+sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	getIndelElement	RecordAndOffset	CigarElement	1236	1290	true	ReadBaseStratification::getIndelElement
+sam/SamErrorMetric/SimpleErrorCalculator.java	SimpleErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	43	52	true	SimpleErrorCalculator::addBase
+sam/SamErrorMetric/SimpleErrorCalculator.java	SimpleErrorCalculator	getSuffix		String	57	60	true	SimpleErrorCalculator::getSuffix
+sam/SamErrorMetric/SimpleErrorCalculator.java	SimpleErrorCalculator	getMetric		BaseErrorMetric	65	68	true	SimpleErrorCalculator::getMetric
 sam/SamFormatConverter.java	SamFormatConverter	doWork		int	66	69	true	SamFormatConverter::doWork
 sam/SamFormatConverter.java	SamFormatConverter	convert	File,File,File,Boolean	void	79	95	true	SamFormatConverter::convert
 sam/SamToFastq.java	SamToFastq	doWork		int	195	239	true	-
@@ -2857,16 +2857,16 @@ sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMa
 sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMarkDuplicatesCommandLineProgram	trackDuplicateCounts	int,int,LibraryIdGenerator	void	362	377	true	AbstractMarkDuplicatesCommandLineProgram::trackDuplicateCounts
 sam/markduplicates/util/AbstractOpticalDuplicateFinderCommandLineProgram.java	AbstractOpticalDuplicateFinderCommandLineProgram	setupOpticalDuplicateFinder		void	73	75	true	-
 sam/markduplicates/util/AbstractOpticalDuplicateFinderCommandLineProgram.java	AbstractOpticalDuplicateFinderCommandLineProgram	customCommandLineValidation		String[]	77	81	true	-
-sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap	<init>	int,ReadEndsForMarkDuplicatesCodec	null	56	58	true	-
-sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap	remove	int,String	ReadEndsForMarkDuplicates	60	62	true	-
-sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap	put	int,String,ReadEndsForMarkDuplicates	void	64	66	true	-
-sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap	size		int	68	70	true	-
-sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap	sizeInRam		int	72	74	true	-
-sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap$Codec	<init>	ReadEndsForMarkDuplicatesCodec	null	79	81	true	-
-sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap$Codec	setInputStream	InputStream	void	83	85	true	-
-sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap$Codec	setOutputStream	OutputStream	void	87	89	true	-
-sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap$Codec	decode		Map.Entry<String, ReadEndsForMarkDuplicates>	91	99	true	-
-sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap$Codec	encode	String,ReadEndsForMarkDuplicates	void	101	108	true	-
+sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap	<init>	int,ReadEndsForMarkDuplicatesCodec	null	56	58	true	DiskBasedReadEndsForMarkDuplicatesMap::new
+sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap	remove	int,String	ReadEndsForMarkDuplicates	60	62	true	DiskBasedReadEndsForMarkDuplicatesMap::remove
+sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap	put	int,String,ReadEndsForMarkDuplicates	void	64	66	true	DiskBasedReadEndsForMarkDuplicatesMap::put
+sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap	size		int	68	70	true	DiskBasedReadEndsForMarkDuplicatesMap::size
+sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap	sizeInRam		int	72	74	true	DiskBasedReadEndsForMarkDuplicatesMap::sizeInRam
+sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap$Codec	<init>	ReadEndsForMarkDuplicatesCodec	null	79	81	true	Codec::new
+sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap$Codec	setInputStream	InputStream	void	83	85	true	Codec::setInputStream
+sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap$Codec	setOutputStream	OutputStream	void	87	89	true	Codec::setOutputStream
+sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap$Codec	decode		Map.Entry<String, ReadEndsForMarkDuplicates>	91	99	true	Codec::decode
+sam/markduplicates/util/DiskBasedReadEndsForMarkDuplicatesMap.java	DiskBasedReadEndsForMarkDuplicatesMap$Codec	encode	String,ReadEndsForMarkDuplicates	void	101	108	true	Codec::encode
 sam/markduplicates/util/LibraryIdGenerator.java	LibraryIdGenerator	<init>	SAMFileHeader	null	58	60	true	LibraryIdGenerator::new
 sam/markduplicates/util/LibraryIdGenerator.java	LibraryIdGenerator	<init>	SAMFileHeader,boolean	null	62	74	true	LibraryIdGenerator::withFlowMetrics
 sam/markduplicates/util/LibraryIdGenerator.java	LibraryIdGenerator	getLibraryIdsMap		Map<String, Short>	76	78	true	LibraryIdGenerator::getLibraryIdsMap
@@ -2896,68 +2896,68 @@ sam/markduplicates/util/MarkQueue.java	MarkQueue	peek		ReadEndsForMateCigar	167	
 sam/markduplicates/util/MarkQueue.java	MarkQueue	updateDuplicationMetrics	ReadEndsForMateCigar,DuplicationMetrics	void	172	180	true	-
 sam/markduplicates/util/MarkQueue.java	MarkQueue	poll	SamRecordTrackingBuffer,SAMFileHeader,OpticalDuplicateFinder,LibraryIdGenerator	ReadEndsForMateCigar	187	251	true	-
 sam/markduplicates/util/MarkQueue.java	MarkQueue	add	ReadEndsForMateCigar,SamRecordTrackingBuffer,DuplicationMetrics	void	256	370	true	-
-sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	remove	int,String	ReadEndsForMarkDuplicates	44	49	true	-
-sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	put	int,String,ReadEndsForMarkDuplicates	void	51	56	true	-
-sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	size		int	58	64	true	-
-sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	sizeInRam		int	69	71	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	setBigDuplicateSetSize	int	void	59	61	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	setMaxDuplicateSetSize	long	void	69	74	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	<init>		null	81	84	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	<init>	String,int,Log	null	91	94	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	<init>	String,int,long,Log	null	102	106	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	findOpticalDuplicates	List<? extends PhysicalLocation>,PhysicalLocation	boolean[]	121	155	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	getOpticalDuplicatesFlagFast	List<? extends PhysicalLocation>,PhysicalLocation,boolean[],Log,ProgressLogger,ProgressLogger,boolean	boolean[]	162	201	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	getOpticalDuplicatesFlagWithGraph	List<? extends PhysicalLocation>,PhysicalLocation,boolean[],Log,ProgressLogger,ProgressLogger,boolean	boolean[]	206	288	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	fillGraphFromAGroup	List<? extends PhysicalLocation>,List<Integer>,boolean,ProgressLogger,int,GraphUtils.Graph<Integer>	void	290	315	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	keeperOrNull	List<? extends PhysicalLocation>,PhysicalLocation	PhysicalLocation	318	325	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	closeEnough	PhysicalLocation,PhysicalLocation,int	boolean	328	335	true	-
-sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	closeEnoughShort	PhysicalLocation,PhysicalLocation,int	boolean	337	341	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	<init>	PhysicalLocation	null	41	47	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	getReadGroup		short	49	50	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	setReadGroup	short	void	52	53	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	getLibraryId		short	55	56	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	setLibraryId	short	void	58	59	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	equals	Object	boolean	61	74	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	hashCode		int	76	84	true	-
+sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	remove	int,String	ReadEndsForMarkDuplicates	44	49	true	MemoryBasedReadEndsForMarkDuplicatesMap::remove
+sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	put	int,String,ReadEndsForMarkDuplicates	void	51	56	true	MemoryBasedReadEndsForMarkDuplicatesMap::put
+sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	size		int	58	64	true	MemoryBasedReadEndsForMarkDuplicatesMap::size
+sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	sizeInRam		int	69	71	true	MemoryBasedReadEndsForMarkDuplicatesMap::sizeInRam
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	setBigDuplicateSetSize	int	void	59	61	true	OpticalDuplicateFinder::setBigDuplicateSetSize
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	setMaxDuplicateSetSize	long	void	69	74	true	OpticalDuplicateFinder::setMaxDuplicateSetSize
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	<init>		null	81	84	true	OpticalDuplicateFinder::new
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	<init>	String,int,Log	null	91	94	true	OpticalDuplicateFinder::with_distance
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	<init>	String,int,long,Log	null	102	106	true	OpticalDuplicateFinder::with_limit
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	findOpticalDuplicates	List<? extends PhysicalLocation>,PhysicalLocation	boolean[]	121	155	true	OpticalDuplicateFinder::findOpticalDuplicates
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	getOpticalDuplicatesFlagFast	List<? extends PhysicalLocation>,PhysicalLocation,boolean[],Log,ProgressLogger,ProgressLogger,boolean	boolean[]	162	201	true	OpticalDuplicateFinder::getOpticalDuplicatesFlagFast
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	getOpticalDuplicatesFlagWithGraph	List<? extends PhysicalLocation>,PhysicalLocation,boolean[],Log,ProgressLogger,ProgressLogger,boolean	boolean[]	206	288	true	OpticalDuplicateFinder::getOpticalDuplicatesFlagWithGraph
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	fillGraphFromAGroup	List<? extends PhysicalLocation>,List<Integer>,boolean,ProgressLogger,int,GraphUtils.Graph<Integer>	void	290	315	true	OpticalDuplicateFinder::fillGraphFromAGroup
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	keeperOrNull	List<? extends PhysicalLocation>,PhysicalLocation	PhysicalLocation	318	325	true	OpticalDuplicateFinder::keeperOrNull
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	closeEnough	PhysicalLocation,PhysicalLocation,int	boolean	328	335	true	OpticalDuplicateFinder::closeEnough
+sam/markduplicates/util/OpticalDuplicateFinder.java	OpticalDuplicateFinder	closeEnoughShort	PhysicalLocation,PhysicalLocation,int	boolean	337	341	true	OpticalDuplicateFinder::closeEnoughShort
+sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	<init>	PhysicalLocation	null	41	47	true	PhysicalLocationForMateCigar::new
+sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	getReadGroup		short	49	50	true	PhysicalLocationForMateCigar::getReadGroup
+sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	setReadGroup	short	void	52	53	true	PhysicalLocationForMateCigar::setReadGroup
+sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	getLibraryId		short	55	56	true	PhysicalLocationForMateCigar::getLibraryId
+sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	setLibraryId	short	void	58	59	true	PhysicalLocationForMateCigar::setLibraryId
+sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	equals	Object	boolean	61	74	true	PhysicalLocationForMateCigar::equals
+sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	hashCode		int	76	84	true	PhysicalLocationForMateCigar::hashCode
 sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	<init>		null	42	42	true	-
 sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	add	ReadEndsForMateCigar	void	45	51	true	-
 sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	size		int	54	54	true	-
 sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	remove	ReadEndsForMateCigar	void	57	63	true	-
 sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	getReadEnds		Set<ReadEnds>	66	66	true	-
 sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	replace	ReadEndsForMateCigar,ReadEndsForMateCigar	void	69	76	true	-
-sam/markduplicates/util/ReadEnds.java	ReadEnds	isPaired		boolean	49	49	true	-
-sam/markduplicates/util/ReadEnds.java	ReadEnds	getReadGroup		short	51	52	true	-
-sam/markduplicates/util/ReadEnds.java	ReadEnds	setReadGroup	short	void	54	55	true	-
-sam/markduplicates/util/ReadEnds.java	ReadEnds	getLibraryId		short	57	58	true	-
-sam/markduplicates/util/ReadEnds.java	ReadEnds	setLibraryId	short	void	60	61	true	-
-sam/markduplicates/util/ReadEnds.java	ReadEnds	getOrientationByte	boolean,boolean	byte	66	74	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	getSizeOf		int	47	49	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	<init>		null	56	56	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	<init>	ReadEndsForMarkDuplicates	null	58	76	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	toString		String	78	81	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	clone		ReadEndsForMarkDuplicates	83	86	true	-
+sam/markduplicates/util/ReadEnds.java	ReadEnds	isPaired		boolean	49	49	true	ReadEnds::isPaired
+sam/markduplicates/util/ReadEnds.java	ReadEnds	getReadGroup		short	51	52	true	ReadEnds::getReadGroup
+sam/markduplicates/util/ReadEnds.java	ReadEnds	setReadGroup	short	void	54	55	true	ReadEnds::setReadGroup
+sam/markduplicates/util/ReadEnds.java	ReadEnds	getLibraryId		short	57	58	true	ReadEnds::getLibraryId
+sam/markduplicates/util/ReadEnds.java	ReadEnds	setLibraryId	short	void	60	61	true	ReadEnds::setLibraryId
+sam/markduplicates/util/ReadEnds.java	ReadEnds	getOrientationByte	boolean,boolean	byte	66	74	true	ReadEnds::getOrientationByte
+sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	getSizeOf		int	47	49	true	ReadEndsForMarkDuplicates::getSizeOf
+sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	<init>		null	56	56	true	ReadEndsForMarkDuplicates::new
+sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	<init>	ReadEndsForMarkDuplicates	null	58	76	true	ReadEndsForMarkDuplicates::from_read
+sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	toString		String	78	81	true	ReadEndsForMarkDuplicates::toString
+sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	clone		ReadEndsForMarkDuplicates	83	86	true	ReadEndsForMarkDuplicates::clone
 sam/markduplicates/util/ReadEndsForMarkDuplicates.java	ReadEndsForMarkDuplicates	isSingleEndReadKnownFragment	SAMRecord	boolean	96	106	true	ReadEndsForMarkDuplicates::isSingleEndReadKnownFragment
-sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	clone		SortingCollection.Codec<ReadEndsForMarkDuplicates>	37	44	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	setOutputStream	OutputStream	void	46	46	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	setInputStream	InputStream	void	48	48	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	getInputStream		DataInputStream	50	52	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	getOutputStream		DataOutputStream	54	56	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	setForceSerialization		void	57	59	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	unsetForceSerialization		void	60	62	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	encode	ReadEndsForMarkDuplicates	void	63	87	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	decode		ReadEndsForMarkDuplicates	89	123	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesMap.java	ReadEndsForMarkDuplicatesMap	remove	int,String	ReadEndsForMarkDuplicates	39	39	false	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesMap.java	ReadEndsForMarkDuplicatesMap	put	int,String,ReadEndsForMarkDuplicates	void	50	50	false	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesMap.java	ReadEndsForMarkDuplicatesMap	size		int	55	55	false	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesMap.java	ReadEndsForMarkDuplicatesMap	sizeInRam		int	60	60	false	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMarkDuplicatesWithBarcodes	<init>		null	32	32	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMarkDuplicatesWithBarcodes	<init>	ReadEndsForMarkDuplicates	null	34	36	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMarkDuplicatesWithBarcodes	<init>	ReadEndsForMarkDuplicatesWithBarcodes	null	38	43	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMarkDuplicatesWithBarcodes	clone		ReadEndsForMarkDuplicatesWithBarcodes	45	48	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMarkDuplicatesWithBarcodes	getSizeOf		int	50	52	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	clone		SortingCollection.Codec<ReadEndsForMarkDuplicates>	37	40	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	encode	ReadEndsForMarkDuplicates	void	42	57	true	-
-sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	decode		ReadEndsForMarkDuplicates	59	72	true	-
+sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	clone		SortingCollection.Codec<ReadEndsForMarkDuplicates>	37	44	true	ReadEndsForMarkDuplicatesCodec::clone
+sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	setOutputStream	OutputStream	void	46	46	true	ReadEndsForMarkDuplicatesCodec::setOutputStream
+sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	setInputStream	InputStream	void	48	48	true	ReadEndsForMarkDuplicatesCodec::setInputStream
+sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	getInputStream		DataInputStream	50	52	true	ReadEndsForMarkDuplicatesCodec::getInputStream
+sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	getOutputStream		DataOutputStream	54	56	true	ReadEndsForMarkDuplicatesCodec::getOutputStream
+sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	setForceSerialization		void	57	59	true	ReadEndsForMarkDuplicatesCodec::setForceSerialization
+sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	unsetForceSerialization		void	60	62	true	ReadEndsForMarkDuplicatesCodec::unsetForceSerialization
+sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	encode	ReadEndsForMarkDuplicates	void	63	87	true	ReadEndsForMarkDuplicatesCodec::encode
+sam/markduplicates/util/ReadEndsForMarkDuplicatesCodec.java	ReadEndsForMarkDuplicatesCodec	decode		ReadEndsForMarkDuplicates	89	123	true	ReadEndsForMarkDuplicatesCodec::decode
+sam/markduplicates/util/ReadEndsForMarkDuplicatesMap.java	ReadEndsForMarkDuplicatesMap	remove	int,String	ReadEndsForMarkDuplicates	39	39	false	ReadEndsForMarkDuplicatesMap::remove
+sam/markduplicates/util/ReadEndsForMarkDuplicatesMap.java	ReadEndsForMarkDuplicatesMap	put	int,String,ReadEndsForMarkDuplicates	void	50	50	false	ReadEndsForMarkDuplicatesMap::put
+sam/markduplicates/util/ReadEndsForMarkDuplicatesMap.java	ReadEndsForMarkDuplicatesMap	size		int	55	55	false	ReadEndsForMarkDuplicatesMap::size
+sam/markduplicates/util/ReadEndsForMarkDuplicatesMap.java	ReadEndsForMarkDuplicatesMap	sizeInRam		int	60	60	false	ReadEndsForMarkDuplicatesMap::sizeInRam
+sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMarkDuplicatesWithBarcodes	<init>		null	32	32	true	ReadEndsForMarkDuplicatesWithBarcodes::new
+sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMarkDuplicatesWithBarcodes	<init>	ReadEndsForMarkDuplicates	null	34	36	true	ReadEndsForMarkDuplicatesWithBarcodes::from_read
+sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMarkDuplicatesWithBarcodes	<init>	ReadEndsForMarkDuplicatesWithBarcodes	null	38	43	true	ReadEndsForMarkDuplicatesWithBarcodes::from_barcoded
+sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMarkDuplicatesWithBarcodes	clone		ReadEndsForMarkDuplicatesWithBarcodes	45	48	true	ReadEndsForMarkDuplicatesWithBarcodes::clone
+sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMarkDuplicatesWithBarcodes	getSizeOf		int	50	52	true	ReadEndsForMarkDuplicatesWithBarcodes::getSizeOf
+sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	clone		SortingCollection.Codec<ReadEndsForMarkDuplicates>	37	40	true	ReadEndsForMarkDuplicatesWithBarcodesCodec::clone
+sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	encode	ReadEndsForMarkDuplicates	void	42	57	true	ReadEndsForMarkDuplicatesWithBarcodesCodec::encode
+sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	decode		ReadEndsForMarkDuplicates	59	72	true	ReadEndsForMarkDuplicatesWithBarcodesCodec::decode
 sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	<init>	SAMFileHeader,SamRecordWithOrdinal,OpticalDuplicateFinder,short	null	56	117	true	-
 sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	<init>	ReadEndsForMateCigar,SamRecordWithOrdinal	null	120	133	true	-
 sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getSamRecordIndex		SamRecordWithOrdinal	136	136	true	-
@@ -2968,57 +2968,57 @@ sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getReadEn
 sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getLocationSet		PhysicalLocationForMateCigarSet	153	155	true	-
 sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	removeLocationSet		PhysicalLocationForMateCigarSet	157	161	true	-
 sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	setLocationSet	PhysicalLocationForMateCigarSet	void	163	165	true	-
-sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	clone		SortingCollection.Codec<RepresentativeReadIndexer>	37	39	true	-
-sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	setOutputStream	OutputStream	void	41	41	true	-
-sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	setInputStream	InputStream	void	43	43	true	-
-sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	getInputStream		DataInputStream	45	47	true	-
-sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	getOutputStream		DataOutputStream	49	51	true	-
-sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	encode	RepresentativeReadIndexer	void	53	61	true	-
-sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	decode		RepresentativeReadIndexer	63	78	true	-
+sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	clone		SortingCollection.Codec<RepresentativeReadIndexer>	37	39	true	RepresentativeReadIndexerCodec::clone
+sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	setOutputStream	OutputStream	void	41	41	true	RepresentativeReadIndexerCodec::setOutputStream
+sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	setInputStream	InputStream	void	43	43	true	RepresentativeReadIndexerCodec::setInputStream
+sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	getInputStream		DataInputStream	45	47	true	RepresentativeReadIndexerCodec::getInputStream
+sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	getOutputStream		DataOutputStream	49	51	true	RepresentativeReadIndexerCodec::getOutputStream
+sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	encode	RepresentativeReadIndexer	void	53	61	true	RepresentativeReadIndexerCodec::encode
+sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	decode		RepresentativeReadIndexer	63	78	true	RepresentativeReadIndexerCodec::decode
 sam/markduplicates/util/SamRecordWithOrdinalAndSetDuplicateReadFlag.java	SamRecordWithOrdinalAndSetDuplicateReadFlag	<init>		null	37	39	true	-
 sam/markduplicates/util/SamRecordWithOrdinalAndSetDuplicateReadFlag.java	SamRecordWithOrdinalAndSetDuplicateReadFlag	<init>	SAMRecord,long	null	41	43	true	-
 sam/markduplicates/util/SamRecordWithOrdinalAndSetDuplicateReadFlag.java	SamRecordWithOrdinalAndSetDuplicateReadFlag	setResultState	boolean	void	45	48	true	-
-sam/util/Pair.java	Pair	<init>	X,Y	null	38	41	true	-
-sam/util/Pair.java	Pair	getLeft		X	43	45	true	-
-sam/util/Pair.java	Pair	getRight		Y	47	49	true	-
-sam/util/Pair.java	Pair	equals	Object	boolean	57	68	true	-
-sam/util/Pair.java	Pair	hashCode		int	76	79	true	-
-sam/util/Pair.java	Pair	toString		String	81	83	true	-
-sam/util/Pair.java	Pair	compareTo	Pair<X, Y>	int	85	101	true	-
-sam/util/PhysicalLocation.java	PhysicalLocation	getReadGroup		short	13	13	false	-
-sam/util/PhysicalLocation.java	PhysicalLocation	setReadGroup	short	void	15	15	false	-
-sam/util/PhysicalLocation.java	PhysicalLocation	getTile		short	17	17	false	-
-sam/util/PhysicalLocation.java	PhysicalLocation	setTile	short	void	19	19	false	-
-sam/util/PhysicalLocation.java	PhysicalLocation	getX		int	21	21	false	-
-sam/util/PhysicalLocation.java	PhysicalLocation	setX	int	void	23	23	false	-
-sam/util/PhysicalLocation.java	PhysicalLocation	getY		int	25	25	false	-
-sam/util/PhysicalLocation.java	PhysicalLocation	setY	int	void	27	27	false	-
-sam/util/PhysicalLocation.java	PhysicalLocation	getLibraryId		short	29	29	false	-
-sam/util/PhysicalLocation.java	PhysicalLocation	setLibraryId	short	void	31	31	false	-
-sam/util/PhysicalLocation.java	PhysicalLocation	hasLocation		boolean	34	36	true	-
-sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getReadGroup		short	17	17	true	-
-sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setReadGroup	short	void	19	19	true	-
-sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getTile		short	21	21	true	-
-sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setTile	short	void	23	23	true	-
-sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getX		int	25	25	true	-
-sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setX	int	void	27	27	true	-
-sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getY		int	29	29	true	-
-sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setY	int	void	31	31	true	-
-sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getLibraryId		short	33	33	true	-
-sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setLibraryId	short	void	35	35	true	-
-sam/util/PhysicalLocationShort.java	PhysicalLocationShort	setX	int	void	37	38	true	-
-sam/util/PhysicalLocationShort.java	PhysicalLocationShort	setY	int	void	40	41	true	-
+sam/util/Pair.java	Pair	<init>	X,Y	null	38	41	true	Pair::new
+sam/util/Pair.java	Pair	getLeft		X	43	45	true	Pair::getLeft
+sam/util/Pair.java	Pair	getRight		Y	47	49	true	Pair::getRight
+sam/util/Pair.java	Pair	equals	Object	boolean	57	68	true	Pair::equals
+sam/util/Pair.java	Pair	hashCode		int	76	79	true	Pair::hashCode
+sam/util/Pair.java	Pair	toString		String	81	83	true	Pair::toString
+sam/util/Pair.java	Pair	compareTo	Pair<X, Y>	int	85	101	true	Pair::compareTo
+sam/util/PhysicalLocation.java	PhysicalLocation	getReadGroup		short	13	13	false	PhysicalLocation::getReadGroup
+sam/util/PhysicalLocation.java	PhysicalLocation	setReadGroup	short	void	15	15	false	PhysicalLocation::setReadGroup
+sam/util/PhysicalLocation.java	PhysicalLocation	getTile		short	17	17	false	PhysicalLocation::getTile
+sam/util/PhysicalLocation.java	PhysicalLocation	setTile	short	void	19	19	false	PhysicalLocation::setTile
+sam/util/PhysicalLocation.java	PhysicalLocation	getX		int	21	21	false	PhysicalLocation::getX
+sam/util/PhysicalLocation.java	PhysicalLocation	setX	int	void	23	23	false	PhysicalLocation::setX
+sam/util/PhysicalLocation.java	PhysicalLocation	getY		int	25	25	false	PhysicalLocation::getY
+sam/util/PhysicalLocation.java	PhysicalLocation	setY	int	void	27	27	false	PhysicalLocation::setY
+sam/util/PhysicalLocation.java	PhysicalLocation	getLibraryId		short	29	29	false	PhysicalLocation::getLibraryId
+sam/util/PhysicalLocation.java	PhysicalLocation	setLibraryId	short	void	31	31	false	PhysicalLocation::setLibraryId
+sam/util/PhysicalLocation.java	PhysicalLocation	hasLocation		boolean	34	36	true	PhysicalLocation::hasLocation
+sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getReadGroup		short	17	17	true	PhysicalLocationInt::getReadGroup
+sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setReadGroup	short	void	19	19	true	PhysicalLocationInt::setReadGroup
+sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getTile		short	21	21	true	PhysicalLocationInt::getTile
+sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setTile	short	void	23	23	true	PhysicalLocationInt::setTile
+sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getX		int	25	25	true	PhysicalLocationInt::getX
+sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setX	int	void	27	27	true	PhysicalLocationInt::setX
+sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getY		int	29	29	true	PhysicalLocationInt::getY
+sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setY	int	void	31	31	true	PhysicalLocationInt::setY
+sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getLibraryId		short	33	33	true	PhysicalLocationInt::getLibraryId
+sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setLibraryId	short	void	35	35	true	PhysicalLocationInt::setLibraryId
+sam/util/PhysicalLocationShort.java	PhysicalLocationShort	setX	int	void	37	38	true	PhysicalLocationShort::setX
+sam/util/PhysicalLocationShort.java	PhysicalLocationShort	setY	int	void	40	41	true	PhysicalLocationShort::setY
 sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	<init>	SAMRecord	null	19	27	true	-
 sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	hashCode		int	29	32	true	-
 sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	equals	Object	boolean	34	44	true	-
 sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	compareTo	PrimaryAlignmentKey	int	47	54	true	-
-sam/util/ReadNameParser.java	ReadNameParser	<init>		null	50	52	true	-
-sam/util/ReadNameParser.java	ReadNameParser	<init>	String	null	59	61	true	-
-sam/util/ReadNameParser.java	ReadNameParser	<init>	String,Log	null	69	73	true	-
-sam/util/ReadNameParser.java	ReadNameParser	readLocationInformation	String,PhysicalLocation	boolean	83	133	true	-
-sam/util/ReadNameParser.java	ReadNameParser	addLocationInformation	String,PhysicalLocation	boolean	135	152	true	-
-sam/util/ReadNameParser.java	ReadNameParser	getLastThreeFields	String,char,int[]	int	160	186	true	-
-sam/util/ReadNameParser.java	ReadNameParser	rapidParseInt	String	int	194	219	true	-
+sam/util/ReadNameParser.java	ReadNameParser	<init>		null	50	52	true	ReadNameParser::new
+sam/util/ReadNameParser.java	ReadNameParser	<init>	String	null	59	61	true	ReadNameParser::with_regex
+sam/util/ReadNameParser.java	ReadNameParser	<init>	String,Log	null	69	73	true	ReadNameParser::with_log
+sam/util/ReadNameParser.java	ReadNameParser	readLocationInformation	String,PhysicalLocation	boolean	83	133	true	ReadNameParser::readLocationInformation
+sam/util/ReadNameParser.java	ReadNameParser	addLocationInformation	String,PhysicalLocation	boolean	135	152	true	ReadNameParser::addLocationInformation
+sam/util/ReadNameParser.java	ReadNameParser	getLastThreeFields	String,char,int[]	int	160	186	true	ReadNameParser::getLastThreeFields
+sam/util/ReadNameParser.java	ReadNameParser	rapidParseInt	String	int	194	219	true	ReadNameParser::rapidParseInt
 sam/util/SamComparison.java	SamComparison	<init>	SamReader,SamReader	null	47	49	true	-
 sam/util/SamComparison.java	SamComparison	<init>	SamReader,SamReader,String,String,SAMComparisonArgumentCollection	null	51	66	true	-
 sam/util/SamComparison.java	SamComparison	writeReport	File	void	68	70	true	-
@@ -3238,14 +3238,14 @@ util/FifoBuffer.java	FifoBuffer	doWork		int	105	192	true	FifoBuffer::doWork
 util/FifoBuffer.java	FifoBuffer$doWork_L105$anonymous1_L111	run		void	112	129	true	InputWorker::run
 util/FifoBuffer.java	FifoBuffer$doWork_L105$anonymous2_L134	run		void	135	141	true	OutputWorker::run
 util/FifoBuffer.java	FifoBuffer$doWork_L105$anonymous3_L148	run		void	149	160	true	DebugWorker::run
-util/GraphUtils.java	GraphUtils$Graph	getNodes		List<Node>	41	43	true	-
-util/GraphUtils.java	GraphUtils$Graph	cluster		Map<Node, Integer>	50	60	true	-
-util/GraphUtils.java	GraphUtils$Graph	<init>		null	62	65	true	-
-util/GraphUtils.java	GraphUtils$Graph	addNeighbor	Integer,Integer	void	68	74	true	-
-util/GraphUtils.java	GraphUtils$Graph	addNode	Node	Integer	76	83	true	-
-util/GraphUtils.java	GraphUtils$Graph	addEdge	Node,Node	void	86	95	true	-
-util/GraphUtils.java	GraphUtils$Graph	joinNodes	int[],int,int	void	98	103	true	-
-util/GraphUtils.java	GraphUtils$Graph	findRepNode	int[],int	int	106	117	true	-
+util/GraphUtils.java	GraphUtils$Graph	getNodes		List<Node>	41	43	true	Graph::get_nodes
+util/GraphUtils.java	GraphUtils$Graph	cluster		Map<Node, Integer>	50	60	true	Graph::cluster
+util/GraphUtils.java	GraphUtils$Graph	<init>		null	62	65	true	Graph::new
+util/GraphUtils.java	GraphUtils$Graph	addNeighbor	Integer,Integer	void	68	74	true	Graph::add_neighbor
+util/GraphUtils.java	GraphUtils$Graph	addNode	Node	Integer	76	83	true	Graph::add_node
+util/GraphUtils.java	GraphUtils$Graph	addEdge	Node,Node	void	86	95	true	Graph::add_edge
+util/GraphUtils.java	GraphUtils$Graph	joinNodes	int[],int,int	void	98	103	true	join_nodes
+util/GraphUtils.java	GraphUtils$Graph	findRepNode	int[],int	int	106	117	true	find_rep_node
 util/IlluminaUtil.java	IlluminaUtil	getTileFromReadName	String	Integer	51	64	true	-
 util/IlluminaUtil.java	IlluminaUtil	makePhredBinaryFromSolexaQualityAscii_1_3	String	byte[]	73	75	true	-
 util/IlluminaUtil.java	IlluminaUtil	makePhredBinaryFromSolexaQualityAscii_1_3	String,int,int	byte[]	86	90	true	-

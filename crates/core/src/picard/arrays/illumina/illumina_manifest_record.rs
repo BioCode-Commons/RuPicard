@@ -1,8 +1,14 @@
-//! Port of `picard/arrays/illumina/IlluminaManifestRecord.java` (owner: T32A).
+//! Illumina assay rows and the extra fields computed from them.
+#![allow(non_snake_case)]
 
-use super::illumina_manifest::{error, npe};
-use crate::{helpers::hts_records::exception, picard::util::abstract_input_parser::Fields};
-use rupicard_boundary::channel::{Channel, Fault, Transport};
+use crate::picard::cmdline::command_line_program::NativeResult;
+pub use crate::picard::util::abstract_input_parser::Fields;
+use ruhtsjdk::htsjdk::tribble::annotation::Strand;
+use rupicard_jdk::java::lang::{integer, j_str::JStr};
+use std::{cell::RefCell, collections::HashMap, fmt, rc::Rc};
+
+pub type ColumnMap = HashMap<String, i32>;
+pub type SharedLine = Rc<RefCell<Fields>>;
 
 /// The strand enum from IlluminaManifestRecord. The CSV record parser remains
 /// separate from the native BPM reader.
@@ -42,104 +48,355 @@ impl std::fmt::Display for IlluminaStrand {
     }
 }
 
-pub(in crate::picard::arrays) struct Assay {
-    pub row: Fields,
-    pub id: String,
-    pub name: String,
-    pub snp: String,
-    pub chrom: String,
-    pub pos: i32,
-    pub build: String,
-    pub strand: String,
-    pub source_strand: String,
-    pub source: String,
-    pub probe: String,
-    pub probe_b: String,
-    pub reference: String,
-    pub bead_set: i32,
-    pub source_name: String,
+/// Only getLine() consults the original mutable String[]. All column values
+/// are captured on construction, even when the line is shared with a copy.
+#[derive(Clone, Debug)]
+pub struct IlluminaManifestRecord {
+    pub(super) original_line: SharedLine,
+    index: i32,
+    ilmn_id: Option<String>,
+    name: Option<String>,
+    ilmn_strand: IlluminaStrand,
+    snp: String,
+    address_a_id: Option<String>,
+    allele_a_probe_seq: Option<String>,
+    address_b_id: Option<String>,
+    allele_b_probe_seq: Option<String>,
+    genome_build: String,
+    chr: Option<String>,
+    position: i32,
+    ploidy: Option<String>,
+    species: Option<String>,
+    source: Option<String>,
+    source_version: Option<String>,
+    source_strand: IlluminaStrand,
+    source_seq: Option<String>,
+    top_genomic_seq: Option<String>,
+    bead_set_id: i32,
+    exp_clusters: Option<String>,
+    ref_strand: Strand,
+    intensity_only: bool,
+    major_genome_build: String,
+    hg_genome_build: Option<String>,
 }
-impl Assay {
-    pub fn parse<T: Transport>(
-        ch: &mut Channel<T>,
-        columns: &[String],
-        row: Fields,
-    ) -> Result<Self, Fault> {
-        let get = |key: &str| {
-            columns
-                .iter()
-                .rposition(|s| s == key)
-                .and_then(|i| row.get(i)?.clone())
-                .unwrap_or_default()
+
+pub(super) fn field_at(line: &Fields, i: i32) -> NativeResult<Option<String>> {
+    line.get(i as usize).cloned().ok_or_else(|| {
+        format!(
+            "java.lang.ArrayIndexOutOfBoundsException: Index {i} out of bounds for length {}",
+            line.len()
+        )
+        .into()
+    })
+}
+
+impl IlluminaManifestRecord {
+    pub const ILLUMINA_FLAGGED_BAD_CHR: &'static str = "0";
+    pub fn new(columns: &ColumnMap, line: Fields, index: i32) -> NativeResult<Self> {
+        Self::from_shared(columns, Rc::new(RefCell::new(line)), index)
+    }
+
+    pub fn from_shared<'a>(
+        columns: impl Into<Option<&'a ColumnMap>>,
+        line: impl Into<Option<SharedLine>>,
+        index: i32,
+    ) -> NativeResult<Self> {
+        let columns = columns.into().ok_or(
+            r#"java.lang.NullPointerException: Cannot invoke "java.util.Map.get(Object)" because "columnNameToIndex" is null"#
+        )?;
+        let Some(original_line) = line.into() else {
+            // Java evaluates the map lookup and unboxing before the array load.
+            columns.get("IlmnID").ok_or(Self::MISSING_COLUMN)?;
+            return Err(r#"java.lang.NullPointerException: Cannot load from object array because "this.originalLine" is null"#.into());
         };
-        let strand = |ch: &mut Channel<T>, key: &str| {
-            let s = get(key);
-            match s.as_str() {
-                "" => Ok("NONE".to_owned()),
-                "TOP" | "BOT" | "PLUS" | "MINUS" | "NONE" => Ok(s),
-                _ => Err(exception(
-                    ch,
-                    "java.lang.IllegalArgumentException",
-                    Some(format!(
-                        "No enum constant picard.arrays.illumina.IlluminaManifestRecord.IlluminaStrand.{s}"
-                    )),
-                )),
-            }
+        let row = original_line.borrow();
+        let get = |key| Self::getColumnValue(columns, &row, key);
+        let required_int = |key| -> NativeResult<i32> {
+            Self::parseIntOrNull(get(key)?.as_deref()).ok_or_else(||r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because the return value of "picard.arrays.illumina.IlluminaManifestRecord.parseIntOrNull(String)" is null"#.into())
         };
-        let strand_a = strand(ch, "IlmnStrand")?;
-        let integer = |ch: &mut Channel<T>, key: &str| {
-            get(key).parse::<i32>().map_err(|_|npe(ch,"Cannot invoke \"java.lang.Integer.intValue()\" because the return value of \"picard.arrays.illumina.IlluminaManifestRecord.parseIntOrNull(String)\" is null"))
-        };
-        let pos = integer(ch, "MapInfo")?;
-        let source_strand = strand(ch, "SourceStrand")?;
-        let bead_set = integer(ch, "BeadSetID")?;
-        match get("Intensity_Only").as_str() {
-            "" | "0" | "1" => (),
-            x => {
-                return Err(error(
-                    ch,
-                    format!("Unrecognized value ('{x}') for 'Intensity_Only'"),
-                ));
-            }
-        };
+        // Evaluation order matters for malformed rows with several errors.
+        let ilmn_id = get("IlmnID")?;
+        let name = get("Name")?;
+        let ilmn_strand = Self::getIlmnStrandFromManifest(columns, &row)?;
+        let snp=get("SNP")?.ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.toUpperCase()" because the return value of "picard.arrays.illumina.IlluminaManifestRecord.getColumnValue(java.util.Map, String)" is null"#)?.to_uppercase();
+        let address_a_id = get("AddressA_ID")?;
+        let allele_a_probe_seq = get("AlleleA_ProbeSeq")?;
+        let address_b_id = get("AddressB_ID")?;
+        let allele_b_probe_seq = get("AlleleB_ProbeSeq")?;
+        let genome_build = get("GenomeBuild")?;
+        let chr = get("Chr")?;
+        let position = required_int("MapInfo")?;
+        let ploidy = get("Ploidy")?;
+        let species = get("Species")?;
+        let source = get("Source")?;
+        let source_version = get("SourceVersion")?;
+        let source_strand = Self::getSourceStrandFromManifest(columns, &row)?;
+        let source_seq = get("SourceSeq")?;
+        let top_genomic_seq = get("TopGenomicSeq")?;
+        let bead_set_id = required_int("BeadSetID")?;
+        let exp_clusters = Self::getColumnValueIfPresentInManifest(columns, &row, "Exp_Clusters")?;
+        let ref_strand = Self::getRefStrandFromManifest(columns, &row)?;
+        let intensity_only = Self::getIntensityOnlyFromManifest(columns, &row)?;
+        let major_genome_build = Self::getMajorGenomeBuildFor(genome_build.as_deref())?.to_owned();
+        let hg_genome_build = Some(Self::getHgGenomeBuildFor(Some(&major_genome_build)).to_owned());
+        drop(row);
         Ok(Self {
-            id: get("IlmnID"),
-            name: get("Name"),
-            snp: get("SNP").to_ascii_uppercase(),
-            chrom: get("Chr"),
-            pos,
-            build: get("GenomeBuild"),
-            strand: strand_a,
+            original_line,
+            index,
+            ilmn_id,
+            name,
+            ilmn_strand,
+            snp,
+            address_a_id,
+            allele_a_probe_seq,
+            address_b_id,
+            allele_b_probe_seq,
+            genome_build: genome_build.unwrap_or_default(),
+            chr,
+            position,
+            ploidy,
+            species,
+            source,
+            source_version,
             source_strand,
-            source: get("SourceSeq"),
-            probe: get("AlleleA_ProbeSeq"),
-            probe_b: get("AlleleB_ProbeSeq"),
-            reference: get("RefStrand"),
-            bead_set,
-            source_name: get("Source"),
-            row,
+            source_seq,
+            top_genomic_seq,
+            bead_set_id,
+            exp_clusters,
+            ref_strand,
+            intensity_only,
+            major_genome_build,
+            hg_genome_build,
         })
     }
-    pub fn major(&self) -> &str {
-        self.build
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_matches(|c| c <= ' ')
+
+    fn getIlmnStrandFromManifest(
+        columns: &ColumnMap,
+        line: &Fields,
+    ) -> NativeResult<IlluminaStrand> {
+        Self::getIlluminaStrandFromManifest(columns, line, "IlmnStrand")
     }
-    pub fn indel(&self) -> bool {
+
+    fn getRefStrandFromManifest(columns: &ColumnMap, line: &Fields) -> NativeResult<Strand> {
+        let Some(s) = Self::getColumnValueIfPresentInManifest(columns, line, "RefStrand")? else {
+            return Ok(Strand::NONE);
+        };
+        Ok(Strand::decodeChar(s.chars().next().ok_or(
+            "java.lang.StringIndexOutOfBoundsException: String index out of range: 0",
+        )?))
+    }
+
+    fn getSourceStrandFromManifest(
+        columns: &ColumnMap,
+        line: &Fields,
+    ) -> NativeResult<IlluminaStrand> {
+        Self::getIlluminaStrandFromManifest(columns, line, "SourceStrand")
+    }
+
+    fn getIlluminaStrandFromManifest(
+        columns: &ColumnMap,
+        line: &Fields,
+        key: &str,
+    ) -> NativeResult<IlluminaStrand> {
+        match Self::getColumnValueIfPresentInManifest(columns, line, key)? {
+            Some(s) => Ok(IlluminaStrand::valueOf(&s)?),
+            None => Ok(IlluminaStrand::NONE),
+        }
+    }
+    fn getIntensityOnlyFromManifest(columns: &ColumnMap, line: &Fields) -> NativeResult<bool> {
+        match Self::getColumnValueIfPresentInManifest(columns, line, "Intensity_Only")?.as_deref() {
+            Some("1") => Ok(true),
+            None | Some("0") => Ok(false),
+            Some(value) => Err(format!(
+                "picard.PicardException: Unrecognized value ('{value}') for 'Intensity_Only'"
+            )
+            .into()),
+        }
+    }
+    fn getColumnValueIfPresentInManifest(
+        columns: &ColumnMap,
+        line: &Fields,
+        key: &str,
+    ) -> NativeResult<Option<String>> {
+        match columns.get(key) {
+            Some(&i) => field_at(line, i),
+            None => Ok(None),
+        }
+    }
+    const MISSING_COLUMN: &'static str = r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because the return value of "java.util.Map.get(Object)" is null"#;
+
+    fn getColumnValue(
+        columns: &ColumnMap,
+        line: &Fields,
+        key: &str,
+    ) -> NativeResult<Option<String>> {
+        let i = *columns.get(key).ok_or(Self::MISSING_COLUMN)?;
+        field_at(line, i)
+    }
+
+    pub fn parseIntOrNull(s: Option<&str>) -> Option<i32> {
+        let value = s?;
+        if value.is_ascii() {
+            value.parse().ok()
+        } else {
+            integer::parseInt(&JStr::from(value)).ok()
+        }
+    }
+    pub fn isValidManifestRecordLine(
+        num_columns: i32,
+        line: Option<&[Option<String>]>,
+    ) -> NativeResult<bool> {
+        let Some(row) = line.filter(|r| r.len() as i32 == num_columns) else {
+            return Ok(false);
+        };
+        let first = row.first().ok_or(
+            "java.lang.ArrayIndexOutOfBoundsException: Index 0 out of bounds for length 0",
+        )?;
+        Ok(!first.as_deref().ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.startsWith(String)" because "line[0]" is null"#)?.starts_with('['))
+    }
+
+    pub fn copy<'a>(record: impl Into<Option<&'a Self>>) -> NativeResult<Self> {
+        let record=record.into().ok_or(r#"java.lang.NullPointerException: Cannot invoke "picard.arrays.illumina.IlluminaManifestRecord.getIndex()" because "record" is null"#)?;
+        // The copy constructor calls getChr(), while toString() uses the raw field.
+        Ok(Self {
+            chr: Some(record.getChr()?.to_owned()),
+            ..record.clone()
+        })
+    }
+    pub fn getLine(&self) -> String {
+        let fields = self.original_line.borrow();
+        let mut result = String::new();
+        for (i, value) in fields.iter().enumerate() {
+            if i != 0 {
+                result.push(',');
+            }
+            if let Some(value) = value {
+                result.push_str(value);
+            }
+        }
+        result
+    }
+    pub fn getIlmnId(&self) -> Option<&str> {
+        self.ilmn_id.as_deref()
+    }
+    pub fn getName(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+    pub fn getIlmnStrand(&self) -> IlluminaStrand {
+        self.ilmn_strand
+    }
+    pub fn getSnp(&self) -> &str {
+        &self.snp
+    }
+    pub fn isIndel(&self) -> bool {
         matches!(self.snp.as_str(), "[D/I]" | "[I/D]")
     }
-    pub fn ambiguous(&self) -> bool {
+    pub fn isAmbiguous(&self) -> bool {
         matches!(self.snp.as_str(), "[A/T]" | "[T/A]" | "[C/G]" | "[G/C]")
     }
-}
-impl std::fmt::Display for Assay {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
+    pub fn isSnp(&self) -> bool {
+        !self.isIndel()
+    }
+    pub fn getAddressAId(&self) -> Option<&str> {
+        self.address_a_id.as_deref()
+    }
+    pub fn getAlleleAProbeSeq(&self) -> Option<&str> {
+        self.allele_a_probe_seq.as_deref()
+    }
+    pub fn getAddressBId(&self) -> Option<&str> {
+        self.address_b_id.as_deref()
+    }
+    pub fn getAlleleBProbeSeq(&self) -> Option<&str> {
+        self.allele_b_probe_seq.as_deref()
+    }
+    pub fn getGenomeBuild(&self) -> &str {
+        &self.genome_build
+    }
+    pub fn getMajorGenomeBuild(&self) -> &str {
+        &self.major_genome_build
+    }
+    pub fn getHgGenomeBuild(&self) -> Option<&str> {
+        self.hg_genome_build.as_deref()
+    }
+    pub fn setHgGenomeBuild(&mut self, value: Option<String>) {
+        self.hg_genome_build = value;
+    }
+    pub fn getChr(&self) -> NativeResult<&str> {
+        let chr=self.chr.as_deref().ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.trim()" because "this.chr" is null"#)?;
+        Ok(if chr.trim_matches(|c| c <= ' ') == "XY" {
+            "X"
+        } else {
+            chr
+        })
+    }
+    pub fn getPosition(&self) -> i32 {
+        self.position
+    }
+    pub fn getPloidy(&self) -> Option<&str> {
+        self.ploidy.as_deref()
+    }
+    pub fn getSpecies(&self) -> Option<&str> {
+        self.species.as_deref()
+    }
+    pub fn getSource(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+    pub fn getSourceVersion(&self) -> Option<&str> {
+        self.source_version.as_deref()
+    }
+    pub fn getSourceStrand(&self) -> IlluminaStrand {
+        self.source_strand
+    }
+    pub fn getSourceSeq(&self) -> Option<&str> {
+        self.source_seq.as_deref()
+    }
+    pub fn getTopGenomicSeq(&self) -> Option<&str> {
+        self.top_genomic_seq.as_deref()
+    }
+    pub fn getBeadSetId(&self) -> i32 {
+        self.bead_set_id
+    }
+    pub fn getExpClusters(&self) -> Option<&str> {
+        self.exp_clusters.as_deref()
+    }
+    pub fn getRefStrand(&self) -> Strand {
+        self.ref_strand
+    }
+    pub fn getIntensityOnly(&self) -> bool {
+        self.intensity_only
+    }
+
+    pub fn getMajorGenomeBuildFor(genome_build: Option<&str>) -> NativeResult<&str> {
+        let build=genome_build.ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.indexOf(int)" because "genomeBuild" is null"#)?;
+        Ok(build
+            .split_once('.')
+            .map_or(build, |(major, _)| major)
+            .trim_matches(|c| c <= ' '))
+    }
+    pub fn getHgGenomeBuildFor(major: Option<&str>) -> &'static str {
+        match major {
+            Some("35") => "HG17",
+            Some("36") => "HG18",
+            Some("37") => "HG19",
+            _ => "UNKNOWN",
+        }
+    }
+    pub fn getIndex(&self) -> i32 {
+        self.index
+    }
+    pub fn toString(&self) -> String {
+        format!(
             "IlluminaManifestRecord{{name='{}', snp='{}', chr='{}', position={}}}",
-            self.name, self.snp, self.chrom, self.pos
+            self.name.as_deref().unwrap_or("null"),
+            self.snp,
+            self.chr.as_deref().unwrap_or("null"),
+            self.position
         )
+    }
+}
+
+impl fmt::Display for IlluminaManifestRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.toString())
     }
 }

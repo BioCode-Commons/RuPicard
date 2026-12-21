@@ -4,10 +4,7 @@ use crate::helpers::hts_vcf::unmapped;
 use crate::picard::cmdline::command_line_program::Clp;
 use crate::picard::nio::picard_hts_path::PicardHtsPath;
 
-use ruhtsjdk::htsjdk::{
-    samtools::{SAMSequenceDictionary, SamReaderFactory},
-    variant::vcf::VCFHeaderLineError,
-};
+use ruhtsjdk::htsjdk::samtools::{SAMSequenceDictionary, SamReaderFactory};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
@@ -86,23 +83,6 @@ impl Progress {
     }
 }
 
-pub(crate) fn inputs<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    class: &str,
-) -> Result<Vec<JavaString>, Fault> {
-    let Value::List(values) = hts_records::field(clp, class, "INPUT")? else {
-        return Err(Fault::Internal("missing INPUT".into()));
-    };
-    values
-        .into_iter()
-        .map(|v| match v {
-            Value::HtsPath { raw, .. } => PicardHtsPath::new(raw).to_file(clp.ch),
-            Value::File(path) => Ok(path),
-            _ => Err(Fault::Internal("bad INPUT path".into())),
-        })
-        .collect()
-}
-
 /// Optional SAM header dictionary. Only .dict paths pass these rules.
 pub(crate) fn dictionary<T: Transport>(
     clp: &mut Clp<'_, T>,
@@ -118,8 +98,4 @@ pub(crate) fn dictionary<T: Transport>(
         .getFileHeaderPath(path.to_string_lossy())
         .map_err(unmapped)?;
     Ok(Some(h.getSequenceDictionary().clone()))
-}
-
-pub(crate) fn header_error<T: Transport>(ch: &mut Channel<T>, e: VCFHeaderLineError) -> Fault {
-    hts_records::exception(ch, e.className(), Some(e.getMessage()))
 }

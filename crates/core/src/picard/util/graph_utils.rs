@@ -1,8 +1,7 @@
 //! Port of `picard/util/GraphUtils.java` (owner: U-BASE).
 
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_spi::functions::{History, Key, orders};
+use rupicard_jdk::java::lang::{j_str::JStr, object::JavaHash};
+use std::cmp::Ordering;
 
 /// Each node and its cluster number, in the iteration order of stock's map.
 pub type Clusters<'a, Node> = Vec<(&'a Node, i32)>;
@@ -85,63 +84,17 @@ impl<Node: PartialEq> Graph<Node> {
         }
     }
 
-    /// Pass the whole graph. Stock collects one map across all connected components,
-    /// and its iteration order affects which optical duplicate represents a cluster.
-    /// `key` must give the Java key for each node, including null.
-    pub fn cluster<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        key: impl Fn(&Node) -> Key,
-    ) -> Result<Clusters<'_, Node>, Fault> {
-        let mut result = Self::cluster_batch(std::slice::from_ref(self), ch, caps, key)?;
-        Ok(result.remove(0))
-    }
-
-    /// Like [`cluster`](Self::cluster) for independent whole graphs in input order.
-    /// Each graph has one history. The JVM can process several in one request.
-    pub fn cluster_batch<'a, T: Transport>(
-        graphs: &'a [Self],
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        key: impl Fn(&Node) -> Key,
-    ) -> Result<Vec<Clusters<'a, Node>>, Fault> {
-        let mut histories = Vec::with_capacity(graphs.len());
-        for graph in graphs {
-            let mut history = History::new();
-            // Register in getNodes order so a place is also a node index.
-            let places: Vec<_> = graph
-                .get_nodes()
-                .iter()
-                .map(|node| history.key(key(node)))
-                .collect();
-            let map = history.to_map(&places);
-            history.ask(map);
-            histories.push(history);
-        }
-
-        let mut results = Vec::with_capacity(graphs.len());
-        for (graph, maps) in graphs.iter().zip(orders(ch, caps, &histories)?) {
-            let order = &maps[0]; // one ask per history
-            let clusters = graph.cluster_of_each_node();
-            if order.len() != clusters.len() {
-                return Err(Fault::Internal(format!(
-                    "ORDERS returned {} places for {} graph nodes",
-                    order.len(),
-                    clusters.len()
-                )));
-            }
-            let mut entries = Vec::with_capacity(order.len());
-            for &place in order {
-                let i = place as usize;
-                let node = graph.nodes.get(i).ok_or_else(|| {
-                    Fault::Internal(format!("ORDERS returned graph node index {place}"))
-                })?;
-                entries.push((node, clusters[i]));
-            }
-            results.push(entries);
-        }
-        Ok(results)
+    /// Return the exact component representatives in the traversal order of
+    /// the map built by the sequential Java collector.
+    pub fn cluster(&self) -> Clusters<'_, Node>
+    where
+        Node: GraphKey,
+    {
+        let components = self.cluster_of_each_node();
+        map_order(&self.nodes)
+            .into_iter()
+            .map(|i| (&self.nodes[i], components[i]))
+            .collect()
     }
 }
 
@@ -149,7 +102,9 @@ impl<Node: PartialEq> Graph<Node> {
 fn join_nodes(grouping: &mut [usize], node_id1: usize, node_id2: usize) {
     let rep_node1 = find_rep_node(grouping, node_id1);
     let rep_node2 = find_rep_node(grouping, node_id2);
-    grouping[rep_node1] = rep_node2;
+    if rep_node1 != rep_node2 {
+        grouping[rep_node1] = rep_node2;
+    }
 }
 
 /// Union-find with path compression: the root of `node_id`.
@@ -162,4 +117,338 @@ fn find_rep_node(grouping: &mut [usize], mut node_id: usize) -> usize {
         node_id = std::mem::replace(&mut grouping[node_id], representative);
     }
     representative
+}
+
+/// The order of a component map can decide which optical duplicate survives.
+/// Only these operations need the hash and comparison semantics of the key.
+pub trait GraphKey: PartialEq {
+    fn graph_hash(&self) -> i32;
+    fn graph_compare(&self, other: &Self) -> Ordering;
+}
+
+impl GraphKey for i32 {
+    fn graph_hash(&self) -> i32 {
+        self.java_hash()
+    }
+    fn graph_compare(&self, other: &Self) -> Ordering {
+        self.cmp(other)
+    }
+}
+
+// OpticalDuplicateFinder numbers its nodes with nonnegative Java integers.
+impl GraphKey for usize {
+    fn graph_hash(&self) -> i32 {
+        *self as i32
+    }
+    fn graph_compare(&self, other: &Self) -> Ordering {
+        self.cmp(other)
+    }
+}
+
+impl GraphKey for str {
+    fn graph_hash(&self) -> i32 {
+        self.java_hash()
+    }
+    fn graph_compare(&self, other: &Self) -> Ordering {
+        self.encode_utf16().cmp(other.encode_utf16())
+    }
+}
+
+impl GraphKey for String {
+    fn graph_hash(&self) -> i32 {
+        self.java_hash()
+    }
+    fn graph_compare(&self, other: &Self) -> Ordering {
+        self.as_str().graph_compare(other.as_str())
+    }
+}
+
+impl GraphKey for JStr {
+    fn graph_hash(&self) -> i32 {
+        self.java_hash()
+    }
+    fn graph_compare(&self, other: &Self) -> Ordering {
+        self.as_units().cmp(other.as_units())
+    }
+}
+
+impl<K: GraphKey + ?Sized> GraphKey for &K {
+    fn graph_hash(&self) -> i32 {
+        K::graph_hash(*self)
+    }
+    fn graph_compare(&self, other: &Self) -> Ordering {
+        K::graph_compare(*self, *other)
+    }
+}
+
+impl<K: GraphKey> GraphKey for Option<K> {
+    fn graph_hash(&self) -> i32 {
+        self.as_ref().map_or(0, GraphKey::graph_hash)
+    }
+
+    fn graph_compare(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Some(a), Some(b)) => a.graph_compare(b),
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Less,
+            (Some(_), None) => Ordering::Greater,
+        }
+    }
+}
+
+/// Only the insertion and traversal rules of the JDK 17 map are needed here.
+/// The graph has already removed duplicate keys. Buckets follow putIfAbsent
+/// order, including early growth when a chain gets its ninth entry.
+fn map_order<K: GraphKey>(keys: &[K]) -> Vec<usize> {
+    let hashes: Vec<i32> = keys
+        .iter()
+        .map(|key| {
+            let h = key.graph_hash() as u32;
+            (h ^ (h >> 16)) as i32
+        })
+        .collect();
+    // Tree bins compare the spread hash as a signed int before comparing keys.
+    let compare = |a: usize, b: usize| {
+        hashes[a]
+            .cmp(&hashes[b])
+            .then_with(|| keys[a].graph_compare(&keys[b]))
+    };
+    let mut bins = Vec::new();
+    bins.resize_with(16, Bin::default);
+    for (i, &hash) in hashes.iter().enumerate() {
+        let n = bins.len();
+        let bin = &mut bins[(hash as usize) & (n - 1)];
+        let grow = if bin.tree.is_some() {
+            bin.add_to_tree(i, &compare);
+            false
+        } else {
+            bin.order.push(i);
+            if bin.order.len() > 8 && n >= 64 {
+                bin.build_tree(&compare);
+            }
+            bin.order.len() > 8 && n < 64
+        };
+        if n < (1 << 30) && (grow || i + 1 > n / 4 * 3) {
+            let mut next = Vec::new();
+            next.resize_with(2 * n, Bin::default);
+            for (slot, bucket) in bins.into_iter().enumerate() {
+                let Some(&first) = bucket.order.first() else {
+                    continue;
+                };
+                let bit = |k: usize| (hashes[k] as usize) & n;
+                let side = bit(first);
+                if bucket.order.iter().all(|&k| bit(k) == side) {
+                    // An unsplit tree keeps its existing links and root.
+                    next[slot + side] = bucket;
+                    continue;
+                }
+                for k in bucket.order {
+                    next[slot + bit(k)].order.push(k);
+                }
+                // A split preserves the linked order. A side with at most
+                // six entries reverts to an ordinary list.
+                if bucket.tree.is_some() {
+                    for j in [slot, slot + n] {
+                        if next[j].order.len() > 6 {
+                            next[j].build_tree(&compare);
+                        }
+                    }
+                }
+            }
+            bins = next;
+        }
+    }
+    bins.into_iter().flat_map(|b| b.order).collect()
+}
+
+#[derive(Default)]
+struct Bin {
+    order: Vec<usize>,
+    tree: Option<Box<Tree>>,
+}
+
+impl Bin {
+    fn promote_root(&mut self) {
+        if let Some(tree) = &self.tree {
+            let root = tree.links[tree.root].node;
+            if let Some(at) = self.order.iter().position(|&n| n == root) {
+                self.order[..=at].rotate_right(1);
+            }
+        }
+    }
+
+    fn build_tree(&mut self, compare: &impl Fn(usize, usize) -> Ordering) {
+        let mut tree = Tree {
+            root: 0,
+            links: vec![Link {
+                node: self.order[0],
+                parent: None,
+                children: [None; 2],
+                red: false,
+            }],
+        };
+        for &node in &self.order[1..] {
+            tree.insert(node, compare);
+        }
+        self.tree = Some(Box::new(tree));
+        self.promote_root();
+    }
+
+    fn add_to_tree(&mut self, node: usize, compare: &impl Fn(usize, usize) -> Ordering) {
+        if let Some(tree) = &mut self.tree {
+            // In a tree bin a new key enters the iteration chain immediately
+            // after its search parent, then the balanced root moves to front.
+            let parent = tree.insert(node, compare);
+            let at = self
+                .order
+                .iter()
+                .position(|&n| n == parent)
+                .map_or(self.order.len(), |i| i + 1);
+            self.order.insert(at, node);
+            self.promote_root();
+        }
+    }
+}
+
+// Branch indices are local to this bucket. Only Link::node indexes the graph.
+struct Tree {
+    root: usize,
+    links: Vec<Link>,
+}
+
+struct Link {
+    node: usize,
+    parent: Option<usize>,
+    children: [Option<usize>; 2],
+    red: bool,
+}
+
+impl Tree {
+    fn insert(&mut self, node: usize, compare: &impl Fn(usize, usize) -> Ordering) -> usize {
+        let mut parent = self.root;
+        loop {
+            let side = usize::from(compare(node, self.links[parent].node).is_gt());
+            if let Some(child) = self.links[parent].children[side] {
+                parent = child;
+            } else {
+                let child = self.links.len();
+                self.links.push(Link {
+                    node,
+                    parent: Some(parent),
+                    children: [None; 2],
+                    red: true,
+                });
+                self.links[parent].children[side] = Some(child);
+                self.rebalance(child);
+                return self.links[parent].node;
+            }
+        }
+    }
+
+    /// Rotate so the child on the specified side takes its parent's place.
+    fn raise(&mut self, parent: usize, child: usize, side: usize) {
+        let inner = self.links[child].children[1 - side];
+        self.links[parent].children[side] = inner;
+        if let Some(i) = inner {
+            self.links[i].parent = Some(parent);
+        }
+        let above = self.links[parent].parent;
+        self.links[child].parent = above;
+        if let Some(g) = above {
+            let branch = usize::from(self.links[g].children[1] == Some(parent));
+            self.links[g].children[branch] = Some(child);
+        } else {
+            self.root = child;
+        }
+        self.links[child].children[1 - side] = Some(parent);
+        self.links[parent].parent = Some(child);
+    }
+
+    fn rebalance(&mut self, mut child: usize) {
+        while let Some(parent) = self.links[child].parent
+            && self.links[parent].red
+        {
+            let Some(grand) = self.links[parent].parent else {
+                break;
+            };
+            let side = usize::from(self.links[grand].children[1] == Some(parent));
+            if let Some(uncle) = self.links[grand].children[1 - side]
+                && self.links[uncle].red
+            {
+                self.links[parent].red = false;
+                self.links[uncle].red = false;
+                self.links[grand].red = true;
+                child = grand;
+                continue;
+            }
+            let middle = if self.links[parent].children[side] == Some(child) {
+                parent
+            } else {
+                self.raise(parent, child, 1 - side);
+                child
+            };
+            self.links[middle].red = false;
+            self.links[grand].red = true;
+            self.raise(grand, middle, side);
+            break;
+        }
+        self.links[self.root].red = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_representatives_and_traversal_are_independent() {
+        let mut graph = Graph::new();
+        for n in [47, 64, -7, 0, 32, 3] {
+            graph.add_node(n);
+        }
+        assert_eq!(graph.add_node(32), 4);
+        graph.add_edge(47, 32);
+        graph.add_edge(64, -7);
+        graph.add_edge(64, 32);
+        graph.add_edge(32, 64);
+        graph.add_edge(47, 47);
+        assert_eq!(graph.get_nodes(), &[47, 64, -7, 0, 32, 3]);
+        assert_eq!(graph.cluster_of_each_node(), [1, 1, 1, 3, 1, 5]);
+        let entries: Vec<_> = graph.cluster().into_iter().map(|(&n, c)| (n, c)).collect();
+        assert_eq!(
+            entries,
+            [(64, 1), (0, 3), (32, 1), (3, 5), (-7, 1), (47, 1)]
+        );
+    }
+
+    #[test]
+    fn the_eleventh_colliding_integer_promotes_a_tree_root() {
+        let mut graph = Graph::new();
+        for i in 0..11 {
+            graph.add_node(i * 64);
+        }
+        let order: Vec<_> = graph
+            .cluster()
+            .into_iter()
+            .map(|(&n, c)| {
+                assert_eq!(n, c * 64);
+                c
+            })
+            .collect();
+        assert_eq!(order, [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10]);
+    }
+
+    #[test]
+    fn string_keys_follow_utf16_and_null_is_a_distinct_node() {
+        let mut graph = Graph::new();
+        assert_eq!(graph.add_node(None), 0);
+        assert_eq!(graph.add_node(Some(String::new())), 1);
+        assert_eq!(graph.add_node(None), 0);
+        graph.add_edge(None, Some("Aa".to_owned()));
+        graph.add_edge(Some("BB".to_owned()), Some("Aa".to_owned()));
+        assert_eq!(graph.cluster_of_each_node(), [0, 1, 0, 0]);
+        assert_eq!(graph.cluster().len(), 4);
+        assert_eq!("Aa".graph_hash(), "BB".graph_hash());
+        assert!("\u{10000}".graph_compare("\u{e000}").is_lt());
+    }
 }

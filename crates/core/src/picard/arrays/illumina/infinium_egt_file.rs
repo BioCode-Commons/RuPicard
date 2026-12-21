@@ -1,15 +1,11 @@
 //! Port of picard.arrays.illumina.InfiniumEGTFile.
 #![allow(non_snake_case)]
 
-use super::{
-    infinium_data_file::{Error, IO, InfiniumDataFile, Input, PICARD, Parsed},
-    infinium_vcf_fields::InfiniumVcfFields,
-};
+use super::{infinium_data_file::InfiniumDataFile, infinium_vcf_fields::InfiniumVcfFields};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fs::File,
-    io::Cursor,
     ops::{Deref, DerefMut},
     path::Path,
 };
@@ -206,65 +202,4 @@ impl InfiniumEGTFile {
     pub fn getManifestName(&self) -> &str {
         &self.manifestName
     }
-}
-
-// The GTC and extended-manifest consumers still expect a row-oriented
-// representation. Both adapters use the same native parser as the CLI.
-pub(in crate::picard::arrays) struct Cluster {
-    pub n: [i32; WIDTH],
-    pub dev_r: [f32; WIDTH],
-    pub mean_r: [f32; WIDTH],
-    pub dev_theta: [f32; WIDTH],
-    pub mean_theta: [f32; WIDTH],
-    pub score: f32,
-}
-
-pub(in crate::picard::arrays) struct Egt {
-    pub clusters: Vec<Cluster>,
-    pub names: BTreeMap<String, usize>,
-}
-
-pub(in crate::picard::arrays) fn parse(f: Input<'_>) -> Parsed<Egt> {
-    let file = InfiniumDataFile::new(Cursor::new(f.0.to_vec()), false)
-        .and_then(InfiniumEGTFile::parse)
-        .map_err(|e| {
-            let message = e.to_string();
-            if message == "java.io.EOFException" {
-                return Error::Eof;
-            }
-            for class in [
-                IO,
-                PICARD,
-                "java.lang.NegativeArraySizeException",
-                "java.lang.OutOfMemoryError",
-            ] {
-                if let Some(detail) = message
-                    .strip_prefix(class)
-                    .and_then(|s| s.strip_prefix(": "))
-                {
-                    return Error::Message(class, detail.to_owned());
-                }
-            }
-            Error::Message(IO, message)
-        })?;
-    let clusters = file
-        .totalScore
-        .iter()
-        .enumerate()
-        .map(|(i, &score)| Cluster {
-            n: file.n[i],
-            dev_r: file.devR[i],
-            mean_r: file.meanR[i],
-            dev_theta: file.devTheta[i],
-            mean_theta: file.meanTheta[i],
-            score,
-        })
-        .collect();
-    let names = file
-        .rsNames
-        .into_iter()
-        .enumerate()
-        .map(|(i, name)| (name, i))
-        .collect();
-    Ok(Egt { clusters, names })
 }

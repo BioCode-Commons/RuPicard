@@ -4,13 +4,24 @@ use ruhtsjdk::htsjdk::samtools::{
     DuplicateScoringStrategy, SAMRecord, SAMRecordError, ScoringStrategy,
 };
 
-pub(crate) const FR: u8 = 3;
-pub(crate) const RF: u8 = 5;
+use super::{
+    read_ends::ReadEnds,
+    read_ends_for_mark_duplicates_with_barcodes::ReadEndsForMarkDuplicatesWithBarcodes,
+};
+use crate::picard::sam::util::physical_location::DelegatesLocation;
+use std::ops::{Deref, DerefMut};
+
+pub(crate) const FR: u8 = ReadEnds::FR as u8;
+pub(crate) const RF: u8 = ReadEnds::RF as u8;
 
 // ReadEndsForMarkDuplicates.SIZE_OF includes reference and object overhead.
 // The optional three barcode ints add 12. Neither is Rust's size_of.
 pub(crate) fn size_of(barcodes: bool) -> i32 {
-    if barcodes { 81 } else { 69 }
+    if barcodes {
+        ReadEndsForMarkDuplicatesWithBarcodes::getSizeOf()
+    } else {
+        ReadEndsForMarkDuplicates::getSizeOf()
+    }
 }
 
 pub(crate) use rupicard_spi::markdup_sort::End;
@@ -29,12 +40,7 @@ pub(crate) trait ReadEnd: Sized {
 }
 
 fn orientation(a: bool, b: bool) -> u8 {
-    match (a, b) {
-        (false, false) => 2,
-        (false, true) => FR,
-        (true, true) => 4,
-        (true, false) => RF,
-    }
+    ReadEnds::getOrientationByte(a, b) as u8
 }
 
 impl ReadEnd for End {
@@ -150,9 +156,85 @@ impl Ranges {
     }
 }
 
-pub struct ReadEndsForMarkDuplicates;
+/// Read-end state for duplicate scoring and spill records. The two file
+/// indices are signed 64-bit offsets, even when the coordinates fit in i32.
+#[derive(Debug)]
+pub struct ReadEndsForMarkDuplicates {
+    pub ends: ReadEnds,
+    pub score: i16,
+    pub read1_index_in_file: i64,
+    pub read2_index_in_file: i64,
+    pub duplicate_set_size: i32,
+}
+
+impl Default for ReadEndsForMarkDuplicates {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Deref for ReadEndsForMarkDuplicates {
+    type Target = ReadEnds;
+    fn deref(&self) -> &ReadEnds {
+        &self.ends
+    }
+}
+
+impl DerefMut for ReadEndsForMarkDuplicates {
+    fn deref_mut(&mut self) -> &mut ReadEnds {
+        &mut self.ends
+    }
+}
+
+impl DelegatesLocation for ReadEndsForMarkDuplicates {}
+
+impl Clone for ReadEndsForMarkDuplicates {
+    fn clone(&self) -> Self {
+        Self::from_read(self)
+    }
+}
+
 #[allow(non_snake_case)]
 impl ReadEndsForMarkDuplicates {
+    // Picard estimates memory for the sort buffer using a fixed JVM object cost.
+    pub const SIZE_OF: i32 = 1 + 5 * 2 + 5 * 4 + 8 * 2 + 1 + 8 + 13;
+
+    pub const fn getSizeOf() -> i32 {
+        Self::SIZE_OF
+    }
+
+    pub fn new() -> Self {
+        Self {
+            ends: ReadEnds::default(),
+            score: 0,
+            read1_index_in_file: -1,
+            read2_index_in_file: -1,
+            duplicate_set_size: -1,
+        }
+    }
+
+    /// Picard's copy constructor omits both the transient optical flag
+    /// and the duplicate set size. This also affects barcode decoding.
+    pub fn from_read(read: &Self) -> Self {
+        Self {
+            ends: ReadEnds {
+                is_optical_duplicate: false,
+                ..read.ends
+            },
+            score: read.score,
+            read1_index_in_file: read.read1_index_in_file,
+            read2_index_in_file: read.read2_index_in_file,
+            duplicate_set_size: -1,
+        }
+    }
+
+    pub fn toString(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.read1_index_in_file, self.read1_coordinate, self.score
+        )
+    }
+
     pub fn isSingleEndReadKnownFragment(
         rec: &SAMRecord,
     ) -> crate::picard::cmdline::command_line_program::NativeResult<bool> {

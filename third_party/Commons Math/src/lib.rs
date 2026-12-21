@@ -6,6 +6,6 @@ pub mod combinatorics;
 pub mod distribution;
 pub mod error;
 pub mod inference;
-mod logarithm;
+pub mod logarithm;
 pub mod random;
 pub mod special;

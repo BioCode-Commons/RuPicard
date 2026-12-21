@@ -13,12 +13,16 @@ use rupicard_core::picard::arrays::collect_arrays_variant_calling_metrics::Colle
 use rupicard_core::picard::arrays::combine_genotyping_array_vcfs::CombineGenotypingArrayVcfs;
 use rupicard_core::picard::arrays::create_baf_regress_metrics_file::CreateBafRegressMetricsFile;
 use rupicard_core::picard::arrays::create_verify_id_intensity_contamination_metrics_file::CreateVerifyIDIntensityContaminationMetricsFile;
+use rupicard_core::picard::arrays::gtc_to_vcf::GtcToVcf;
 use rupicard_core::picard::arrays::illumina::bpm_to_normalization_manifest_csv::BpmToNormalizationManifestCsv;
+use rupicard_core::picard::arrays::illumina::compare_gtc_files::CompareGtcFiles;
+use rupicard_core::picard::arrays::illumina::create_extended_illumina_manifest::CreateExtendedIlluminaManifest;
 use rupicard_core::picard::arrays::merge_ped_into_vcf::MergePedIntoVcf;
 use rupicard_core::picard::arrays::vcf_to_adpc::VcfToAdpc;
 use rupicard_core::picard::cmdline::command_line_program::{
     NativeCommandLine, native_double_text, parse_native_double,
 };
+use rupicard_core::picard::fastq::bam_to_bfq::BamToBfq;
 use rupicard_core::picard::flow::flow_based_argument_collection::FlowBasedArgumentCollection;
 use rupicard_core::picard::sam::add_comments_to_bam::AddCommentsToBam;
 use rupicard_core::picard::sam::calculate_read_group_checksum::CalculateReadGroupChecksum;
@@ -315,6 +319,13 @@ impl Options {
                 }
                 parsed.values.remove(key);
                 parsed.supplied.remove(key);
+            }
+            if raw == "null"
+                && tool == "BamToBfq"
+                && (key == "READ_CHUNK_SIZE" || (legacy && key == "INCLUDE_NON_PF_READS"))
+            {
+                parsed.supplied.insert(key.clone(), vec![raw]);
+                continue;
             }
             if raw == "null" && tool == "DownsampleSam" && key == "RANDOM_SEED" {
                 parsed
@@ -916,6 +927,115 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 opts.flag("CREATE_INDEX", true),
             );
         }
+        "BamToBfq" => {
+            let input = opts.req("INPUT")?;
+            let dir = opts.req("ANALYSIS_DIR")?;
+            let present = |key| opts.opt(key).is_some();
+            if present("OUTPUT_FILE_PREFIX") {
+                if present("FLOWCELL_BARCODE") || present("LANE") {
+                    return Err(
+                        "OUTPUT_FILE_PREFIX cannot be used with FLOWCELL_BARCODE or LANE".into(),
+                    );
+                }
+            } else {
+                opts.req("FLOWCELL_BARCODE")?;
+            }
+            opts.req("PAIRED_RUN")?;
+            if present("RUN_BARCODE") && present("READ_NAME_PREFIX") {
+                return Err("RUN_BARCODE cannot be used with READ_NAME_PREFIX".into());
+            }
+            let text = |key| opts.opt(key).map(str::to_owned);
+            let integer = |key| opts.opt(key).map(str::parse::<i32>).transpose();
+            let mut job = BamToBfq {
+                flowcell_barcode: text("FLOWCELL_BARCODE"),
+                output_file_prefix: text("OUTPUT_FILE_PREFIX"),
+                read_name_prefix: text("READ_NAME_PREFIX"),
+                run_barcode: text("RUN_BARCODE"),
+                reference_sequence: text("REFERENCE_SEQUENCE"),
+                lane: integer("LANE")?,
+                paired_run: Some(opts.flag("PAIRED_RUN", false)),
+                clip_adapters: opts.flag("CLIP_ADAPTERS", true),
+                bases_to_write: integer("BASES_TO_WRITE")?,
+                reads_to_align: integer("READS_TO_ALIGN")?,
+                ..Default::default()
+            };
+            if opts.supplied.contains_key("READ_CHUNK_SIZE") {
+                job.read_chunk_size = integer("READ_CHUNK_SIZE")?;
+            }
+            if opts.supplied.contains_key("INCLUDE_NON_PF_READS") {
+                job.include_non_pf_reads = opts.opt("INCLUDE_NON_PF_READS").map(|v| v == "true");
+            }
+            job.customCommandLineValidation()?;
+            return job.doWork(input, dir);
+        }
+        "GtcToVcf" => {
+            let program = NativeCommandLine {
+                name: tool,
+                command: "",
+                legacy: opts.legacy,
+            };
+            let job = GtcToVcf {
+                input: opts.req("INPUT")?,
+                output: opts.req("OUTPUT")?,
+                reference: if GtcToVcf::requiresReference() {
+                    opts.req("REFERENCE_SEQUENCE")?
+                } else {
+                    ""
+                },
+                manifest: opts.req("EXTENDED_ILLUMINA_MANIFEST")?,
+                cluster: opts.req("CLUSTER_FILE")?,
+                bpm: opts.req("ILLUMINA_BEAD_POOL_MANIFEST_FILE")?,
+                sample_alias: opts.req("SAMPLE_ALIAS")?,
+                expected_gender: opts.opt("EXPECTED_GENDER"),
+                pipeline_version: opts.opt("PIPELINE_VERSION"),
+                analysis_version_number: opts
+                    .opt("ANALYSIS_VERSION_NUMBER")
+                    .map(str::parse)
+                    .transpose()?,
+                gender_gtc: opts.opt("GENDER_GTC"),
+                fingerprint_vcf: opts.opt("FINGERPRINT_GENOTYPES_VCF_FILE"),
+                strict: opts.flag("DO_NOT_ALLOW_CALLS_ON_ZEROED_OUT_ASSAYS", false),
+                max_records: opts.int("MAX_RECORDS_IN_RAM", 500_000)?,
+                tmp_dirs: opts.all("TMP_DIR"),
+                picard_version: program.getVersion(),
+            };
+            let dict = job.customCommandLineValidation()?;
+            return job.doWork(dict);
+        }
+        "CreateExtendedIlluminaManifest" => {
+            let job = CreateExtendedIlluminaManifest {
+                input: opts.req("INPUT")?,
+                output: opts.req("OUTPUT")?,
+                report: opts.req("REPORT_FILE")?,
+                reference: CreateExtendedIlluminaManifest::makeReferenceArgumentCollection(
+                    opts.req("REFERENCE_SEQUENCE")?,
+                ),
+                bad: opts.opt("BAD_ASSAYS_FILE"),
+                cluster: opts.opt("CLUSTER_FILE"),
+                db: opts.opt("DBSNP_FILE"),
+                duplicates: opts.flag("FLAG_DUPLICATES", true),
+                target: opts.opt("TARGET_BUILD").unwrap_or("37"),
+                builds: opts.all("SUPPORTED_BUILD"),
+                references: opts.all("SUPPORTED_REFERENCE_FILE"),
+                chains: opts.all("SUPPORTED_CHAIN_FILE"),
+            };
+            job.customCommandLineValidation()?;
+            return job.doWork();
+        }
+        "CompareGtcFiles" => {
+            let inputs = opts.all("INPUT");
+            // Only the legacy parser enforces minElements and maxElements.
+            // Barclay checks presence, then doWork reads positions 0 and 1.
+            if opts.legacy && inputs.len() != 2 {
+                return Err("Option INPUT must be specified exactly twice.".into());
+            }
+            opts.req("INPUT")?;
+            return CompareGtcFiles::default().doWork(
+                inputs,
+                opts.req("ILLUMINA_BEAD_POOL_MANIFEST_FILE")?,
+                opts.opt("VERBOSITY").unwrap_or("INFO"),
+            );
+        }
         "BpmToNormalizationManifestCsv" => {
             return BpmToNormalizationManifestCsv::doWork(
                 opts.req("INPUT")?,
@@ -1461,7 +1581,12 @@ mod tests {
             for d in schema.tool(t.name) {
                 let label = format!("--{}", d.long);
                 let count = |s: &str| {
-                    s.lines()
+                    // Wrapped usage examples can start a line with an option.
+                    // Only the sections after the version declare arguments.
+                    s.split_once("Version:3.5.0\n")
+                        .expect("version precedes the argument sections")
+                        .1
+                        .lines()
                         .filter(|line| line.split([',', ' ']).next() == Some(label.as_str()))
                         .count()
                 };

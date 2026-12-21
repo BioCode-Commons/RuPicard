@@ -1,546 +1,646 @@
-//! Port of `picard/arrays/illumina/CreateExtendedIlluminaManifest.java` (owner: T32B).
+//! Port of picard.arrays.illumina.CreateExtendedIlluminaManifest.
+#![allow(non_snake_case)]
 
 use super::{
-    build37_extended_illumina_manifest::{EXTENDED, VERSION},
-    build37_extended_illumina_manifest_record::Extended,
-    build37_extended_illumina_manifest_record_creator::Creator,
-    illumina_manifest::{Manifest, csv, npe},
-    illumina_manifest_record::Assay,
-    infinium_data_file::{self as data, Input},
-    infinium_egt_file,
+    build37_extended_illumina_manifest::Build37ExtendedIlluminaManifest as Header,
+    build37_extended_illumina_manifest_record::{
+        Build37ExtendedIlluminaManifestRecord as Record, Flag,
+    },
+    build37_extended_illumina_manifest_record_creator::Build37ExtendedIlluminaManifestRecordCreator as Creator,
+    illumina_manifest::IlluminaManifest,
+    infinium_egt_file::InfiniumEGTFile,
 };
-use crate::{
-    helpers::{
-        hts_records::field,
-        hts_vcf::{file, unmapped},
-        hts_vcf2::Progress,
-    },
-    picard::{
-        cmdline::command_line_program::{Clp, Program},
-        nio::picard_hts_path::PicardHtsPath,
-        picard_exception::throwable,
-        vcf::by_interval_list_variant_context_iterator::ByIntervalListVariantContextIterator,
-    },
+use crate::picard::{
+    cmdline::command_line_program::NativeResult,
+    vcf::by_interval_list_variant_context_iterator::ByIntervalListVariantContextIterator,
 };
 use ruhtsjdk::htsjdk::{
     samtools::{
         reference::ReferenceSequenceFileFactory,
-        util::{Interval, IntervalList},
+        util::{IOUtil, Interval, IntervalList},
     },
-    variant::utils::SAMSequenceDictionaryExtractor,
+    tribble::{TribbleException, annotation::Strand},
+    variant::{utils::SAMSequenceDictionaryExtractor, vcf::VCFFileReader},
 };
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::{
-    bytes,
-    runtime::{self, Level},
-};
+use rupicard_jdk::java::util::date::now_string;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     io::{BufWriter, Write},
+    path::Path,
 };
 
-const CLASS: &str = "picard.arrays.illumina.CreateExtendedIlluminaManifest";
-#[derive(Default)]
-pub struct CreateExtendedIlluminaManifest;
-struct Options {
-    input: JavaString,
-    output: JavaString,
-    report: JavaString,
-    reference: JavaString,
-    bad: Option<JavaString>,
-    cluster: Option<JavaString>,
-    db: Option<JavaString>,
-    duplicates: bool,
-}
-fn options<T: Transport>(clp: &mut Clp<'_, T>) -> Result<Options, Fault> {
-    let mut optional = |key| match field(clp, CLASS, key)? {
-        Value::File(s) => Ok(Some(s)),
-        Value::Null => Ok(None),
-        v => Err(unmapped(format!("{v:?}"))),
-    };
-    Ok(Options {
-        bad: optional("BAD_ASSAYS_FILE")?,
-        cluster: optional("CLUSTER_FILE")?,
-        db: optional("DBSNP_FILE")?,
-        input: file(clp, CLASS, "INPUT")?,
-        output: file(clp, CLASS, "OUTPUT")?,
-        report: file(clp, CLASS, "REPORT_FILE")?,
-        reference: clp
-            .reference_sequence
-            .clone()
-            .ok_or_else(|| unmapped("reference"))?,
-        duplicates: field(clp, CLASS, "FLAG_DUPLICATES")? == Value::Bool(true),
-    })
+pub struct ReferenceArgumentCollection<'a>(&'a str);
+impl<'a> ReferenceArgumentCollection<'a> {
+    pub fn getReferenceFile(&self) -> &'a str {
+        self.0
+    }
 }
 
-impl<T: Transport> Program<T> for CreateExtendedIlluminaManifest {
-    fn reference_hts_path(&mut self, clp: &mut Clp<'_, T>) -> Result<Option<PicardHtsPath>, Fault> {
-        clp.file_reference_hts_path(
-            "picard.arrays.illumina.CreateExtendedIlluminaManifest$1",
-            "REFERENCE_SEQUENCE",
-        )
+pub struct CreateExtendedIlluminaManifest<'a> {
+    pub input: &'a str,
+    pub output: &'a str,
+    pub report: &'a str,
+    pub reference: ReferenceArgumentCollection<'a>,
+    pub bad: Option<&'a str>,
+    pub cluster: Option<&'a str>,
+    pub db: Option<&'a str>,
+    pub duplicates: bool,
+    pub target: &'a str,
+    pub builds: &'a [String],
+    pub references: &'a [String],
+    pub chains: &'a [String],
+}
+
+// java.io.File.getAbsolutePath preserves embedded dot components.
+fn absolute(path: &str) -> NativeResult<String> {
+    let path = if Path::new(path).is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()?.join(path).display().to_string()
+    };
+    let mut result = String::with_capacity(path.len());
+    for part in path.split('/').filter(|s| !s.is_empty()) {
+        result.push('/');
+        result.push_str(part);
     }
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        let o = options(clp)?;
-        for path in [
-            Some(&o.input),
-            o.cluster.as_ref(),
-            o.db.as_ref(),
-            Some(&o.reference),
-        ]
-        .into_iter()
-        .flatten()
+    if result.is_empty() {
+        result.push('/');
+    }
+    Ok(result)
+}
+
+fn output(path: &str) -> NativeResult<BufWriter<File>> {
+    let file=File::create(path).map_err(|e|{
+ let desc=e.to_string();
+ let reason=desc.split(" (os error ").next().unwrap_or(&desc);
+ format!("picard.PicardException: {path} ({reason})\nCaused by: java.io.FileNotFoundException: {path} ({reason})")
+ })?;
+    Ok(BufWriter::new(file))
+}
+
+impl<'a> CreateExtendedIlluminaManifest<'a> {
+    pub fn makeReferenceArgumentCollection(file: &'a str) -> ReferenceArgumentCollection<'a> {
+        ReferenceArgumentCollection(file)
+    }
+    pub fn customCommandLineValidation(&self) -> NativeResult<()> {
+        for path in std::iter::once(self.input)
+            .chain(self.cluster)
+            .chain(self.db)
+            .chain(std::iter::once(self.reference.getReferenceFile()))
+            .chain(
+                self.references
+                    .iter()
+                    .chain(self.chains)
+                    .map(String::as_str),
+            )
         {
-            bytes::assert_file_is_readable(clp.ch, path)?;
+            IOUtil::assertFileIsReadable(path).map_err(|e| format!("{}: {e}", e.className()))?;
         }
-        // Routing requires build 37 without additional liftover inputs.
-        Ok((o.duplicates && o.cluster.is_none()).then(|| {
-            vec![Some(JavaString::of(
-                "In order to flag duplicates, a CLUSTER_FILE must be supplied",
-            ))]
-        }))
-    }
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let o = options(clp)?;
-        match run(clp.ch, &o) {
-            Err(Fault::Thrown(t)) if runtime::token_instanceof(clp.ch, t.id, data::IO)? => {
-                Err(throwable(clp.ch, data::PICARD, t.message(), Some(&t)))
-            }
-            result => result,
+        let mut errors = Vec::new();
+        if self.target != Creator::BUILD_37 {
+            errors.push("Currently this tool only supports Build 37");
         }
-    }
-}
-fn info<T: Transport>(ch: &mut Channel<T>, text: &str) -> Result<(), Fault> {
-    runtime::log(ch, CLASS, Level::Info, None, &[Value::str(text)])
-}
-fn absolute<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<String, Fault> {
-    Ok(runtime::file_absolute_path(ch, path)?.to_string_lossy())
-}
-fn create<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<BufWriter<File>, Fault> {
-    File::create(path.to_string_lossy())
-        .map(BufWriter::new)
-        .map_err(|_| bytes::stream_open_error(ch, path, true))
-}
-fn run<T: Transport>(ch: &mut Channel<T>, o: &Options) -> Result<i32, Fault> {
-    let path = o.reference.to_string_lossy();
-    let dict = SAMSequenceDictionaryExtractor::extractDictionary(&path)
-        .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?
-        .ok_or_else(|| unmapped("missing reference dictionary"))?;
-    let mut progress = Progress::new(ch, CLASS, 10_000, "Processed")?;
-    let mut reference =
-        ReferenceSequenceFileFactory::getReferenceSequenceFile(path).map_err(unmapped)?;
-    let mut m = Manifest::open(ch, &o.input, false)?;
-    bytes::assert_file_is_writable(ch, &o.output)?;
-    if let Some(bad) = &o.bad {
-        bytes::assert_file_is_writable(ch, bad)?;
-    }
-    bytes::assert_file_is_writable(ch, &o.report)?;
-    let mut sites = [
-        IntervalList::withDictionary(dict.clone()),
-        IntervalList::withDictionary(dict),
-    ];
-    let mut creator = Creator::default();
-    info(
-        ch,
-        "Phase 1.  First Pass through the manifest.  Build coordinate map for dupe flagging and make SNP and indel-specific interval lists for parsing dbSnp",
-    )?;
-    let mut records = Vec::new();
-    // Manifest.iterator has another level of lookahead above the CSV parser.
-    let mut next = Some(
-        m.parser
-            .next_fields()
-            .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?,
-    );
-    while (records.len() as i32) < m.loci {
-        let Some(row) = next.take() else { break };
-        if row.len() != m.columns.len()
-            || row[0]
-                .as_deref()
-                .ok_or_else(|| {
-                    npe(
-                        ch,
-                        "Cannot invoke \"String.startsWith(String)\" because \"line[0]\" is null",
-                    )
-                })?
-                .starts_with('[')
-        {
-            break;
+        if self.duplicates && self.cluster.is_none() {
+            errors.push("In order to flag duplicates, a CLUSTER_FILE must be supplied");
         }
-        progress.advance(ch, 1, "0", 0)?;
-        if m.parser
-            .has_next()
-            .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?
-        {
-            next = Some(
-                m.parser
-                    .next_fields()
-                    .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?,
-            );
-        }
-        let a = Assay::parse(ch, &m.columns, row)?;
-        let r = creator.create(ch, a, reference.as_mut())?;
-        if !r.failed() {
-            let p = r.pos.ok_or_else(|| unmapped("position"))?;
-            let length = r.a.len().max(r.b.len()) as i32;
-            sites[usize::from(r.assay.indel())]
-                .add(Interval::new(r.chrom.as_str(), p, p.wrapping_add(length)))
-                .map_err(unmapped)?;
-        }
-        records.push(r);
-    }
-    for list in &mut sites {
-        list.sort();
-    }
-    info(
-        ch,
-        "Phase 2.  Parse dbSnpVCF and build SNP and indel-specific locus to rsId maps",
-    )?;
-    let mut rs = [BTreeMap::new(), BTreeMap::new()];
-    if let Some(db) = &o.db {
-        for (i, msg) in ["SNP-specific", "indel-specific"].into_iter().enumerate() {
-            info(ch, msg)?;
-            let mut progress = Progress::new(ch, CLASS, 10_000, "Processed")?;
-            let read_error =
-                |ch: &mut Channel<T>, error: Box<dyn std::error::Error>| match error
-                    .downcast::<std::io::Error>()
-                {
-                    Ok(e) => crate::helpers::hts_vcf::read_error(ch, db, *e),
-                    Err(e) => unmapped(e),
-                };
-            let mut reader =
-                ruhtsjdk::htsjdk::variant::vcf::VCFFileReader::new(db.to_string_lossy())
-                    .map_err(|e| read_error(ch, e.into()))?;
-            let mut rows = ByIntervalListVariantContextIterator::new(&mut reader, &sites[i])
-                .map_err(|e| read_error(ch, e))?;
-            while rows.hasNext() {
-                let vc = rows.next().map_err(|e| read_error(ch, e))?;
-                progress.advance(ch, 1, vc.getContig(), vc.getStart())?;
-                for p in vc.getStart()..=vc.getEnd() {
-                    rs[i].insert((vc.getContig().to_owned(), p), vc.getID().to_owned());
+        let n = self.builds.len();
+        let m = self.references.len();
+        let k = self.chains.len();
+        if (n, m, k) != (0, 0, 0) {
+            if n == 0 || m == 0 || k == 0 {
+                errors.push("Parameters for 'SUPPORTED_BUILD', 'SUPPORTED_REFERENCE_FILE', and 'SUPPORTED_CHAIN_FILE' must ALL be specified or not at all.");
+            } else {
+                if n != m {
+                    errors.push("The number of inputs for 'SUPPORTED_BUILD' does not match the number of inputs for 'SUPPORTED_REFERENCE_FILE'");
+                }
+                if n != k {
+                    errors.push("The number of inputs for 'SUPPORTED_BUILD' does not match the number of inputs for 'SUPPORTED_CHAIN_FILE'");
                 }
             }
         }
-    }
-    if o.duplicates {
-        info(ch, "Loading the egt file for duplicate resolution")?;
-        let path = o.cluster.as_ref().ok_or_else(|| unmapped("cluster"))?;
-        let result = data::read(ch, path)
-            .and_then(|v| infinium_egt_file::parse(Input(&v)).map_err(|e| e.fault(ch)));
-        let egt = data::wrap_io(ch, path, "reading cluster", result)?;
-        duplicates(ch, &mut records, &egt)?;
-    }
-    let mut out = create(ch, &o.output)?;
-    let (last, header) = m
-        .header
-        .split_last()
-        .ok_or_else(|| unmapped("empty header"))?;
-    let width = last.len();
-    for row in header {
-        writeln!(out, "{}", csv(row)).map_err(unmapped)?;
-    }
-    let mut add = |key: &str, value: String| {
-        writeln!(out, "{key},{value}{}", ",".repeat(width.saturating_sub(2))).map_err(unmapped)
-    };
-    add(VERSION, "2.0".into())?;
-    add("Target Build", "37".into())?;
-    add("Target Reference File", absolute(ch, &o.reference)?)?;
-    if let Some(path) = &o.cluster {
-        add("Cluster File", absolute(ch, path)?)?;
-    }
-    if let Some(path) = &o.db {
-        add("dbSNP File", absolute(ch, path)?)?;
-    }
-    writeln!(
-        out,
-        "{}\n[Assay]{}\n{},{}",
-        csv(last),
-        ",".repeat(width - 1),
-        m.columns.join(","),
-        EXTENDED.join(",")
-    )
-    .map_err(unmapped)?;
-    info(ch, "Phase 3.  Generate the Extended Illumina Manifest")?;
-    let mut progress = Progress::new(ch, CLASS, 10_000, "Processed")?;
-    for batch in records.chunks_mut(512) {
-        let positions: Vec<_> = batch
-            .iter()
-            .map(|r| f64::from(r.pos.unwrap_or_default()))
-            .collect();
-        let formatted = runtime::decimal_batch(ch, "0", &positions)?;
-        for (r, pos) in batch.iter_mut().zip(formatted) {
-            progress.advance(ch, 1, "0", 0)?;
-            let a = &r.assay;
-            r.rs = rs[usize::from(a.indel())]
-                .get(&(a.chrom.clone(), a.pos))
-                .cloned();
-            writeln!(
-                out,
-                "{},{},{},{},{},{},{},{}",
-                csv(&a.row),
-                r.chrom,
-                r.pos
-                    .map_or_else(|| "null".into(), |_| pos.to_string_lossy()),
-                r.reference,
-                r.a,
-                r.b,
-                r.rs.as_deref().unwrap_or("null"),
-                r.flag
-            )
-            .map_err(unmapped)?;
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n").into())
         }
     }
-    out.flush().map_err(unmapped)?;
-    drop(out);
-    if let Some(path) = &o.bad {
-        let mut bad = create(ch, path)?;
-        writeln!(bad,"## The following assays were marked by CreateExtendedIlluminaManifest as Unparseable (input file: {})\n#IlmnId,Name,GenomeBuild,Chr,MapInfo,FailureFlag",absolute(ch,&o.input)?).map_err(unmapped)?;
-        for batch in records.chunks(512) {
-            let positions: Vec<_> = batch
-                .iter()
-                .filter(|r| r.failed())
-                .map(|r| f64::from(r.assay.pos))
-                .collect();
-            if positions.is_empty() {
-                continue;
-            }
-            let formatted = runtime::decimal_batch(ch, "0", &positions)?;
-            for (r, pos) in batch.iter().filter(|r| r.failed()).zip(formatted) {
-                let a = &r.assay;
-                writeln!(
-                    bad,
-                    "{},{},{},{},{},{}",
-                    a.id,
-                    a.name,
-                    a.build,
-                    a.chrom,
-                    pos.to_string_lossy(),
-                    r.flag
-                )
-                .map_err(unmapped)?;
-            }
-        }
-        bad.flush().map_err(unmapped)?;
-    }
-    report(ch, o, &records, &creator)?;
-    Ok(0)
-}
 
-fn duplicates<T: Transport>(
-    ch: &mut Channel<T>,
-    records: &mut [Extended],
-    egt: &infinium_egt_file::Egt,
-) -> Result<(), Fault> {
-    use rupicard_spi::functions::{self, Container, History, Key, Order, Step};
-
-    // The coordinate map has one put per distinct key. Preserve that history
-    // for the stream collecting duplicate groups into its second map.
-    let caps = crate::helpers::hts_wgs::caps(ch)?;
-    let mut index = BTreeMap::new();
-    let mut groups = Vec::new();
-    let mut steps = Vec::new();
-    for (chunk, batch) in records.chunks(4096).enumerate() {
-        let positions: Vec<_> = batch
-            .iter()
-            .map(|r| f64::from(r.pos.unwrap_or_default()))
-            .collect();
-        let formatted = runtime::decimal_batch(ch, "0", &positions)?;
-        for (i, (r, pos)) in batch.iter().zip(formatted).enumerate() {
-            if r.failed() {
-                continue;
-            }
-            let mut key = format!("{}:{pos}.{}", r.chrom, r.reference);
-            if r.a != r.reference {
-                key.push('.');
-                key.push_str(&r.a);
-            }
-            if r.b != r.a && r.b != r.reference {
-                key.push('.');
-                key.push_str(&r.b);
-            }
-            let group = *index.entry(key).or_insert_with_key(|s| {
-                let id = groups.len();
-                steps.push(Step::Put(Key::Value(Value::str(s))));
-                groups.push(Vec::new());
-                id
-            });
-            groups[group].push(chunk * 4096 + i);
+    pub fn doWork(&self) -> NativeResult<i32> {
+        let reference = self.reference.getReferenceFile();
+        let dict = SAMSequenceDictionaryExtractor::extractDictionary(reference)
+            .map_err(|e| format!("htsjdk.samtools.SAMException: {e}"))?;
+        // Picard opens the target first and opens each supported build in argument
+        // order, even when a later entry replaces the reader for the same build.
+        let mut readers = BTreeMap::new();
+        let mut chains = BTreeMap::new();
+        let open = |path: &str| {
+            ReferenceSequenceFileFactory::getReferenceSequenceFile(path).map_err(|e| e.toString())
+        };
+        readers.insert(self.target.to_owned(), open(reference)?);
+        for ((build, path), chain) in self.builds.iter().zip(self.references).zip(self.chains) {
+            readers.insert(build.clone(), open(path)?);
+            chains.insert(build.clone(), chain.into());
         }
-    }
-    drop(index);
-    let mut map = Order::new(Container::HashMap(None));
-    let order = map.after(ch, &caps, &steps)?;
-    map.release(ch)?;
-    let mut history = History::new();
-    let mut keys = Vec::new();
-    let mut duplicates = Vec::new();
-    for id in order {
-        let id = id as usize;
-        if groups[id].len() > 1 {
-            let Step::Put(key) = &steps[id] else {
-                return Err(unmapped("unexpected coordinate map removal"));
-            };
-            keys.push(history.key(key.clone()));
-            duplicates.push(&groups[id]);
+        let manifest = IlluminaManifest::new(self.input)?;
+        for path in std::iter::once(self.output)
+            .chain(self.bad)
+            .chain(std::iter::once(self.report))
+        {
+            IOUtil::assertFileIsWritable(path).map_err(|e| format!("{}: {e}", e.className()))?;
         }
-    }
-    let collected = history.to_map(&keys);
-    history.ask(collected);
-    for &id in &functions::orders(ch, &caps, &[history])?[0][0] {
-        let group = duplicates[id as usize];
-        let mut best = None;
-        for &i in group {
-            let idx=egt.names.get(&records[i].assay.name).ok_or_else(||npe(ch,"Cannot invoke \"java.lang.Float.floatValue()\" because the return value of \"java.util.Map.get(Object)\" is null"))?;
-            let score = egt.clusters[*idx].score;
-            if best.is_none_or(|(_, s): (_, f32)| {
-                !s.is_nan() && (score.is_nan() || score.total_cmp(&s).is_gt())
-            }) {
-                best = Some((i, score));
+        let dict = dict.ok_or("java.lang.NullPointerException: missing reference dictionary")?;
+        let mut sites = [
+            IntervalList::withDictionary(dict.clone()),
+            IntervalList::withDictionary(dict),
+        ];
+        let mut creator = Creator::from_readers(self.target, readers, chains);
+        let mut records = Vec::new();
+        let mut first = manifest.iterator();
+        while first.hasNext()? {
+            let r = creator.createRecord(&first.next()?)?;
+            if !r.isFail() {
+                let length = r.getAlleleA()?.length().max(r.getAlleleB()?.length());
+                let chr = r
+                    .getB37Chr()
+                    .ok_or("java.lang.NullPointerException: missing b37Chr")?;
+                let pos = r
+                    .getB37Pos()
+                    .ok_or("java.lang.NullPointerException: missing b37Pos")?;
+                sites[usize::from(!r.isSnp())]
+                    .add(Interval::new(chr, pos, pos.wrapping_add(length)))
+                    .map_err(|e| format!("java.lang.IllegalArgumentException: {e}"))?;
             }
+            records.push(r);
         }
-        for &i in group {
-            if Some(i) != best.map(|p| p.0) {
-                records[i].flag = "DUPE".into();
+        for list in &mut sites {
+            list.sort();
+        }
+        let rs = if let Some(db) = self.db {
+            [
+                Self::generateLocusToRsidMap(db, &sites[0])?,
+                Self::generateLocusToRsidMap(db, &sites[1])?,
+            ]
+        } else {
+            [HashMap::new(), HashMap::new()]
+        };
+        let dupes = self
+            .duplicates
+            .then(|| self.flagDuplicates(&records))
+            .transpose()?;
+        let mut out = output(self.output)?;
+        let mut stats = ManifestStatistics::new(self.target);
+        let result = (|| -> NativeResult<()> {
+            self.writeExtendedIlluminaManifestHeaders(&manifest, &mut out)?;
+            for r in &mut records {
+                // Picard queries the unshifted source locus even after a successful liftover.
+                let locus = format!("{}.{}", r.getChr()?, r.getPosition());
+                r.setRsId(rs[usize::from(!r.isSnp())].get(&locus).cloned());
+                if !r.isFail()
+                    && let Some(ids) = &dupes
+                {
+                    r.setDupe(ids.contains(&r.getIndex()));
+                }
+                stats.updateStatistics(r)?;
+                writeln!(out, "{}", r.getLine()?)?;
             }
+            out.flush()?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            // The Java method leaves this writer unclosed on a record or header failure.
+            let _ = out.into_parts();
+            return Err(e);
         }
-    }
-    Ok(())
-}
-
-fn report<T: Transport>(
-    ch: &mut Channel<T>,
-    o: &Options,
-    records: &[Extended],
-    creator: &Creator,
-) -> Result<(), Fault> {
-    let mut s = format!(
-        "CreateExtendedIlluminaManifest (version: 2.0) Report For: {}\nGenerated on: {}\nUsing Illumina Manifest: {}\n",
-        bytes::file_name(ch, &o.output)?.to_string_lossy(),
-        runtime::now(ch)?.1.to_string_lossy(),
-        absolute(ch, &o.input)?
-    );
-    if o.duplicates {
-        s.push_str("Duplicates were flagged\n");
-    }
-    if let Some(path) = &o.cluster {
-        s.push_str(&format!("Using Illumina EGT: {}\n", absolute(ch, path)?));
-    }
-    s.push('\n');
-    if creator.inferred || !creator.unsupported.is_empty() {
-        s.push_str("NOTES / Warnings:\n");
-        if creator.inferred {
-            s.push_str("REF_STRAND was NOT defined in the manifest.  We have inferred it from sequence / strand information in the manifest.\n");
+        drop(out);
+        if let Some(path) = self.bad {
+            self.writeBadAssaysFile(path, &records)?;
         }
-        if !creator.unsupported.is_empty() {
-            s.push_str("Records were found within the manifest on Genome Builds for which you have not provided liftover information.\n They have been failed with the flag: UNSUPPORTED_GENOME_BUILD\n The following unexpected Genome Builds were found: ");
-            s.push_str(
-                &creator
-                    .unsupported
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-            s.push('\n');
+        let name = Path::new(self.output)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let mut s = format!(
+            "CreateExtendedIlluminaManifest (version: 2.0) Report For: {name}\nGenerated on: {}\nUsing Illumina Manifest: {}\n",
+            now_string(),
+            absolute(self.input)?
+        );
+        if self.duplicates {
+            s.push_str("Duplicates were flagged\n");
+        }
+        if let Some(path) = self.cluster {
+            s.push_str(&format!("Using Illumina EGT: {}\n", absolute(path)?));
         }
         s.push('\n');
+        let inferred = !creator.isRefStrandDefinedInManifest();
+        let unsupported = creator.getUnsupportedBuilds();
+        if inferred || !unsupported.is_empty() {
+            s.push_str("NOTES / Warnings:\n");
+            if inferred {
+                s.push_str("REF_STRAND was NOT defined in the manifest.  We have inferred it from sequence / strand information in the manifest.\n");
+            }
+            if !unsupported.is_empty() {
+                s.push_str("Records were found within the manifest on Genome Builds for which you have not provided liftover information.\n They have been failed with the flag: UNSUPPORTED_GENOME_BUILD\n The following unexpected Genome Builds were found: ");
+                let mut names: Vec<_> = unsupported.iter().map(String::as_str).collect();
+                names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+                s.push_str(&names.join(", "));
+                s.push('\n');
+            }
+            s.push('\n');
+        }
+        stats.logStatistics(self.report, s)?;
+        Ok(0)
     }
-    let mut out = create(ch, &o.report)?;
-    out.write_all(s.as_bytes()).map_err(unmapped)?;
-    let mut builds = BTreeMap::new();
-    let mut counts = BTreeMap::new();
-    let mut total = [0; 2];
-    let mut failed = [0; 2];
-    let mut ambiguous = [0; 2];
-    for r in records {
-        let a = &r.assay;
-        let i = usize::from(a.indel());
-        total[i] += 1;
-        failed[i] += i32::from(r.failed());
-        *builds.entry(a.major()).or_insert(0) += 1;
-        *counts.entry((i, r.flag.as_str())).or_insert(0) += 1;
-        if !r.failed() && a.ambiguous() && matches!(a.reference.as_str(), "+" | "-") {
-            ambiguous[usize::from(a.reference == "-")] += 1;
+
+    fn flagDuplicates(&self, records: &[Record]) -> NativeResult<BTreeSet<i32>> {
+        let path = self.cluster.ok_or("java.lang.NullPointerException")?;
+        let file = InfiniumEGTFile::new(path).map_err(|e| -> Box<dyn std::error::Error> {
+            if e.is::<std::io::Error>() || e.to_string().starts_with("java.io.") {
+                format!(
+                    "picard.PicardException: Error reading cluster file '{}'\nCaused by: {e}",
+                    absolute(path).unwrap_or_else(|_| path.to_owned())
+                )
+                .into()
+            } else {
+                e
+            }
+        })?;
+        let scores = file
+            .rsNameToIndex
+            .iter()
+            .map(|(k, &i)| (k.as_str(), file.totalScore[i as usize]))
+            .collect();
+        Self::flagDuplicatesWithScores(records, &scores)
+    }
+    pub fn flagDuplicatesWithScores(
+        records: &[Record],
+        scores: &HashMap<&str, f32>,
+    ) -> NativeResult<BTreeSet<i32>> {
+        // Groups are independent. Within each group Java's max keeps the first
+        // encounter on equal scores and Double.compare orders NaN after infinity.
+        let mut groups: BTreeMap<String, Vec<&Record>> = BTreeMap::new();
+        for r in records {
+            let reference = r.getSnpRefAllele().unwrap_or("null");
+            let a = r
+                .getSnpAlleleA()
+                .ok_or("java.lang.NullPointerException: missing allele A")?;
+            let b = r
+                .getSnpAlleleB()
+                .ok_or("java.lang.NullPointerException: missing allele B")?;
+            let pos = r
+                .getB37Pos()
+                .map_or_else(|| "null".to_owned(), |v| v.to_string());
+            let mut key = format!("{}:{pos}.{reference}", r.getB37Chr().unwrap_or("null"));
+            if a != reference {
+                key.push('.');
+                key.push_str(a);
+            }
+            if b != a && b != reference {
+                key.push('.');
+                key.push_str(b);
+            }
+            if !r.isFail() {
+                groups.entry(key).or_default().push(r);
+            }
+        }
+        let mut ids = BTreeSet::new();
+        for group in groups.values().filter(|g| g.len() > 1) {
+            let mut best = None;
+            for record in group {
+                let &score=record.getName().and_then(|name|scores.get(name)).ok_or(
+ r#"java.lang.NullPointerException: Cannot invoke "java.lang.Float.floatValue()" because the return value of "java.util.Map.get(Object)" is null"#)?;
+                if best.is_none_or(|(_, s): (_, f32)| {
+                    !s.is_nan() && (score.is_nan() || score.total_cmp(&s).is_gt())
+                }) {
+                    best = Some((record.getIndex(), score));
+                }
+            }
+            for r in group {
+                if Some(r.getIndex()) != best.map(|(i, _)| i) {
+                    ids.insert(r.getIndex());
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    fn writeBadAssaysFile(&self, path: &str, records: &[Record]) -> NativeResult<()> {
+        let mut out = output(path)?;
+        writeln!(
+            out,
+            "## The following assays were marked by CreateExtendedIlluminaManifest as Unparseable (input file: {})\n#IlmnId,Name,GenomeBuild,Chr,MapInfo,FailureFlag",
+            absolute(self.input)?
+        )?;
+        for r in records.iter().filter(|r| r.isFail()) {
+            writeln!(
+                out,
+                "{},{},{},{},{},{}",
+                r.getIlmnId().unwrap_or_default(),
+                r.getName().unwrap_or_default(),
+                r.getGenomeBuild(),
+                r.getChr()?,
+                r.getPosition(),
+                r.getFlag().ok_or("java.lang.NullPointerException")?.name()
+            )?;
+        }
+        out.flush()?;
+        Ok(())
+    }
+
+    pub fn generateLocusToRsidMap(
+        path: &str,
+        sites: &IntervalList,
+    ) -> NativeResult<HashMap<String, String>> {
+        let mut ids = HashMap::new();
+        let mut reader = VCFFileReader::withRequirement(path, true).map_err(|e| {
+            // RuHTSJDK carries the Java feature-reader error inside an io::Error.
+            let Some(failure) = e
+                .get_ref()
+                .and_then(|err| err.downcast_ref::<TribbleException>())
+            else {
+                return format!("java.io.IOException: {e}");
+            };
+            let mut message = failure.toString();
+            let mut cause = failure.getCause();
+            while let Some(err) = cause {
+                message.push_str("\nCaused by: ");
+                if let Some(t) = err.downcast_ref::<TribbleException>() {
+                    message.push_str(&t.toString());
+                } else if err.is::<std::io::Error>() {
+                    message.push_str("java.io.IOException: ");
+                    message.push_str(&err.to_string());
+                } else {
+                    message.push_str(&err.to_string());
+                }
+                cause = err.source();
+            }
+            message
+        })?;
+        let mut rows = ByIntervalListVariantContextIterator::new(&mut reader, sites)?;
+        while rows.hasNext() {
+            let vc = rows.next()?;
+            for pos in vc.getStart()..=vc.getEnd() {
+                ids.insert(format!("{}.{pos}", vc.getContig()), vc.getID().to_owned());
+            }
+        }
+        Ok(ids)
+    }
+
+    pub fn writeExtendedIlluminaManifestHeaders(
+        &self,
+        manifest: &IlluminaManifest,
+        out: &mut impl Write,
+    ) -> NativeResult<()> {
+        let (last, header) = manifest
+            .getHeaderContents()
+            .split_last()
+            .ok_or("java.lang.IndexOutOfBoundsException: Index -1 out of bounds for length 0")?;
+        let width = header
+            .first()
+            .ok_or("java.lang.NegativeArraySizeException: -1")?
+            .len();
+        let add = Self::addHeaderLine;
+        for row in header {
+            add(out, width, row)?;
+        }
+        let mut pair =
+            |name: &str, value: String| add(out, width, &[Some(name.to_owned()), Some(value)]);
+        pair(Header::EXTENDED_MANIFEST_VERSION_HEADER_NAME, "2.0".into())?;
+        pair(
+            Header::EXTENDED_MANIFEST_TARGET_BUILD_HEADER_NAME,
+            self.target.into(),
+        )?;
+        pair(
+            Header::EXTENDED_MANIFEST_TARGET_REFERENCE_HEADER_NAME,
+            absolute(self.reference.getReferenceFile())?,
+        )?;
+        if let Some(path) = self.cluster {
+            pair(
+                Header::EXTENDED_MANIFEST_CLUSTER_FILE_HEADER_NAME,
+                absolute(path)?,
+            )?;
+        }
+        if let Some(path) = self.db {
+            pair(
+                Header::EXTENDED_MANIFEST_DBSNP_FILE_HEADER_NAME,
+                absolute(path)?,
+            )?;
+        }
+        if !self.builds.is_empty() {
+            let mut builds = vec![Some(
+                Header::EXTENDED_MANIFEST_SUPPORTED_BUILD_HEADER_NAME.to_owned(),
+            )];
+            let mut refs = vec![Some(
+                Header::EXTENDED_MANIFEST_SUPPORTED_REFERENCE_HEADER_NAME.to_owned(),
+            )];
+            let mut chains = vec![Some(
+                Header::EXTENDED_MANIFEST_SUPPORTED_CHAIN_FILE_HEADER_NAME.to_owned(),
+            )];
+            for ((build, path), chain) in self.builds.iter().zip(self.references).zip(self.chains) {
+                builds.push(Some(build.clone()));
+                refs.push(Some(absolute(path)?));
+                chains.push(Some(absolute(chain)?));
+            }
+            for row in [builds, refs, chains] {
+                add(out, width, &row)?;
+            }
+        }
+        add(out, width, last)?;
+        add(out, width, &[Some("[Assay]".to_owned())])?;
+        writeln!(
+            out,
+            "{},{}",
+            manifest.getManifestFileHeaderNames().join(","),
+            Header::EXTENDED_MANIFEST_HEADERS.join(",")
+        )?;
+        Ok(())
+    }
+
+    fn addHeaderLine(
+        out: &mut impl Write,
+        width: usize,
+        fields: &[Option<String>],
+    ) -> NativeResult<()> {
+        if fields.len() > width {
+            return Err(format!("java.lang.ArrayIndexOutOfBoundsException: arraycopy: last destination index {} out of bounds for object array[{width}]",fields.len()).into());
+        }
+        for i in 0..width {
+            if i != 0 {
+                out.write_all(b",")?;
+            }
+            if let Some(Some(text)) = fields.get(i) {
+                out.write_all(text.as_bytes())?;
+            }
+        }
+        out.write_all(b"\n")?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct ManifestStatistics {
+    target: String,
+    builds: BTreeMap<String, i32>,
+    counts: BTreeMap<(usize, Flag), i32>,
+    total: [i32; 2],
+    failed: [i32; 2],
+    ambiguous: [i32; 2],
+}
+impl ManifestStatistics {
+    fn new(target: &str) -> Self {
+        Self {
+            target: target.to_owned(),
+            ..Self::default()
         }
     }
-    let count = |i, flag| counts.get(&(i, flag)).copied().unwrap_or(0);
-    let unsupported = count(0, "UNSUPPORTED_GENOME_BUILD") + count(1, "UNSUPPORTED_GENOME_BUILD");
-    let n = records.len() as i32;
-    let mut pattern = String::new();
-    let mut args = Vec::new();
-    let mut line = |name: &str, num: i32| {
-        pattern.push_str("%s: %d%n");
-        args.extend([Value::str(name), Value::Int(num)]);
-    };
-    line("Total Number of Assays", n);
-    line(
-        "Number of Assays on Build 37",
-        builds.remove("37").unwrap_or(0),
-    );
-    for (build, num) in builds {
-        line(&format!("Number of Assays on Build {build}"), num);
+    fn updateStatistics(&mut self, r: &Record) -> NativeResult<()> {
+        let i = usize::from(!r.isSnp());
+        self.total[i] += 1;
+        *self
+            .builds
+            .entry(r.getMajorGenomeBuild().to_owned())
+            .or_default() += 1;
+        let flag = r.getFlag().ok_or("java.lang.NullPointerException")?;
+        *self.counts.entry((i, flag)).or_default() += 1;
+        if r.isFail() {
+            self.failed[i] += 1;
+            match (r.isSnp(), flag) {
+                (
+                    _,
+                    Flag::ILLUMINA_FLAGGED
+                    | Flag::PROBE_SEQUENCE_MISMATCH
+                    | Flag::UNSUPPORTED_GENOME_BUILD
+                    | Flag::LIFTOVER_FAILED,
+                )
+                | (true, Flag::MISSING_ALLELE_B_PROBESEQ)
+                | (
+                    false,
+                    Flag::SOURCE_SEQUENCE_INVALID | Flag::INDEL_NOT_FOUND | Flag::INDEL_CONFLICT,
+                ) => {}
+                _ => {
+                    return Err(
+                        format!("picard.PicardException: Unhandled Flag: {}", flag.name()).into(),
+                    );
+                }
+            }
+        } else if r.isAmbiguous() {
+            match r.getRefStrand() {
+                Strand::POSITIVE => self.ambiguous[0] += 1,
+                Strand::NEGATIVE => self.ambiguous[1] += 1,
+                _ => {}
+            }
+        }
+        Ok(())
     }
-    line("Number of Assays on unsupported genome build", unsupported);
-    line("Number of Assays failing liftover", 0);
-    line(
-        "\nNumber of Assays on Build 37 or successfully lifted over",
-        n - unsupported,
-    );
-    line("Number of Passing Assays", n - failed[0] - failed[1]);
-    line(
-        "Number of Duplicated Assays",
-        count(0, "DUPE") + count(1, "DUPE"),
-    );
-    line("Number of Failing Assays", failed[0] + failed[1]);
-    for (i, kind) in ["SNPs", "Indels"].into_iter().enumerate() {
-        line(&format!("\nNumber of {kind}"), total[i]);
-        line(&format!("Number of Passing {kind}"), total[i] - failed[i]);
-        line(&format!("Number of Duplicated {kind}"), count(i, "DUPE"));
-        line(&format!("\nNumber of Failing {kind}"), failed[i]);
+    fn logStatistics(self, path: &str, mut s: String) -> NativeResult<()> {
+        let mut out = output(path)?;
+        let Self {
+            target,
+            mut builds,
+            counts,
+            total,
+            failed,
+            ambiguous,
+        } = self;
+        let n = total[0] + total[1];
+
+        let count = |i, flag| counts.get(&(i, flag)).copied().unwrap_or(0);
+        let unsupported =
+            count(0, Flag::UNSUPPORTED_GENOME_BUILD) + count(1, Flag::UNSUPPORTED_GENOME_BUILD);
+
+        let mut line = |name: &str, num: i32| {
+            s.push_str(&format!("{name}: {num}\n"));
+        };
+        line("Total Number of Assays", n);
         line(
-            &format!("Number of {kind} failed by Illumina"),
-            count(i, "ILLUMINA_FLAGGED"),
+            &format!("Number of Assays on Build {target}"),
+            builds.remove(&target).unwrap_or(0),
         );
-        if i == 0 {
-            line("Number of SNPs failed for refStrand mismatch", 0);
-            line(
-                "Number of SNPs failed for missing AlleleB ProbeSeq",
-                count(i, "MISSING_ALLELE_B_PROBESEQ"),
-            );
-            line(
-                "Number of SNPs failed for alleleA probe sequence mismatch",
-                count(i, "PROBE_SEQUENCE_MISMATCH"),
-            );
-            line("Number of ambiguous SNPs on Positive Strand", ambiguous[0]);
-            line("Number of ambiguous SNPs on Negative Strand", ambiguous[1]);
-        } else {
-            line(
-                "Number of Indels failed for probe sequence mismatch",
-                count(i, "PROBE_SEQUENCE_MISMATCH"),
-            );
-            line(
-                "Number of Indels failed for source sequence invalid",
-                count(i, "SOURCE_SEQUENCE_INVALID"),
-            );
-            line("Number of Indels not found", count(i, "INDEL_NOT_FOUND"));
-            line(
-                "Number of Indels failed for conflict",
-                count(i, "INDEL_CONFLICT"),
-            );
+        let mut builds: Vec<_> = builds.into_iter().collect();
+        builds.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+        for (build, num) in builds {
+            line(&format!("Number of Assays on Build {build}"), num);
         }
+        line("Number of Assays on unsupported genome build", unsupported);
+        let liftover_failed = count(0, Flag::LIFTOVER_FAILED) + count(1, Flag::LIFTOVER_FAILED);
+        line("Number of Assays failing liftover", liftover_failed);
+        line(
+            &format!("\nNumber of Assays on Build {target} or successfully lifted over"),
+            n - unsupported - liftover_failed,
+        );
+        line("Number of Passing Assays", n - failed[0] - failed[1]);
+        line(
+            "Number of Duplicated Assays",
+            count(0, Flag::DUPE) + count(1, Flag::DUPE),
+        );
+        line("Number of Failing Assays", failed[0] + failed[1]);
+        for (i, kind) in ["SNPs", "Indels"].into_iter().enumerate() {
+            line(&format!("\nNumber of {kind}"), total[i]);
+            line(&format!("Number of Passing {kind}"), total[i] - failed[i]);
+            line(
+                &format!("Number of Duplicated {kind}"),
+                count(i, Flag::DUPE),
+            );
+            line(&format!("\nNumber of Failing {kind}"), failed[i]);
+            line(
+                &format!("Number of {kind} failed by Illumina"),
+                count(i, Flag::ILLUMINA_FLAGGED),
+            );
+            if i == 0 {
+                line("Number of SNPs failed for refStrand mismatch", 0);
+                line(
+                    "Number of SNPs failed for missing AlleleB ProbeSeq",
+                    count(i, Flag::MISSING_ALLELE_B_PROBESEQ),
+                );
+                line(
+                    "Number of SNPs failed for alleleA probe sequence mismatch",
+                    count(i, Flag::PROBE_SEQUENCE_MISMATCH),
+                );
+                line("Number of ambiguous SNPs on Positive Strand", ambiguous[0]);
+                line("Number of ambiguous SNPs on Negative Strand", ambiguous[1]);
+            } else {
+                line(
+                    "Number of Indels failed for probe sequence mismatch",
+                    count(i, Flag::PROBE_SEQUENCE_MISMATCH),
+                );
+                line(
+                    "Number of Indels failed for source sequence invalid",
+                    count(i, Flag::SOURCE_SEQUENCE_INVALID),
+                );
+                line(
+                    "Number of Indels not found",
+                    count(i, Flag::INDEL_NOT_FOUND),
+                );
+                line(
+                    "Number of Indels failed for conflict",
+                    count(i, Flag::INDEL_CONFLICT),
+                );
+            }
+        }
+
+        out.write_all(s.as_bytes())?;
+        out.flush()?;
+        Ok(())
     }
-    out.write_all(
-        runtime::format(ch, &pattern, &args)?
-            .to_string_lossy()
-            .as_bytes(),
-    )
-    .map_err(unmapped)?;
-    out.flush().map_err(unmapped)
+}
+#[cfg(test)]
+mod tests {
+    use super::CreateExtendedIlluminaManifest as Job;
+    #[test]
+    fn header_padding_and_overflow() {
+        let mut out = Vec::new();
+        Job::addHeaderLine(
+            &mut out,
+            4,
+            &[Some("Target Build".into()), Some("37".into())],
+        )
+        .unwrap();
+        assert_eq!(out, b"Target Build,37,,\n");
+        let e = Job::addHeaderLine(&mut out, 1, &[None, None]).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "java.lang.ArrayIndexOutOfBoundsException: arraycopy: last destination index 2 out of bounds for object array[1]"
+        );
+        assert_eq!(out, b"Target Build,37,,\n");
+    }
 }

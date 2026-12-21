@@ -5,7 +5,7 @@ AddOATag	sam/AddOATag.java	Read Data Manipulation	T02	native
 AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T02	native
 BaitDesigner	util/BaitDesigner.java	Reference	T06	pending
 BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01	native
-BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04	pending
+BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04	native
 BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06	native
 BpmToNormalizationManifestCsv	arrays/illumina/BpmToNormalizationManifestCsv.java	Genotyping Arrays Manipulation	T32B	native
 BuildBamIndex	sam/BuildBamIndex.java	Read Data Manipulation	T01	native
@@ -45,13 +45,13 @@ CollectVariantCallingMetrics	vcf/CollectVariantCallingMetrics.java	Diagnostics a
 CollectWgsMetrics	analysis/CollectWgsMetrics.java	Diagnostics and Quality Control	T19	pending
 CollectWgsMetricsWithNonZeroCoverage	analysis/CollectWgsMetricsWithNonZeroCoverage.java	Diagnostics and Quality Control	T19	pending
 CombineGenotypingArrayVcfs	arrays/CombineGenotypingArrayVcfs.java	Genotyping Arrays Manipulation	T32B	native
-CompareGtcFiles	arrays/illumina/CompareGtcFiles.java	Genotyping Arrays Manipulation	T32B	pending
+CompareGtcFiles	arrays/illumina/CompareGtcFiles.java	Genotyping Arrays Manipulation	T32B	native
 CompareMetrics	analysis/CompareMetrics.java	Diagnostics and Quality Control	T07	pending
 CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22	pending
 ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Diagnostics and Quality Control	T25	pending
 ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13	pending
 CreateBafRegressMetricsFile	arrays/CreateBafRegressMetricsFile.java	Genotyping Arrays Manipulation	T07	native
-CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B	pending
+CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B	native
 CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06	native
 CreateVerifyIDIntensityContaminationMetricsFile	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	Genotyping Arrays Manipulation	T07	native
 CrosscheckFingerprints	fingerprint/CrosscheckFingerprints.java	Diagnostics and Quality Control	T24	pending
@@ -71,7 +71,7 @@ FixVcfHeader	vcf/FixVcfHeader.java	Variant Manipulation	T05	native
 GatherBamFiles	sam/GatherBamFiles.java	Read Data Manipulation	T01	native
 GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	native
 GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26	native
-GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	pending
+GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	native
 IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality Control	T25	pending
 IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C	pending
 IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	pending

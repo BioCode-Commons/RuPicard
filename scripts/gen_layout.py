@@ -72,20 +72,32 @@ OWNERSHIP = "layout/ownership.tsv"
 OWNERSHIP_SHA = "layout/ownership.sha256"
 MODULES = "layout/modules.tsv"
 NATIVE = "layout/native.tsv"
-CRATES = {name: "crates/" + name for name in ("boundary", "core", "jdk", "model", "rupicard", "spi")}
-CRATES["commons-math"] = "Commons Math"
+CRATES = {name: "crates/" + name for name in ("boundary", "core", "model", "rupicard", "spi")}
+CRATES.update({
+    "commons-math": "third_party/Commons Math",
+    "commons-io": "third_party/Commons IO",
+    "commons-lang": "third_party/Commons Lang",
+    "htsjdk": "third_party/HTSJDK",
+    "jdk": "third_party/JDK",
+    "zlib": "third_party/zlib",
+})
 PICARD = "crates/core/src/picard"
 HELPERS = "crates/core/src/helpers"
 REGISTRY_RS = "crates/rupicard/src/registry.rs"
 # area of a module row -> directory its path must lie in
 AREAS = {
+    "commons-io": CRATES["commons-io"] + "/",
+    "lang": CRATES["commons-lang"] + "/",
+    "zlib": CRATES["zlib"] + "/",
+    "zlib-private": CRATES["zlib"] + "/",
     "math": CRATES["commons-math"] + "/",
     "math-private": CRATES["commons-math"] + "/",
     "boundary": "crates/boundary/",
     "spi": "crates/spi/",
-    "jdk": "crates/jdk/",
+    "htsjdk": CRATES["htsjdk"] + "/",
+    "jdk": CRATES["jdk"] + "/",
     # L25.1: a jdk module that its parent declares as private (`mod x;`, not `pub mod x;`)
-    "jdk-private": "crates/jdk/",
+    "jdk-private": CRATES["jdk"] + "/",
     "model": "crates/model/",
     "cli": "crates/rupicard/",
     "registry": "crates/rupicard/",
@@ -393,8 +405,8 @@ def plan(model):
         d = "/".join(dirparts)
         children = trees[crate].setdefault(d, {})
         if name in children and children[name][1] != src:
-            errs.append("module name collision in crates/%s/src/%s: %s (from %s and %s)" % (
-                crate, d or ".", name, children[name][1], src))
+            errs.append("module name collision in %s/src/%s: %s (from %s and %s)" % (
+                CRATES[crate], d or ".", name, children[name][1], src))
             return
         children.setdefault(name, (kind, src))
         for i in range(len(dirparts)):
@@ -402,8 +414,8 @@ def plan(model):
             sub = dirparts[i]
             pc = trees[crate].setdefault(parent, {})
             if sub in pc and pc[sub][0] != "dir":
-                errs.append("module name collision in crates/%s/src/%s: %s is both a file and a directory" % (
-                    crate, parent or ".", sub))
+                errs.append("module name collision in %s/src/%s: %s is both a file and a directory" % (
+                    CRATES[crate], parent or ".", sub))
             else:
                 pc.setdefault(sub, ("dir", "directory"))
             trees[crate].setdefault("/".join(dirparts[:i + 1]), {})
@@ -455,7 +467,7 @@ def plan(model):
             if crate == "core" and mparts[0] == "picard":
                 errs.append("%s: core/src/picard/ is mirrored from file rows only" % m["where"])
                 continue
-            add_child(crate, mparts[:-1], mparts[-1], "private-file" if m["area"] in ("jdk-private", "math-private") else "file", src)
+            add_child(crate, mparts[:-1], mparts[-1], "private-file" if m["area"] in ("jdk-private", "math-private", "zlib-private") else "file", src)
         else:
             roots[crate].append(m["path"])
 

@@ -10,4 +10,4 @@ workspace = true
 
 [dependencies]
 rupicard-boundary = { path = "../boundary" }
-commons-math = { path = "../../Commons Math" }
+commons-math = { path = "../../third_party/Commons Math" }

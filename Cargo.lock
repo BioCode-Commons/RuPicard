@@ -1203,14 +1203,34 @@ name = "rupicard-boundary"
 version = "0.0.0"
 
 [[package]]
+name = "rupicard-commons-io"
+version = "0.0.0"
+
+[[package]]
+name = "rupicard-commons-lang"
+version = "0.0.0"
+
+[[package]]
 name = "rupicard-core"
 version = "0.0.0"
 dependencies = [
  "commons-math",
  "ruhtsjdk",
  "rupicard-boundary",
+ "rupicard-commons-io",
+ "rupicard-commons-lang",
+ "rupicard-htsjdk",
  "rupicard-jdk",
  "rupicard-spi",
+ "rupicard-zlib",
+]
+
+[[package]]
+name = "rupicard-htsjdk"
+version = "0.0.0"
+dependencies = [
+ "commons-math",
+ "rupicard-jdk",
 ]
 
 [[package]]
@@ -1228,6 +1248,10 @@ dependencies = [
  "commons-math",
  "rupicard-boundary",
 ]
+
+[[package]]
+name = "rupicard-zlib"
+version = "0.0.0"
 
 [[package]]
 name = "rustc-hash"

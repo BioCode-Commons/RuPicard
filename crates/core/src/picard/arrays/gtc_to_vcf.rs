@@ -1,704 +1,931 @@
-//! Port of `picard/arrays/GtcToVcf.java` (owner: T32B).
+//! Port of picard/arrays/GtcToVcf.java.
+#![allow(non_snake_case)]
 
 use super::illumina::{
-    arrays_control_info::CONTROLS,
-    build37_extended_illumina_manifest::VERSION,
-    build37_extended_illumina_manifest_record::Extended,
-    illumina_manifest::{Manifest, error, npe},
-    illumina_manifest_record::Assay,
-    infinium_data_file::{self as data, Input},
-    infinium_egt_file::{self, Cluster, Egt},
-    infinium_gtc_file::{self, Gtc},
-    infinium_gtc_record::Record,
-    infinium_vcf_fields::{self, GENOTYPES},
+    build37_extended_illumina_manifest::Build37ExtendedIlluminaManifest,
+    build37_extended_illumina_manifest_record::Build37ExtendedIlluminaManifestRecord,
+    illumina_manifest_record::IlluminaManifestRecord, infinium_egt_file::InfiniumEGTFile,
+    infinium_gtc_file::InfiniumGTCFile, infinium_gtc_record::InfiniumGTCRecord,
+    infinium_vcf_fields::InfiniumVcfFields,
 };
-use crate::helpers::hts_pipeline2::{Codec as SpillCodec, VcfSpill, spill};
-use crate::{
-    helpers::{
-        hts_arrays::Writer,
-        hts_records::{common, exception, field},
-        hts_vcf::{file, read_error, unmapped},
-        hts_vcf2::{Progress, header_error},
-        hts_wgs::caps,
-    },
-    picard::{
-        cmdline::command_line_program::{Clp, Program},
-        picard_exception::picard_exception_from,
-    },
-};
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::{
     samtools::{
-        SAMSequenceDictionary, reference::ReferenceSequenceFileFactory, util::SortingCollection,
+        SAMSequenceDictionary,
+        reference::ReferenceSequenceFileFactory,
+        util::{IOUtil, SortingCollection, SortingError},
     },
+    tribble::TribbleException,
     variant::{
         variantcontext::{
-            Allele, GenotypeBuilder, VariantAttribute, VariantContext, VariantContextBuilder,
-            VariantContextUtils,
+            Allele, Genotype, VariantContext, VariantContextBuilder, VariantContextComparator,
+            writer::VariantContextWriterBuilder,
         },
-        vcf::{VCFFileReader, VCFHeader, VCFHeaderLine, VCFReader, VCFRecordCodec},
+        vcf::{
+            VCFFileReader, VCFHeader, VCFHeaderLine, VCFHeaderLineError, VCFReader, VCFRecordCodec,
+        },
     },
 };
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
+use rupicard_commons_io::filename_utils::remove_extension;
+use rupicard_jdk::java::lang::{double, j_str::JStr};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
 };
-use rupicard_spi::{
-    bytes,
-    functions::{Function, math, pow_to},
-    runtime::{self, Level},
-};
-use std::{cell::RefCell, collections::HashMap};
 
-const CLASS: &str = "picard.arrays.GtcToVcf";
 #[derive(Default)]
-pub struct GtcToVcf {
-    dictionary: Option<SAMSequenceDictionary>,
+pub struct GtcToVcf<'a> {
+    pub input: &'a str,
+    pub output: &'a str,
+    pub reference: &'a str,
+    pub manifest: &'a str,
+    pub cluster: &'a str,
+    pub bpm: &'a str,
+    pub sample_alias: &'a str,
+    pub expected_gender: Option<&'a str>,
+    pub pipeline_version: Option<&'a str>,
+    pub analysis_version_number: Option<i32>,
+    pub gender_gtc: Option<&'a str>,
+    pub fingerprint_vcf: Option<&'a str>,
+    pub strict: bool,
+    pub max_records: i32,
+    pub tmp_dirs: &'a [String],
+    pub picard_version: &'a str,
 }
 
-fn optional<T: Transport>(clp: &mut Clp<'_, T>, key: &str) -> Result<Option<JavaString>, Fault> {
-    match field(clp, CLASS, key)? {
-        Value::File(s) => Ok(Some(s)),
-        Value::Null => Ok(None),
-        _ => Err(unmapped(key)),
+type Compare = Box<dyn Fn(&VariantContext, &VariantContext) -> i32>;
+struct Contexts {
+    records: SortingCollection<VariantContext, VCFRecordCodec, Compare>,
+    failure: Rc<Cell<Option<VCFHeaderLineError>>>,
+}
+
+// A dictionary lookup can first fail during a spill or during iteration.
+fn checked<T>(
+    failure: &Cell<Option<VCFHeaderLineError>>,
+    result: Result<T, SortingError>,
+) -> NativeResult<T> {
+    if let Some(e) = failure.take() {
+        return Err(format!("{}: {}", e.className(), e.getMessage()).into());
+    }
+    Ok(result.map_err(sort_failure)?)
+}
+
+fn sort_failure(e: SortingError) -> String {
+    match e.getMessage() {
+        Some(message) => format!("{}: {message}", e.className()),
+        None => e.className().to_string(),
     }
 }
-fn processing<T: Transport, R>(
-    ch: &mut Channel<T>,
-    path: &JavaString,
-    res: Result<R, Fault>,
-) -> Result<R, Fault> {
-    match res {
-        Err(Fault::Thrown(e)) if runtime::token_instanceof(ch, e.id, data::IO)? => {
-            let path = runtime::file_absolute_path(ch, path)?.to_string_lossy();
-            Err(picard_exception_from(
-                ch,
-                &JavaString::of(&format!("Error processing GTC File: {path}")),
-                &e,
-            ))
-        }
-        other => other,
+
+fn writer_failure(e: std::io::Error) -> String {
+    use ruhtsjdk::htsjdk::variant::{bcf2::BCF2Error, variantcontext::VariantContextError};
+    let inner = e.get_ref();
+    // Typed BCF failures travel inside an io::Error. Interval indexing
+    // reports invalid coordinates directly as InvalidInput.
+    if let Some(v) = inner.and_then(|cause| cause.downcast_ref::<BCF2Error>()) {
+        return format!("{}: {v}", v.className());
     }
+    if let Some(v) = inner.and_then(|cause| cause.downcast_ref::<VariantContextError>()) {
+        return format!("{}: {v}", v.className());
+    }
+    if e.kind() == std::io::ErrorKind::InvalidInput {
+        return format!("java.lang.IllegalArgumentException: {e}");
+    }
+    e.to_string()
 }
-impl<T: Transport> Program<T> for GtcToVcf {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        for key in [
-            "INPUT",
-            "EXTENDED_ILLUMINA_MANIFEST",
-            "ILLUMINA_BEAD_POOL_MANIFEST_FILE",
-        ] {
-            let path = file(clp, CLASS, key)?;
-            bytes::assert_file_is_readable(clp.ch, &path)?;
+
+fn file_name(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or("")
+}
+
+fn io_failure<T>(result: NativeResult<T>, path: Option<&str>) -> NativeResult<T> {
+    let Err(e) = result else {
+        return result;
+    };
+    let message = e.to_string();
+    if !message.starts_with("java.io.") && !e.is::<std::io::Error>() {
+        return Err(e);
+    }
+    let which = match path {
+        Some(path) => format!("Error processing GTC File: {}", absolute(path)?),
+        None => "Error during setup".to_owned(),
+    };
+    Err(format!("picard.PicardException: {which}\nCaused by: {message}").into())
+}
+
+fn same_manifest(a: &str, b: &str) -> bool {
+    let u = JStr::from_units(a.encode_utf16().collect());
+    let v = JStr::from_units(b.encode_utf16().collect());
+    u.equalsIgnoreCase(Some(&v)).unwrap_or_else(|| {
+        // Character.toUpperCase does not expand a single code point into several.
+        let fold = |c: char| {
+            let mut upper = c.to_uppercase();
+            let first = upper.next().unwrap_or(c);
+            let value = if upper.next().is_none() { first } else { c };
+            value.to_lowercase().next().unwrap_or(value)
+        };
+        a.chars().map(fold).eq(b.chars().map(fold))
+    })
+}
+
+impl GtcToVcf<'_> {
+    pub fn requiresReference() -> bool {
+        true
+    }
+
+    pub fn doWork(&self, dict: SAMSequenceDictionary) -> NativeResult<i32> {
+        let fingerprint_sex = Self::getFingerprintSex(self.fingerprint_vcf)?;
+        let gender = self.getGenderFromGtcFile(self.gender_gtc, self.bpm)?;
+        let mut gtc = io_failure(InfiniumGTCFile::new(self.input, self.bpm), Some(self.input))?;
+        let mut egt = io_failure(InfiniumEGTFile::new(self.cluster), Some(self.input))?;
+        let manifest = self.setupAndGetManifest(&gtc)?;
+        let mut header =
+            self.createVCFHeader(&manifest, &gtc, gender.as_deref(), &fingerprint_sex, &dict)?;
+        let codec = VCFRecordCodec::new(header.clone())?;
+        let order = VariantContextComparator::fromDictionary(&dict)?;
+        let failure = Rc::new(Cell::new(None));
+        let reported = Rc::clone(&failure);
+        let compare: Compare = Box::new(move |a, b| {
+            order.compare(a, b).unwrap_or_else(|error| {
+                reported.set(Some(error));
+                0
+            })
+        });
+        let directories = if self.tmp_dirs.is_empty() {
+            vec![IOUtil::getDefaultTmpDir()]
+        } else {
+            self.tmp_dirs.iter().map(PathBuf::from).collect()
+        };
+        for directory in &directories {
+            let _ = std::fs::create_dir_all(directory);
         }
-        let output = file(clp, CLASS, "OUTPUT")?;
-        bytes::assert_file_is_writable(clp.ch, &output)?;
-        let reference = clp
-            .reference_sequence
-            .as_ref()
-            .ok_or_else(|| unmapped("reference"))?;
-        let fasta =
-            ReferenceSequenceFileFactory::getReferenceSequenceFile(reference.to_string_lossy())
-                .map_err(unmapped)?;
-        let dict = fasta.getSequenceDictionary().ok_or_else(|| {
-            crate::helpers::hts_intervals::no_dictionary(
-                clp.ch,
-                "getSequence(int)",
-                "sequenceDictionary",
-            )
+        let records =
+            SortingCollection::newInstanceFromPaths(codec, compare, self.max_records, directories)
+                .map_err(sort_failure)?;
+        let mut contexts = Contexts { records, failure };
+        let zeroed = self.fillContexts(&mut contexts, &gtc, &manifest, &egt)?;
+        let rate =
+            f64::from(gtc.getNumCalls()) / f64::from(gtc.getNumberOfSnps().wrapping_sub(zeroed));
+        header.addMetaDataLine(VCFHeaderLine::new(
+            InfiniumVcfFields::GTC_CALL_RATE,
+            double::toString(rate),
+        )?);
+        header.addMetaDataLine(VCFHeaderLine::new(InfiniumVcfFields::GTC_CALL_RATE_DETAIL,
+        "The gtcCallRate is the Call Rate reported in the Illumina GTC file, corrected for the presence of Zeroed-Out SNPs")?);
+        self.writeVcf(&mut contexts, &dict, &header)?;
+        contexts.records.cleanup();
+        io_failure(egt.close(), Some(self.input))?;
+        io_failure(gtc.close(), Some(self.input))?;
+        Ok(0)
+    }
+
+    pub fn customCommandLineValidation(&self) -> NativeResult<SAMSequenceDictionary> {
+        for path in [self.input, self.manifest, self.bpm] {
+            IOUtil::assertFileIsReadable(path).map_err(|e| format!("{}: {e}", e.className()))?;
+        }
+        IOUtil::assertFileIsWritable(self.output).map_err(|e| format!("{}: {e}", e.className()))?;
+        let reference = ReferenceSequenceFileFactory::getReferenceSequenceFile(self.reference)
+            .map_err(|e| e.toString())?;
+        let dict=reference.getSequenceDictionary().ok_or(r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.SAMSequenceDictionary.getSequence(int)" because "sequenceDictionary" is null"#)?;
+        match dict.getSequenceByIndex(0).and_then(|s|s.getAssembly()){
+            Some("GRCh37")=>{},
+            None=>return Err("Assembly tag ('AS') is required in the sequence dictionary).".into()),
+            Some(s)=>return Err(format!("The selected reference sequence ('{s}') is not supported.  This tool is currently only implemented to support NCBI Build 37 / HG19 Reference Sequence.").into()),
+        }
+        for path in [self.fingerprint_vcf, self.gender_gtc]
+            .into_iter()
+            .flatten()
+        {
+            IOUtil::assertFileIsReadable(path).map_err(|e| format!("{}: {e}", e.className()))?;
+        }
+        Ok(dict.clone())
+    }
+
+    fn setupAndGetManifest(
+        &self,
+        gtc: &InfiniumGTCFile,
+    ) -> NativeResult<Build37ExtendedIlluminaManifest> {
+        let manifest = io_failure(Build37ExtendedIlluminaManifest::new(self.manifest), None)?;
+        let gtc_name=remove_extension(gtc.getSnpManifest()).ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.equalsIgnoreCase(String)" because "gtcManifestName" is null"#)?;
+        let name = remove_extension(manifest.getDescriptorFileName());
+        if !name.is_some_and(|n| same_manifest(gtc_name, n)) {
+            return Err(format!("picard.PicardException: The GTC's manifest name {gtc_name} does not match the Illumina manifest name {}",name.unwrap_or("null")).into());
+        }
+        Ok(manifest)
+    }
+
+    pub fn getFingerprintSex(path: Option<&str>) -> NativeResult<String> {
+        let Some(path) = path else {
+            return Ok("Unknown".to_owned());
+        };
+        let mut reader = VCFFileReader::withRequirement(path, false).map_err(|e| {
+            e.get_ref()
+                .and_then(|err| err.downcast_ref::<TribbleException>())
+                .map_or_else(
+                    || format!("java.io.IOException: {e}"),
+                    TribbleException::toString,
+                )
         })?;
-        let message = match dict.getSequenceByIndex(0).and_then(|s| s.getAssembly()) {
-            Some("GRCh37") => None,
-            None => Some("Assembly tag ('AS') is required in the sequence dictionary).".into()),
-            Some(s) => Some(format!(
-                "The selected reference sequence ('{s}') is not supported.  This tool is currently only implemented to support NCBI Build 37 / HG19 Reference Sequence."
-            )),
-        };
-        if let Some(message) = message {
-            return Ok(Some(vec![Some(JavaString::of(&message))]));
+        let sex = reader
+            .getFileHeader()
+            .getMetaDataLine("gender")
+            .and_then(|v| v.getValue())
+            .unwrap_or("Unknown")
+            .to_owned();
+        reader.close()?;
+        if !matches!(sex.as_str(), "Male" | "Female" | "Unknown" | "NotReported") {
+            return Err(format!(
+                "java.lang.IllegalArgumentException: No enum constant picard.pedigree.Sex.{sex}"
+            )
+            .into());
         }
-        self.dictionary = Some(dict.clone());
-        for key in ["FINGERPRINT_GENOTYPES_VCF_FILE", "GENDER_GTC"] {
-            if let Some(path) = optional(clp, key)? {
-                bytes::assert_file_is_readable(clp.ch, &path)?;
-            }
-        }
-        Ok(None)
+        Ok(sex)
     }
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = file(clp, CLASS, "INPUT")?;
-        let bpm = file(clp, CLASS, "ILLUMINA_BEAD_POOL_MANIFEST_FILE")?;
-        let fp = if let Some(path) = optional(clp, "FINGERPRINT_GENOTYPES_VCF_FILE")? {
-            let mut reader = VCFFileReader::withRequirement(path.to_string_lossy(), false)
-                .map_err(|e| read_error(clp.ch, &path, e))?;
-            let sex = reader
-                .getFileHeader()
-                .getMetaDataLine("gender")
-                .and_then(|l| l.getValue())
-                .unwrap_or("Unknown")
-                .to_owned();
-            reader.close().map_err(|e| read_error(clp.ch, &path, e))?;
-            if !matches!(sex.as_str(), "Male" | "Female" | "Unknown" | "NotReported") {
-                return Err(exception(
-                    clp.ch,
-                    "java.lang.IllegalArgumentException",
-                    Some(format!("No enum constant picard.pedigree.Sex.{sex}")),
-                ));
+
+    fn getGenderFromGtcFile(&self, path: Option<&str>, bpm: &str) -> NativeResult<Option<String>> {
+        let Some(path) = path else { return Ok(None) };
+        let mut other = io_failure(InfiniumGTCFile::new(path, bpm), Some(path))?;
+        let gender = other.getGender().map(str::to_owned);
+        io_failure(other.close(), Some(path))?;
+        Ok(gender)
+    }
+
+    fn sample_name(&self) -> &str {
+        remove_extension(Some(file_name(self.input))).unwrap_or_default()
+    }
+
+    fn fillContexts(
+        &self,
+        contexts: &mut Contexts,
+        gtc: &InfiniumGTCFile,
+        manifest: &Build37ExtendedIlluminaManifest,
+        egt: &InfiniumEGTFile,
+    ) -> NativeResult<i32> {
+        let mut it = manifest.extendedIterator();
+        let mut index = 0i32;
+        let mut zeroed = 0i32;
+        let sample = self.sample_name();
+        while it.hasNext()? {
+            let r = it.next()?;
+            let name = r.getName();
+            let &cluster=name.and_then(|n|egt.rsNameToIndex.get(n)).ok_or_else(||format!("picard.PicardException: Found no record in cluster file for manifest entry '{}'",name.unwrap_or("null")))?;
+            let cluster = cluster as usize;
+            // A failed assay still consumes its GTC slot and can affect the call rate.
+            if egt.totalScore[cluster] == 0.0 {
+                zeroed = zeroed.wrapping_add(1);
             }
-            sex
-        } else {
-            "Unknown".to_owned()
-        };
-        let gender = if let Some(path) = optional(clp, "GENDER_GTC")? {
-            let result = infinium_gtc_file::load(clp.ch, &path, &bpm);
-            processing(clp.ch, &path, result)?.text("Gender")
-        } else {
-            None
-        };
-        let result = (|| {
-            let g = infinium_gtc_file::load(clp.ch, &input, &bpm)?;
-            let cluster = file(clp, CLASS, "CLUSTER_FILE")?;
-            let egt = infinium_egt_file::parse(Input(&data::read(clp.ch, &cluster)?))
-                .map_err(|e| e.fault(clp.ch))?;
-            let path = file(clp, CLASS, "EXTENDED_ILLUMINA_MANIFEST")?;
-            let manifest = match Manifest::open(clp.ch, &path, true) {
-                Err(Fault::Thrown(e)) if runtime::token_instanceof(clp.ch, e.id, data::IO)? => {
-                    return Err(picard_exception_from(
-                        clp.ch,
-                        &JavaString::of("Error during setup"),
-                        &e,
-                    ));
+            if !r.isFail() {
+                let g = gtc.getRecord(index)?;
+                let v = self.makeVariantContext(sample, &r, &g, egt, cluster)?;
+                checked(&contexts.failure, contexts.records.add(v))?;
+            }
+            index = index.wrapping_add(1);
+        }
+        Ok(zeroed)
+    }
+
+    fn writeVcf(
+        &self,
+        contexts: &mut Contexts,
+        dict: &SAMSequenceDictionary,
+        header: &VCFHeader,
+    ) -> NativeResult<()> {
+        let mut builder = VariantContextWriterBuilder::new();
+        builder
+            .setOutputFile(self.output)?
+            .setReferenceDictionary(dict.clone())
+            .setOptions(VariantContextWriterBuilder::DEFAULT_OPTIONS);
+        let mut writer = builder.build()?;
+        let result = (|| -> NativeResult<()> {
+            writer.writeHeader(header).map_err(writer_failure)?;
+            let rows = checked(&contexts.failure, contexts.records.iterator())?;
+            for row in rows {
+                let mut v = checked(&contexts.failure, row)?;
+                if v.getAlternateAlleles().len() > 1 {
+                    let mut b = VariantContextBuilder::fromVariant(&v);
+                    b.filter(InfiniumVcfFields::TRIALLELIC)?;
+                    v = b.make()?;
                 }
-                v => v?,
-            };
-            let descriptor = manifest.tag("Descriptor File Name").unwrap_or("null");
-            let snp=g.text("SnpManifest").ok_or_else(||npe(clp.ch,"Cannot invoke \"String.equalsIgnoreCase(String)\" because \"gtcManifestName\" is null"))?;
-            if !stem(&snp).eq_ignore_ascii_case(stem(descriptor)) {
-                return Err(error(
-                    clp.ch,
-                    format!(
-                        "The GTC's manifest name {} does not match the Illumina manifest name {}",
-                        stem(&snp),
-                        stem(descriptor)
-                    ),
-                ));
+                writer.add(v).map_err(writer_failure)?;
             }
-            if g.snps != manifest.loci {
-                runtime::log(
-                    clp.ch,
-                    CLASS,
-                    Level::Warning,
-                    None,
-                    &[
-                        Value::str("The number of Assays in the GTC file: "),
-                        Value::Int(g.snps),
-                        Value::str(
-                            " does not equal the number of Assays in the Illumina manifest file: ",
-                        ),
-                        Value::Int(manifest.loci),
-                    ],
-                )?;
-            }
-            let dict = self.dictionary.take().ok_or_else(|| unmapped("assembly"))?;
-            let sample = stem(&bytes::file_name(clp.ch, &input)?.to_string_lossy()).to_owned();
-            let header = header(clp, &manifest, &g, &dict, &sample, &fp, gender)?;
-            write(clp, dict, header, manifest, &g, &egt, &sample)?;
-            Ok(0)
+            Ok(())
         })();
-        processing(clp.ch, &input, result)
-    }
-}
-fn stem(s: &str) -> &str {
-    s.rsplit_once('.').map_or(s, |(head, _)| head)
-}
-fn meta(header: &mut VCFHeader, key: &str, v: impl Into<String>) -> Result<(), Fault> {
-    header.addMetaDataLine(VCFHeaderLine::new(key, v.into()).map_err(unmapped)?);
-    Ok(())
-}
-fn header<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    m: &Manifest,
-    g: &Gtc,
-    dict: &SAMSequenceDictionary,
-    sample: &str,
-    fp: &str,
-    gender: Option<String>,
-) -> Result<VCFHeader, Fault> {
-    let mut h = VCFHeader::fromMetaDataAndSamples([], vec![sample.to_owned()]).map_err(unmapped)?;
-    let manifest = file(clp, CLASS, "EXTENDED_ILLUMINA_MANIFEST")?;
-    let cluster = file(clp, CLASS, "CLUSTER_FILE")?;
-    let filename = bytes::file_name(clp.ch, &manifest)?.to_string_lossy();
-    let descriptor = m.tag("Descriptor File Name").unwrap_or("null");
-    meta(
-        &mut h,
-        "fileDate",
-        runtime::now(clp.ch)?.1.to_string_lossy(),
-    )?;
-    meta(&mut h, "source", "GtcToVcf")?;
-    meta(&mut h, "arrayType", stem(descriptor))?;
-    meta(&mut h, "extendedManifestFile", filename.clone())?;
-    meta(
-        &mut h,
-        "extendedIlluminaManifestVersion",
-        m.tag(VERSION).unwrap_or("?"),
-    )?;
-    meta(&mut h, "chipWellBarcode", sample)?;
-    for (field_name, key) in [
-        ("ANALYSIS_VERSION_NUMBER", "analysisVersionNumber"),
-        ("SAMPLE_ALIAS", "sampleAlias"),
-        ("EXPECTED_GENDER", "expectedGender"),
-        ("PIPELINE_VERSION", "pipelineVersion"),
-    ] {
-        let v = field(clp, CLASS, field_name)?;
-        if v != Value::Null {
-            meta(
-                &mut h,
-                key,
-                runtime::to_string(clp.ch, &v)?.to_string_lossy(),
-            )?;
-        }
-    }
-    let x = g.ints(clp.ch, "RawControlXIntensities")?;
-    let y = g.ints(clp.ch, "RawControlYIntensities")?;
-    let mut values = vec![];
-    for i in 0..CONTROLS.len() {
-        let k = i * (x.len() / CONTROLS.len());
-        for data in [x, y] {
-            values.push(Value::Int(*data.get(k).ok_or_else(|| {
-                data::Error::Bounds(k as i32, data.len()).fault(clp.ch)
-            })?));
-        }
-    }
-    let controls =
-        runtime::format(clp.ch, &"%d|%d%n".repeat(CONTROLS.len()), &values)?.to_string_lossy();
-    for ((key, category), ints) in CONTROLS.iter().zip(controls.lines()) {
-        meta(&mut h, key, format!("{key}|{category}|{ints}"))?;
-    }
-    meta(&mut h, "fingerprintGender", fp)?;
-    meta(
-        &mut h,
-        "autocallGender",
-        gender.or_else(|| g.text("Gender")).unwrap_or_default(),
-    )?;
-    for (key, name) in [
-        ("autocallDate", "AutoCallDate"),
-        ("imagingDate", "ImagingDate"),
-        ("autocallVersion", "AutoCallVersion"),
-        ("scannerName", "ScannerName"),
-    ] {
-        meta(&mut h, key, g.text(name).unwrap_or_default())?;
-    }
-    meta(
-        &mut h,
-        "clusterFile",
-        bytes::file_name(clp.ch, &cluster)?.to_string_lossy(),
-    )?;
-    meta(&mut h, "manifestFile", descriptor)?;
-    meta(&mut h, "content", filename)?;
-    let reference = clp
-        .reference_sequence
-        .as_ref()
-        .ok_or_else(|| unmapped("reference"))?;
-    meta(
-        &mut h,
-        "reference",
-        runtime::file_absolute_path(clp.ch, reference)?.to_string_lossy(),
-    )?;
-    meta(
-        &mut h,
-        "picardVersion",
-        clp.version()?
-            .ok_or_else(|| unmapped("version"))?
-            .to_string_lossy(),
-    )?;
-    for (key, name) in [("p95Red", "P95Red"), ("p95Green", "P95Green")] {
-        meta(
-            &mut h,
-            key,
-            runtime::to_string(clp.ch, &Value::Int(g.integer(name)?))?.to_string_lossy(),
-        )?;
-    }
-    infinium_vcf_fields::add_lines(&mut h)?;
-    h.setSequenceDictionary(dict).map_err(unmapped)?;
-    Ok(h)
-}
-
-struct AssayCall<'a> {
-    r: Extended,
-    g: Record,
-    c: &'a Cluster,
-}
-
-// Picard's polarToEuclidean. Evaluate each Math operation on columns of
-// consecutive AA/AB/BB clusters in the pinned VM, then narrow to floats.
-fn format_calls<T: Transport>(
-    ch: &mut Channel<T>,
-    batch: &[AssayCall<'_>],
-) -> Result<Vec<String>, Fault> {
-    let cap = caps(ch)?;
-    let half_pi = std::f64::consts::FRAC_PI_2;
-    let clusters: Vec<_> = batch
-        .iter()
-        .flat_map(|row| (0..3).map(|k| (row.c, k)))
-        .collect();
-    let angles: Vec<_> = clusters
-        .iter()
-        .map(|(c, k)| half_pi * f64::from(c.mean_theta[*k]))
-        .collect();
-    let tangents = math(ch, &cap, Function::Tan, &angles)?;
-    let cosines = math(ch, &cap, Function::Cos, &angles)?;
-    let ratio: Vec<_> = tangents.iter().map(|x| 1. + x).collect();
-    let den: Vec<_> = ratio.iter().zip(cosines).map(|(r, c)| r * c).collect();
-    let inv = pow_to(ch, &cap, &den, -2.)?;
-    let mut factors = Vec::new();
-    let mut means = Vec::new();
-    for (i, &(c, k)) in clusters.iter().enumerate() {
-        let r = f64::from(c.mean_r[k]);
-        let x = r / ratio[i];
-        means.push([x as f32, (r - x) as f32]);
-        let theta = -(half_pi * r) * inv[i];
-        let radial = 1. / ratio[i];
-        factors.extend([
-            f64::from(c.dev_theta[k]),
-            f64::from(c.dev_r[k]),
-            theta,
-            radial,
-            1. - radial,
-        ]);
-    }
-    let squared = pow_to(ch, &cap, &factors, 2.)?;
-    let variances: Vec<_> = squared
-        .as_chunks::<5>()
-        .0
-        .iter()
-        .flat_map(|v| [v[2] * v[0] + v[3] * v[1], v[2] * v[0] + v[4] * v[1]])
-        .collect();
-    let dev = pow_to(ch, &cap, &variances, 0.5)?;
-    let mut numbers = Vec::new();
-    for (i, row) in batch.iter().enumerate() {
-        let c = row.c;
-        numbers.extend(row.g.values);
-        numbers.push(c.score);
-        for k in 0..3 {
-            let n = i * 3 + k;
-            numbers.extend([
-                c.dev_r[k],
-                c.mean_r[k],
-                c.dev_theta[k],
-                c.mean_theta[k],
-                dev[2 * n] as f32,
-                means[n][0],
-                dev[2 * n + 1] as f32,
-                means[n][1],
-            ]);
-        }
-    }
-    let values: Vec<_> = numbers.iter().copied().map(f64::from).collect();
-    let formatted = runtime::decimal_batch(ch, "0.###", &values)?;
-    Ok(numbers
-        .into_iter()
-        .zip(formatted)
-        .map(|(n, s)| {
-            if n.is_finite() {
-                s.to_string_lossy()
-            } else {
-                ".".to_owned()
-            }
-        })
-        .collect())
-}
-
-fn variant<T: Transport>(
-    ch: &mut Channel<T>,
-    sample: &str,
-    call: AssayCall<'_>,
-    values: &[String],
-    strict: bool,
-    progress: &mut Progress,
-) -> Result<VariantContext, Fault> {
-    let AssayCall { r, g, c } = call;
-    let a = &r.assay;
-    let allele = |s: &str| {
-        if s.is_empty() {
-            Ok(Allele::NO_CALL)
-        } else {
-            Allele::create(s, s == r.reference).map_err(unmapped)
-        }
-    };
-    let aa = allele(&r.a)?;
-    let bb = allele(&r.b)?;
-    let reference = allele(&r.reference)?;
-    let pos = r.pos.ok_or_else(|| {
-        npe(
-            ch,
-            "Cannot invoke \"java.lang.Integer.intValue()\" because \"position\" is null",
-        )
-    })?;
-    progress.advance(ch, 1, &r.chrom, pos)?;
-    if aa == bb {
-        return Err(error(
-            ch,
-            format!("Found same allele ({}) for A and B ", aa.getDisplayString()),
-        ));
-    }
-    let mut alleles = vec![reference.clone()];
-    for alt in [&aa, &bb] {
-        if *alt != reference {
-            alleles.push(alt.clone())
-        }
-    }
-    let calls = match g.call {
-        0 => [Allele::NO_CALL, Allele::NO_CALL],
-        1 => [aa.clone(), aa.clone()],
-        2 => [aa.clone(), bb.clone()],
-        3 => [bb.clone(), bb.clone()],
-        code => {
-            return Err(error(
-                ch,
-                format!("Unexpected genotype call [{code}] for SNP: {}", a.name),
-            ));
-        }
-    };
-    let mut attrs = HashMap::new();
-    for (key, value) in ["IGC", "NORMX", "NORMY", "R", "THETA", "BAF", "LRR"]
-        .into_iter()
-        .zip(values)
-    {
-        attrs.insert(key.to_owned(), VariantAttribute::from(value));
-    }
-    attrs.insert("X".into(), g.x.into());
-    attrs.insert("Y".into(), g.y.into());
-    let gt = GenotypeBuilder::createWithAttributes(sample, calls, &attrs);
-    let mut b = VariantContextBuilder::new();
-    let end = pos.wrapping_add(reference.length()).wrapping_sub(1);
-    b.source(a.name.as_str())
-        .chr(r.chrom.as_str())
-        .start(pos.into())
-        .stop(end.into())
-        .alleles(alleles)
-        .id(a.name.as_str())
-        .genotypeList([gt.clone()]);
-    VariantContextUtils::calculateChromosomeCountsForBuilder(&mut b, false).map_err(unmapped)?;
-    b.attribute("ALLELE_A", aa)
-        .attribute("ALLELE_B", bb)
-        .attribute("ILLUMINA_STRAND", &a.strand)
-        .attribute("PROBE_A", if a.probe.is_empty() { "." } else { &a.probe })
-        .attribute(
-            "PROBE_B",
-            if a.probe_b.is_empty() {
-                "."
-            } else {
-                &a.probe_b
-            },
-        )
-        .attribute("BEADSET_ID", a.bead_set)
-        .attribute("ILLUMINA_CHR", &a.chrom)
-        .attribute("ILLUMINA_POS", a.pos)
-        .attribute("ILLUMINA_BUILD", &a.build)
-        .attribute("SOURCE", a.source_name.replace(';', ",").replace(' ', "_"))
-        .attribute("GC_SCORE", &values[7]);
-    for (i, gt) in GENOTYPES.iter().enumerate() {
-        b.attribute(format!("N_{gt}"), c.n[i]);
-        for (name, value) in [
-            "devR",
-            "meanR",
-            "devTHETA",
-            "meanTHETA",
-            "devX",
-            "meanX",
-            "devY",
-            "meanY",
-        ]
-        .into_iter()
-        .zip(&values[8 + 8 * i..])
-        {
-            b.attribute(format!("{name}_{gt}"), value);
-        }
-    }
-    if let Some(id) = r.rs.filter(|s| !s.is_empty()) {
-        b.attribute("refSNP", id);
-    }
-    if c.score == 0. {
-        b.filter("ZEROED_OUT_ASSAY").map_err(unmapped)?;
-        if gt.isCalled() {
-            let msg = format!(
-                "Found a call (genotype: {}) on a zeroed out Assay",
-                gt.toString()
-            );
-            if strict {
-                return Err(error(ch, format!("{msg}!!")));
-            }
-            runtime::log(
-                ch,
-                CLASS,
-                Level::Warning,
-                None,
-                &[Value::str(&format!(
-                    "{msg}. This could occur if you called genotypes on a different cluster file than used here."
-                ))],
-            )?;
-        }
-    }
-    if r.flag == "DUPE" {
-        b.filter("DUPE").map_err(unmapped)?;
-    }
-    b.make().map_err(unmapped)
-}
-fn write<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    dict: SAMSequenceDictionary,
-    mut header: VCFHeader,
-    mut manifest: Manifest,
-    g: &Gtc,
-    egt: &Egt,
-    sample: &str,
-) -> Result<(), Fault> {
-    let out = file(clp, CLASS, "OUTPUT")?;
-    let strict = field(clp, CLASS, "DO_NOT_ALLOW_CALLS_ON_ZEROED_OUT_ASSAYS")? == Value::Bool(true);
-    let args = common(clp)?;
-    let limit = args
-        .max_records_in_ram
-        .ok_or_else(|| unmapped("RAM limit"))?;
-    let codec = VcfSpill::new(VCFRecordCodec::new(header.clone()).map_err(unmapped)?);
-    let order = header
-        .getVCFRecordComparator()
-        .map_err(|e| header_error(clp.ch, e))?;
-    let failed = RefCell::new(None);
-    let compare = |a: &VariantContext, b: &VariantContext| {
-        order.compare(a, b).unwrap_or_else(|e| {
-            failed.replace(Some(e));
-            0
-        })
-    };
-    let check = |ch: &mut Channel<T>| match failed.take() {
-        Some(e) => Err(header_error(ch, e)),
-        None => Ok(()),
-    };
-    let dirs = clp.tmp_dir.iter().map(JavaString::to_string_lossy);
-    let mut sorter =
-        SortingCollection::newInstanceFromPaths(codec, compare, limit, dirs).map_err(unmapped)?;
-    let ch = &mut *clp.ch;
-    let mut progress = Progress::new(ch, CLASS, 100_000, "sorted")?;
-    let mut written = 0i32;
-    let mut zeroed = 0i32;
-    let mut index = 0;
-    let mut done = false;
-    while !done {
-        let mut rows = vec![];
-        let mut failure = None;
-        for _ in 0..64 {
-            let item = (|| {
-                if index >= manifest.loci
-                    || !manifest
-                        .parser
-                        .has_next()
-                        .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?
-                {
-                    done = true;
-                    return Ok(());
-                }
-                let row = manifest
-                    .parser
-                    .next_fields()
-                    .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?;
-                let assay = Assay::parse(ch, &manifest.columns, row)?;
-                let r = Extended::read(ch, assay)?;
-                let k = egt.names.get(&r.assay.name).ok_or_else(|| {
-                    error(
-                        ch,
-                        format!(
-                            "Found no record in cluster file for manifest entry '{}'",
-                            r.assay.name
-                        ),
-                    )
-                })?;
-                let c = &egt.clusters[*k];
-                if c.score == 0. {
-                    zeroed += 1;
-                }
-                if !r.failed() {
-                    rows.push(AssayCall {
-                        r,
-                        g: g.record(ch, index as usize)?,
-                        c,
-                    });
-                }
-                index += 1;
-                Ok(())
-            })();
-            if let Err(e) = item {
-                failure = Some(e);
-                break;
-            }
-            if done {
-                break;
-            }
-        }
-        if !rows.is_empty() {
-            let strings = format_calls(ch, &rows)?;
-            for (row, values) in rows.into_iter().zip(strings.as_chunks::<32>().0) {
-                let v = variant(ch, sample, row, values, strict, &mut progress)?;
-                written += 1;
-                let result = sorter.add(v);
-                check(ch)?;
-                result
-                    .map_err(|e| spill(ch, &e, SpillCodec::Vcf).unwrap_or_else(|| unmapped(e)))?;
-            }
-        }
-        if let Some(e) = failure {
-            return Err(e);
-        }
-    }
-    let descriptor = manifest.tag("Descriptor File Name").unwrap_or("null");
-    for (n, msg) in [
-        (written, " Variants were written to file"),
-        (g.snps, " Variants in the GTC file"),
-        (zeroed, " Assays were zeroed out in the EGT file"),
-        (
-            manifest.loci,
-            &format!(" Variants on the {descriptor} genotyping array manifest file"),
-        ),
-    ] {
-        runtime::log(
-            ch,
-            CLASS,
-            Level::Info,
-            None,
-            &[Value::Int(n), Value::str(msg)],
-        )?;
-    }
-    let rate = f64::from(g.calls) / f64::from(g.snps.wrapping_sub(zeroed));
-    meta(
-        &mut header,
-        "gtcCallRate",
-        runtime::to_string(ch, &Value::double(rate))?.to_string_lossy(),
-    )?;
-    meta(
-        &mut header,
-        "gtcCallRateDetail",
-        "The gtcCallRate is the Call Rate reported in the Illumina GTC file, corrected for the presence of Zeroed-Out SNPs",
-    )?;
-    let mut writer = Writer::open(ch, &out, args.compression_level, Some(dict), |_| Ok(header))?;
-    let result = (|| {
-        let iter = sorter.iterator();
-        check(ch)?;
-        for record in
-            iter.map_err(|e| spill(ch, &e, SpillCodec::Vcf).unwrap_or_else(|| unmapped(e)))?
-        {
-            check(ch)?;
-            let mut v = record.map_err(unmapped)?;
-            if v.getAlternateAlleles().len() > 1 {
-                let mut b = VariantContextBuilder::fromVariant(&v);
-                b.filter("TRIALLELIC").map_err(unmapped)?;
-                v = b.make().map_err(unmapped)?;
-            }
-            writer.add(ch, v, false)?;
-        }
+        let close = writer.close();
+        result?;
+        close?;
         Ok(())
-    })();
-    writer.finish(ch, result)?;
-    sorter.cleanup();
-    Ok(())
+    }
+}
+// java.io.File.getAbsolutePath preserves embedded dot components.
+fn absolute(path: &str) -> NativeResult<String> {
+    let path = if Path::new(path).is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()?.join(path).display().to_string()
+    };
+    let mut result = String::with_capacity(path.len());
+    for part in path.split('/').filter(|s| !s.is_empty()) {
+        result.push('/');
+        result.push_str(part);
+    }
+    if result.is_empty() {
+        result.push('/');
+    }
+    Ok(result)
+}
+
+// Java's substring(0, lastIndexOf('.')) differs from removeExtension on a name without a dot.
+fn header_stem(name: &str) -> NativeResult<&str> {
+    name.rsplit_once('.').map(|(stem, _)| stem).ok_or_else(|| {
+        format!(
+            "java.lang.StringIndexOutOfBoundsException: begin 0, end -1, length {}",
+            name.encode_utf16().count()
+        )
+        .into()
+    })
+}
+
+impl GtcToVcf<'_> {
+    fn createVCFHeader(
+        &self,
+        manifest: &Build37ExtendedIlluminaManifest,
+        gtc: &InfiniumGTCFile,
+        gtc_gender: Option<&str>,
+        fingerprint_sex: &str,
+        dict: &SAMSequenceDictionary,
+    ) -> NativeResult<VCFHeader> {
+        use super::illumina::{
+            arrays_control_info::ArraysControlInfo,
+            infinium_vcf_fields::{GENOTYPE_VALUES, InfiniumVcfFields as F},
+        };
+        use ruhtsjdk::htsjdk::variant::vcf::{
+            VCFConstants, VCFFilterHeaderLine, VCFFormatHeaderLine, VCFHeaderLine,
+            VCFHeaderLineError, VCFHeaderLineType as Type, VCFInfoHeaderLine, VCFMetadataLine,
+            VCFStandardHeaderLines,
+        };
+
+        let sample = header_stem(file_name(self.input))?;
+        let mut lines: Vec<VCFMetadataLine> = Vec::new();
+        let failure = |e: VCFHeaderLineError| format!("{}: {}", e.className(), e.getMessage());
+        let mut meta = |key: &str, value: Option<&str>| -> NativeResult<()> {
+            // A present key with a null value is distinct from an absent key or an empty string.
+            let line = VCFHeaderLine::fromOptional(Some(key.to_owned()), value.map(str::to_owned))
+                .map_err(failure)?;
+            lines.push(line.into());
+            Ok(())
+        };
+
+        meta(
+            "fileDate",
+            Some(&rupicard_jdk::java::util::date::now_string()),
+        )?;
+        meta("source", Some("GtcToVcf"))?;
+        let descriptor = manifest.getDescriptorFileName().ok_or(
+            r#"java.lang.NullPointerException: Cannot invoke "String.lastIndexOf(String)" because "descriptorFileName" is null"#,
+        )?;
+        meta(F::ARRAY_TYPE, Some(header_stem(descriptor)?))?;
+        meta(
+            F::EXTENDED_ILLUMINA_MANIFEST_FILE,
+            Some(file_name(self.manifest)),
+        )?;
+        meta(
+            F::EXTENDED_ILLUMINA_MANIFEST_VERSION,
+            manifest.getExtendedManifestVersion()?,
+        )?;
+        meta(F::CHIP_WELL_BARCODE, Some(sample))?;
+        if let Some(version) = self.analysis_version_number {
+            meta(F::ANALYSIS_VERSION_NUMBER, Some(&version.to_string()))?;
+        }
+        meta(F::SAMPLE_ALIAS, Some(self.sample_alias))?;
+        if let Some(gender) = self.expected_gender {
+            meta(F::EXPECTED_GENDER, Some(gender))?;
+        }
+        if let Some(version) = self.pipeline_version {
+            meta(F::PIPELINE_VERSION, Some(version))?;
+        }
+
+        let controls = &ArraysControlInfo::CONTROL_INFO;
+        let raw_x = gtc.getRawControlXIntensities().ok_or(
+            r#"java.lang.NullPointerException: Cannot read the array length because the return value of "picard.arrays.illumina.InfiniumGTCFile.getRawControlXIntensities()" is null"#,
+        )?;
+        // Integer division can yield zero. Picard then reads element zero for every control.
+        let measurement_count = raw_x.len() / controls.len();
+        for (i, control) in controls.iter().enumerate() {
+            let offset = (i * measurement_count) as i32;
+            let red = gtc.getRawControlXIntensity(offset)?;
+            let green = gtc.getRawControlYIntensity(offset)?;
+            meta(
+                control.getControl(),
+                Some(&format!("{}|{red}|{green}", control.toString())),
+            )?;
+        }
+        meta(F::FINGERPRINT_GENDER, Some(fingerprint_sex))?;
+        meta(F::AUTOCALL_GENDER, gtc_gender.or_else(|| gtc.getGender()))?;
+        meta(F::AUTOCALL_DATE, gtc.getAutoCallDate())?;
+        meta(F::IMAGING_DATE, gtc.getImagingDate())?;
+        meta(F::CLUSTER_FILE, Some(file_name(self.cluster)))?;
+        meta(F::MANIFEST_FILE, Some(descriptor))?;
+        let content = manifest
+            .getManifestFile()
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        meta("content", Some(&content))?;
+        meta(F::AUTOCALL_VERSION, gtc.getAutoCallVersion())?;
+        meta("reference", Some(&absolute(self.reference)?))?;
+        meta("picardVersion", Some(self.picard_version))?;
+        meta(F::P_95_RED, Some(&gtc.getP95Red()?.to_string()))?;
+        meta(F::P_95_GREEN, Some(&gtc.getP95Green()?.to_string()))?;
+        meta(F::SCANNER_NAME, gtc.getScannerName())?;
+
+        lines.push(
+            VCFStandardHeaderLines::getFormatLine(VCFConstants::GENOTYPE_KEY)
+                .map_err(failure)?
+                .clone()
+                .into(),
+        );
+        for id in [
+            VCFConstants::ALLELE_COUNT_KEY,
+            VCFConstants::ALLELE_FREQUENCY_KEY,
+            VCFConstants::ALLELE_NUMBER_KEY,
+        ] {
+            lines.push(
+                VCFStandardHeaderLines::getInfoLine(id)
+                    .map_err(failure)?
+                    .clone()
+                    .into(),
+            );
+        }
+        for (id, kind, description) in [
+            (F::IGC, Type::Float, "Illumina GenCall Confidence Score"),
+            (F::X, Type::Integer, "Raw X intensity"),
+            (F::Y, Type::Integer, "Raw Y intensity"),
+            (F::NORMX, Type::Float, "Normalized X intensity"),
+            (F::NORMY, Type::Float, "Normalized Y intensity"),
+            (F::R, Type::Float, "Normalized R value"),
+            (F::THETA, Type::Float, "Normalized Theta value"),
+            (F::BAF, Type::Float, "B Allele Frequency"),
+            (F::LRR, Type::Float, "Log R Ratio"),
+        ] {
+            lines.push(
+                VCFFormatHeaderLine::new(id, 1, kind, description)
+                    .map_err(failure)?
+                    .into(),
+            );
+        }
+
+        let mut info = |id: &str, kind: Type, description: &str| -> NativeResult<()> {
+            lines.push(
+                VCFInfoHeaderLine::new(id, 1, kind, description)
+                    .map_err(failure)?
+                    .into(),
+            );
+            Ok(())
+        };
+        for (id, kind, description) in [
+            (F::ALLELE_A, Type::String, "A allele"),
+            (F::ALLELE_B, Type::String, "B allele"),
+            (F::ILLUMINA_STRAND, Type::String, "Probe strand"),
+            (F::PROBE_A, Type::String, "Probe base pair sequence"),
+            (
+                F::PROBE_B,
+                Type::String,
+                "Probe base pair sequence; not missing for strand-ambiguous SNPs",
+            ),
+            (
+                F::BEADSET_ID,
+                Type::Integer,
+                "Bead set ID for normalization",
+            ),
+            (
+                F::ILLUMINA_CHR,
+                Type::String,
+                "Chromosome in Illumina manifest",
+            ),
+            (
+                F::ILLUMINA_POS,
+                Type::Integer,
+                "Position in Illumina manifest",
+            ),
+            (
+                F::ILLUMINA_BUILD,
+                Type::String,
+                "Genome Build in Illumina manifest",
+            ),
+            (F::SOURCE, Type::String, "Probe source"),
+            (F::GC_SCORE, Type::Float, "Gentrain Score"),
+        ] {
+            info(id, kind, description)?;
+        }
+        for genotype in GENOTYPE_VALUES::VALUES {
+            let i = genotype.ordinal() as usize;
+            let name = genotype.name();
+            info(
+                F::N[i],
+                Type::Integer,
+                &format!("Number of {name} calls in training set"),
+            )?;
+            for (stat, fields) in [
+                (
+                    "Standard deviation",
+                    [
+                        (F::DEV_R[i], "R"),
+                        (F::DEV_THETA[i], "THETA"),
+                        (F::DEV_X[i], "X"),
+                        (F::DEV_Y[i], "Y"),
+                    ],
+                ),
+                (
+                    "Mean",
+                    [
+                        (F::MEAN_R[i], "R"),
+                        (F::MEAN_THETA[i], "THETA"),
+                        (F::MEAN_X[i], "X"),
+                        (F::MEAN_Y[i], "Y"),
+                    ],
+                ),
+            ] {
+                for (id, coordinate) in fields {
+                    info(
+                        id,
+                        Type::Float,
+                        &format!("{stat} of normalized {coordinate} for {name} cluster"),
+                    )?;
+                }
+            }
+        }
+        info(F::RS_ID, Type::String, "dbSNP rsID")?;
+        for (id, description) in [
+            (F::DUPE, "Duplicate assays position."),
+            (F::TRIALLELIC, "Tri-allelic assay."),
+            (F::FAIL_REF, "Assay failed to map to reference."),
+            (
+                F::ZEROED_OUT_ASSAY,
+                "Assay Zeroed out (marked as uncallable) in the Illumina Cluster File",
+            ),
+        ] {
+            lines.push(
+                VCFFilterHeaderLine::new(id, description)
+                    .map_err(failure)?
+                    .into(),
+            );
+        }
+
+        let mut header =
+            VCFHeader::fromMetaDataAndSamples(lines, vec![sample.to_owned()]).map_err(failure)?;
+        header.setSequenceDictionary(dict).map_err(failure)?;
+        Ok(header)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EuclideanValues {
+    pub meanX: f32,
+    pub meanY: f32,
+    pub devX: f32,
+    pub devY: f32,
+}
+
+impl EuclideanValues {
+    pub fn new(meanX: f32, meanY: f32, devX: f32, devY: f32) -> Self {
+        Self {
+            meanX,
+            meanY,
+            devX,
+            devY,
+        }
+    }
+}
+
+impl GtcToVcf<'_> {
+    pub fn makeVariantContext(
+        &self,
+        sample: &str,
+        r: &Build37ExtendedIlluminaManifestRecord,
+        g: &InfiniumGTCRecord,
+        egt: &InfiniumEGTFile,
+        cluster: usize,
+    ) -> NativeResult<VariantContext> {
+        use super::illumina::infinium_vcf_fields::{GENOTYPE_VALUES, InfiniumVcfFields as F};
+        use ruhtsjdk::htsjdk::variant::variantcontext::{
+            VariantAttribute, VariantContextBuilder, VariantContextError, VariantContextUtils,
+        };
+
+        fn failure(error: VariantContextError) -> String {
+            match error.getMessage() {
+                Some(msg) => format!("{}: {msg}", error.className()),
+                None => error.className().to_owned(),
+            }
+        }
+        fn row<T>(values: &[T], index: usize) -> NativeResult<&T> {
+            values.get(index).ok_or_else(|| {
+                format!(
+                    "java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}",
+                    values.len()
+                ).into()
+            })
+        }
+
+        let a = r.getAlleleA()?;
+        let b = r.getAlleleB()?;
+        let reference = r.getRefAllele()?;
+        let chr = r.getB37Chr();
+        let position = r.getB37Pos().ok_or(
+            r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because "position" is null"#,
+        )?;
+        let end = position.wrapping_add(reference.length()).wrapping_sub(1);
+
+        let mut alleles = vec![reference.clone()];
+        if a == b {
+            return Err(format!(
+                "picard.PicardException: Found same allele ({}) for A and B ",
+                a.getDisplayString()
+            )
+            .into());
+        }
+        for alt in [a, b] {
+            if !reference.equalsWithReferenceState(alt, true) {
+                alleles.push(alt.clone());
+            }
+        }
+
+        let genotype = self.getGenotype(sample, g, r, a, b)?;
+        let mut builder = VariantContextBuilder::new();
+        builder
+            .source(r.getName())
+            .chr(chr)
+            .start(position.into())
+            .stop(end.into())
+            .alleles(alleles)
+            .log10PError(VariantContext::NO_LOG10_PERROR)
+            .id(r.getName())
+            .genotypeList([genotype.clone()]);
+        VariantContextUtils::calculateChromosomeCountsForBuilder(&mut builder, false)
+            .map_err(failure)?;
+
+        builder
+            .attribute(F::ALLELE_A, a.clone())
+            .attribute(F::ALLELE_B, b.clone())
+            .attribute(F::ILLUMINA_STRAND, r.getIlmnStrand().name())
+            .attribute(
+                F::PROBE_A,
+                r.getAlleleAProbeSeq()
+                    .map_or(VariantAttribute::Null, VariantAttribute::from),
+            )
+            .attribute(
+                F::PROBE_B,
+                r.getAlleleBProbeSeq()
+                    .map_or(VariantAttribute::Null, VariantAttribute::from),
+            )
+            .attribute(F::BEADSET_ID, r.getBeadSetId())
+            .attribute(F::ILLUMINA_CHR, r.getChr()?)
+            .attribute(F::ILLUMINA_POS, r.getPosition())
+            .attribute(F::ILLUMINA_BUILD, r.getGenomeBuild());
+        let source = r.getSource().ok_or(concat!(
+            "java.lang.NullPointerException: Cannot invoke \"String.replace(char, char)\" ",
+            "because the return value of \"picard.arrays.illumina.",
+            "Build37ExtendedIlluminaManifestRecord.getSource()\" is null"
+        ))?;
+        builder.attribute(F::SOURCE, source.replace(';', ",").replace(' ', "_"));
+        let score = *row(&egt.totalScore, cluster)?;
+        builder.attribute(F::GC_SCORE, Self::formatFloatForVcf(score));
+        for gt in GENOTYPE_VALUES::VALUES {
+            let i = gt.ordinal() as usize;
+            let n = row(&egt.n, cluster)?[i];
+            let dev_r = row(&egt.devR, cluster)?[i];
+            let mean_r = row(&egt.meanR, cluster)?[i];
+            let dev_theta = row(&egt.devTheta, cluster)?[i];
+            let mean_theta = row(&egt.meanTheta, cluster)?[i];
+            let xy = self.polarToEuclidean(mean_r, dev_r, mean_theta, dev_theta);
+            builder.attribute(F::N[i], n);
+            for (key, value) in [
+                (F::DEV_R[i], dev_r),
+                (F::MEAN_R[i], mean_r),
+                (F::DEV_THETA[i], dev_theta),
+                (F::MEAN_THETA[i], mean_theta),
+                (F::DEV_X[i], xy.devX),
+                (F::MEAN_X[i], xy.meanX),
+                (F::DEV_Y[i], xy.devY),
+                (F::MEAN_Y[i], xy.meanY),
+            ] {
+                builder.attribute(key, Self::formatFloatForVcf(value));
+            }
+        }
+        if let Some(id) = r.getRsId().filter(|s| !s.is_empty()) {
+            builder.attribute(F::RS_ID, id);
+        }
+        if score == 0.0 {
+            builder.filter(F::ZEROED_OUT_ASSAY).map_err(failure)?;
+            if genotype.isCalled() {
+                let message = format!(
+                    "Found a call (genotype: {}) on a zeroed out Assay",
+                    genotype.toString()
+                );
+                if self.strict {
+                    return Err(format!("picard.PicardException: {message}!!").into());
+                }
+                eprintln!(
+                    "WARNING\tGtcToVcf\t{message}. This could occur if you called genotypes on a different cluster file than used here."
+                );
+            }
+        }
+        if r.isDupe() {
+            builder.filter(F::DUPE).map_err(failure)?;
+        }
+        Ok(builder.make().map_err(failure)?)
+    }
+
+    pub fn polarToEuclidean(
+        &self,
+        r: f32,
+        rDeviation: f32,
+        theta: f32,
+        thetaDeviation: f32,
+    ) -> EuclideanValues {
+        use std::f64::consts::FRAC_PI_2;
+        // Picard promotes each operand to double before using Math.pow. In
+        // particular, meanY uses the full double meanX before either is cast.
+        let r = f64::from(r);
+        let theta_variance = f64::from(thetaDeviation).powi(2);
+        let r_variance = f64::from(rDeviation).powi(2);
+        let angle = FRAC_PI_2 * f64::from(theta);
+        let ratio = 1.0 + angle.tan();
+        let angular = -(FRAC_PI_2 * r) * (ratio * angle.cos()).powf(-2.0);
+        let radial = 1.0 / ratio;
+        let shared = angular.powi(2) * theta_variance;
+        let variance_x = shared + radial.powi(2) * r_variance;
+        let variance_y = shared + (1.0 - radial).powi(2) * r_variance;
+        let mean_x = r / ratio;
+        EuclideanValues::new(
+            mean_x as f32,
+            (r - mean_x) as f32,
+            variance_x.sqrt() as f32,
+            variance_y.sqrt() as f32,
+        )
+    }
+
+    pub fn getGenotype(
+        &self,
+        sample: &str,
+        g: &InfiniumGTCRecord,
+        record: &IlluminaManifestRecord,
+        a: &Allele,
+        b: &Allele,
+    ) -> NativeResult<Genotype> {
+        use super::illumina::{
+            infinium_gtc_file::InfiniumGTCFile as G, infinium_vcf_fields::InfiniumVcfFields as F,
+        };
+        use ruhtsjdk::htsjdk::variant::variantcontext::{GenotypeBuilder, VariantAttributes};
+
+        let alleles = match g.genotype {
+            G::NO_CALL => [Allele::NO_CALL, Allele::NO_CALL],
+            G::AA_CALL => [a.clone(), a.clone()],
+            G::AB_CALL => [a.clone(), b.clone()],
+            G::BB_CALL => [b.clone(), b.clone()],
+            code => {
+                return Err(format!(
+                    "picard.PicardException: Unexpected genotype call [{code}] for SNP: {}",
+                    record.getName().unwrap_or("null")
+                )
+                .into());
+            }
+        };
+        let mut attrs = VariantAttributes::with_capacity(9);
+        attrs.insert(
+            F::IGC.into(),
+            Self::formatFloatForVcf(g.genotypeScore).into(),
+        );
+        attrs.insert(F::X.into(), g.rawXIntensity.into());
+        attrs.insert(F::Y.into(), g.rawYIntensity.into());
+        for (key, value) in [
+            (F::NORMX, g.normalizedXIntensity),
+            (F::NORMY, g.normalizedYIntensity),
+            (F::R, g.RIlmn),
+            (F::THETA, g.thetaIlmn),
+            (F::BAF, g.bAlleleFreq),
+            (F::LRR, g.logRRatio),
+        ] {
+            attrs.insert(key.into(), Self::formatFloatForVcf(value).into());
+        }
+        Ok(GenotypeBuilder::createWithAttributes(
+            sample, alleles, &attrs,
+        ))
+    }
+
+    pub fn formatFloatForVcf(value: f32) -> String {
+        if !value.is_finite() {
+            return ".".into();
+        }
+        let wide = f64::from(value);
+        if wide.abs() >= 9_007_199_254_740_992.0 {
+            // DecimalFormat expands the significant digits of the promoted
+            // double. Above 2^53 this can differ from printing the exact integer.
+            let s = rupicard_jdk::java::lang::double::toString(wide.abs());
+            let (mantissa, exponent) = s.split_once('E').expect("large finite double");
+            let width = exponent.parse::<usize>().expect("positive exponent") + 1;
+            let digits = mantissa.replace('.', "");
+            let sign = if value.is_sign_negative() { "-" } else { "" };
+            return format!("{sign}{digits:0<width$}");
+        }
+        // Both fixed-precision formatting and DecimalFormat use ties to even.
+        let mut text = format!("{wide:.3}");
+        text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::illumina::illumina_manifest::IlluminaManifest;
+    use super::*;
+    use ruhtsjdk::htsjdk::variant::variantcontext::VariantAttribute;
+
+    #[test]
+    fn decimal_format_rounds_half_even_after_float_promotion() {
+        for (input, expected) in [
+            (-0.0, "-0"),
+            (-f32::MIN_POSITIVE, "-0"),
+            (0.0625, "0.062"),
+            (0.0625_f32.next_up(), "0.063"),
+            (0.1875, "0.188"),
+            (-0.1875, "-0.188"),
+            (0.9995_f32.next_up(), "1"),
+            (f32::MAX, "340282346638528860000000000000000000000"),
+            (f32::NEG_INFINITY, "."),
+            (f32::INFINITY, "."),
+            (f32::NAN, "."),
+        ] {
+            assert_eq!(GtcToVcf::formatFloatForVcf(input), expected);
+        }
+    }
+
+    #[test]
+    fn polar_coordinates_keep_double_precision_until_the_final_cast() {
+        let cli = GtcToVcf::default();
+        // The last case is normalized theta=1. The cosine of Java's
+        // finite PI/2 is small but nonzero.
+        for (input, expected) in [
+            (
+                [0.9228464, 0.1, 0.13941205, 0.04408725],
+                [1061240271, 1043072872, 1035932378, 1028021439],
+            ),
+            (
+                [0.7268211, 0.1, 0.5568851, 0.02236068],
+                [1051288921, 1053473933, 1027719608, 1030048183],
+            ),
+            (
+                [0.3930402, 0.1, 0.9743582, 0.010385988],
+                [1014592992, 1052864738, 1005075098, 1036336572],
+            ),
+            (
+                [0.75, 0.1, 1.0, 0.125],
+                [609470922, 1061158912, 1041681380, 1043744566],
+            ),
+        ] {
+            let [r, dr, theta, dt] = input;
+            let v = cli.polarToEuclidean(r, dr, theta, dt);
+            assert_eq!(
+                [v.meanX, v.meanY, v.devX, v.devY].map(f32::to_bits),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn genotype_calls_preserve_allele_order_and_attribute_types() {
+        let cli = GtcToVcf::default();
+        let cols = IlluminaManifest::MANIFEST_FILE_HEADER_NAMES
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.to_string(), i as i32))
+            .collect();
+        let row = "id,probe,TOP,[A/G],1,AC,2,AG,37,1,50,diploid,human,test,1,TOP,AC,AG,12,3,+,0"
+            .split(',')
+            .map(|s| Some(s.to_owned()))
+            .collect();
+        let r = IlluminaManifestRecord::new(&cols, row, 0).unwrap();
+        let a = Allele::create("G", false).unwrap();
+        let b = Allele::create("A", true).unwrap();
+        let mut g = InfiniumGTCRecord::new(31, 67, 0, 0.1875, 0.0, 1.0, 1.0, 1.0, f32::NAN, -0.0);
+        for (code, bases) in [(0, "./."), (1, "G/G"), (2, "G/A"), (3, "A/A")] {
+            g.genotype = code;
+            let gt = cli.getGenotype("test", &g, &r, &a, &b).unwrap();
+            assert_eq!(gt.getGenotypeString(), bases);
+            assert_eq!(gt.isCalled(), code != 0);
+            let attrs = gt.getExtendedAttributes();
+            assert_eq!(attrs.len(), 9);
+            assert_eq!(attrs["X"], VariantAttribute::Integer(31));
+            assert_eq!(attrs["IGC"], VariantAttribute::String("0.188".into()));
+            assert_eq!(attrs["LRR"], VariantAttribute::String("-0".into()));
+            assert_eq!(attrs["BAF"], VariantAttribute::String(".".into()));
+        }
+        g.genotype = -1;
+        assert_eq!(
+            cli.getGenotype("test", &g, &r, &a, &b)
+                .unwrap_err()
+                .to_string(),
+            "picard.PicardException: Unexpected genotype call [-1] for SNP: probe"
+        );
+    }
 }

@@ -20,7 +20,7 @@ Every imported file starts with the line
 
 ## Files
 
-| RuGATK `staging/` | RuPicard `crates/jdk/src/` |
+| RuGATK `staging/` | RuPicard `third_party/JDK/src/` |
 |---|---|
 | `j1/src/java/lang/Byte.rs` | `java/lang/byte.rs` |
 | `j1/src/java/lang/Character.rs` | `java/lang/character.rs` |
@@ -43,8 +43,8 @@ Every imported file starts with the line
 | `j2/src/java/util/LinkedHashSet.rs` | `java/util/linked_hash_set.rs` |
 | `j2/src/java/util/Random.rs` | `java/util/random.rs` |
 | `j2/src/java/util/TreeMap.rs` | `java/util/tree_map.rs` |
-| `j2/docs/HashMap-model.md` | `../docs/HashMap-model.md` (in `crates/jdk/`) |
-| `j2/docs/Random-model.md` | `../docs/Random-model.md` (in `crates/jdk/`) |
+| `j2/docs/HashMap-model.md` | `../docs/HashMap-model.md` (in `third_party/JDK/`) |
+| `j2/docs/Random-model.md` | `../docs/Random-model.md` (in `third_party/JDK/`) |
 
 The import itself is mechanical (script `rust-tests/jdk/import/import_rugatk.py`
 in the verify worktree): snake_case file names (docs/LAYOUT.md), the header

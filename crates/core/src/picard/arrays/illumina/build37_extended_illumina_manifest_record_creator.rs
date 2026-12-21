@@ -1,318 +1,590 @@
-//! Port of `picard/arrays/illumina/Build37ExtendedIlluminaManifestRecordCreator.java` (owner: T32A).
+//! Build37ExtendedIlluminaManifestRecordCreator from Picard 3.5.0.
+#![allow(non_snake_case)]
 
 use super::{
-    build37_extended_illumina_manifest_record::Extended,
-    illumina_manifest::{error, npe},
-    illumina_manifest_record::Assay,
+    build37_extended_illumina_manifest_record::{
+        Build37ExtendedIlluminaManifestRecord as Extended, Flag,
+    },
+    illumina_manifest_record::{IlluminaManifestRecord as Record, IlluminaStrand},
 };
-use crate::helpers::{hts_records::exception, hts_vcf::unmapped};
-use ruhtsjdk::htsjdk::samtools::{reference::ReferenceSequenceFile, util::SequenceUtil};
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
+use crate::picard::cmdline::command_line_program::NativeResult;
+use ruhtsjdk::htsjdk::{
+    samtools::{
+        liftover::LiftOver,
+        reference::{ReferenceSequenceFile, ReferenceSequenceFileFactory},
+        util::{Interval, SequenceUtil},
+    },
+    tribble::annotation::Strand,
 };
-use rupicard_spi::runtime::{self, Level};
-use std::collections::BTreeSet;
+use rupicard_commons_lang::string_utils;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
-const CLASS: &str = "picard.arrays.illumina.Build37ExtendedIlluminaManifestRecordCreator";
-#[derive(Default)]
-pub(super) struct Creator {
-    pub inferred: bool,
-    pub unsupported: BTreeSet<String>,
+/// The reference readers are reused across calls. A chain is opened when a
+/// supported non-target build is encountered, just as in the original.
+pub struct Build37ExtendedIlluminaManifestRecordCreator {
+    target_build: String,
+    references: BTreeMap<String, Box<dyn ReferenceSequenceFile>>,
+    chains: BTreeMap<String, PathBuf>,
+    unsupported: BTreeSet<String>,
+    strand_defined: bool,
 }
-fn warn<T: Transport>(ch: &mut Channel<T>, text: &str) -> Result<(), Fault> {
-    runtime::log(ch, CLASS, Level::Warning, None, &[Value::str(text)])
-}
-fn sequence<T: Transport>(
-    ch: &mut Channel<T>,
-    reference: &mut dyn ReferenceSequenceFile,
-    chr: &str,
-    start: i32,
-    end: i32,
-) -> Result<String, Fault> {
-    let length=reference.getSequenceDictionary().and_then(|d|d.getSequence(chr)).ok_or_else(||npe(ch,"Cannot invoke \"htsjdk.samtools.SAMSequenceRecord.getSequenceLength()\" because the return value of \"htsjdk.samtools.SAMSequenceDictionary.getSequence(String)\" is null"))?.getSequenceLength();
-    let seq = reference
-        .getSubsequenceAt(chr, start.into(), end.min(length).into())
-        .map_err(|e| exception(ch, "htsjdk.samtools.SAMException", Some(e.to_string())))?
-        .ok_or_else(|| unmapped("missing subsequence"))?;
-    Ok(String::from_utf8_lossy(seq.getBases()).to_ascii_uppercase())
-}
-fn acgt<T: Transport>(
-    ch: &mut Channel<T>,
-    what: &str,
-    assay: &Assay,
-    bases: &str,
-) -> Result<(), Fault> {
-    if bases.is_empty() || !bases.bytes().all(|b| b"ACGTacgt".contains(&b)) {
-        return Err(error(
-            ch,
-            format!("{what} for record: {assay} contains non-ACGT character(s)"),
-        ));
+
+const NULL_SEQUENCE: &str = r#"java.lang.NullPointerException: Cannot invoke "java.lang.CharSequence.length()" because "this.text" is null"#;
+
+fn length(s: &str) -> i32 {
+    if s.is_ascii() {
+        s.len() as i32
+    } else {
+        s.encode_utf16().count() as i32
     }
-    Ok(())
 }
 
-impl Creator {
-    pub fn create<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        assay: Assay,
-        reference: &mut dyn ReferenceSequenceFile,
-    ) -> Result<Extended, Fault> {
-        let mut r = Extended {
-            assay,
-            chrom: String::new(),
-            pos: None,
-            reference: String::new(),
-            a: String::new(),
-            b: String::new(),
-            rs: None,
-            flag: "PASS".into(),
-        };
-        let a = &r.assay;
-        if a.chrom == "0" || a.pos == 0 {
-            r.flag = "ILLUMINA_FLAGGED".into();
+fn substring(s: &str, begin: i32, end: i32) -> NativeResult<String> {
+    let size = length(s);
+    if begin < 0 || end > size || begin > end {
+        return Err(format!(
+            "java.lang.StringIndexOutOfBoundsException: begin {begin}, end {end}, length {size}"
+        )
+        .into());
+    }
+    if s.is_ascii() {
+        return Ok(s[begin as usize..end as usize].to_owned());
+    }
+    let units: Vec<_> = s
+        .encode_utf16()
+        .skip(begin as usize)
+        .take((end - begin) as usize)
+        .collect();
+    Ok(String::from_utf16_lossy(&units))
+}
+
+fn site(r: &Extended) -> NativeResult<(&str, i32)> {
+    let chr = r
+        .getB37Chr()
+        .ok_or("java.lang.NullPointerException: missing b37Chr")?;
+    let pos = r
+        .getB37Pos()
+        .ok_or("java.lang.NullPointerException: missing b37Pos")?;
+    Ok((chr, pos))
+}
+
+impl Build37ExtendedIlluminaManifestRecordCreator {
+    pub const BUILD_37: &'static str = "37";
+    pub const IUPAC_NUCLEOTIDE_CODES: &'static str = "ACGTRYSWKMBDHVNacgtryswkmbdhvn";
+    pub const ACGT_CODES: &'static str = "ACGTacgt";
+    pub const FIVE_PRIME_SEQUENCE: usize = 1;
+    pub const PRE_INDEL_SEQUENCE: usize = 2;
+    pub const INDEL_SEQUENCE: usize = 3;
+    pub const THREE_PRIME_SEQUENCE: usize = 4;
+
+    pub fn new(
+        target: &str,
+        references: BTreeMap<String, PathBuf>,
+        chains: BTreeMap<String, PathBuf>,
+    ) -> NativeResult<Self> {
+        let mut readers = BTreeMap::new();
+        for (key, path) in references {
+            let file = ReferenceSequenceFileFactory::getReferenceSequenceFile(path)
+                .map_err(|e| e.toString())?;
+            readers.insert(key, file);
+        }
+        Ok(Self::from_readers(target, readers, chains))
+    }
+
+    pub fn from_readers(
+        target: &str,
+        references: BTreeMap<String, Box<dyn ReferenceSequenceFile>>,
+        chains: BTreeMap<String, PathBuf>,
+    ) -> Self {
+        Self {
+            target_build: target.to_owned(),
+            references,
+            chains,
+            unsupported: BTreeSet::new(),
+            strand_defined: true,
+        }
+    }
+
+    pub fn createRecord(&mut self, record: &Record) -> NativeResult<Extended> {
+        let empty = || Some(String::new());
+        let mut r = Extended::from_record(
+            record,
+            Flag::PASS,
+            empty(),
+            None,
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+        )?;
+        if record.getChr()? == Record::ILLUMINA_FLAGGED_BAD_CHR || record.getPosition() == 0 {
+            r.flag = Some(Flag::ILLUMINA_FLAGGED);
             return Ok(r);
         }
-        if a.major() != "37" {
-            self.unsupported.insert(a.major().into());
-            r.flag = "UNSUPPORTED_GENOME_BUILD".into();
-            return Ok(r);
-        }
-        r.chrom = a.chrom.clone();
-        r.pos = Some(a.pos);
-        let pos = a.pos;
-        let mut seq =
-            |ch: &mut Channel<T>, start, end| sequence(ch, reference, &a.chrom, start, end);
-        let positive = match a.reference.chars().next() {
-            Some('+') => true,
-            Some('-') => false,
-            _ => {
-                self.inferred = true;
-                if a.indel() {
-                    match a.strand.as_str() {
-                        "PLUS" => true,
-                        "MINUS" => false,
-                        v => {
-                            return Err(error(
-                                ch,
-                                format!("Unexpected value for Illumina Strand: {v}"),
-                            ));
-                        }
-                    }
-                } else {
-                    let probe = if a.ambiguous() {
-                        a.probe.get(..a.probe.len().saturating_sub(1)).unwrap_or("")
-                    } else {
-                        &a.probe
-                    };
-                    acgt(ch, "AlleleAProbeSeq", a, probe)?;
-                    let n = probe.len() as i32;
-                    let forward = seq(ch, pos.wrapping_sub(n), pos.wrapping_sub(1))?;
-                    let reverse = SequenceUtil::reverseComplement(&seq(
-                        ch,
-                        pos.wrapping_add(1),
-                        pos.wrapping_add(n),
-                    )?);
-                    if forward != probe && reverse != probe {
-                        r.flag = "PROBE_SEQUENCE_MISMATCH".into();
-                        warn(ch, &format!("Error in getStrand.  Record:{a}"))?;
-                        warn(ch, "  Couldn't find alleleAProbeSeq in reference")?;
-                        for text in [
-                            format!("  AlleleAProbeSeq: {}", a.probe),
-                            format!("  Reference:       {forward}"),
-                            format!("  Reverse Ref:     {reverse}"),
-                        ] {
-                            runtime::log(ch, CLASS, Level::Debug, None, &[Value::str(&text)])?;
-                        }
-                        return Ok(r);
-                    }
-                    forward == probe
-                }
+        let build = record.getMajorGenomeBuild();
+        if build == self.target_build {
+            r.b37Chr = Some(record.getChr()?.to_owned());
+            r.b37Pos = Some(record.getPosition());
+        } else if self.chains.contains_key(build) {
+            self.liftOverToTargetBuild(&mut r, record)?;
+            if r.isFail() {
+                return Ok(r);
             }
-        };
-        if a.indel() {
-            process_indel(ch, &mut r, reference, positive)?;
+        } else {
+            self.unsupported.insert(build.to_owned());
+            r.flag = Some(Flag::UNSUPPORTED_GENOME_BUILD);
             return Ok(r);
         }
-        for (i, out) in [(1, &mut r.a), (3, &mut r.b)] {
-            let s = a.snp.get(i..i + 1).ok_or_else(|| {
-                exception(
-                    ch,
-                    "java.lang.StringIndexOutOfBoundsException",
-                    Some(format!("begin {i}, end {}, length {}", i + 1, a.snp.len())),
-                )
-            })?;
-            *out = if positive {
-                s.into()
+        self.setReferenceStrand(&mut r)?;
+        if !r.isFail() {
+            if r.isSnp() {
+                self.processSnp(&mut r)?;
             } else {
-                SequenceUtil::reverseComplement(s)
-            };
-        }
-        if a.ambiguous() {
-            if a.probe_b.is_empty() {
-                r.flag = "MISSING_ALLELE_B_PROBESEQ".into();
-                warn(ch, &format!("Error in processSnp.  Record:{a}"))?;
-                warn(ch, "  Ambiguous probe without alleleBProbeSeq")?;
-            } else {
-                let pa = a.probe.chars().last().unwrap_or_default().to_string();
-                let pb = a.probe_b.chars().last().unwrap_or_default().to_string();
-                acgt(ch, "AlleleAProbeSeq", a, &pa)?;
-                acgt(ch, "AlleleBProbeSeq", a, &pb)?;
-                if positive && pa != r.a && pb != r.b {
-                    r.a = pa;
-                    r.b = pb;
-                }
+                self.processIndel(&mut r)?;
             }
         }
-        r.reference = seq(ch, pos, pos)?;
         Ok(r)
     }
-}
 
-// Picard scores a deletion and an insertion separately, after shifting
-// repeats from the left context into the right context.
-fn left_shift<T: Transport>(
-    ch: &mut Channel<T>,
-    mut left: String,
-    indel: &str,
-    mut right: String,
-) -> Result<(String, String), Fault> {
-    while left.ends_with(indel) {
-        left.truncate(left.len() - indel.len());
-        right.insert_str(0, indel);
-    }
-    loop {
-        let last = left.chars().last().ok_or_else(|| {
-            exception(
-                ch,
-                "java.lang.StringIndexOutOfBoundsException",
-                Some("String index out of range: -1".into()),
-            )
-        })?;
-        if !indel.chars().all(|c| c == last) {
-            break;
+    fn processSnp(&mut self, r: &mut Extended) -> NativeResult<()> {
+        let mut a = substring(r.getSnp(), 1, 2)?;
+        let mut b = substring(r.getSnp(), 3, 4)?;
+        if r.referenceStrand == Some(Strand::NEGATIVE) {
+            a = SequenceUtil::reverseComplement(&a);
+            b = SequenceUtil::reverseComplement(&b);
         }
-        right.insert(0, last);
-        left.pop();
+        if r.isAmbiguous() {
+            if let Some(probe_b) = r.getAlleleBProbeSeq() {
+                let probe_a=r.getAlleleAProbeSeq().ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.length()" because the return value of "picard.arrays.illumina.Build37ExtendedIlluminaManifestRecord.getAlleleAProbeSeq()" is null"#)?;
+                let last_a = substring(probe_a, length(probe_a) - 1, length(probe_a))?;
+                Self::validateThatSequenceOnlyContainsACGTCharacters(
+                    &format!("AlleleAProbeSeq for record: {r}"),
+                    &last_a,
+                )?;
+                let last_b = substring(probe_b, length(probe_b) - 1, length(probe_b))?;
+                Self::validateThatSequenceOnlyContainsACGTCharacters(
+                    &format!("AlleleBProbeSeq for record: {r}"),
+                    &last_b,
+                )?;
+                if last_a != a && last_b != b && r.referenceStrand == Some(Strand::POSITIVE) {
+                    a = last_a;
+                    b = last_b;
+                }
+            } else {
+                r.flag = Some(Flag::MISSING_ALLELE_B_PROBESEQ);
+            }
+        }
+        r.snpAlleleA = Some(a);
+        r.snpAlleleB = Some(b);
+        let (chr, p) = site(r)?;
+        // Picard still reads the reference after flagging a missing probe.
+        r.snpRefAllele = Some(self.getSequenceAt(None, chr, p, p)?);
+        Ok(())
     }
-    Ok((left, right))
-}
 
-fn source_parts(source: &str) -> Option<(String, &str, String, String)> {
-    let iupac = |c: char| "ACGTRYSWKMBDHVNacgtryswkmbdhvn".contains(c);
-    for (i, _) in source.match_indices('[') {
-        let Some((middle, right)) = source[i + 1..].split_once(']') else {
-            continue;
-        };
-        let Some((before, variant)) = middle.split_once('/') else {
-            continue;
-        };
-        if before.len() != 1
-            || !"ACGTacgt-".contains(before)
-            || !variant.bytes().all(|b| b"ACGTacgt".contains(&b))
-        {
-            continue;
+    fn setReferenceStrand(&mut self, r: &mut Extended) -> NativeResult<()> {
+        if r.referenceStrand.is_some() {
+            return Ok(());
         }
-        let left = source[..i].rsplit(|c| !iupac(c)).next().unwrap_or_default();
-        let right = right.split(|c| !iupac(c)).next().unwrap_or_default();
-        return Some((
+        r.referenceStrand = Some(r.getRefStrand());
+        if r.referenceStrand != Some(Strand::NONE) {
+            return Ok(());
+        }
+        self.strand_defined = false;
+        if r.isSnp() {
+            let probe = if r.isAmbiguous() {
+                let original=r.getAlleleAProbeSeq().ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.length()" because "probeSeq" is null"#)?;
+                substring(original, 0, length(original) - 1)?
+            } else {
+                r.getAlleleAProbeSeq().ok_or(NULL_SEQUENCE)?.to_owned()
+            };
+            Self::validateThatSequenceOnlyContainsACGTCharacters(
+                &format!("AlleleAProbeSeq for record: {r}"),
+                &probe,
+            )?;
+            let (chr, p) = site(r)?;
+            let n = length(&probe);
+            let forward = self.getSequenceAt(None, chr, p.wrapping_sub(n), p.wrapping_sub(1))?;
+            let reverse = SequenceUtil::reverseComplement(&self.getSequenceAt(
+                None,
+                chr,
+                p.wrapping_add(1),
+                p.wrapping_add(n),
+            )?);
+            if forward == probe {
+                r.referenceStrand = Some(Strand::POSITIVE);
+            } else if reverse == probe {
+                r.referenceStrand = Some(Strand::NEGATIVE);
+            } else {
+                r.flag = Some(Flag::PROBE_SEQUENCE_MISMATCH);
+            }
+        } else {
+            r.referenceStrand = Some(match r.getIlmnStrand() {
+                IlluminaStrand::PLUS => Strand::POSITIVE,
+                IlluminaStrand::MINUS => Strand::NEGATIVE,
+                v => {
+                    return Err(format!(
+                        "picard.PicardException: Unexpected value for Illumina Strand: {v}"
+                    )
+                    .into());
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn processIndel(&mut self, r: &mut Extended) -> NativeResult<()> {
+        if r.isSnp() {
+            return Err("picard.PicardException: This shouldn't happen".into());
+        }
+        let [left, before, variant, right] =
+            Self::parseSourceSeq(r.getSourceSeq().ok_or(NULL_SEQUENCE)?)?;
+        if before != "-" {
+            return Err(
+                format!("picard.PicardException: Unexpected allele '-' Record: {r}").into(),
+            );
+        }
+        let (mut left, mut variant, mut right) = (
             left.to_ascii_uppercase(),
-            before,
             variant.to_ascii_uppercase(),
             right.to_ascii_uppercase(),
-        ));
-    }
-    None
-}
-fn process_indel<T: Transport>(
-    ch: &mut Channel<T>,
-    r: &mut Extended,
-    reference: &mut dyn ReferenceSequenceFile,
-    positive: bool,
-) -> Result<(), Fault> {
-    let a = &r.assay;
-    let Some((mut left, before, mut variant, mut right)) = source_parts(&a.source) else {
-        return Err(error(
-            ch,
-            format!(
-                "Could not find the pattern V[W/X]Y in the SourceSeq: {}",
-                a.source
-            ),
-        ));
-    };
-    if before != "-" {
-        return Err(error(ch, format!("Unexpected allele '-' Record: {a}")));
-    }
-    acgt(ch, "Indel sequence", a, &variant)?;
-    if (a.source_strand == a.strand) != positive {
-        (left, right) = (
-            SequenceUtil::reverseComplement(&right),
-            SequenceUtil::reverseComplement(&left),
         );
-        variant = SequenceUtil::reverseComplement(&variant);
+        Self::validateThatSequenceOnlyContainsACGTCharacters(
+            &format!("Indel sequence for record: {r}"),
+            &variant,
+        )?;
+        if (r.getSourceStrand() == r.getIlmnStrand())
+            != (r.referenceStrand == Some(Strand::POSITIVE))
+        {
+            (left, right) = (
+                SequenceUtil::reverseComplement(&right),
+                SequenceUtil::reverseComplement(&left),
+            );
+            variant = SequenceUtil::reverseComplement(&variant);
+        }
+        let (insertion, deletion) =
+            self.calculateIsInsertionOrDeletion(r, &left, &variant, &right)?;
+        if !insertion && !deletion {
+            r.flag = Some(Flag::INDEL_NOT_FOUND);
+            return Ok(());
+        }
+        if insertion && deletion {
+            r.flag = Some(Flag::INDEL_CONFLICT);
+            return Ok(());
+        }
+        if deletion {
+            r.b37Pos = r.b37Pos.map(|p| p.wrapping_sub(1));
+        }
+        let (chr, p) = site(r)?;
+        let base = self.getSequenceAt(None, chr, p, p)?;
+        let extended = format!("{base}{variant}");
+        r.snpRefAllele = Some(if deletion {
+            extended.clone()
+        } else {
+            base.clone()
+        });
+        let (a, b) = if r.getSnp() == "[I/D]" {
+            (extended, base)
+        } else {
+            (base, extended)
+        };
+        r.snpAlleleA = Some(a);
+        r.snpAlleleB = Some(b);
+        Ok(())
     }
-    let (left, right) = left_shift(ch, left, &variant, right)?;
-    let mut seq = |ch: &mut Channel<T>, start, end| sequence(ch, reference, &a.chrom, start, end);
-    let p = a.pos;
-    let n = variant.len() as i32;
-    let matches = seq(ch, p, p.wrapping_add(n).wrapping_sub(1))? == variant;
-    let mut score = |ch: &mut Channel<T>, offset: i32, extra: i32| -> Result<(f64, usize), Fault> {
-        let start = p.wrapping_add(offset);
-        let end = start.wrapping_add(extra);
-        let l = seq(
-            ch,
-            start.wrapping_sub(left.len() as i32),
-            start.wrapping_sub(1),
+
+    fn calculateIsInsertionOrDeletion(
+        &mut self,
+        r: &Extended,
+        five: &str,
+        indel: &str,
+        three: &str,
+    ) -> NativeResult<(bool, bool)> {
+        let (left, right) = Self::illuminaLeftShift(five, indel, three)?;
+        let (chr, p) = site(r)?;
+        let n = length(indel);
+        let after = p.wrapping_add(n);
+        let before = p.wrapping_sub(length(&left));
+        let matched = indel == self.getSequenceAt(None, chr, p, after.wrapping_sub(1))?;
+        let l = self.getSequenceAt(None, chr, before, p.wrapping_sub(1))?;
+        let h = self.getSequenceAt(
+            None,
+            chr,
+            after,
+            after.wrapping_add(length(&right)).wrapping_sub(1),
         )?;
-        let h = seq(
-            ch,
-            end,
-            end.wrapping_add(right.len() as i32).wrapping_sub(1),
-        )?;
-        let total = l.len().min(left.len()) + h.len().min(right.len()) + extra as usize;
-        let (l, h) = left_shift(ch, l, &variant, h)?;
-        let suffix = l
-            .bytes()
-            .rev()
-            .zip(left.bytes().rev())
-            .take_while(|(x, y)| x == y)
-            .count();
-        let prefix = h
-            .bytes()
-            .zip(right.bytes())
-            .take_while(|(x, y)| x == y)
-            .count();
+        let deletion = Self::calculateIsDeletion(&left, &right, matched, &l, indel, &h)?;
+        let l = self.getSequenceAt(None, chr, before.wrapping_add(1), p)?;
+        let h = self.getSequenceAt(None, chr, p.wrapping_add(1), p.wrapping_add(length(&right)))?;
+        let insertion = Self::calculateIsInsertion(&left, &right, &l, indel, &h)?;
         Ok((
-            (prefix + suffix + extra as usize) as f64 / total as f64,
+            insertion.0 > deletion.0 && insertion.1 >= 1,
+            matched && deletion.0 > insertion.0 && deletion.1 >= 1,
+        ))
+    }
+
+    pub fn calculateIsDeletion(
+        five: &str,
+        three: &str,
+        matched: bool,
+        genomic_five: &str,
+        indel: &str,
+        genomic_three: &str,
+    ) -> NativeResult<(f64, i32)> {
+        // Both left shifts can fail even if the reference allele did not match.
+        let (left, right) = Self::illuminaLeftShift(genomic_five, indel, genomic_three)?;
+        let suffix = Self::commonSuffixLength(&left, five);
+        let prefix = Self::commonPrefixLength(&right, three);
+        let n = length(indel);
+        let max = length(genomic_five)
+            .min(length(five))
+            .wrapping_add(length(genomic_three).min(length(three)))
+            .wrapping_add(n);
+        let score = if matched {
+            f64::from(prefix.wrapping_add(suffix).wrapping_add(n)) / f64::from(max)
+        } else {
+            0.0
+        };
+        Ok((score, prefix.min(suffix)))
+    }
+
+    pub fn calculateIsInsertion(
+        five: &str,
+        three: &str,
+        genomic_five: &str,
+        indel: &str,
+        genomic_three: &str,
+    ) -> NativeResult<(f64, i32)> {
+        let (left, right) = Self::illuminaLeftShift(genomic_five, indel, genomic_three)?;
+        let suffix = Self::commonSuffixLength(&left, five);
+        let prefix = Self::commonPrefixLength(&right, three);
+        let max = length(genomic_five)
+            .min(length(five))
+            .wrapping_add(length(genomic_three).min(length(three)));
+        Ok((
+            f64::from(suffix.wrapping_add(prefix)) / f64::from(max),
             prefix.min(suffix),
         ))
-    };
-    let mut deletion = score(ch, 0, n)?;
-    if !matches {
-        deletion.0 = 0.0;
     }
-    let insertion = score(ch, 1, 0)?;
-    let del = matches && deletion.0 > insertion.0 && deletion.1 >= 1;
-    let ins = insertion.0 > deletion.0 && insertion.1 >= 1;
-    if !del && !ins {
-        r.flag = "INDEL_NOT_FOUND".into();
-        warn(ch, &format!("Error in processIndel.  Record: {a}"))?;
-        warn(
-            ch,
-            "  Couldn't find source sequence with or without variant in reference",
-        )?;
-        return Ok(());
+
+    /// The calling indel path validates that the allele is nonempty. All
+    /// shifted bases are contiguous in the original left context.
+    pub fn illuminaLeftShift(
+        five: &str,
+        indel: &str,
+        three: &str,
+    ) -> NativeResult<(String, String)> {
+        let mut left = five;
+        while let Some(shorter) = left.strip_suffix(indel) {
+            left = shorter;
+        }
+        let n = length(indel);
+        loop {
+            // Picard calls charAt before checking whether the base repeats.
+            let last = left.chars().next_back().ok_or(
+                "java.lang.StringIndexOutOfBoundsException: String index out of range: -1",
+            )?;
+            let unit = *last.encode_utf16(&mut [0; 2]).last().unwrap();
+            if !indel.encode_utf16().eq(string_utils::repeat(unit, n)) {
+                break;
+            }
+            left = &left[..left.len() - last.len_utf8()];
+        }
+        Ok((left.to_owned(), format!("{}{three}", &five[left.len()..])))
     }
-    let pos = p.wrapping_sub(i32::from(del));
-    r.pos = Some(pos);
-    let base = seq(ch, pos, pos)?;
-    let extended = format!("{base}{variant}");
-    r.reference = if del { extended.clone() } else { base.clone() };
-    (r.a, r.b) = if a.snp == "[I/D]" {
-        (extended, base)
-    } else {
-        (base, extended)
-    };
-    Ok(())
+
+    pub fn commonPrefixLength(a: &str, b: &str) -> i32 {
+        if string_utils::is_empty(Some(a)) || string_utils::is_empty(Some(b)) {
+            return 0;
+        }
+        a.encode_utf16()
+            .zip(b.encode_utf16())
+            .take_while(|(x, y)| x == y)
+            .count() as i32
+    }
+
+    pub fn commonSuffixLength(a: &str, b: &str) -> i32 {
+        if string_utils::is_empty(Some(a)) || string_utils::is_empty(Some(b)) {
+            return 0;
+        }
+        if a.is_ascii() && b.is_ascii() {
+            return a
+                .bytes()
+                .rev()
+                .zip(b.bytes().rev())
+                .take_while(|(x, y)| x == y)
+                .count() as i32;
+        }
+        let a = a.encode_utf16().collect::<Vec<_>>();
+        let b = b.encode_utf16().collect::<Vec<_>>();
+        a.iter()
+            .rev()
+            .zip(b.iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count() as i32
+    }
+
+    /// Match the first occurrence anywhere in the source, including a
+    /// possibly empty run of IUPAC characters on either side.
+    pub fn parseSourceSeq(source: &str) -> NativeResult<[&str; 4]> {
+        let iupac = |c: char| Self::IUPAC_NUCLEOTIDE_CODES.contains(c);
+        let acgt = |c: char| Self::ACGT_CODES.contains(c);
+        for (i, _) in source.match_indices('[') {
+            let tail = &source[i + 1..];
+            let Some(before) = tail.get(..1) else {
+                continue;
+            };
+            if before != "-" && !Self::ACGT_CODES.contains(before) {
+                continue;
+            }
+            let Some(alleles) = tail[1..].strip_prefix('/') else {
+                continue;
+            };
+            let stop = alleles.find(|c| !acgt(c)).unwrap_or(alleles.len());
+            let Some(after) = alleles[stop..].strip_prefix(']') else {
+                continue;
+            };
+            let left = source[..i].rsplit(|c| !iupac(c)).next().unwrap_or_default();
+            let right = after.split(|c| !iupac(c)).next().unwrap_or_default();
+            return Ok([left, before, &alleles[..stop], right]);
+        }
+        Err(format!(
+            "picard.PicardException: Could not find the pattern V[W/X]Y in the SourceSeq: {source}"
+        )
+        .into())
+    }
+
+    pub fn validateThatSequenceOnlyContainsACGTCharacters(
+        description: &str,
+        sequence: &str,
+    ) -> NativeResult<()> {
+        // Java's $ also matches immediately before a single final line terminator.
+        let core = sequence
+            .strip_suffix("\r\n")
+            .or_else(|| sequence.strip_suffix(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']))
+            .unwrap_or(sequence);
+        if core.is_empty()
+            || !core
+                .bytes()
+                .all(|b| Self::ACGT_CODES.as_bytes().contains(&b))
+        {
+            return Err(format!(
+                "picard.PicardException: {description} contains non-ACGT character(s)"
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn liftOverToTargetBuild(&mut self, r: &mut Extended, record: &Record) -> NativeResult<()> {
+        let build = record.getMajorGenomeBuild();
+        let lift = LiftOver::new(&self.chains[build])
+            .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
+        let position = record.getPosition();
+        let interval = Interval::new(record.getChr()?, position, position);
+        let result = lift
+            .liftOver(&interval)
+            .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
+        if let Some(target) = result {
+            let chr = target
+                .getContig()
+                .ok_or("java.lang.NullPointerException: target contig")?;
+            let p = target.getStart();
+            r.b37Chr = Some(chr.to_owned());
+            r.b37Pos = Some(p);
+            let original = self.getSequenceAt(Some(build), record.getChr()?, position, position)?;
+            let mapped = self.getSequenceAt(None, chr, p, p)?;
+            // A reverse chain does not trigger a complement here. Mismatches
+            // retain both of the mapped coordinates when the flag is set.
+            if original == mapped {
+                return Ok(());
+            }
+        }
+        r.flag = Some(Flag::LIFTOVER_FAILED);
+        Ok(())
+    }
+
+    pub fn getUnsupportedBuilds(&self) -> &BTreeSet<String> {
+        &self.unsupported
+    }
+
+    pub fn isRefStrandDefinedInManifest(&self) -> bool {
+        self.strand_defined
+    }
+
+    fn getSequenceAt(
+        &mut self,
+        build: Option<&str>,
+        chr: &str,
+        start: i32,
+        end: i32,
+    ) -> NativeResult<String> {
+        let reader=self.references.get_mut(build.unwrap_or(&self.target_build)).ok_or(
+            r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.reference.ReferenceSequenceFile.getSequenceDictionary()" because "refFile" is null"#)?;
+        let dict=reader.getSequenceDictionary().ok_or(
+            r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.SAMSequenceDictionary.getSequence(String)" because the return value of "htsjdk.samtools.reference.ReferenceSequenceFile.getSequenceDictionary()" is null"#)?;
+        let n=dict.getSequence(chr).ok_or(
+            r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.SAMSequenceRecord.getSequenceLength()" because the return value of "htsjdk.samtools.SAMSequenceDictionary.getSequence(String)" is null"#)?.getSequenceLength();
+        let stop = end.min(n);
+        let part = reader
+            .getSubsequenceAt(chr, i64::from(start), i64::from(stop))
+            .map_err(|e| {
+                // HTSJDK exposes a negative seek as IllegalArgumentException.
+                // Nonpositive coordinates can still read header bytes, depending
+                // on the FASTA index. Translate only a rejected seek in 8ff85f6.
+                if start <= 0 && start <= stop && e.getCause()
+                    .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::InvalidInput && io.raw_os_error().is_none())
+                {
+                    "java.lang.IllegalArgumentException: Negative position".to_owned()
+                } else {
+                    e.toString()
+                }
+            })?
+            .ok_or(r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.reference.ReferenceSequence.getBases()" because the return value of "htsjdk.samtools.reference.ReferenceSequenceFile.getSubsequenceAt(String, long, long)" is null"#)?;
+        Ok(String::from_utf8_lossy(part.getBases()).to_uppercase())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Build37ExtendedIlluminaManifestRecordCreator as Creator;
+    #[test]
+    fn left_context_exhaustion_throws_even_on_unmatched_deletion() {
+        let failure = Creator::calculateIsDeletion("TT", "GT", false, "TT", "T", "AG").unwrap_err();
+        assert_eq!(
+            failure.to_string(),
+            "java.lang.StringIndexOutOfBoundsException: String index out of range: -1"
+        );
+        assert_eq!(
+            Creator::illuminaLeftShift("CAAAAA", "AA", "TT").unwrap(),
+            ("C".into(), "AAAAATT".into())
+        );
+    }
+    #[test]
+    fn scores_use_the_unshifted_denominator() {
+        let result = Creator::calculateIsInsertion("AC", "TTGT", "CTT", "T", "GT").unwrap();
+        assert_eq!(result, (1.25, 1));
+        assert!(
+            Creator::calculateIsInsertion("", "", "G", "T", "")
+                .unwrap()
+                .0
+                .is_nan()
+        );
+    }
+    #[test]
+    fn source_search_and_final_terminator() {
+        assert_eq!(
+            Creator::parseSourceSeq("x-[BAD]!Ny[-/aT]Ac_X").unwrap(),
+            ["Ny", "-", "aT", "Ac"]
+        );
+        assert!(Creator::validateThatSequenceOnlyContainsACGTCharacters("probe", "AA\r\n").is_ok());
+        assert!(
+            Creator::validateThatSequenceOnlyContainsACGTCharacters("probe", "AA\n\n").is_err()
+        );
+        assert_eq!(Creator::commonPrefixLength("🦀", "🦞"), 1);
+    }
 }

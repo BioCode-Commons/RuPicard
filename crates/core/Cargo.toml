@@ -9,8 +9,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-commons-math = { path = "../../Commons Math" }
+commons-math = { path = "../../third_party/Commons Math" }
 rupicard-boundary = { path = "../boundary" }
-rupicard-jdk = { path = "../jdk" }
+rupicard-commons-io = { path = "../../third_party/Commons IO" }
+rupicard-commons-lang = { path = "../../third_party/Commons Lang" }
+rupicard-htsjdk = { path = "../../third_party/HTSJDK" }
+rupicard-jdk = { path = "../../third_party/JDK" }
+rupicard-zlib = { path = "../../third_party/zlib" }
 rupicard-spi = { path = "../spi" }
 ruhtsjdk = { git = "https://github.com/BioCode-Commons/RuHTSJDK.git", rev = "8ff85f6d0d8b5c5dfd6583f095c679f06c9dd6fe" }

@@ -2,8 +2,12 @@
 # <package name> TAB <manifest path from the repository root>. Only these are exempt from the allowlist.
 rupicard-boundary	crates/boundary/Cargo.toml
 rupicard-core	crates/core/Cargo.toml
-rupicard-jdk	crates/jdk/Cargo.toml
+rupicard-htsjdk	third_party/HTSJDK/Cargo.toml
+rupicard-jdk	third_party/JDK/Cargo.toml
 rupicard-model	crates/model/Cargo.toml
 rupicard	crates/rupicard/Cargo.toml
 rupicard-spi	crates/spi/Cargo.toml
-commons-math	Commons Math/Cargo.toml
+commons-math	third_party/Commons Math/Cargo.toml
+rupicard-commons-io	third_party/Commons IO/Cargo.toml
+rupicard-commons-lang	third_party/Commons Lang/Cargo.toml
+rupicard-zlib	third_party/zlib/Cargo.toml

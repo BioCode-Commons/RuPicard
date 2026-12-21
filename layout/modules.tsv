@@ -1,32 +1,35 @@
 # Approved non-mirrored Rust modules (D-SCOPE). Only the lead edits this file.
 # module <area> <path from the repository root> <owning package>
-# area: boundary, spi, jdk, model, cli, registry, helpers. Generated files
+# Areas are defined in scripts/gen_layout.py. Generated files
 # (lib.rs, mod.rs, registry.rs) are not listed: scripts/gen_layout.py owns them.
 module	cli	crates/rupicard/src/main.rs	P0-LAYOUT
 module	cli	crates/rupicard/src/cli.rs	P0-LAYOUT
 module	registry	crates/rupicard/src/tool.rs	P0-LAYOUT
 # B4J (lead-rows): clean-room JDK value semantics imported from RuGATK 5ad05b3 staging/j1, staging/j2 (D-SCOPE exception 2)
-module	jdk	crates/jdk/src/java/lang/character.rs	B4J
-module	jdk	crates/jdk/src/java/lang/character_data.rs	B4J
-module	jdk	crates/jdk/src/java/lang/double.rs	B4J
-module	jdk	crates/jdk/src/java/lang/integer.rs	B4J
-module	jdk	crates/jdk/src/java/lang/j_str.rs	B4J
-module	jdk	crates/jdk/src/java/lang/jls.rs	B4J
-module	jdk	crates/jdk/src/java/lang/long.rs	B4J
-module	jdk	crates/jdk/src/java/lang/math.rs	B4J
-module	jdk	crates/jdk/src/java/lang/object.rs	B4J
-module	jdk	crates/jdk/src/java/lang/throwable.rs	B4J
-module	jdk	crates/jdk/src/java/util/arrays.rs	B4J
-module	jdk	crates/jdk/src/java/util/hash_map.rs	B4J
-module	jdk	crates/jdk/src/java/util/hash_set.rs	B4J
-module	jdk	crates/jdk/src/java/util/linked_hash_map.rs	B4J
-module	jdk	crates/jdk/src/java/util/linked_hash_set.rs	B4J
-module	jdk	crates/jdk/src/java/util/random.rs	B4J
-module	jdk-private	crates/jdk/src/java/util/gaussian.rs	B4J
+module	jdk	third_party/JDK/src/java/lang/character.rs	B4J
+module	jdk	third_party/JDK/src/java/lang/character_data.rs	B4J
+module	jdk	third_party/JDK/src/java/lang/double.rs	B4J
+module	jdk	third_party/JDK/src/java/lang/integer.rs	B4J
+module	jdk	third_party/JDK/src/java/lang/j_str.rs	B4J
+module	jdk	third_party/JDK/src/java/lang/jls.rs	B4J
+module	jdk	third_party/JDK/src/java/lang/long.rs	B4J
+module	jdk	third_party/JDK/src/java/lang/math.rs	B4J
+module	jdk	third_party/JDK/src/java/lang/object.rs	B4J
+module	jdk	third_party/JDK/src/java/lang/throwable.rs	B4J
+module	jdk	third_party/JDK/src/java/util/arrays.rs	B4J
+module	jdk	third_party/JDK/src/java/util/date.rs	B4J
+module	jdk	third_party/JDK/src/java/util/hash_map.rs	B4J
+module	jdk	third_party/JDK/src/java/util/hash_set.rs	B4J
+module	jdk	third_party/JDK/src/java/util/linked_hash_map.rs	B4J
+module	jdk	third_party/JDK/src/java/util/linked_hash_set.rs	B4J
+module	jdk	third_party/JDK/src/java/util/random.rs	B4J
+module	jdk-private	third_party/JDK/src/java/util/gaussian.rs	B4J
+module	jdk	third_party/JDK/src/java/util/regex/pattern.rs	B4J
+module	jdk-private	third_party/JDK/src/java/util/regex/pattern_data.rs	B4J
 # L25.1 frozen Gaussian module: sha256 pin, read by verify/b4j rust-tests/jdk/checks/strict_math_callers.py
 # (gen_layout.py ignores `#` lines). A change to the file needs a new pin from the lead.
-#pin	sha256	crates/jdk/src/java/util/gaussian.rs	ceb92f4c14b112407035839c206b4592be3d576c08100f80c29e592267f87c09	B4J
-module	jdk	crates/jdk/src/java/util/tree_map.rs	B4J
+#pin	sha256	third_party/JDK/src/java/util/gaussian.rs	ceb92f4c14b112407035839c206b4592be3d576c08100f80c29e592267f87c09	B4J
+module	jdk	third_party/JDK/src/java/util/tree_map.rs	B4J
 module	cli	crates/rupicard/src/bin/rupicard.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/bin/rupicard_route.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/launch.rs	P0-LAUNCH
@@ -75,22 +78,34 @@ module	helpers	crates/core/src/helpers/hts_records3.rs	T03
 module	helpers	crates/core/src/helpers/hts_metrics3.rs	T30
 module	helpers	crates/core/src/helpers/hts_fingerprint.rs	T25
 module	helpers	crates/core/src/helpers/hts_dupmisc.rs	T30
-module	helpers	crates/core/src/helpers/hts_arrays.rs	T32B
 module	cli	crates/rupicard/src/bin/rupicard_precheck.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/precheck.rs	P0-LAUNCH
 module	helpers	crates/core/src/helpers/hts_precheck.rs	T02
 module	helpers	crates/core/src/helpers/hts_illumina.rs	T33C
 module	helpers	crates/core/src/helpers/hts_runfolder.rs	T33C
 module	helpers	crates/core/src/helpers/hts_batch.rs	T10
-module	math	Commons Math/src/combinatorics.rs	CommonsMath
-module	math	Commons Math/src/distribution.rs	CommonsMath
-module	math	Commons Math/src/error.rs	CommonsMath
-module	math	Commons Math/src/inference.rs	CommonsMath
-module	math-private	Commons Math/src/logarithm.rs	CommonsMath
-module	math	Commons Math/src/random.rs	CommonsMath
-module	math	Commons Math/src/special.rs	CommonsMath
-module	inline	crates/jdk/src/java/lang/double.rs#rendering	B4J
+module	math	third_party/Commons Math/src/combinatorics.rs	CommonsMath
+module	math	third_party/Commons Math/src/distribution.rs	CommonsMath
+module	math	third_party/Commons Math/src/error.rs	CommonsMath
+module	math	third_party/Commons Math/src/inference.rs	CommonsMath
+module	math	third_party/Commons Math/src/logarithm.rs	CommonsMath
+module	math	third_party/Commons Math/src/random.rs	CommonsMath
+module	math	third_party/Commons Math/src/special.rs	CommonsMath
+module	inline	third_party/JDK/src/java/lang/double.rs#rendering	B4J
 macro	crates/core/src/picard/arrays/collect_arrays_variant_calling_metrics.rs	merge_equal	T32B
 macro	crates/core/src/picard/arrays/illumina/arrays_control_info.rs	controls	T32B
 macro	crates/core/src/picard/arrays/illumina/infinium_vcf_fields.rs	genotype_fields	T32B
-module	inline	crates/core/src/picard/arrays/illumina/infinium_gtc_file.rs#legacy	T32A
+macro	crates/core/src/picard/arrays/illumina/compare_gtc_files.rs	scalar	T32B
+macro	crates/core/src/picard/arrays/illumina/compare_gtc_files.rs	text	T32B
+macro	crates/core/src/picard/arrays/illumina/compare_gtc_files.rs	percentile	T32B
+macro	crates/core/src/picard/arrays/illumina/compare_gtc_files.rs	array	T32B
+module	helpers	crates/core/src/helpers/bfq_gzip.rs	T04
+module	zlib-private	third_party/zlib/src/matcher.rs	T04
+module	zlib-private	third_party/zlib/src/huffman.rs	T04
+module	zlib	third_party/zlib/src/gzip.rs	T04
+module	htsjdk	third_party/HTSJDK/src/format_util.rs	HTSJDK
+module	htsjdk	third_party/HTSJDK/src/metrics_file.rs	HTSJDK
+module	htsjdk	third_party/HTSJDK/src/quality_util.rs	HTSJDK
+module	commons-io	third_party/Commons IO/src/filename_utils.rs	CommonsIO
+module	lang	third_party/Commons Lang/src/string_utils.rs	CommonsLang
+macro	crates/core/src/picard/metrics/multilevel_metrics.rs	metric_fields	U-COLLECT

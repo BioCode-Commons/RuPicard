@@ -1,10 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
-    "Commons Math",
+    "third_party/Commons IO",
+    "third_party/Commons Lang",
+    "third_party/Commons Math",
+    "third_party/HTSJDK",
+    "third_party/JDK",
+    "third_party/zlib",
     "crates/boundary",
     "crates/core",
-    "crates/jdk",
     "crates/model",
     "crates/rupicard",
     "crates/spi",

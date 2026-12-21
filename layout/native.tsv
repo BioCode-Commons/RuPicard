@@ -5,6 +5,7 @@ native	AddCommentsToBam	T01
 native	AddOATag	T02
 native	AddOrReplaceReadGroups	T02
 native	BamIndexStats	T01
+native	BamToBfq	T04
 native	BedToIntervalList	T06
 native	BpmToNormalizationManifestCsv	T32B
 native	BuildBamIndex	T01
@@ -20,7 +21,9 @@ native	CollectQualityYieldMetricsSNVQ	T30
 native	CollectUmiPrevalenceMetrics	T30
 native	CollectVariantCallingMetrics	T27
 native	CombineGenotypingArrayVcfs	T32B
+native	CompareGtcFiles	T32B
 native	CreateBafRegressMetricsFile	T07
+native	CreateExtendedIlluminaManifest	T32B
 native	CreateSequenceDictionary	T06
 native	CreateVerifyIDIntensityContaminationMetricsFile	T07
 native	DownsampleSam	T03
@@ -33,6 +36,7 @@ native	FixVcfHeader	T05
 native	GatherBamFiles	T01
 native	GatherVcfs	T05
 native	GenotypeConcordance	T26
+native	GtcToVcf	T32B
 native	IntervalListToBed	T06
 native	IntervalListTools	T06
 native	LiftOverIntervalList	T06
