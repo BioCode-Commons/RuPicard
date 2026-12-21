@@ -4,6 +4,7 @@ members = [
     "third_party/Commons IO",
     "third_party/Commons Lang",
     "third_party/Commons Math",
+    "third_party/Google Cloud Storage NIO",
     "third_party/HTSJDK",
     "third_party/JDK",
     "third_party/zlib",

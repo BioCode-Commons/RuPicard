@@ -6,6 +6,7 @@ module	cli	crates/rupicard/src/main.rs	P0-LAYOUT
 module	cli	crates/rupicard/src/cli.rs	P0-LAYOUT
 module	registry	crates/rupicard/src/tool.rs	P0-LAYOUT
 # B4J (lead-rows): clean-room JDK value semantics imported from RuGATK 5ad05b3 staging/j1, staging/j2 (D-SCOPE exception 2)
+module	jdk	third_party/JDK/src/java/io/file.rs	JavaIO
 module	jdk	third_party/JDK/src/java/lang/character.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/character_data.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/double.rs	B4J
@@ -103,9 +104,11 @@ module	helpers	crates/core/src/helpers/bfq_gzip.rs	T04
 module	zlib-private	third_party/zlib/src/matcher.rs	T04
 module	zlib-private	third_party/zlib/src/huffman.rs	T04
 module	zlib	third_party/zlib/src/gzip.rs	T04
+module	zlib	third_party/zlib/src/gzip_input.rs	T04
 module	htsjdk	third_party/HTSJDK/src/format_util.rs	HTSJDK
 module	htsjdk	third_party/HTSJDK/src/metrics_file.rs	HTSJDK
 module	htsjdk	third_party/HTSJDK/src/quality_util.rs	HTSJDK
+module	gcs-nio	third_party/Google Cloud Storage NIO/src/path.rs	CloudStorageNIO
 module	commons-io	third_party/Commons IO/src/filename_utils.rs	CommonsIO
 module	lang	third_party/Commons Lang/src/string_utils.rs	CommonsLang
 macro	crates/core/src/picard/metrics/multilevel_metrics.rs	metric_fields	U-COLLECT

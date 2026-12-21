@@ -77,6 +77,7 @@ CRATES.update({
     "commons-math": "third_party/Commons Math",
     "commons-io": "third_party/Commons IO",
     "commons-lang": "third_party/Commons Lang",
+    "gcs-nio": "third_party/Google Cloud Storage NIO",
     "htsjdk": "third_party/HTSJDK",
     "jdk": "third_party/JDK",
     "zlib": "third_party/zlib",
@@ -86,6 +87,7 @@ HELPERS = "crates/core/src/helpers"
 REGISTRY_RS = "crates/rupicard/src/registry.rs"
 # area of a module row -> directory its path must lie in
 AREAS = {
+    "gcs-nio": CRATES["gcs-nio"] + "/",
     "commons-io": CRATES["commons-io"] + "/",
     "lang": CRATES["commons-lang"] + "/",
     "zlib": CRATES["zlib"] + "/",

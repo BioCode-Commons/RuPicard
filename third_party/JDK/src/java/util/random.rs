@@ -60,3 +60,52 @@ impl Random {
         super::gaussian::next_gaussian(self)
     }
 }
+
+impl Random {
+    /// Java Random.nextInt(int). Invalid bounds leave the seed unchanged.
+    pub fn nextIntBounded(&mut self, bound: i32) -> crate::java::lang::throwable::JResult<i32> {
+        if bound <= 0 {
+            return Err(crate::java::lang::throwable::JavaException {
+                class: "java.lang.IllegalArgumentException",
+                message: Some("bound must be positive".into()),
+            });
+        }
+        let mask = bound - 1;
+        let mut bits = self.next(31);
+        if bound & mask == 0 {
+            return Ok(((i64::from(bound) * i64::from(bits)) >> 31) as i32);
+        }
+        loop {
+            let value = bits % bound;
+            if bits.wrapping_sub(value).wrapping_add(mask) >= 0 {
+                return Ok(value);
+            }
+            bits = self.next(31);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Random;
+
+    #[test]
+    fn invalid_bounds_preserve_the_seed_and_singleton_still_draws() {
+        let mut r = Random::new(1);
+        for n in [i32::MIN, -1, 0] {
+            assert_eq!(
+                r.nextIntBounded(n).unwrap_err().class,
+                "java.lang.IllegalArgumentException"
+            );
+        }
+        assert_eq!(r.nextIntBounded(1).unwrap(), 0);
+        assert_eq!(r.nextInt(), 431529176);
+    }
+
+    #[test]
+    fn bounded_draws_are_reproducible_after_rejections() {
+        let mut r = Random::new(1);
+        assert_eq!(r.nextIntBounded(1_073_741_825).unwrap(), 215764588);
+        assert_eq!(r.nextIntBounded(16).unwrap(), 6);
+    }
+}

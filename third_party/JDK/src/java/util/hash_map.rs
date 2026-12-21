@@ -747,6 +747,365 @@ impl<'a, K, V> Iterator for Iter<'a, K, V> {
 
 impl<K, V> ExactSizeIterator for Iter<'_, K, V> {}
 
+/// Ordered values for String-keyed maps, including iterator removals.
+/// String ordering on ties uses the original UTF-16 units. This separate
+/// surface keeps the strict treeification guard for arbitrary Object keys.
+use crate::java::lang::j_str::JStr;
+
+struct StringSlot<V> {
+    key: Option<JStr>,
+    hash: i32,
+    value: V,
+}
+pub struct StringValueMap<V> {
+    lookup: std::collections::HashMap<Option<JStr>, usize>,
+    slots: Vec<Option<StringSlot<V>>>,
+    free: Vec<usize>,
+    bins: Vec<StringBin>,
+}
+impl<V> Default for StringValueMap<V> {
+    fn default() -> Self {
+        Self {
+            lookup: Default::default(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            bins: Vec::new(),
+        }
+    }
+}
+fn string_compare<V>(slots: &[Option<StringSlot<V>>], i: usize, j: usize) -> std::cmp::Ordering {
+    let a = slots[i].as_ref().unwrap();
+    let b = slots[j].as_ref().unwrap();
+    a.hash.cmp(&b.hash).then_with(|| {
+        a.key
+            .as_ref()
+            .map(JStr::as_units)
+            .cmp(&b.key.as_ref().map(JStr::as_units))
+    })
+}
+impl<V> StringValueMap<V> {
+    pub fn len(&self) -> usize {
+        self.lookup.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.lookup.is_empty()
+    }
+    pub fn contains(&self, key: &Option<JStr>) -> bool {
+        self.lookup.contains_key(key)
+    }
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.bins.iter().flat_map(|b| {
+            b.order
+                .iter()
+                .map(|&i| &self.slots[i].as_ref().unwrap().value)
+        })
+    }
+    pub fn put(&mut self, key: Option<JStr>, value: V) {
+        if let Some(&i) = self.lookup.get(&key) {
+            self.slots[i].as_mut().unwrap().value = value;
+            return;
+        }
+        let h = key.as_ref().map_or(0, JStr::hashCode) as u32;
+        let hash = (h ^ (h >> 16)) as i32;
+        let i = self.free.pop().unwrap_or_else(|| {
+            self.slots.push(None);
+            self.slots.len() - 1
+        });
+        self.lookup.insert(key.clone(), i);
+        self.slots[i] = Some(StringSlot { key, hash, value });
+        if self.bins.is_empty() {
+            self.bins.resize_with(16, StringBin::default)
+        }
+        let n = self.bins.len();
+        let bin = &mut self.bins[(hash as usize) & (n - 1)];
+        let compare = |a, b| string_compare(&self.slots, a, b);
+        let mut grow = false;
+        if bin.tree.is_some() {
+            bin.add_to_tree(i, &compare)
+        } else {
+            bin.order.push(i);
+            if bin.order.len() > 8 {
+                if n < 64 {
+                    grow = true
+                } else {
+                    bin.build_tree(&compare)
+                }
+            }
+        }
+        if n < (1 << 30) && (grow || self.lookup.len() > n / 4 * 3) {
+            let mut next = Vec::new();
+            next.resize_with(n * 2, StringBin::default);
+            for (j, bin) in self.bins.drain(..).enumerate() {
+                let Some(&first) = bin.order.first() else {
+                    continue;
+                };
+                let side = |i: usize| n & (self.slots[i].as_ref().unwrap().hash as usize);
+                let bit = side(first);
+                if bin.order.iter().all(|&i| side(i) == bit) {
+                    next[j + bit] = bin;
+                    continue;
+                }
+                for i in bin.order {
+                    next[j + side(i)].order.push(i)
+                }
+                if bin.tree.is_some() {
+                    for k in [j, j + n] {
+                        if next[k].order.len() > 6 {
+                            next[k].build_tree(&compare)
+                        }
+                    }
+                }
+            }
+            self.bins = next;
+        }
+    }
+    pub fn remove_from_iterator(&mut self, key: &Option<JStr>) -> Option<V> {
+        let i = self.lookup.remove(key)?;
+        let mask = self.bins.len() - 1;
+        let slot = self.slots[i].take().unwrap();
+        self.free.push(i);
+        let bin = &mut self.bins[(slot.hash as usize) & mask];
+        bin.order.retain(|&id| id != i);
+        if bin.order.is_empty() {
+            bin.tree = None
+        } else if let Some(tree) = &mut bin.tree {
+            tree.unlink(i)
+        }
+        Some(slot.value)
+    }
+}
+
+#[derive(Default)]
+struct StringBin {
+    order: Vec<usize>,
+    tree: Option<Box<StringTree>>,
+}
+
+impl StringBin {
+    fn promote_root(&mut self) {
+        if let Some(tree) = &self.tree {
+            let root = tree.links[tree.root].node;
+            if let Some(at) = self.order.iter().position(|&n| n == root) {
+                self.order[..=at].rotate_right(1);
+            }
+        }
+    }
+
+    fn build_tree(&mut self, compare: &impl Fn(usize, usize) -> std::cmp::Ordering) {
+        let mut tree = StringTree {
+            root: 0,
+            links: vec![StringLink {
+                node: self.order[0],
+                parent: None,
+                children: [None; 2],
+                red: false,
+            }],
+        };
+        for &node in &self.order[1..] {
+            tree.insert(node, compare);
+        }
+        self.tree = Some(Box::new(tree));
+        self.promote_root();
+    }
+
+    fn add_to_tree(&mut self, node: usize, compare: &impl Fn(usize, usize) -> std::cmp::Ordering) {
+        if let Some(tree) = &mut self.tree {
+            // In a tree bin a new key enters the iteration chain immediately
+            // after its search parent, then the balanced root moves to front.
+            let parent = tree.insert(node, compare);
+            let at = self
+                .order
+                .iter()
+                .position(|&n| n == parent)
+                .map_or(self.order.len(), |i| i + 1);
+            self.order.insert(at, node);
+            self.promote_root();
+        }
+    }
+}
+
+// Branch indices are local to this bucket. Only StringLink::node indexes the String slots.
+struct StringTree {
+    root: usize,
+    links: Vec<StringLink>,
+}
+
+struct StringLink {
+    node: usize,
+    parent: Option<usize>,
+    children: [Option<usize>; 2],
+    red: bool,
+}
+
+impl StringTree {
+    fn insert(
+        &mut self,
+        node: usize,
+        compare: &impl Fn(usize, usize) -> std::cmp::Ordering,
+    ) -> usize {
+        let mut parent = self.root;
+        loop {
+            let side = usize::from(compare(node, self.links[parent].node).is_gt());
+            if let Some(child) = self.links[parent].children[side] {
+                parent = child;
+            } else {
+                let child = self.links.len();
+                self.links.push(StringLink {
+                    node,
+                    parent: Some(parent),
+                    children: [None; 2],
+                    red: true,
+                });
+                self.links[parent].children[side] = Some(child);
+                self.rebalance(child);
+                return self.links[parent].node;
+            }
+        }
+    }
+
+    /// Rotate so the child on the specified side takes its parent's place.
+    fn raise(&mut self, parent: usize, child: usize, side: usize) {
+        let inner = self.links[child].children[1 - side];
+        self.links[parent].children[side] = inner;
+        if let Some(i) = inner {
+            self.links[i].parent = Some(parent);
+        }
+        let above = self.links[parent].parent;
+        self.links[child].parent = above;
+        if let Some(g) = above {
+            let branch = usize::from(self.links[g].children[1] == Some(parent));
+            self.links[g].children[branch] = Some(child);
+        } else {
+            self.root = child;
+        }
+        self.links[child].children[1 - side] = Some(parent);
+        self.links[parent].parent = Some(child);
+    }
+
+    fn rebalance(&mut self, mut child: usize) {
+        while let Some(parent) = self.links[child].parent
+            && self.links[parent].red
+        {
+            let Some(grand) = self.links[parent].parent else {
+                break;
+            };
+            let side = usize::from(self.links[grand].children[1] == Some(parent));
+            if let Some(uncle) = self.links[grand].children[1 - side]
+                && self.links[uncle].red
+            {
+                self.links[parent].red = false;
+                self.links[uncle].red = false;
+                self.links[grand].red = true;
+                child = grand;
+                continue;
+            }
+            let middle = if self.links[parent].children[side] == Some(child) {
+                parent
+            } else {
+                self.raise(parent, child, 1 - side);
+                child
+            };
+            self.links[middle].red = false;
+            self.links[grand].red = true;
+            self.raise(grand, middle, side);
+            break;
+        }
+        self.links[self.root].red = false;
+    }
+}
+
+impl StringTree {
+    /// HashMap iterator removals keep the traversal chain fixed. In the
+    /// search tree alone, replace a node with two children by its successor.
+    fn unlink(&mut self, id: usize) {
+        let mut gone = self.links.iter().position(|e| e.node == id).unwrap();
+        if let [Some(_), Some(mut next)] = self.links[gone].children {
+            while let Some(left) = self.links[next].children[0] {
+                next = left
+            }
+            self.links[gone].node = self.links[next].node;
+            gone = next;
+        }
+        let [left, right] = self.links[gone].children;
+        let child = left.or(right);
+        let parent = self.links[gone].parent;
+        if let Some(p) = parent {
+            let branch = usize::from(self.links[p].children[1] == Some(gone));
+            self.links[p].children[branch] = child;
+            if let Some(c) = child {
+                self.links[c].parent = Some(p)
+            }
+            if !self.links[gone].red {
+                self.fix_missing_black(p, branch)
+            }
+        } else if let Some(c) = child {
+            self.root = c;
+            self.links[c].parent = None;
+            self.links[c].red = false;
+        }
+        // Compact the arena and repair only the edges incident on its last node.
+        let old = self.links.len() - 1;
+        self.links.swap_remove(gone);
+        if old != gone {
+            if let Some(p) = self.links[gone].parent {
+                let branch = usize::from(self.links[p].children[1] == Some(old));
+                self.links[p].children[branch] = Some(gone);
+            } else {
+                self.root = gone
+            }
+            for c in self.links[gone].children.into_iter().flatten() {
+                self.links[c].parent = Some(gone)
+            }
+        }
+    }
+    fn red(&self, node: Option<usize>) -> bool {
+        node.is_some_and(|i| self.links[i].red)
+    }
+    fn fix_missing_black(&mut self, mut p: usize, mut side: usize) {
+        loop {
+            if let Some(x) = self.links[p].children[side]
+                && self.links[x].red
+            {
+                self.links[x].red = false;
+                return;
+            }
+            let other = 1 - side;
+            let mut sib = self.links[p].children[other].expect("unequal black heights");
+            if self.links[sib].red {
+                self.links[sib].red = false;
+                self.links[p].red = true;
+                self.raise(p, sib, other);
+                sib = self.links[p].children[other].unwrap();
+            }
+            let children = self.links[sib].children;
+            if !self.red(children[other]) {
+                if !self.red(children[side]) {
+                    self.links[sib].red = true;
+                    if self.links[p].red || p == self.root {
+                        self.links[p].red = false;
+                        return;
+                    }
+                    let parent = self.links[p].parent.unwrap();
+                    side = usize::from(self.links[parent].children[1] == Some(p));
+                    p = parent;
+                    continue;
+                }
+                let inner = children[side].unwrap();
+                self.links[inner].red = false;
+                self.links[sib].red = true;
+                self.raise(sib, inner, side);
+                sib = inner;
+            }
+            self.links[sib].red = self.links[p].red;
+            self.links[p].red = false;
+            let outer = self.links[sib].children[other].unwrap();
+            self.links[outer].red = false;
+            self.raise(p, sib, other);
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

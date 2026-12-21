@@ -376,12 +376,12 @@ pub fn isNaN(d: f64) -> bool {
 }
 
 // RuPicard's native implementation for the Java 17 reference runtime.
-pub use rendering::double_text as toString;
+pub use rendering::{double_text as toString, float_text as floatToString};
 mod rendering {
-    //! Decimal rendering for JDK 17 Double.toString.
+    //! Decimal rendering for JDK 17 Double.toString and Float.toString.
     //!
     //! The Java 17 choice of decimal digits depends on both the distance to the
-    //! adjacent representable doubles and the arithmetic used for the comparison.
+    //! adjacent representable values and the arithmetic used for the comparison.
     //! Work with an exact scaled numerator, denominator and half-spacing.
     use std::cmp::Ordering;
 
@@ -480,14 +480,14 @@ mod rendering {
         }
     }
 
-    fn digits(bits: u64) -> (u64, i32) {
+    fn digits(bits: u64, input_precision: i32) -> (u64, i32) {
         let exponent = (bits >> 52) as i32;
         let frac = bits & ((1u64 << 52) - 1);
         let (m, b, precision) = if exponent == 0 {
             let p = frac.ilog2() as i32 + 1;
             (frac << (53 - p), p - 1075, p)
         } else {
-            (frac | (1u64 << 52), exponent - 1023, 53)
+            (frac | (1u64 << 52), exponent - 1023, input_precision)
         };
         let significant = 53 - m.trailing_zeros() as i32;
         let tiny = (significant - b - 1).max(0);
@@ -566,6 +566,22 @@ mod rendering {
     }
 
     pub fn double_text(v: f64) -> String {
+        render(v, 53)
+    }
+
+    pub fn float_text(v: f32) -> String {
+        // Widening preserves the value, but the spacing for a Java Float
+        // is set by its original significand, including subnormal inputs.
+        let bits = v.abs().to_bits();
+        let precision = if bits < 1 << 23 {
+            32 - bits.leading_zeros() as i32
+        } else {
+            24
+        };
+        render(f64::from(v), precision)
+    }
+
+    fn render(v: f64, precision: i32) -> String {
         if v.is_nan() {
             return "NaN".into();
         }
@@ -576,7 +592,7 @@ mod rendering {
         if v == 0.0 {
             return format!("{sign}0.0");
         }
-        let (significand, exponent) = digits(v.abs().to_bits());
+        let (significand, exponent) = digits(v.abs().to_bits(), precision);
         let s = significand.to_string();
         let s = s.trim_end_matches('0');
         if !(-3..7).contains(&exponent) {
@@ -597,7 +613,25 @@ mod rendering {
 
 #[cfg(test)]
 mod tests {
-    use super::toString;
+    use super::{floatToString, toString};
+
+    #[test]
+    fn float_text_uses_single_precision_spacing() {
+        for (raw, expected) in [
+            (0, "0.0"),
+            (0x80000000, "-0.0"),
+            (1, "1.4E-45"),
+            (2, "2.8E-45"),
+            (0x007fffff, "1.1754942E-38"),
+            (0x00800000, "1.17549435E-38"),
+            (0x3dcccccd, "0.1"),
+            (0x7f7fffff, "3.4028235E38"),
+            (0x7f800000, "Infinity"),
+            (0x7fc00001, "NaN"),
+        ] {
+            assert_eq!(floatToString(f32::from_bits(raw)), expected);
+        }
+    }
 
     #[test]
     fn ped_double_boundaries() {

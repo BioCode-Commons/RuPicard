@@ -7,8 +7,9 @@ Each dependency reimplemented for RuPicard has one directory. The local Rust pac
 | Apache Commons IO | [Commons IO](Commons%20IO/) | `rupicard-commons-io` | Filename extension removal |
 | Apache Commons Lang | [Commons Lang](Commons%20Lang/) | `rupicard-commons-lang` | String emptiness and UTF-16 repetition |
 | Apache Commons Math 3.6.1 | [Commons Math](Commons%20Math/) | `commons-math` | Statistics, distributions, inference, random generation and numerical helpers |
+| Google Cloud Storage NIO | [Google Cloud Storage NIO](Google%20Cloud%20Storage%20NIO/) | `rupicard-gcs-nio` | Bucket and object path metadata for reference arguments |
 | HTSJDK | [HTSJDK](HTSJDK/) | `rupicard-htsjdk` | Phred rounding and analysis metrics table formatting |
-| Java SE 17 class library | [JDK](JDK/) | `rupicard-jdk` | Java-compatible primitive values, strings, exceptions, math and collections |
+| Java SE 17 class library | [JDK](JDK/) | `rupicard-jdk` | Java-compatible primitive values, strings, exceptions, math, collections and Linux file URI rendering |
 | zlib compression behavior | [zlib](zlib/) | `rupicard-zlib` | Streaming DEFLATE and gzip, including the bytes left after an interrupted BFQ write |
 
 Use the directory's license and notices when reusing a port. The JDK directory includes the [RuGATK import record](JDK/IMPORT.md). The [Commons Math notice](Commons%20Math/NOTICE.txt) accompanies its Apache-2.0 license.
@@ -23,5 +24,5 @@ The workspace uses [RuHTSJDK](https://github.com/BioCode-Commons/RuHTSJDK/commit
 
 ```sh
 python3 scripts/gen_layout.py --check
-cargo test --locked --offline -p commons-math -p rupicard-commons-io -p rupicard-commons-lang -p rupicard-htsjdk -p rupicard-jdk -p rupicard-zlib
+cargo test --locked --offline -p commons-math -p rupicard-commons-io -p rupicard-commons-lang -p rupicard-gcs-nio -p rupicard-htsjdk -p rupicard-jdk -p rupicard-zlib
 ```

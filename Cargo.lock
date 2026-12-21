@@ -1219,11 +1219,16 @@ dependencies = [
  "rupicard-boundary",
  "rupicard-commons-io",
  "rupicard-commons-lang",
+ "rupicard-gcs-nio",
  "rupicard-htsjdk",
  "rupicard-jdk",
  "rupicard-spi",
  "rupicard-zlib",
 ]
+
+[[package]]
+name = "rupicard-gcs-nio"
+version = "0.0.0"
 
 [[package]]
 name = "rupicard-htsjdk"

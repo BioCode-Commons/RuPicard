@@ -25,6 +25,17 @@ pub trait PfData: IlluminaData {
     fn is_pf(&self) -> bool;
 }
 
-pub trait BarcodeData: IlluminaData {
-    fn get_barcode(&self) -> Option<&str>;
+/// Stored barcodes borrow from their record. A streaming barcode may have
+/// to consume input, and can fail when the value is requested.
+pub trait BarcodeOutput {
+    type Value<'a>;
+}
+
+pub enum StoredBarcode {}
+impl BarcodeOutput for StoredBarcode {
+    type Value<'a> = Option<&'a str>;
+}
+
+pub trait BarcodeData<Output: BarcodeOutput = StoredBarcode>: IlluminaData {
+    fn get_barcode(&self) -> Output::Value<'_>;
 }

@@ -3,5 +3,6 @@
 #![forbid(unsafe_code)]
 
 pub mod gzip;
+pub mod gzip_input;
 mod huffman;
 mod matcher;

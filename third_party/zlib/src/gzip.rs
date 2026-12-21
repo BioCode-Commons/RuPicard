@@ -6,7 +6,7 @@
 use super::{huffman::Bits, matcher::Matcher};
 use std::io::{self, Write};
 
-const CRC_TABLE: [u32; 256] = {
+pub(crate) const CRC_TABLE: [u32; 256] = {
     let mut table = [0; 256];
     let mut i = 0;
     while i < 256 {

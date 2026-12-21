@@ -13,6 +13,7 @@ commons-math = { path = "../../third_party/Commons Math" }
 rupicard-boundary = { path = "../boundary" }
 rupicard-commons-io = { path = "../../third_party/Commons IO" }
 rupicard-commons-lang = { path = "../../third_party/Commons Lang" }
+rupicard-gcs-nio = { path = "../../third_party/Google Cloud Storage NIO" }
 rupicard-htsjdk = { path = "../../third_party/HTSJDK" }
 rupicard-jdk = { path = "../../third_party/JDK" }
 rupicard-zlib = { path = "../../third_party/zlib" }

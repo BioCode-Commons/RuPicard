@@ -569,9 +569,11 @@ third_party/Commons Math/src/inference.rs	module:math	CommonsMath
 third_party/Commons Math/src/logarithm.rs	module:math	CommonsMath
 third_party/Commons Math/src/random.rs	module:math	CommonsMath
 third_party/Commons Math/src/special.rs	module:math	CommonsMath
+third_party/Google Cloud Storage NIO/src/path.rs	module:gcs-nio	CloudStorageNIO
 third_party/HTSJDK/src/format_util.rs	module:htsjdk	HTSJDK
 third_party/HTSJDK/src/metrics_file.rs	module:htsjdk	HTSJDK
 third_party/HTSJDK/src/quality_util.rs	module:htsjdk	HTSJDK
+third_party/JDK/src/java/io/file.rs	module:jdk	JavaIO
 third_party/JDK/src/java/lang/character.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/character_data.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/double.rs	module:jdk	B4J
@@ -595,5 +597,6 @@ third_party/JDK/src/java/util/regex/pattern.rs	module:jdk	B4J
 third_party/JDK/src/java/util/regex/pattern_data.rs	module:jdk-private	B4J
 third_party/JDK/src/java/util/tree_map.rs	module:jdk	B4J
 third_party/zlib/src/gzip.rs	module:zlib	T04
+third_party/zlib/src/gzip_input.rs	module:zlib	T04
 third_party/zlib/src/huffman.rs	module:zlib-private	T04
 third_party/zlib/src/matcher.rs	module:zlib-private	T04

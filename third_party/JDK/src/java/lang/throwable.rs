@@ -181,3 +181,96 @@ impl fmt::Display for JdkUnsupported {
 }
 
 impl std::error::Error for JdkUnsupported {}
+
+// Shared throwable identity is required when a caller observes a nested
+// cause or initializes the cause after constructing an exception.
+use std::sync::{Arc, OnceLock};
+
+#[derive(Clone, Debug)]
+pub struct ThrowableRef(Arc<ThrowableState>);
+
+#[derive(Debug)]
+struct ThrowableState {
+    class: &'static str,
+    message: Option<Arc<JStr>>,
+    cause: OnceLock<Option<ThrowableRef>>,
+}
+
+impl ThrowableRef {
+    pub fn message(class: &'static str, message: Option<Arc<JStr>>) -> Self {
+        Self(Arc::new(ThrowableState {
+            class,
+            message,
+            cause: OnceLock::new(),
+        }))
+    }
+
+    /// A constructor taking a cause marks it initialized even when null.
+    pub fn with_cause(
+        class: &'static str,
+        message: Option<Arc<JStr>>,
+        cause: Option<Self>,
+    ) -> Self {
+        Self(Arc::new(ThrowableState {
+            class,
+            message,
+            cause: OnceLock::from(cause),
+        }))
+    }
+
+    pub fn class(&self) -> &'static str {
+        self.0.class
+    }
+    pub fn getMessage(&self) -> Option<Arc<JStr>> {
+        self.0.message.clone()
+    }
+    pub fn getCause(&self) -> Option<Self> {
+        self.0.cause.get().and_then(Clone::clone)
+    }
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+    pub fn toString(&self) -> JStr {
+        let mut text = JStr::from(self.class());
+        if let Some(message) = self.0.message.as_ref() {
+            text.push_str(": ");
+            text.push_jstr(message);
+        }
+        text
+    }
+
+    pub fn as_exception(&self) -> JavaException {
+        JavaException {
+            class: self.class(),
+            message: self.0.message.as_deref().cloned(),
+        }
+    }
+    pub fn init_cause_checked(&self, cause: Option<Self>) -> Result<Self, Self> {
+        let rejected = |class, detail: JStr| {
+            Self::with_cause(class, Some(Arc::new(detail)), Some(self.clone()))
+        };
+        let overwritten = |value: Option<Self>| {
+            let mut text = JStr::from("Can't overwrite cause with ");
+            if let Some(other) = value {
+                text.push_jstr(&other.toString());
+            } else {
+                text.push_str("a null");
+            }
+            rejected("java.lang.IllegalStateException", text)
+        };
+        if self.0.cause.get().is_some() {
+            return Err(overwritten(cause));
+        }
+        if cause.as_ref().is_some_and(|other| self.ptr_eq(other)) {
+            return Err(rejected(
+                "java.lang.IllegalArgumentException",
+                JStr::from("Self-causation not permitted"),
+            ));
+        }
+        self.0.cause.set(cause).map_err(overwritten)?;
+        Ok(self.clone())
+    }
+    pub fn initCause(&self, cause: Option<Self>) -> JResult<Self> {
+        self.init_cause_checked(cause).map_err(|e| e.as_exception())
+    }
+}
