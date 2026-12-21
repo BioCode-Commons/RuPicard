@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "third_party/Barclay",
     "third_party/Commons IO",
     "third_party/Commons Lang",
     "third_party/Commons Math",

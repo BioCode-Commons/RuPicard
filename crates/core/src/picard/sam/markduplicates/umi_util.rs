@@ -1,144 +1,169 @@
-//! Port of `picard/sam/markduplicates/UmiUtil.java` (owner: T15).
+//! Port of picard/sam/markduplicates/UmiUtil.java (owner: T15).
+#![allow(non_snake_case)]
 
-use super::util::abstract_mark_duplicates_command_line_program::Options;
-use super::util::read_ends_for_mark_duplicates::End;
-use crate::helpers::hts_records as hts;
-use crate::picard::picard_exception::picard_exception;
-use ruhtsjdk::htsjdk::samtools::{SAMRecord, SAMUtils, SAMUtilsError};
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{functions, runtime};
+use ruhtsjdk::htsjdk::samtools::{SAMRecord, SAMTagValue, SAMUtils, SAMUtilsError};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::ThrowableRef};
+use std::sync::Arc;
 
-fn bottom(rec: &SAMRecord) -> Result<bool, SAMUtilsError> {
-    if rec.getReadUnmappedFlag() || rec.getMateUnmappedFlag()? {
-        return Ok(false);
-    }
-    let reference = rec.getReferenceIndex()?;
-    let mate = rec.getMateReferenceIndex()?;
-    let earlier = if reference != mate {
-        reference < mate
-    } else {
-        let pos = if rec.getReadNegativeStrandFlag() {
-            rec.getUnclippedEnd()?
-        } else {
-            rec.getUnclippedStart()?
-        };
-        let other = if rec.getMateNegativeStrandFlag()? {
-            SAMUtils::getMateUnclippedEnd(rec)?
-        } else {
-            SAMUtils::getMateUnclippedStart(rec)?
-        };
-        pos <= other
-    };
-    Ok(rec.getFirstOfPairFlag()? != earlier)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadStrand {
+    TOP,
+    BOTTOM,
+    UNKNOWN,
 }
+pub struct UmiUtil;
+type Checked<T> = Result<T, ThrowableRef>;
+fn exception(class: &'static str, message: Option<String>) -> ThrowableRef {
+    ThrowableRef::message(class, message.map(|m| Arc::new(JStr::from(m))))
+}
+fn null(message: &str) -> ThrowableRef {
+    exception("java.lang.NullPointerException", Some(message.into()))
+}
+fn strand_error(e: SAMUtilsError) -> ThrowableRef {
+    let message = match &e {
+        SAMUtilsError::Record(r) => r.getMessageOrNull().map(str::to_owned),
+        _ => Some(e.getMessage()),
+    };
+    exception(e.className(), message)
+}
+impl UmiUtil {
+    pub const DUPLEX_UMI_DELIMITER: &'static str = "-";
+    pub const TOP_STRAND_DUPLEX: &'static str = "/A";
+    pub const BOTTOM_STRAND_DUPLEX: &'static str = "/B";
+    pub const CONTIG_SEPARATOR: &'static str = ":";
+    pub const UMI_NAME_SEPARATOR: &'static str = "/";
+    pub const INFERRED_UMI_TRANSIENT_TAG: &'static str = "inferredUmi";
+    pub const ALLOWED_UMI: &'static str = "^[ATCGNatcgn-]*$";
 
-fn umi<T: Transport>(ch: &mut Channel<T>, rec: &SAMRecord, opts: &Options) -> Result<Value, Fault> {
-    let Some(tag) = &opts.barcodes[0] else {
-        return Ok(Value::Null);
-    };
-    let Some(umi) = rec
-        .getStringAttribute(tag)
-        .map_err(|e| hts::exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned)))?
-    else {
-        return Ok(Value::Null);
-    };
-    if !umi.bytes().all(|b| b"ATCGNatcgn-".contains(&b)) {
-        return Err(picard_exception(
-            ch,
-            &JavaString::of(
-                "UMI found with illegal characters.  UMIs must match the regular expression ^[ATCGNatcgn-]*$.",
-            ),
-        ));
-    }
-    if opts.duplex {
-        let fields: Vec<_> = umi.trim_end_matches('-').split('-').collect();
-        let [left, right] = fields[..] else {
-            return Err(picard_exception(
-                ch,
-                &JavaString::of(&format!(
-                    "Duplex UMIs must be of the form X-Y where X and Y are equal length UMIs, for example AT-GA.  Found UMI, {umi}"
+    pub fn getTopStrandNormalizedUmi(
+        record: Option<&SAMRecord>,
+        tag: Option<&str>,
+        duplex: bool,
+    ) -> Checked<Option<String>> {
+        let Some(tag) = tag else { return Ok(None) };
+        let rec=record.ok_or_else(||null(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getStringAttribute(String)" because "record" is null"#))?;
+        let Some(umi) = rec
+            .getStringAttribute(tag)
+            .map_err(|e| exception(e.className(), e.getMessageOrNull().map(str::to_owned)))?
+        else {
+            return Ok(None);
+        };
+        if !umi.bytes().all(|b| b"ATCGNatcgn-".contains(&b)) {
+            return Err(exception(
+                "picard.PicardException",
+                Some(format!(
+                    "UMI found with illegal characters.  UMIs must match the regular expression {}.",
+                    Self::ALLOWED_UMI
                 )),
             ));
+        }
+        if duplex {
+            // String.split discards trailing empty substrings. The Java
+            // diagnostic mentions equal lengths, but the check is arity only.
+            let mut parts = umi.trim_end_matches('-').split('-');
+            let pair = (parts.next(), parts.next(), parts.next());
+            let (Some(left), Some(right), None) = pair else {
+                return Err(exception(
+                    "picard.PicardException",
+                    Some(format!(
+                        "Duplex UMIs must be of the form X-Y where X and Y are equal length UMIs, for example AT-GA.  Found UMI, {umi}"
+                    )),
+                ));
+            };
+            if Self::getStrand(Some(rec))? == ReadStrand::BOTTOM {
+                return Ok(Some(format!("{right}-{left}")));
+            }
+        }
+        Ok(Some(umi.to_owned()))
+    }
+    pub fn getStrand(record: Option<&SAMRecord>) -> Checked<ReadStrand> {
+        let rec=record.ok_or_else(||null(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadUnmappedFlag()" because "rec" is null"#))?;
+        let read = || -> Result<ReadStrand, SAMUtilsError> {
+            if rec.getReadUnmappedFlag() || rec.getMateUnmappedFlag()? {
+                return Ok(ReadStrand::UNKNOWN);
+            }
+            let reference = rec.getReferenceIndex()?;
+            let mate = rec.getMateReferenceIndex()?;
+            let earlier = if reference != mate {
+                reference < mate
+            } else {
+                let pos = if rec.getReadNegativeStrandFlag() {
+                    rec.getUnclippedEnd()?
+                } else {
+                    rec.getUnclippedStart()?
+                };
+                let other = if rec.getMateNegativeStrandFlag()? {
+                    SAMUtils::getMateUnclippedEnd(rec)?
+                } else {
+                    SAMUtils::getMateUnclippedStart(rec)?
+                };
+                pos <= other
+            };
+            Ok(if rec.getFirstOfPairFlag()? == earlier {
+                ReadStrand::TOP
+            } else {
+                ReadStrand::BOTTOM
+            })
         };
-        if bottom(rec).map_err(|e| hts::exception(ch, e.className(), Some(e.getMessage())))? {
-            return Ok(Value::Str(JavaString::of(&format!("{right}-{left}"))));
-        }
+        read().map_err(strand_error)
     }
-    Ok(Value::Str(JavaString::of(umi)))
+    pub fn setMolecularIdentifier(
+        record: Option<&mut SAMRecord>,
+        assigned: Option<&str>,
+        tag: Option<&str>,
+        duplex: bool,
+    ) -> Checked<()> {
+        let Some(tag) = tag else { return Ok(()) };
+        let rec = record.ok_or_else(|| {
+            null(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getContig()" because "rec" is null"#)
+        })?;
+        let contig = rec.getContig().unwrap_or("null");
+        let start = if rec.getReadNegativeStrandFlag() {
+            rec.getAlignmentStart()
+        } else {
+            rec.getMateAlignmentStart()
+        };
+        let mut id = format!(
+            "{contig}{}{}{}{}",
+            Self::CONTIG_SEPARATOR,
+            start,
+            Self::UMI_NAME_SEPARATOR,
+            assigned.unwrap_or("null")
+        );
+        if duplex {
+            id.push_str(match Self::getStrand(Some(rec))? {
+                ReadStrand::TOP => Self::TOP_STRAND_DUPLEX,
+                ReadStrand::BOTTOM => Self::BOTTOM_STRAND_DUPLEX,
+                ReadStrand::UNKNOWN => "",
+            });
+        }
+        rec.setAttribute(tag, SAMTagValue::String(id))
+            .map_err(|e| exception(e.className(), e.getMessageOrNull().map(str::to_owned)))
+    }
+    pub fn getUmiLength(umi: Option<&JStr>) -> Checked<i32> {
+        let units = umi
+            .ok_or_else(|| null(r#"Cannot invoke "String.length()" because "umi" is null"#))?
+            .as_units();
+        Ok(units.iter().filter(|&&v| v != 45).count() as i32)
+    }
 }
-
-#[derive(Default)]
-pub(crate) struct Barcodes {
-    primary: Vec<[Value; 1]>,
-    reads: Vec<Value>,
-    slots: Vec<(usize, usize)>,
-    bytes: usize,
-}
-
-impl Barcodes {
-    pub fn push<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        rec: &SAMRecord,
-        opts: &Options,
-        first: bool,
-    ) -> Result<(), Fault> {
-        let main = umi(ch, rec, opts)?;
-        let slot = if first { 1 } else { 2 };
-        if let Some(tag) = &opts.barcodes[slot]
-            && let Some(value) = rec.getStringAttribute(tag).map_err(|e| {
-                hts::exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
-            })?
-        {
-            self.slots.push((self.primary.len(), slot));
-            self.reads.push(Value::Str(JavaString::of(value)));
-            self.bytes += value.len() * 2 + 16;
-        }
-        if let Value::Str(ref value) = main {
-            self.bytes += value.len() * 2;
-        }
-        self.primary.push([main]);
-        self.bytes += 128;
-        Ok(())
+#[cfg(test)]
+mod umi_tests {
+    use super::*;
+    #[test]
+    fn null_tags_skip_record_access() {
+        assert!(matches!(
+            UmiUtil::getTopStrandNormalizedUmi(None, None, true),
+            Ok(None)
+        ));
+        assert!(UmiUtil::setMolecularIdentifier(None, None, None, true).is_ok());
     }
-
-    pub fn full(&self, caps: &Caps) -> bool {
-        self.primary.len() >= caps.records.min(4096) as usize || self.bytes >= caps.bytes as usize
-    }
-
-    pub fn fill<'a, T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        ends: impl Iterator<Item = &'a mut End>,
-    ) -> Result<(), Fault> {
-        let hashes = functions::hashes(ch, caps, &self.primary)?;
-        // EstimateLibraryComplexity.getReadBarcodeValue uses String.hashCode,
-        // not Objects.hash. Java SE 17 Formatter's %h asks the JVM for
-        // hashCode as hex. Do this for the whole column in one request.
-        let mut read_hashes = vec![[0; 2]; hashes.len()];
-        if !self.reads.is_empty() {
-            let text = runtime::format(ch, &"%h\n".repeat(self.reads.len()), &self.reads)?
-                .to_string_lossy();
-            if text.lines().count() != self.slots.len() {
-                return Err(Fault::Internal("wrong barcode column length".into()));
-            }
-            for (&(i, slot), s) in self.slots.iter().zip(text.lines()) {
-                read_hashes[i][slot - 1] = u32::from_str_radix(s, 16)
-                    .map_err(|_| Fault::Internal("bad barcode hash".into()))?
-                    as i32;
-            }
-        }
-        for ((e, hash), [one, two]) in ends.zip(hashes).zip(read_hashes) {
-            e.barcode = [hash, one, two];
-        }
-        self.primary.clear();
-        self.reads.clear();
-        self.slots.clear();
-        self.bytes = 0;
-        Ok(())
+    #[test]
+    fn length_counts_code_units_except_hyphens() {
+        assert_eq!(
+            UmiUtil::getUmiLength(Some(&JStr::from("A---T-𐐀"))).ok(),
+            Some(4)
+        );
+        assert!(UmiUtil::getUmiLength(None).is_err());
     }
 }

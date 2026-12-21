@@ -200,6 +200,15 @@ impl<K: GraphKey> GraphKey for Option<K> {
 /// The graph has already removed duplicate keys. Buckets follow putIfAbsent
 /// order, including early growth when a chain gets its ninth entry.
 pub(crate) fn map_order<K: GraphKey>(keys: &[K]) -> Vec<usize> {
+    map_order_with_capacity(keys, 16)
+}
+
+/// Iteration order for a JDK 17 map or set created with a requested
+/// initial capacity. Callers supply distinct keys in insertion order.
+pub(crate) fn map_order_with_capacity<K: GraphKey>(
+    keys: &[K],
+    initial_capacity: usize,
+) -> Vec<usize> {
     let hashes: Vec<i32> = keys
         .iter()
         .map(|key| {
@@ -214,7 +223,8 @@ pub(crate) fn map_order<K: GraphKey>(keys: &[K]) -> Vec<usize> {
             .then_with(|| keys[a].graph_compare(&keys[b]))
     };
     let mut bins = Vec::new();
-    bins.resize_with(16, Bin::default);
+    let initial_size = initial_capacity.clamp(1, 1 << 30).next_power_of_two();
+    bins.resize_with(initial_size, Bin::default);
     for (i, &hash) in hashes.iter().enumerate() {
         let n = bins.len();
         let bin = &mut bins[(hash as usize) & (n - 1)];
@@ -228,7 +238,7 @@ pub(crate) fn map_order<K: GraphKey>(keys: &[K]) -> Vec<usize> {
             }
             bin.order.len() > 8 && n < 64
         };
-        if n < (1 << 30) && (grow || i + 1 > n / 4 * 3) {
+        if n < (1 << 30) && (grow || i + 1 > n * 3 / 4) {
             let mut next = Vec::new();
             next.resize_with(2 * n, Bin::default);
             for (slot, bucket) in bins.into_iter().enumerate() {
@@ -450,5 +460,24 @@ mod tests {
         assert_eq!(graph.cluster().len(), 4);
         assert_eq!("Aa".graph_hash(), "BB".graph_hash());
         assert!("\u{10000}".graph_compare("\u{e000}").is_lt());
+    }
+    #[test]
+    fn small_tables_use_fractional_thresholds() {
+        let keys = [8, 2, 4, 3];
+        assert_eq!(map_order_with_capacity(&keys[..2], 0), [0, 1]);
+        assert_eq!(map_order_with_capacity(&keys[..2], 1), [0, 1]);
+        assert_eq!(map_order_with_capacity(&keys[..2], 2), [0, 1]);
+        assert_eq!(map_order_with_capacity(&keys[..2], 16), [1, 0]);
+        assert_eq!(map_order(&keys), map_order_with_capacity(&keys, 16));
+    }
+
+    #[test]
+    fn presizing_changes_the_treeification_point() {
+        let keys: Vec<i32> = (0..9).map(|i| i * 64).collect();
+        assert_eq!(
+            map_order_with_capacity(&keys, 64),
+            [3, 0, 1, 2, 4, 5, 6, 7, 8]
+        );
+        assert_eq!(map_order(&keys), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
     }
 }

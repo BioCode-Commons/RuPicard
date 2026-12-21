@@ -1,6 +1,8 @@
 //! Duplicate metrics from a previously marked file, read in one pass.
 use super::util::{
-    abstract_mark_duplicates_command_line_program::AbstractMarkDuplicatesCommandLineProgram as Shared,
+    abstract_mark_duplicates_command_line_program::{
+        AbstractMarkDuplicatesCommandLineProgram as Shared, DuplicationMetricsFile,
+    },
     library_id_generator::LibraryIdGenerator,
 };
 use crate::picard::{
@@ -16,14 +18,14 @@ use ruhtsjdk::htsjdk::samtools::{
 
 pub struct CollectDuplicateMetrics<'a> {
     pub path: &'a str,
-    pub file: MetricsFile<f64>,
+    pub file: DuplicationMetricsFile,
     header: SAMFileHeader,
     libraries: Option<LibraryIdGenerator>,
 }
 #[allow(non_snake_case)]
 impl<'a> CollectDuplicateMetrics<'a> {
     pub fn new(path: &'a str, headers: &MetricsFile<i32>) -> Self {
-        let mut file = MetricsFile::new();
+        let mut file = DuplicationMetricsFile::new();
         for h in headers.getHeaders() {
             file.addHeader(h.clone());
         }
@@ -57,7 +59,7 @@ impl SinglePassCollector for CollectDuplicateMetrics<'_> {
         r: &SAMRecord,
         _reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
-        let m = Shared::addReadToLibraryMetrics(
+        let mut m = Shared::addReadToLibraryMetrics(
             r,
             &self.header,
             self.libraries.as_mut().ok_or("Missing library generator")?,

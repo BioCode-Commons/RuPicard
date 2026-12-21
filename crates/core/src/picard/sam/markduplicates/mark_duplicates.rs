@@ -1,6 +1,6 @@
 //! Port of `picard/sam/markduplicates/MarkDuplicates.java` (owner: T15).
 
-use super::umi_util::Barcodes;
+use super::umi_util::UmiUtil;
 use super::util::abstract_mark_duplicates_command_line_program::{Options, Programs, caps};
 use super::util::library_id_generator::Libraries;
 use super::util::optical_duplicate_finder::{self, Progress};
@@ -21,6 +21,7 @@ use rupicard_boundary::batch::Caps;
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
+use rupicard_jdk::java::lang::j_str::JStr;
 use rupicard_spi::{bytes, markdup_sort, runtime};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -265,22 +266,20 @@ fn map_error<T: Transport>(ch: &mut Channel<T>, e: PairInfoMapError) -> Fault {
 #[derive(Default)]
 struct Batch {
     pending: Vec<Pending>,
-    barcodes: Barcodes,
+    bytes: usize,
 }
 
 impl Batch {
     fn flush<T: Transport>(
         &mut self,
         ch: &mut Channel<T>,
-        caps: &Caps,
         ends: &mut Ends,
         mates: &mut Mates,
     ) -> Result<(), Fault> {
         if self.pending.is_empty() {
             return Ok(());
         }
-        self.barcodes
-            .fill(ch, caps, self.pending.iter_mut().map(|p| &mut p.end))?;
+        self.bytes = 0;
         for record in self.pending.drain(..) {
             ends.add(ch, mates, record)?;
         }
@@ -485,7 +484,37 @@ fn build<T: Transport>(
             let read_one =
                 !rec.getReadPairedFlag() || rec.getFirstOfPairFlag().map_err(|e| error(ch, e))?;
             if barcodes {
-                batch.barcodes.push(ch, &rec, opts, read_one)?;
+                let normalized = UmiUtil::getTopStrandNormalizedUmi(
+                    Some(&rec),
+                    opts.barcodes[0].as_deref(),
+                    opts.duplex,
+                )
+                .map_err(|e| {
+                    hts::exception(
+                        ch,
+                        e.class(),
+                        e.getMessage()
+                            .map(|s| String::from_utf16_lossy(s.as_units())),
+                    )
+                })?;
+                // MarkDuplicates uses Objects.hash(String) for the template.
+                // The per-read tags use String.hashCode directly.
+                let hash = |s: &str| JStr::from(s).hashCode();
+                end.barcode = [
+                    31_i32.wrapping_add(normalized.as_deref().map_or(0, hash)),
+                    0,
+                    0,
+                ];
+                batch.bytes += 128 + normalized.as_ref().map_or(0, |s| s.len() * 2);
+                let slot = if read_one { 1 } else { 2 };
+                if let Some(tag) = opts.barcodes[slot].as_deref()
+                    && let Some(text) = rec
+                        .getStringAttribute(tag)
+                        .map_err(|e| error(ch, e.into()))?
+                {
+                    end.barcode[slot] = hash(text);
+                    batch.bytes += text.len() * 2 + 16;
+                }
             }
             let key = if end.paired() {
                 let group = rec
@@ -507,15 +536,17 @@ fn build<T: Transport>(
             let record = Pending { end, key, read_one };
             if barcodes {
                 batch.pending.push(record);
-                if batch.barcodes.full(caps) {
-                    batch.flush(ch, caps, &mut ends, &mut mates)?;
+                if batch.pending.len() >= caps.records.min(4096) as usize
+                    || batch.bytes >= caps.bytes as usize
+                {
+                    batch.flush(ch, &mut ends, &mut mates)?;
                 }
             } else {
                 ends.add(ch, &mut mates, record)?;
             }
         }
         if (progress.count + 1) % 1_000_000 == 0 {
-            batch.flush(ch, caps, &mut ends, &mut mates)?;
+            batch.flush(ch, &mut ends, &mut mates)?;
         }
         progress.record(ch, CLASS, "Read", &rec)?;
         if progress.count % 1_000_000 == 0 {
@@ -532,7 +563,7 @@ fn build<T: Transport>(
             )?;
         }
     }
-    batch.flush(ch, caps, &mut ends, &mut mates)?;
+    batch.flush(ch, &mut ends, &mut mates)?;
     info(
         ch,
         &[

@@ -2,4 +2,5 @@
 //! RuPicard crate `rupicard-gcs-nio`.
 #![forbid(unsafe_code)]
 
+pub mod configuration;
 pub mod path;

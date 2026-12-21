@@ -65,3 +65,8 @@ native	VcfFormatConverter	T05
 native	VcfToAdpc	T32B
 native	VcfToIntervalList	T05
 native	ViewSam	T01
+native	CompareMetrics	T07
+native	CompareSAMs	T22
+native	CheckDuplicateMarking	T17
+native	SimpleMarkDuplicatesWithMateCigar	T17
+native	UmiAwareMarkDuplicatesWithMateCigar	T17

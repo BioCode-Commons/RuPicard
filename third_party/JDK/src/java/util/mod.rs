@@ -6,6 +6,8 @@ pub mod hash_map;
 pub mod hash_set;
 pub mod linked_hash_map;
 pub mod linked_hash_set;
+pub mod properties;
 pub mod random;
 pub mod regex;
 pub mod tree_map;
+pub mod tree_set;

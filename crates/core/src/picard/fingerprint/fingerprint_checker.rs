@@ -1,14 +1,11 @@
 //! Port of `picard/fingerprint/FingerprintChecker.java` (owner: U-FP).
+use super::haplotype_probabilities_from_sequence::{self as sequence, Observations};
 use super::{
     fingerprint::{Call, Fingerprint},
     haplotype_block::Block,
     haplotype_map::HaplotypeMap,
     haplotype_probabilities::{Likelihood, set_logs},
     snp::Snp,
-};
-use super::{
-    fingerprint_id_details,
-    haplotype_probabilities_from_sequence::{self as sequence, Observations},
 };
 use crate::helpers::{
     hts_records::exception,
@@ -376,7 +373,11 @@ pub(super) fn reads<'a, T: Transport>(
     iter.setMappingQualityScoreCutoff(10);
     iter.setQualityScoreCutoff(20)
         .map_err(|e| locus_error(ch, e))?;
-    let order = fingerprint_id_details::order(ch, groups, &uri)?;
+    let file = std::sync::Arc::new(rupicard_jdk::java::lang::j_str::JStr::from_slice(
+        uri.units(),
+    ));
+    // Preserve successful input handling even if tree tie order is VM-specific.
+    let (order, _identity_tie) = read_group_order(groups, Some(file));
     let mut ids = BTreeMap::new();
     let mut owners = BTreeMap::new();
     for (index, rg) in groups.iter().enumerate() {
@@ -458,4 +459,71 @@ pub(super) fn reads<'a, T: Transport>(
             )
         })
         .collect())
+}
+
+use super::fingerprint_id_details::{FingerprintIdDetails, Text};
+use crate::picard::util::graph_utils::{GraphKey, map_order};
+use ruhtsjdk::htsjdk::samtools::SAMReadGroupRecord;
+use std::{cell::Cell, cmp::Ordering, collections::HashSet};
+
+/// HashMap.put retains the first equal key. Only tree nodes with equal
+/// full hashes of distinct keys depend on the VM's identity tie breaker.
+/// Record those comparisons rather than inventing an identity hash.
+#[derive(PartialEq)]
+struct GroupKey<'a> {
+    first: usize,
+    hash: i32,
+    identity_tie: &'a Cell<bool>,
+}
+impl GraphKey for GroupKey<'_> {
+    fn graph_hash(&self) -> i32 {
+        self.hash
+    }
+    fn graph_compare(&self, other: &Self) -> Ordering {
+        if self.first != other.first {
+            self.identity_tie.set(true);
+        }
+        self.first.cmp(&other.first)
+    }
+}
+
+/// The Boolean reports whether a VM-specific tree tie was encountered.
+/// The diagnostic is true for equal full hashes of distinct keys in
+/// a tree bin. Traversal then uses the insertion index. Do not infer
+/// equivalence of downstream reports for this case before checking the
+/// pending FingerprintChecker consumers of that traversal.
+pub fn read_group_order(groups: &[SAMReadGroupRecord], file: Option<Text>) -> (Vec<usize>, bool) {
+    let mut seen = HashSet::with_capacity(groups.len());
+    let mut keys = Vec::new();
+    let tie = Cell::new(false);
+    for (first, group) in groups.iter().enumerate() {
+        let id =
+            FingerprintIdDetails::from_group(Some(group), file.clone()).expect("group is present");
+        let hash = id.hashCode();
+        if seen.insert(id) {
+            keys.push(GroupKey {
+                first,
+                hash,
+                identity_tie: &tie,
+            });
+        }
+    }
+    let order = map_order(&keys)
+        .into_iter()
+        .map(|index| keys[index].first)
+        .collect();
+    (order, tie.get())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn order_retains_first_key() {
+        let mut a = SAMReadGroupRecord::new("a");
+        let mut b = SAMReadGroupRecord::new("b");
+        a.setPlatformUnit(Some("unit.1"));
+        b.setPlatformUnit(Some("unit.1"));
+        assert_eq!(read_group_order(&[a, b], None), (vec![0], false));
+    }
 }

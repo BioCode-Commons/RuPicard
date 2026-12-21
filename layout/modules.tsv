@@ -23,6 +23,7 @@ module	jdk	third_party/JDK/src/java/util/hash_map.rs	B4J
 module	jdk	third_party/JDK/src/java/util/hash_set.rs	B4J
 module	jdk	third_party/JDK/src/java/util/linked_hash_map.rs	B4J
 module	jdk	third_party/JDK/src/java/util/linked_hash_set.rs	B4J
+module	jdk	third_party/JDK/src/java/util/properties.rs	B4J
 module	jdk	third_party/JDK/src/java/util/random.rs	B4J
 module	jdk-private	third_party/JDK/src/java/util/gaussian.rs	B4J
 module	jdk	third_party/JDK/src/java/util/regex/pattern.rs	B4J
@@ -31,6 +32,7 @@ module	jdk-private	third_party/JDK/src/java/util/regex/pattern_data.rs	B4J
 # (gen_layout.py ignores `#` lines). A change to the file needs a new pin from the lead.
 #pin	sha256	third_party/JDK/src/java/util/gaussian.rs	ceb92f4c14b112407035839c206b4592be3d576c08100f80c29e592267f87c09	B4J
 module	jdk	third_party/JDK/src/java/util/tree_map.rs	B4J
+module	jdk	third_party/JDK/src/java/util/tree_set.rs	U-FP
 module	cli	crates/rupicard/src/bin/rupicard.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/bin/rupicard_route.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/launch.rs	P0-LAUNCH
@@ -108,6 +110,7 @@ module	zlib	third_party/zlib/src/gzip_input.rs	T04
 module	htsjdk	third_party/HTSJDK/src/format_util.rs	HTSJDK
 module	htsjdk	third_party/HTSJDK/src/metrics_file.rs	HTSJDK
 module	htsjdk	third_party/HTSJDK/src/quality_util.rs	HTSJDK
+module	barclay	third_party/Barclay/src/help.rs	Barclay
 module	gcs-nio	third_party/Google Cloud Storage NIO/src/path.rs	CloudStorageNIO
 module	commons-io	third_party/Commons IO/src/filename_utils.rs	CommonsIO
 module	lang	third_party/Commons Lang/src/string_utils.rs	CommonsLang
@@ -116,3 +119,21 @@ macro	crates/core/src/picard/analysis/mergeable_metric_base.rs	sam_metric	U-COLL
 module	inline	crates/core/src/picard/analysis/collect_rna_seq_metrics.rs#pending_rna	T29
 module	inline	crates/core/src/picard/analysis/directed/collect_targeted_metrics.rs#pending_target	T18
 module	jdk-private	third_party/JDK/src/java/lang/j_str_uppercase.rs	B4J
+macro	crates/core/src/picard/analysis/replicates/independent_replicate_metric.rs	replicate_columns	T30
+macro	crates/core/src/picard/analysis/replicates/independent_replicate_metric.rs	count	T30
+macro	crates/core/src/picard/util/reflection_util.rs	metric_fields	U-BASE
+macro	crates/core/src/picard/sam/sam_error_metric/base_error_aggregation.rs	covariate	T31
+module	inline	crates/core/src/picard/sam/sam_error_metric/base_error_aggregation.rs#aggregation_tests	T31
+module	gcs-nio	third_party/Google Cloud Storage NIO/src/configuration.rs	CloudStorageNIO
+macro	crates/core/src/picard/analysis/wgs_metrics_processor_impl.rs	locus_source	T19
+module	inline	crates/core/src/picard/analysis/wgs_metrics_processor_impl.rs#processor_tests	T19
+module	inline	crates/core/src/picard/sam/util/sam_comparison.rs#report_tests	T22
+module	inline	crates/core/src/picard/fingerprint/diploid_genotype.rs#genotype_tests	U-FP
+module	inline	crates/core/src/picard/fingerprint/snp.rs#native_snp_tests	U-FP
+module	inline	crates/core/src/picard/sam/markduplicates/umi_util.rs#umi_tests	T15
+module	inline	crates/core/src/picard/sam/markduplicates/umi_metrics.rs#metric_tests	T17
+module	inline	crates/core/src/picard/sam/multi_hit_aligned_read_iterator.rs#tests	T20
+module	inline	crates/core/src/picard/sam/compare_sa_ms.rs#tests	T22
+module	inline	crates/core/src/picard/fingerprint/haplotype_block.rs#block_tests	U-FP
+module	inline	crates/core/src/picard/fingerprint/fingerprint_results.rs#native_fingerprint_tests	U-FP
+module	inline	crates/core/src/picard/fingerprint/match_results.rs#native_match_tests	U-FP

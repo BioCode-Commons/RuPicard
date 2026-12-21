@@ -51,12 +51,22 @@ pub(crate) struct QuerySorter {
 }
 impl QuerySorter {
     pub(crate) fn new(header: Arc<SAMFileHeader>, io: &AlignmentIo) -> NativeResult<Self> {
+        Self::with_comparator(header, io, |a, b| {
+            SAMRecordQueryNameComparator::new()
+                .compare(a, b)
+                .map_err(|e| e.to_string())
+        })
+    }
+    pub(crate) fn with_comparator(
+        header: Arc<SAMFileHeader>,
+        io: &AlignmentIo,
+        cmp: impl Fn(&SAMRecord, &SAMRecord) -> Result<i32, String> + 'static,
+    ) -> NativeResult<Self> {
         let fault = Rc::new(OnceCell::<String>::new());
         let error = fault.clone();
-        let cmp = SAMRecordQueryNameComparator::new();
         let compare: QueryCompare = Box::new(move |a, b| {
-            cmp.compare(a, b).unwrap_or_else(|e| {
-                let _ = error.set(e.to_string());
+            cmp(a, b).unwrap_or_else(|e| {
+                let _ = error.set(e);
                 0
             })
         });

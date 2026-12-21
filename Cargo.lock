@@ -1199,6 +1199,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rupicard-barclay"
+version = "0.0.0"
+dependencies = [
+ "rupicard-jdk",
+]
+
+[[package]]
 name = "rupicard-boundary"
 version = "0.0.0"
 
@@ -1216,6 +1223,7 @@ version = "0.0.0"
 dependencies = [
  "commons-math",
  "ruhtsjdk",
+ "rupicard-barclay",
  "rupicard-boundary",
  "rupicard-commons-io",
  "rupicard-commons-lang",

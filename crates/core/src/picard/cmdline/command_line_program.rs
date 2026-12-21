@@ -21,7 +21,7 @@ use rupicard_boundary::token::Token;
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::arguments::{self, Handle, Parser, Target};
-use rupicard_spi::runtime::{self, FileOp, Global, Join, Stream};
+use rupicard_spi::runtime::{self, FileOp, Global, Stream};
 
 use super::argumentcollections::reference_argument_collection;
 use super::command_line_syntax_translater::CommandLineSyntaxTranslater;
@@ -684,18 +684,7 @@ impl<T: Transport> Clp<'_, T> {
     }
 
     fn banner_environment(&mut self) -> Result<(), Fault> {
-        let mut providers = Vec::new();
-        for p in path_provider::values(self.ch)? {
-            providers.push(runtime::format(
-                self.ch,
-                "Provider %s is%s available;",
-                &[
-                    Value::Str(p.name),
-                    Value::str(if p.is_available { "" } else { " not" }),
-                ],
-            )?);
-        }
-        let providers = runtime::join(self.ch, Join::Collectors, &providers, " ")?;
+        let providers = path_provider::banner(&path_provider::values());
         let (deflater, inflater) = runtime::using_intel(self.ch)?;
         let intel = |b: bool| Value::str(if b { "Intel" } else { "Jdk" });
         let (_, date) = runtime::now(self.ch)?;

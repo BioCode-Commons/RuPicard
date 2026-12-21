@@ -560,6 +560,7 @@ crates/spi/src/pull.rs	module:spi	S0P
 crates/spi/src/reads.rs	module:spi	S0B
 crates/spi/src/runtime.rs	module:spi	S0A
 crates/spi/src/selftest.rs	module:spi	S0A
+third_party/Barclay/src/help.rs	module:barclay	Barclay
 third_party/Commons IO/src/filename_utils.rs	module:commons-io	CommonsIO
 third_party/Commons Lang/src/string_utils.rs	module:lang	CommonsLang
 third_party/Commons Math/src/combinatorics.rs	module:math	CommonsMath
@@ -569,6 +570,7 @@ third_party/Commons Math/src/inference.rs	module:math	CommonsMath
 third_party/Commons Math/src/logarithm.rs	module:math	CommonsMath
 third_party/Commons Math/src/random.rs	module:math	CommonsMath
 third_party/Commons Math/src/special.rs	module:math	CommonsMath
+third_party/Google Cloud Storage NIO/src/configuration.rs	module:gcs-nio	CloudStorageNIO
 third_party/Google Cloud Storage NIO/src/path.rs	module:gcs-nio	CloudStorageNIO
 third_party/HTSJDK/src/format_util.rs	module:htsjdk	HTSJDK
 third_party/HTSJDK/src/metrics_file.rs	module:htsjdk	HTSJDK
@@ -592,10 +594,12 @@ third_party/JDK/src/java/util/hash_map.rs	module:jdk	B4J
 third_party/JDK/src/java/util/hash_set.rs	module:jdk	B4J
 third_party/JDK/src/java/util/linked_hash_map.rs	module:jdk	B4J
 third_party/JDK/src/java/util/linked_hash_set.rs	module:jdk	B4J
+third_party/JDK/src/java/util/properties.rs	module:jdk	B4J
 third_party/JDK/src/java/util/random.rs	module:jdk	B4J
 third_party/JDK/src/java/util/regex/pattern.rs	module:jdk	B4J
 third_party/JDK/src/java/util/regex/pattern_data.rs	module:jdk-private	B4J
 third_party/JDK/src/java/util/tree_map.rs	module:jdk	B4J
+third_party/JDK/src/java/util/tree_set.rs	module:jdk	U-FP
 third_party/zlib/src/gzip.rs	module:zlib	T04
 third_party/zlib/src/gzip_input.rs	module:zlib	T04
 third_party/zlib/src/huffman.rs	module:zlib-private	T04

@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 commons-math = { path = "../../third_party/Commons Math" }
+rupicard-barclay = { path = "../../third_party/Barclay" }
 rupicard-boundary = { path = "../boundary" }
 rupicard-commons-io = { path = "../../third_party/Commons IO" }
 rupicard-commons-lang = { path = "../../third_party/Commons Lang" }

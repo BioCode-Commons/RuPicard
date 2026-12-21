@@ -1,231 +1,380 @@
-//! Port of `picard/sam/markduplicates/CheckDuplicateMarking.java` (owner: T17).
+//! Port of picard/sam/markduplicates/CheckDuplicateMarking.java (owner: T17).
+#![allow(non_snake_case)]
 
-use crate::helpers::hts_pipeline2::bam_sort_error;
-use crate::helpers::{hts_records as hts, hts_sort::info};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::picard_exception::picard_exception_from;
-use ruhtsjdk::htsjdk::samtools::util::SortingCollection;
+use crate::{
+    helpers::{
+        hts_records::AlignmentIo,
+        hts_records3::{QuerySorter, RecordStream},
+    },
+    picard::cmdline::command_line_program::NativeResult,
+};
 use ruhtsjdk::htsjdk::samtools::{
-    BAMRecordCodec, SAMFileWriterImpl, SAMRecord, SAMRecordComparator, SAMRecordError,
-    SAMRecordQueryNameComparator, SamReader, SortOrder,
+    FactorySamReader, SAMRecord, SAMRecordComparator, SAMRecordError, SAMRecordQueryNameComparator,
+    SamReader, SamReaderError, SamReaderFactoryError, SortOrder,
+    util::{IOUtil, SortingError},
 };
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{
-    bytes,
-    runtime::{self, Level},
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
 };
-use std::cell::OnceCell;
-use std::fs::File;
-use std::io::{BufWriter, Write};
 
-const CLASS: &str = "picard.sam.markduplicates.CheckDuplicateMarking";
-const WARNINGS: i32 = 100;
-
-#[derive(Default)]
-pub struct CheckDuplicateMarking;
-
-struct Check {
-    mode: String,
-    name: String,
-    duplicate: bool,
-    bad: i32,
-    progress: hts::Progress,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Mode {
+    name: &'static str,
+    message: &'static str,
 }
-
-fn log<T: Transport>(ch: &mut Channel<T>, level: Level, message: JavaString) -> Result<(), Fault> {
-    runtime::log(ch, CLASS, level, None, &[Value::Str(message)])?;
-    ch.flush()
-}
-
-fn record_error<T: Transport>(ch: &mut Channel<T>, e: &SAMRecordError) -> Fault {
-    hts::exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
-}
-
-fn output_file<T: Transport>(
-    ch: &mut Channel<T>,
-    output: Option<&JavaString>,
-) -> Result<Option<BufWriter<File>>, Fault> {
-    let Some(path) = output else { return Ok(None) };
-    match File::create(path.to_string_lossy()) {
-        Ok(file) => Ok(Some(BufWriter::new(file))),
-        Err(e) => {
-            bytes::write_text(ch, bytes::Write::FileWriter, path, &[])?;
-            Err(Fault::Internal(format!(
-                "FileWriter succeeded after failed open: {e}"
-            )))
-        }
+impl Mode {
+    const fn new(name: &'static str, message: &'static str) -> Self {
+        Self { name, message }
+    }
+    pub const ALL: Self = Self::new("ALL", "Check all reads.");
+    pub const PRIMARY_ONLY: Self = Self::new("PRIMARY_ONLY", "Check primary alignments.");
+    pub const PRIMARY_MAPPED_ONLY: Self =
+        Self::new("PRIMARY_MAPPED_ONLY", "Check mapped alignments.");
+    pub const PRIMARY_PROPER_PAIR_ONLY: Self =
+        Self::new("PRIMARY_PROPER_PAIR_ONLY", "Check mapped alignments.");
+    pub const fn getHelpDoc(self) -> &'static str {
+        self.message
+    }
+    pub fn parse(raw: &str) -> NativeResult<Self> {
+        [
+            Self::ALL,
+            Self::PRIMARY_ONLY,
+            Self::PRIMARY_MAPPED_ONLY,
+            Self::PRIMARY_PROPER_PAIR_ONLY,
+        ]
+        .into_iter()
+        .find(|m| m.name == raw)
+        .ok_or_else(|| format!("'{raw}' is not a valid value for Mode.").into())
     }
 }
 
-impl Check {
-    fn record<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        rec: &SAMRecord,
-        writer: &mut Option<BufWriter<File>>,
-    ) -> Result<(), Fault> {
-        if self.mode != "ALL" && rec.isSecondaryOrSupplementary()
-            || self.mode == "PRIMARY_MAPPED_ONLY" && rec.getReadUnmappedFlag()
-            || self.mode == "PRIMARY_PROPER_PAIR_ONLY"
-                && !rec.getProperPairFlag().map_err(|e| record_error(ch, &e))?
-        {
-            return Ok(());
+pub struct CheckDuplicateMarking<'a> {
+    input: &'a str,
+    output: Option<&'a str>,
+    mode: Option<Mode>,
+    io: AlignmentIo,
+    info: bool,
+    warnings: bool,
+    currentReadName: String,
+    currentReadDuplicateMarked: bool,
+    numBadRecords: i32,
+    checked: u64,
+}
+
+impl<'a> CheckDuplicateMarking<'a> {
+    const NUM_WARNINGS: i32 = 100;
+    pub fn new(
+        input: &'a str,
+        output: Option<&'a str>,
+        mode: Option<Mode>,
+        io: AlignmentIo,
+        verbosity: &str,
+    ) -> Self {
+        Self {
+            input,
+            output,
+            mode,
+            io,
+            info: matches!(verbosity, "INFO" | "DEBUG"),
+            warnings: verbosity != "ERROR",
+            currentReadName: String::new(),
+            currentReadDuplicateMarked: false,
+            numBadRecords: 0,
+            checked: 0,
         }
+    }
+
+    // The common native reader and sorter return boxed errors. Keep the
+    // underlying Java exception classes when crossing the command boundary.
+    fn failure(&self, error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+        let (class, message) = if let Some(e) = error.downcast_ref::<SamReaderError>() {
+            (e.className(), e.getMessage())
+        } else if let Some(e) = error.downcast_ref::<SamReaderFactoryError>() {
+            (e.className(), e.getMessage())
+        } else if let Some(e) = error.downcast_ref::<SortingError>() {
+            (e.className(), e.getMessage())
+        } else {
+            return error;
+        };
+        if class == "java.io.IOException" {
+            return format!(
+                "picard.PicardException: Error while reading input file {}: {error}",
+                self.input
+            )
+            .into();
+        }
+        match message {
+            Some(message) => format!("{class}: {message}").into(),
+            None => class.into(),
+        }
+    }
+
+    pub fn doWork(&mut self) -> NativeResult<i32> {
+        IOUtil::assertFileIsReadable(self.input)
+            .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
+        if let Some(path) = self.output {
+            IOUtil::assertFileIsWritable(path)
+                .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
+        }
+        let mut reader = self.io.reader(self.input).map_err(|e| self.failure(e))?;
+        let work = self.getSortedRecordsFromReader(&mut reader);
+        if work.is_ok() {
+            if self.numBadRecords > 0 {
+                eprintln!(
+                    "ERROR\tCheckDuplicateMarking\tFound {} records that do not agree on their duplicate flag.",
+                    self.numBadRecords
+                );
+            } else if self.info {
+                eprintln!("INFO\tCheckDuplicateMarking\tAll records' duplicate markings agree.");
+            }
+        }
+        // Preserve the original failure if closing the reader also fails.
+        let closed = reader.close();
+        work.map_err(|e| self.failure(e))?;
+        closed.map_err(|e| self.failure(Box::new(e)))?;
+        Ok(i32::from(self.numBadRecords > 0))
+    }
+
+    // The spill iterator borrows its sorting collection. Consume it in this
+    // scope, after sorting has succeeded and before dropping the collection.
+    fn getSortedRecordsFromReader(
+        &mut self,
+        reader: &mut FactorySamReader<'static>,
+    ) -> NativeResult<()> {
+        let header = reader.getSharedFileHeader().ok_or("Missing input header")?;
+        if header.getSortOrder() == SortOrder::queryname {
+            let mut records = reader.iterator()?.map(|item| item.map_err(Into::into));
+            return self.checkDuplicateMarkingsInIterator(&mut records);
+        }
+        if self.info {
+            eprintln!(
+                "INFO\tCheckDuplicateMarking\tInput file isn't queryname sorted. Sorting into temp space."
+            );
+        }
+        let mut sorter = QuerySorter::with_comparator(header, &self.io, |a, b| {
+            compare_query_names(a, b).map_err(|e| format!("{}: {e}", e.className()))
+        })?;
+        for (i, item) in reader.iterator()?.enumerate() {
+            sorter.add(item?)?;
+            if self.info && (i + 1).is_multiple_of(1_000_000) {
+                eprintln!(
+                    "INFO\tCheckDuplicateMarking\tRead into sorter {} records",
+                    i + 1
+                );
+            }
+        }
+        sorter.consume(|records| self.checkDuplicateMarkingsInIterator(records))
+    }
+
+    fn checkAndTallyRecordDuplicateMarking(&mut self, rec: &SAMRecord) -> NativeResult<bool> {
         let name = rec
             .getReadName()
-            .ok_or_else(|| Fault::Internal("missing query name".into()))?;
-        if name != self.name {
-            name.clone_into(&mut self.name);
-            self.duplicate = rec.getDuplicateReadFlag();
-        } else if self.duplicate != rec.getDuplicateReadFlag() {
-            // Every mismatch is against the first retained alignment in the
-            // group. Repeated names appear repeatedly in the output.
-            self.bad = self.bad.wrapping_add(1);
-            if self.bad <= WARNINGS {
-                let message = runtime::format(
-                    ch,
-                    "Reads with queryname %s have different duplicate flags (at %s:%d)",
-                    &[
-                        Value::Str(JavaString::of(name)),
-                        rec.getContig()
-                            .map_or(Value::Null, |s| Value::Str(JavaString::of(s))),
-                        Value::Int(rec.getStart()),
-                    ],
-                )?;
-                log(ch, Level::Warning, message)?;
+            .ok_or("java.lang.NullPointerException: missing read name")?;
+        if name != self.currentReadName {
+            name.clone_into(&mut self.currentReadName);
+            self.currentReadDuplicateMarked = rec.getDuplicateReadFlag();
+        } else if rec.getDuplicateReadFlag() != self.currentReadDuplicateMarked {
+            // Do not update the baseline after a mismatch. A query name
+            // can be written repeatedly, even past the warning limit.
+            self.numBadRecords = self.numBadRecords.wrapping_add(1);
+            if self.warnings && self.numBadRecords <= Self::NUM_WARNINGS {
+                eprintln!(
+                    "WARNING\tCheckDuplicateMarking\tReads with queryname {name} have different duplicate flags (at {}:{})",
+                    rec.getContig().unwrap_or("null"),
+                    rec.getStart()
+                );
+                if self.numBadRecords == Self::NUM_WARNINGS {
+                    eprintln!(
+                        "WARNING\tCheckDuplicateMarking\tFurther warnings will be suppressed."
+                    );
+                }
             }
-            if self.bad == WARNINGS {
-                log(
-                    ch,
-                    Level::Warning,
-                    JavaString::of("Further warnings will be suppressed."),
-                )?;
-            }
-            // PrintWriter swallows IOExceptions after a successful open.
-            if let Some(f) = writer {
-                let _ = writeln!(f, "{name}");
-            }
+            return Ok(false);
         }
-        self.progress.record(ch, CLASS, "Checked.", rec)
+        Ok(true)
     }
 
-    fn run<T: Transport>(
+    fn checkDuplicateMarkingsInIterator(
         &mut self,
-        clp: &mut Clp<'_, T>,
-        input: &str,
-        output: Option<&JavaString>,
-    ) -> Result<i32, Fault> {
-        let opts = hts::common(clp)?;
-        let ch = &mut *clp.ch;
-        let mut reader = hts::pipeline_reader(ch, input, &opts.validation_stringency)?;
-        let header = reader
-            .getSharedFileHeader()
-            .ok_or_else(|| Fault::Internal("missing header".into()))?;
-        if header.getSortOrder() == SortOrder::queryname {
-            let it = reader.iterator().map_err(|e| hts::read_error(ch, e))?;
-            let mut writer = output_file(ch, output)?;
-            for item in it {
-                let rec = item.map_err(|e| hts::read_error(ch, e))?;
-                self.record(ch, &rec, &mut writer)?;
+        records: &mut RecordStream<'_>,
+    ) -> NativeResult<()> {
+        // Opening the writer may fail. PrintWriter does not propagate
+        // subsequent IOExceptions from println, flush or close.
+        let mut writer = self
+            .output
+            .map(|name| File::create(name).map(BufWriter::new))
+            .transpose()
+            .map_err(|e| {
+                format!(
+                    "picard.PicardException: Error while reading input file {}: {e}",
+                    self.input
+                )
+            })?;
+        for record in records {
+            let rec = record?;
+            if self.mode != Some(Mode::ALL) && rec.isSecondaryOrSupplementary() {
+                continue;
             }
-        } else {
-            info(
-                ch,
-                CLASS,
-                "Input file isn't queryname sorted. Sorting into temp space.",
-            )?;
-            let mut progress = hts::Progress::new(ch)?;
-            let dir = runtime::property(ch, "java.io.tmpdir")?
-                .ok_or_else(|| Fault::Internal("missing java.io.tmpdir".into()))?;
-            let failed = OnceCell::new();
-            let check = |ch: &mut Channel<T>| match failed.get() {
-                None => Ok(()),
-                Some(e) => Err(record_error(ch, e)),
-            };
-            let mut sorter = SortingCollection::newInstanceFromPaths(
-                BAMRecordCodec::new(header),
-                |a: &SAMRecord, b: &SAMRecord| {
-                    if failed.get().is_some() {
-                        return 0;
-                    }
-                    SAMRecordQueryNameComparator
-                        .compare(a, b)
-                        .unwrap_or_else(|e| {
-                            let _ = failed.set(e);
-                            0
-                        })
-                },
-                opts.max_records_in_ram
-                    .unwrap_or_else(SAMFileWriterImpl::getDefaultMaxRecordsInRam),
-                [dir.to_string_lossy()],
-            )
-            .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
-            for item in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
-                let rec = item.map_err(|e| hts::read_error(ch, e))?;
-                let name = progress.observe(&rec);
-                let result = sorter.add(rec);
-                check(ch)?;
-                result.map_err(|e| bam_sort_error(ch, e))?;
-                progress.advance(ch, CLASS, "Read into sorter", name)?;
+            if self.mode == Some(Mode::PRIMARY_MAPPED_ONLY) && rec.getReadUnmappedFlag() {
+                continue;
             }
-            // Complete the sort before opening even a pre-existing OUTPUT.
-            let it = sorter.iterator();
-            check(ch)?;
-            let it = it.map_err(|e| bam_sort_error(ch, e))?;
-            let mut writer = output_file(ch, output)?;
-            for item in it {
-                check(ch)?;
-                let rec = item.map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
-                self.record(ch, &rec, &mut writer)?;
+            // Java calls this getter even for an unpaired read. Such a
+            // record raises IllegalStateException instead of being skipped.
+            if self.mode == Some(Mode::PRIMARY_PROPER_PAIR_ONLY)
+                && !rec.getProperPairFlag().map_err(|e| {
+                    format!("{}: {}", e.className(), e.getMessageOrNull().unwrap_or(""))
+                })?
+            {
+                continue;
             }
-            sorter.cleanup();
+            if !self.checkAndTallyRecordDuplicateMarking(&rec)?
+                && let Some(w) = writer.as_mut()
+            {
+                let _ = writeln!(w, "{}", self.currentReadName);
+            }
+            self.checked += 1;
+            if self.info && self.checked.is_multiple_of(1_000_000) {
+                eprintln!(
+                    "INFO\tCheckDuplicateMarking\tChecked. {} records",
+                    self.checked
+                );
+            }
         }
-        if self.bad > 0 {
-            let message = runtime::format(
-                ch,
-                "Found %d records that do not agree on their duplicate flag.",
-                &[Value::Int(self.bad)],
-            )?;
-            log(ch, Level::Error, message)?;
-        } else {
-            info(ch, CLASS, "All records' duplicate markings agree.")?;
-        }
-        reader.close().map_err(|e| hts::read_error(ch, e))?;
-        Ok(i32::from(self.bad > 0))
+        Ok(())
     }
 }
 
-impl<T: Transport> Program<T> for CheckDuplicateMarking {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = hts::file(clp, CLASS, "INPUT")?;
-        let output = match hts::field(clp, CLASS, "OUTPUT")? {
-            Value::Null => None,
-            Value::File(path) => {
-                bytes::assert_file_is_writable(clp.ch, &path)?;
-                Some(path)
+// SortingCollection uses only the sign. Distinct ASCII names have the same
+// byte and UTF-16 order. An unequal pair of ASCII prefixes decides
+// the order before any suffix is reached. Defer ties and ambiguous names so
+// pairing, strand, alignment type, HI and comparator errors are preserved.
+fn compare_query_names(a: &SAMRecord, b: &SAMRecord) -> Result<i32, SAMRecordError> {
+    if let (Some(x), Some(y)) = (a.getReadName(), b.getReadName()) {
+        if let (Some(i), Some(j)) = (
+            x.as_bytes().first_chunk::<8>(),
+            y.as_bytes().first_chunk::<8>(),
+        ) && i != j
+            && i.is_ascii()
+            && j.is_ascii()
+        {
+            return Ok(u64::from_be_bytes(*i).cmp(&u64::from_be_bytes(*j)) as i32);
+        }
+        if x.is_ascii() && y.is_ascii() {
+            let order = x.cmp(y);
+            if order.is_ne() {
+                return Ok(order as i32);
             }
-            _ => return Err(Fault::Internal("invalid output".into())),
-        };
-        let Value::Enum { name, .. } = hts::field(clp, CLASS, "MODE")? else {
-            return Err(Fault::Internal("invalid mode".into()));
-        };
-        let mut check = Check {
-            mode: name.to_string_lossy(),
-            name: String::new(),
-            duplicate: false,
-            bad: 0,
-            progress: hts::Progress::new(clp.ch)?,
-        };
-        match check.run(clp, &input, output.as_ref()) {
-            Err(Fault::Thrown(t))
-                if runtime::token_instanceof(clp.ch, t.id, "java.io.IOException")? =>
-            {
-                let message = JavaString::of(&format!("Error while reading input file {input}"));
-                Err(picard_exception_from(clp.ch, &message, &t))
+        }
+    }
+    SAMRecordQueryNameComparator::new().compare(a, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn check(mode: Option<Mode>) -> CheckDuplicateMarking<'static> {
+        CheckDuplicateMarking::new("input.sam", None, mode, AlignmentIo::default(), "ERROR")
+    }
+    fn rec(name: &str, flags: i32) -> SAMRecord {
+        let mut r = SAMRecord::new(None);
+        r.setReadName(name);
+        r.setFlags(flags);
+        r
+    }
+    #[test]
+    fn tally_compares_to_first_record_even_after_warning_limit() {
+        let mut c = check(Some(Mode::ALL));
+        assert!(c.checkAndTallyRecordDuplicateMarking(&rec("A", 0)).unwrap());
+        for _ in 0..102 {
+            assert!(
+                !c.checkAndTallyRecordDuplicateMarking(&rec("A", 1024))
+                    .unwrap()
+            );
+        }
+        assert!(c.checkAndTallyRecordDuplicateMarking(&rec("A", 0)).unwrap());
+        assert!(
+            c.checkAndTallyRecordDuplicateMarking(&rec("B", 1024))
+                .unwrap()
+        );
+        assert!(!c.checkAndTallyRecordDuplicateMarking(&rec("B", 0)).unwrap());
+        assert_eq!(c.numBadRecords, 103);
+    }
+    #[test]
+    fn filtering_precedes_tally_and_unpaired_error() {
+        for (mode, expected) in [
+            (Some(Mode::ALL), 4),
+            (Some(Mode::PRIMARY_ONLY), 2),
+            (None, 2),
+            (Some(Mode::PRIMARY_MAPPED_ONLY), 1),
+            (Some(Mode::PRIMARY_PROPER_PAIR_ONLY), 1),
+        ] {
+            let mut c = check(mode);
+            let rows = [99, 99 + 1024, 256 + 1024, 2048 + 1024, 69 + 1024];
+            c.checkDuplicateMarkingsInIterator(&mut rows.into_iter().map(|f| Ok(rec("one", f))))
+                .unwrap();
+            assert_eq!(c.numBadRecords, expected);
+        }
+        let mut c = check(Some(Mode::PRIMARY_PROPER_PAIR_ONLY));
+        let error = c
+            .checkDuplicateMarkingsInIterator(&mut std::iter::once(Ok(rec("x", 0))))
+            .unwrap_err();
+        assert!(error.to_string().contains("IllegalStateException"));
+    }
+    #[test]
+    fn modes_are_case_sensitive_and_keep_original_help() {
+        assert!(Mode::parse("primary_only").is_err());
+        assert_eq!(Mode::parse("PRIMARY_ONLY").unwrap(), Mode::PRIMARY_ONLY);
+        assert_eq!(
+            Mode::PRIMARY_MAPPED_ONLY.getHelpDoc(),
+            Mode::PRIMARY_PROPER_PAIR_ONLY.getHelpDoc()
+        );
+    }
+
+    #[test]
+    fn external_sort_keeps_query_name_order_and_comparison_errors() {
+        use ruhtsjdk::htsjdk::samtools::{SAMTag, SAMTagValue};
+        let base = SAMRecordQueryNameComparator::new();
+        let mut reads = vec![SAMRecord::new(None)];
+        for name in [
+            "",
+            "A",
+            "a",
+            "r10",
+            "r2",
+            "00000000",
+            "00000001",
+            "00000000A",
+            "00000000B",
+            "00000000\u{e000}",
+            "00000000\u{10000}",
+            "é",
+            "🚀",
+            "\u{e000}",
+        ] {
+            reads.push(rec(name, 0));
+        }
+        for flags in [65, 129, 0, 16, 256, 2048, 1024] {
+            reads.push(rec("same", flags));
+        }
+        for idx in [1, 2] {
+            let mut r = rec("same", 0);
+            r.setAttribute(SAMTag::HI, SAMTagValue::from(idx)).unwrap();
+            reads.push(r);
+        }
+        let mut bad = rec("same", 0);
+        bad.setAttribute(SAMTag::HI, SAMTagValue::from("bad"))
+            .unwrap();
+        reads.push(bad);
+        for a in &reads {
+            for b in &reads {
+                let project =
+                    |v: Result<i32, SAMRecordError>| v.map(i32::signum).map_err(|e| e.to_string());
+                assert_eq!(
+                    project(compare_query_names(a, b)),
+                    project(base.compare(a, b))
+                );
             }
-            result => result,
         }
     }
 }

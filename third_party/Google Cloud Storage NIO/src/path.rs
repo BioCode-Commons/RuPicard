@@ -151,6 +151,17 @@ pub fn components(uri: &str, decoded_path: Option<&str>) -> Result<(String, Stri
     Ok((bucket, decoded_path.unwrap_or("").to_owned()))
 }
 
+/// Build a URI from a provider path. GCS keeps repeated separators in keys.
+pub fn uri(bucket: &str, path: &str) -> String {
+    let mut out = String::from("gs://");
+    append_component(&mut out, bucket, ":[]@");
+    if !path.starts_with('/') {
+        out.push('/');
+    }
+    append_component(&mut out, path, "/:@");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +192,11 @@ mod tests {
             components("gs:///path", Some("/path")).unwrap_err(),
             "Expected scheme-specific part at index 3: gs:"
         );
+    }
+
+    #[test]
+    fn object_uri_escapes_percent_signs() {
+        assert_eq!(uri("bucket", "alpha//"), "gs://bucket/alpha//");
+        assert_eq!(uri("bucket", "/a%20b/ #?"), "gs://bucket/a%2520b/%20%23%3F");
     }
 }

@@ -13,7 +13,6 @@ use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::{
     arguments::{self, Target},
-    functions::{self, History, Key},
     runtime,
 };
 use std::collections::BTreeMap;
@@ -172,36 +171,28 @@ impl Programs {
     pub fn chain<T: Transport>(
         &mut self,
         clp: &mut Clp<'_, T>,
-        caps: &Caps,
+        _caps: &Caps,
         header: &mut SAMFileHeader,
     ) -> Result<(), Fault> {
-        let mut history = History::new();
-        let set = history.set(None);
-        for id in &self.ids {
-            let value = id
-                .as_deref()
-                .map_or(Value::Null, |s| Value::Str(JavaString::of(s)));
-            let k = history.key(Key::Value(value));
-            history.put(set, k);
-        }
-        history.ask(set);
-        let mut ids = PgIdGenerator::new(header);
-        let version = clp.version()?.map(|s| s.to_string_lossy());
-        let command = clp.command_line().map(JavaString::to_string_lossy);
-        self.chained.resize(self.ids.len(), String::new());
-        for &place in &functions::orders(clp.ch, caps, &[history])?[0][0] {
-            let i = place as usize;
-            let id = ids.getNonCollidingId("MarkDuplicates");
-            let mut pg = SAMProgramRecord::new(&id);
-            pg.setProgramVersion(version.as_deref());
-            pg.setCommandLine(command.as_deref());
-            pg.setProgramName(Some("MarkDuplicates"));
-            pg.setPreviousProgramGroupId(self.ids[i].as_deref());
-            header.addProgramRecord(pg).map_err(|e| {
-                hts::exception(clp.ch, "java.lang.IllegalArgumentException", Some(e))
-            })?;
-            self.chained[i] = id;
-        }
+        let mut state = AbstractMarkDuplicatesCommandLineProgram {
+            version: clp.version()?.map(|s| s.to_string_lossy()),
+            command_line: clp.command_line().map(JavaString::to_string_lossy),
+            pg_ids_seen: self.ids.clone(),
+            ..Default::default()
+        };
+        let mapped = state
+            .getChainedPgIds(header)
+            .map_err(|e| {
+                hts::exception(
+                    clp.ch,
+                    e.class,
+                    e.message
+                        .as_ref()
+                        .map(|s| String::from_utf16_lossy(s.as_units())),
+                )
+            })?
+            .expect("enabled program records");
+        self.chained = self.ids.iter().map(|k| mapped[k].clone()).collect();
         Ok(())
     }
 
@@ -219,11 +210,288 @@ use crate::picard::{
 };
 use ruhtsjdk::htsjdk::samtools::{
     SAMRecord,
-    metrics::{MetricBase, MetricField, MetricsFile, StringHeader},
+    metrics::{MetricBase, MetricField, MetricHeader, MetricsFile, StringHeader},
     util::FormatValue,
 };
 
-pub struct AbstractMarkDuplicatesCommandLineProgram;
+use super::{optical_duplicate_finder::OpticalDuplicateFinder, read_ends::ReadEnds};
+use crate::picard::{sam::util::physical_location::PhysicalLocation, util::graph_utils::map_order};
+use ruhtsjdk::htsjdk::samtools::{
+    FactorySamReader, MergingSamRecordIterator, SAMException, SamFileHeaderMerger,
+    SamInputResource, SamMergeError, SamReadIterator, SamReader, SamReaderError, SamReaderFactory,
+    SamReaderFactoryOption, ValidationStringency,
+    util::{CloseableIterator, Histogram},
+};
+use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+pub struct SamHeaderAndIterator<'a> {
+    pub header: Arc<SAMFileHeader>,
+    pub iterator: SamReadIterator<'a>,
+}
+impl<'a> SamHeaderAndIterator<'a> {
+    pub fn new(header: Arc<SAMFileHeader>, iterator: SamReadIterator<'a>) -> Self {
+        Self { header, iterator }
+    }
+}
+
+// A reader's iterator borrows both the reader and the merge translation
+// tables. Retain those owners until the iterator is closed or dropped.
+#[derive(Default)]
+pub struct InputReaders {
+    readers: Vec<FactorySamReader<'static>>,
+    merger: Option<SamFileHeaderMerger>,
+}
+
+struct Merged<'a>(MergingSamRecordIterator<'a>);
+impl Iterator for Merged<'_> {
+    type Item = Result<SAMRecord, SamReaderError>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|r| {
+            r.map_err(|e| match e {
+                SamMergeError::Reader(inner) => *inner,
+                SamMergeError::Record(record) => SamReaderError::Record(record),
+                other => SamReaderError::Indexing(SAMException::withMessage(other.to_string())),
+            })
+        })
+    }
+}
+impl CloseableIterator for Merged<'_> {
+    fn hasNext(&mut self) -> bool {
+        self.0.hasNext()
+    }
+    fn close(&mut self) {
+        self.0.close();
+    }
+}
+
+// SAMFileHeader is shared through Arc in RuHTSJDK. An order override
+// must be visible both through the returned header and the record header.
+struct Overridden<'a> {
+    records: SamReadIterator<'a>,
+    header: Arc<SAMFileHeader>,
+}
+impl Iterator for Overridden<'_> {
+    type Item = Result<SAMRecord, SamReaderError>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.records.next().map(|r| {
+            let mut record = r?;
+            record
+                .setHeader(self.header.clone())
+                .map_err(SamReaderError::Record)?;
+            Ok(record)
+        })
+    }
+}
+impl CloseableIterator for Overridden<'_> {
+    fn hasNext(&mut self) -> bool {
+        self.records.hasNext()
+    }
+    fn close(&mut self) {
+        self.records.close();
+    }
+}
+
+pub struct AbstractMarkDuplicatesCommandLineProgram {
+    pub inputs: Vec<String>,
+    pub reference: Option<std::path::PathBuf>,
+    pub stringency: ValidationStringency,
+    pub assume_sort_order: Option<SortOrder>,
+    pub assume_sorted: bool,
+    pub program_record_id: Option<String>,
+    pub program_group_name: Option<String>,
+    pub program_group_version: Option<String>,
+    pub program_group_command_line: Option<String>,
+    pub version: Option<String>,
+    pub command_line: Option<String>,
+    // Insertion order of the parent's pgIdsSeen HashSet.
+    pub pg_ids_seen: Vec<Option<String>>,
+}
+impl Default for AbstractMarkDuplicatesCommandLineProgram {
+    fn default() -> Self {
+        Self {
+            inputs: Vec::new(),
+            reference: None,
+            stringency: ValidationStringency::STRICT,
+            assume_sort_order: None,
+            assume_sorted: false,
+            program_record_id: Some("MarkDuplicates".into()),
+            program_group_name: Some("MarkDuplicates".into()),
+            program_group_version: None,
+            program_group_command_line: None,
+            version: None,
+            command_line: None,
+            pg_ids_seen: Vec::new(),
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+impl AbstractMarkDuplicatesCommandLineProgram {
+    pub fn getChainedPgIds(
+        &mut self,
+        header: &mut SAMFileHeader,
+    ) -> JResult<Option<BTreeMap<Option<String>, String>>> {
+        let Some(program) = self.program_record_id.as_deref() else {
+            return Ok(None);
+        };
+        let mut generator = PgIdGenerator::new(header);
+        if self.program_group_version.is_none() {
+            self.program_group_version = self.version.clone();
+        }
+        if self.program_group_command_line.is_none() {
+            self.program_group_command_line = self.command_line.clone();
+        }
+        let mut seen = std::collections::HashSet::new();
+        let keys: Vec<_> = self
+            .pg_ids_seen
+            .iter()
+            .filter(|k| seen.insert(*k))
+            .collect();
+        let mut lookup = BTreeMap::new();
+        for place in map_order(&keys) {
+            let previous = keys[place];
+            let id = generator.getNonCollidingId(program);
+            let mut pg = SAMProgramRecord::new(&id);
+            pg.setProgramVersion(self.program_group_version.as_deref());
+            pg.setCommandLine(self.program_group_command_line.as_deref());
+            pg.setProgramName(self.program_group_name.as_deref());
+            pg.setPreviousProgramGroupId(previous.as_deref());
+            header.addProgramRecord(pg).map_err(|e| JavaException {
+                class: "java.lang.IllegalArgumentException",
+                message: Some(e.into()),
+            })?;
+            lookup.insert(previous.clone(), id);
+        }
+        Ok(Some(lookup))
+    }
+
+    pub fn openInputs<'a>(
+        &mut self,
+        eagerlyDecode: bool,
+        owners: &'a mut InputReaders,
+    ) -> NativeResult<SamHeaderAndIterator<'a>> {
+        owners.readers.clear();
+        owners.merger = None;
+        let mut headers = Vec::with_capacity(self.inputs.len());
+        for input in &self.inputs {
+            let mut factory = SamReaderFactory::makeDefault();
+            factory.setValidationStringency(self.stringency);
+            if eagerlyDecode {
+                factory.enable([SamReaderFactoryOption::EAGERLY_DECODE]);
+            }
+            factory.referenceSequenceNullable(self.reference.as_deref())?;
+            let reader = factory.openResource(SamInputResource::of(input))?;
+            headers.push(reader.getSharedFileHeader().ok_or("Missing SAM header")?);
+            owners.readers.push(reader);
+        }
+        if self.assume_sort_order.is_none() && self.assume_sorted {
+            self.assume_sort_order = Some(SortOrder::coordinate);
+            self.assume_sorted = false;
+        }
+        let Some(first) = headers.first() else {
+            return Err(Box::new(JavaException {
+                class: "java.lang.IndexOutOfBoundsException",
+                message: Some("Index 0 out of bounds for length 0".into()),
+            }));
+        };
+        let order = self
+            .assume_sort_order
+            .unwrap_or_else(|| first.getSortOrder());
+        if headers.len() == 1 {
+            let iterator = owners.readers[0].iterator()?;
+            if self.assume_sort_order.is_none() {
+                return Ok(SamHeaderAndIterator::new(first.clone(), iterator));
+            }
+            let mut h = first.tryClone()?;
+            h.setSortOrder(order);
+            let header = Arc::new(h);
+            let records = SamReadIterator::new(Overridden {
+                records: iterator,
+                header: header.clone(),
+            });
+            return Ok(SamHeaderAndIterator::new(header, records));
+        }
+        let merger = owners
+            .merger
+            .insert(SamFileHeaderMerger::new(order, headers, false)?);
+        let iterator = MergingSamRecordIterator::fromReaders(
+            merger,
+            &mut owners.readers,
+            self.assume_sort_order.is_some(),
+        )?;
+        Ok(SamHeaderAndIterator::new(
+            merger.sharedHeader(),
+            SamReadIterator::new(Merged(iterator)),
+        ))
+    }
+
+    pub fn trackOpticalDuplicates(
+        ends: &mut [ReadEnds],
+        keeper: Option<usize>,
+        finder: &OpticalDuplicateFinder,
+        libs: &mut LibraryIdGenerator,
+    ) -> JResult<()> {
+        let have = |orientation| {
+            ends.iter()
+                .any(|e| e.orientation_for_optical_duplicates == orientation)
+        };
+        let hist = libs.getOpticalDuplicatesByLibraryIdMap();
+        let count = if have(ReadEnds::FR) && have(ReadEnds::RF) {
+            let (mut forward, mut reverse) = (Vec::new(), Vec::new());
+            for (i, end) in ends.iter().enumerate() {
+                match end.orientation_for_optical_duplicates {
+                    ReadEnds::FR => forward.push(i),
+                    ReadEnds::RF => reverse.push(i),
+                    _ => {
+                        return Err(JavaException {
+                            class: "picard.PicardException",
+                            message: Some(
+                                format!("Found an unexpected orientation: {}", end.orientation)
+                                    .into(),
+                            ),
+                        });
+                    }
+                }
+            }
+            let a = Self::trackOpticalDuplicatesInList(ends, &forward, keeper, finder, hist)?;
+            let b = Self::trackOpticalDuplicatesInList(ends, &reverse, keeper, finder, hist)?;
+            a.wrapping_add(b)
+        } else {
+            let all: Vec<_> = (0..ends.len()).collect();
+            Self::trackOpticalDuplicatesInList(ends, &all, keeper, finder, hist)?
+        };
+        Self::trackDuplicateCounts(ends.len() as i32, count, libs);
+        Ok(())
+    }
+
+    fn trackOpticalDuplicatesInList(
+        ends: &mut [ReadEnds],
+        indices: &[usize],
+        keeper: Option<usize>,
+        finder: &OpticalDuplicateFinder,
+        hist: &mut Histogram<i16>,
+    ) -> JResult<i32> {
+        let list: Vec<&dyn PhysicalLocation> = indices
+            .iter()
+            .map(|&i| &ends[i] as &dyn PhysicalLocation)
+            .collect();
+        let keeper = keeper.map(|i| &ends[i] as &dyn PhysicalLocation);
+        let flags = finder.findOpticalDuplicates(&list, keeper)?;
+        let mut count = 0i32;
+        for (&i, flag) in indices.iter().zip(flags) {
+            if flag {
+                count = count.wrapping_add(1);
+                ends[i].is_optical_duplicate = true;
+            }
+        }
+        if count > 0 {
+            hist.incrementBy(ends[indices[0]].library_id, f64::from(count));
+        }
+        Ok(count)
+    }
+}
+
 #[allow(non_snake_case)]
 impl AbstractMarkDuplicatesCommandLineProgram {
     pub fn addReadToLibraryMetrics<'a>(
@@ -231,9 +499,9 @@ impl AbstractMarkDuplicatesCommandLineProgram {
         header: &SAMFileHeader,
         libs: &'a mut LibraryIdGenerator,
         flow: bool,
-    ) -> NativeResult<&'a mut Metrics> {
+    ) -> NativeResult<std::cell::RefMut<'a, Metrics>> {
         let name = LibraryIdGenerator::getLibraryName(header, rec)?;
-        let m = libs.row(name, flow);
+        let mut m = libs.row(name, flow);
         m.addReadToLibraryMetrics(rec)?;
         Ok(m)
     }
@@ -255,10 +523,11 @@ impl AbstractMarkDuplicatesCommandLineProgram {
     }
     pub fn finalizeAndWriteMetrics(
         libs: &mut LibraryIdGenerator,
-        file: &mut MetricsFile<f64>,
+        file: &mut DuplicationMetricsFile,
         path: &str,
     ) -> NativeResult<()> {
-        for (key, value) in &mut libs.metrics {
+        for (key, shared) in &libs.metrics {
+            let mut value = shared.borrow_mut();
             let m = value.base_mut();
             m.read_pairs_examined /= 2;
             m.read_pair_duplicates /= 2;
@@ -266,19 +535,17 @@ impl AbstractMarkDuplicatesCommandLineProgram {
                 m.read_pair_optical_duplicates = bin.getValue() as i64;
             }
             value.calculateDerivedFields()?;
-            file.addMetric(Self::bean(value));
+            file.rows.push(MetricRow::Library(shared.clone()));
         }
         if libs.metrics.len() == 1
             && let Some(m) = libs.metrics.values_mut().next()
         {
-            file.setHistogram(m.calculateRoiHistogram());
+            file.setHistogram(m.borrow_mut().calculateRoiHistogram());
         }
-        file.addHistogram(libs.sets.clone());
-        file.addHistogram(libs.optical_sets.clone());
-        file.addHistogram(libs.non_optical_sets.clone());
+        for h in [&libs.sets, &libs.optical_sets, &libs.non_optical_sets] {
+            file.histograms.push(Some(h.clone()));
+        }
         file.writeFile(path)
-            .map_err(|e| format!("Could not write metrics to file: {path}: {e}"))?;
-        Ok(())
     }
     fn bean(value: &Metrics) -> MetricBase {
         let m = value.base();
@@ -337,6 +604,111 @@ impl AbstractMarkDuplicatesCommandLineProgram {
     }
 }
 
+// MetricsFile in HTSJDK retains references to rows and histogram slots.
+// Materialize them only at the point where the Rust serializer needs values.
+enum MetricRow {
+    Owned(MetricBase),
+    Library(Rc<RefCell<Metrics>>),
+}
+type SharedHistogram = Rc<RefCell<Histogram<f64>>>;
+#[derive(Default)]
+pub struct DuplicationMetricsFile {
+    headers: Vec<MetricHeader>,
+    rows: Vec<MetricRow>,
+    histograms: Vec<Option<SharedHistogram>>,
+}
+
+#[allow(non_snake_case)]
+impl DuplicationMetricsFile {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn addHeader(&mut self, h: impl Into<MetricHeader>) {
+        self.headers.push(h.into());
+    }
+    pub fn getHeaders(&self) -> &[MetricHeader] {
+        &self.headers
+    }
+    pub fn addMetric(&mut self, bean: MetricBase) {
+        self.rows.push(MetricRow::Owned(bean));
+    }
+    pub fn getMetrics(&self) -> Vec<MetricBase> {
+        self.rows
+            .iter()
+            .map(|r| match r {
+                MetricRow::Owned(value) => value.clone(),
+                MetricRow::Library(value) => {
+                    AbstractMarkDuplicatesCommandLineProgram::bean(&value.borrow())
+                }
+            })
+            .collect()
+    }
+    pub fn setHistogram(&mut self, h: impl Into<Option<Histogram<f64>>>) {
+        let h = h.into().map(|v| Rc::new(RefCell::new(v)));
+        if let Some(first) = self.histograms.first_mut() {
+            *first = h;
+        } else if h.is_some() {
+            self.histograms.push(h);
+        }
+    }
+    pub fn addHistogram(&mut self, h: impl Into<Option<Histogram<f64>>>) {
+        self.histograms
+            .push(h.into().map(|v| Rc::new(RefCell::new(v))));
+    }
+    pub fn getHistogram(&self) -> Option<std::cell::Ref<'_, Histogram<f64>>> {
+        self.histograms.first()?.as_ref().map(|v| v.borrow())
+    }
+    pub fn getHistogramMut(&self) -> Option<std::cell::RefMut<'_, Histogram<f64>>> {
+        self.histograms.first()?.as_ref().map(|v| v.borrow_mut())
+    }
+    pub fn getNumHistograms(&self) -> i32 {
+        self.histograms.len() as i32
+    }
+    pub fn getAllHistograms(&self) -> Vec<Option<Histogram<f64>>> {
+        self.histograms
+            .iter()
+            .map(|v| v.as_ref().map(|h| h.borrow().clone()))
+            .collect()
+    }
+
+    pub fn writeFile(&self, path: impl AsRef<std::path::Path>) -> NativeResult<()> {
+        let mut file = MetricsFile::<f64>::new();
+        for header in &self.headers {
+            file.addHeader(header.clone());
+        }
+        file.addAllMetrics(self.getMetrics());
+        for hist in self.getAllHistograms() {
+            file.addHistogram(hist);
+        }
+        let path = path.as_ref();
+        let io_error = |e: std::io::Error| -> Box<dyn std::error::Error> {
+            format!("Could not write metrics to file: {}: {e}", path.display()).into()
+        };
+        if file.getAllHistograms().iter().all(Option::is_some) {
+            return file.writeFile(path).map_err(io_error);
+        }
+        // Java flushes the table, then buffers the section separator. A
+        // null histogram aborts the write before the next explicit flush.
+        // Prevent Rust's BufWriter::drop from making that separator visible.
+        let sink = std::fs::File::create(path).map_err(io_error)?;
+        let mut output = std::io::BufWriter::with_capacity(8192, sink);
+        let result = file.write(&mut output);
+        let _ = output.into_parts();
+        match result {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::InvalidData
+                    && e.to_string().contains("Histogram.isEmpty()") =>
+            {
+                Err(Box::new(JavaException {
+                    class: "java.lang.NullPointerException",
+                    message: Some(e.to_string().into()),
+                }))
+            }
+            other => other.map_err(io_error),
+        }
+    }
+}
+
 impl LibraryIdGenerator {
     pub(crate) fn write<T: Transport>(
         mut self,
@@ -344,7 +716,7 @@ impl LibraryIdGenerator {
         _caps: &Caps,
         path: &str,
     ) -> Result<(), Fault> {
-        let mut file = MetricsFile::new();
+        let mut file = DuplicationMetricsFile::new();
         for h in clp.default_headers() {
             file.addHeader(
                 StringHeader::withValue(&h.to_string_lossy())
@@ -355,5 +727,63 @@ impl LibraryIdGenerator {
             &mut self, &mut file, path,
         )
         .map_err(|e| Fault::Internal(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::picard::sam::duplication_metrics_factory::DuplicationMetricsFactory;
+
+    #[test]
+    fn live_rows_survive_map_replacement_and_move() {
+        let mut original = LibraryIdGenerator::new(&SAMFileHeader::new());
+        original.row("A", false).base_mut().read_pairs_examined = 4;
+        let mut file = DuplicationMetricsFile::new();
+        file.rows.push(MetricRow::Library(
+            original.metrics.values().next().unwrap().clone(),
+        ));
+        let mut moved = original;
+        moved.row("A", false).base_mut().read_pairs_examined += 1;
+        moved.addMetricsByLibrary("A", DuplicationMetricsFactory::createMetrics());
+        moved.row("A", false).base_mut().read_pairs_examined = 99;
+        drop(moved);
+        assert!(matches!(
+            file.getMetrics()[0].fields()[2].value,
+            FormatValue::Long(5)
+        ));
+    }
+
+    #[test]
+    fn prior_histogram_sees_new_bins_and_ignores_replacement() {
+        let mut libs = LibraryIdGenerator::new(&SAMFileHeader::new());
+        let mut file = DuplicationMetricsFile::new();
+        file.histograms.push(Some(libs.sets.clone()));
+        AbstractMarkDuplicatesCommandLineProgram::trackDuplicateCounts(8, 3, &mut libs);
+        assert_eq!(
+            file.getHistogram().unwrap().get(&8.).unwrap().getValue(),
+            1.
+        );
+        assert_eq!(
+            libs.getOpticalDuplicateCountHist()
+                .get(&4.)
+                .unwrap()
+                .getValue(),
+            1.
+        );
+        assert_eq!(
+            libs.getNonOpticalDuplicateCountHist()
+                .get(&5.)
+                .unwrap()
+                .getValue(),
+            1.
+        );
+        file.setHistogram(None);
+        assert_eq!(file.getNumHistograms(), 1);
+        assert!(file.getHistogram().is_none());
+        assert_eq!(
+            libs.getDuplicateCountHist().get(&8.).unwrap().getValue(),
+            1.
+        );
     }
 }

@@ -1,9 +1,9 @@
 //! Port of `picard/sam/markduplicates/EstimateLibraryComplexity.java` (owner: T16).
 
-use super::elc_duplicates_finder::Groups;
-use super::elc_identical_bases_duplicates_finder::Search;
+use super::elc_duplicates_finder::{Groups, bounds, failure, null};
+use super::elc_duplicates_finder_resolver::ElcDuplicatesFinderResolver;
 use super::util::abstract_mark_duplicates_command_line_program::caps;
-use super::util::optical_duplicate_finder::{BASE, Finder, locate};
+use super::util::optical_duplicate_finder::{BASE, OpticalDuplicateFinder, locate};
 use super::util::read_ends_for_mark_duplicates::End;
 use super::util::read_ends_for_mate_cigar::record_error;
 use crate::helpers::hts_pipeline2::{Codec as SpillCodec, spill};
@@ -19,6 +19,7 @@ use rupicard_boundary::{
     value::Value,
     wire::JavaString,
 };
+use rupicard_jdk::java::lang::throwable::JResult;
 use rupicard_spi::{
     functions::{self, Function, History, Key},
     runtime,
@@ -37,6 +38,69 @@ pub struct EstimateLibraryComplexity;
 pub(super) struct Pair {
     pub end: End,
     pub bases: [Vec<u8>; 2],
+}
+
+/// The barcode variant has all three fields, even when one or more are zero.
+/// The two hash arrays are absent until initHashes is called.
+pub struct PairedReadSequence {
+    pub bases: [Option<Vec<u8>>; 2],
+    pub hashes: [Option<Vec<i32>>; 2],
+    pub barcodes: Option<[i32; 3]>,
+    pub(super) end: End,
+}
+#[allow(non_snake_case)]
+impl PairedReadSequence {
+    pub fn new(bases: [Option<Vec<u8>>; 2], barcodes: Option<[i32; 3]>) -> Self {
+        Self {
+            bases,
+            hashes: [None, None],
+            barcodes,
+            end: location(),
+        }
+    }
+    pub fn set_location(&mut self, rg: i16, tile: i16, x: i32, y: i32) {
+        self.end.rg = rg;
+        self.end.tile = tile;
+        self.end.x = x;
+        self.end.y = y;
+    }
+    pub(super) fn reads(&self) -> JResult<[&[u8]; 2]> {
+        Ok([
+            self.bases[0].as_deref().ok_or_else(null)?,
+            self.bases[1].as_deref().ok_or_else(null)?,
+        ])
+    }
+    pub fn initHashes(&mut self, n: i32, skip: i32, length: i32) -> JResult<()> {
+        for (hashes, read) in self.hashes.iter_mut().zip(&self.bases) {
+            *hashes = Some(Self::getHashes(read.as_deref(), n, skip, length)?);
+        }
+        Ok(())
+    }
+    fn getHashes(read: Option<&[u8]>, n: i32, skip: i32, length: i32) -> JResult<Vec<i32>> {
+        let size =
+            usize::try_from(n).map_err(|_| failure("java.lang.NegativeArraySizeException"))?;
+        if n == i32::MAX {
+            return Err(failure("java.lang.OutOfMemoryError"));
+        }
+        let mut hashes = Vec::new();
+        hashes
+            .try_reserve_exact(size)
+            .map_err(|_| failure("java.lang.OutOfMemoryError"))?;
+        for k in 0..n {
+            let mut hash = 1i32;
+            let mut pos = skip.wrapping_add(k);
+            while pos < length {
+                let value = *read
+                    .ok_or_else(null)?
+                    .get(pos as usize)
+                    .ok_or_else(bounds)?;
+                hash = hash.wrapping_mul(31).wrapping_add(i32::from(value as i8));
+                pos = pos.wrapping_add(n);
+            }
+            hashes.push(hash);
+        }
+        Ok(hashes)
+    }
 }
 
 fn location() -> End {
@@ -188,7 +252,7 @@ impl Libraries {
         &mut self,
         ch: &mut Channel<T>,
         caps: &Caps,
-        search: &Search,
+        search: &mut ElcDuplicatesFinderResolver<'_>,
         reads: Vec<Pair>,
         groups: &[SAMReadGroupRecord],
     ) -> Result<(), Fault> {
@@ -210,7 +274,21 @@ impl Libraries {
                 self.names.push(name.clone());
                 Groups::default()
             });
-            search.search(ch, caps, &by_library[name.as_str()], metrics)?;
+            let mut pool: Vec<_> = by_library
+                .remove(name.as_str())
+                .unwrap()
+                .into_iter()
+                .map(|p| PairedReadSequence {
+                    bases: p.bases.map(Some),
+                    hashes: [None, None],
+                    barcodes: Some(p.end.barcode),
+                    end: p.end,
+                })
+                .collect();
+            let mut slots: Vec<_> = (0..pool.len()).map(Some).collect();
+            search
+                .resolveAndSearch(&mut pool, &mut slots, metrics)
+                .map_err(|e| Fault::Internal(e.to_string()))?;
         }
         Ok(())
     }
@@ -345,11 +423,12 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
         let limit = common
             .max_records_in_ram
             .ok_or_else(|| Fault::Internal("missing pair limit".into()))?;
-        let search = Search {
-            prefix: prefix as usize,
-            rate: f64::from_bits(rate),
-            finder: Finder { distance, max_set },
-        };
+        let mut finder = OpticalDuplicateFinder::new();
+        finder.optical_duplicate_pixel_distance = distance;
+        finder.setMaxDuplicateSetSize(max_set);
+        let mut search =
+            ElcDuplicatesFinderResolver::new(f64::from_bits(rate), 0, prefix, true, Some(&finder));
+        let prefix_length = prefix as usize;
         let tag = tag.to_string_lossy();
         let ch = &mut *clp.ch;
         let caps = caps(runtime::memory(ch)?.max)?;
@@ -360,7 +439,7 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
         )?;
         let mut sort = SortingCollection::newInstanceFromPaths(
             Codec,
-            |a: &Pair, b: &Pair| a.compare(b, search.prefix),
+            |a: &Pair, b: &Pair| a.compare(b, prefix_length),
             limit,
             dirs,
         )
@@ -417,8 +496,8 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
                 };
                 let mut bases = r.getReadBases().unwrap_or_default().to_vec();
                 let quals = r.getBaseQualities().unwrap_or_default();
-                let passed = if bases.len() < search.prefix
-                    || bases[..search.prefix]
+                let passed = if bases.len() < prefix_length
+                    || bases[..prefix_length]
                         .iter()
                         .copied()
                         .any(SequenceUtil::isNoCall)
@@ -499,7 +578,7 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
                 .transpose()
                 .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?
             {
-                if group[0].compare(&pair, search.prefix) != 0 {
+                if group[0].compare(&pair, prefix_length) != 0 {
                     next = Some(pair);
                     break;
                 }
@@ -510,8 +589,8 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
                 let message = format!(
                     "Omitting group with over {ratio} times the expected mean number of read pairs. Mean={mean}, Actual={}. Prefixes: {} / {}",
                     group.len(),
-                    String::from_utf8_lossy(&a[..search.prefix]),
-                    String::from_utf8_lossy(&b[..search.prefix])
+                    String::from_utf8_lossy(&a[..prefix_length]),
+                    String::from_utf8_lossy(&b[..prefix_length])
                 );
                 runtime::log(
                     ch,
@@ -522,7 +601,7 @@ impl<T: Transport> Program<T> for EstimateLibraryComplexity {
                 )?;
                 ch.flush()?;
             } else {
-                libraries.process(ch, &caps, &search, group, &groups)?;
+                libraries.process(ch, &caps, &mut search, group, &groups)?;
                 processed = processed.wrapping_add(1);
                 if last < runtime::now(ch)?.0 - 60000 {
                     info(ch, CLASS, &format!("Processed {processed} groups."))?;

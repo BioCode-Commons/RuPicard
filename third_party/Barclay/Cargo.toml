@@ -1,0 +1,13 @@
+[package]
+name = "rupicard-barclay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Typed Barclay documentation metadata for Picard help callbacks"
+
+[dependencies]
+rupicard-jdk = { path = "../JDK" }
+
+[lints]
+workspace = true

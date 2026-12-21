@@ -6,6 +6,10 @@ use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SAMReadGroupRecord, SAMRecord, SAMRecordError, util::Histogram,
 };
 use std::collections::{BTreeMap, HashMap};
+use std::{
+    cell::{RefCell, RefMut},
+    rc::Rc,
+};
 
 const UNKNOWN: &str = "Unknown Library";
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -25,11 +29,11 @@ pub struct LibraryIdGenerator {
     pub(crate) header: SAMFileHeader,
     pub(crate) ids: HashMap<String, i16>,
     next_id: i16,
-    pub(crate) metrics: BTreeMap<LibraryName, Metrics>,
+    pub(crate) metrics: BTreeMap<LibraryName, Rc<RefCell<Metrics>>>,
     pub(crate) optical: Histogram<i16>,
-    pub(crate) sets: Histogram<f64>,
-    pub(crate) non_optical_sets: Histogram<f64>,
-    pub(crate) optical_sets: Histogram<f64>,
+    pub(crate) sets: Rc<RefCell<Histogram<f64>>>,
+    pub(crate) non_optical_sets: Rc<RefCell<Histogram<f64>>>,
+    pub(crate) optical_sets: Rc<RefCell<Histogram<f64>>>,
 }
 #[allow(non_snake_case)]
 impl LibraryIdGenerator {
@@ -43,9 +47,15 @@ impl LibraryIdGenerator {
             next_id: 1,
             metrics: BTreeMap::new(),
             optical: Histogram::new(),
-            sets: Histogram::withLabels("set_size", "all_sets"),
-            non_optical_sets: Histogram::withLabels("set_size", "non_optical_sets"),
-            optical_sets: Histogram::withLabels("set_size", "optical_sets"),
+            sets: Rc::new(RefCell::new(Histogram::withLabels("set_size", "all_sets"))),
+            non_optical_sets: Rc::new(RefCell::new(Histogram::withLabels(
+                "set_size",
+                "non_optical_sets",
+            ))),
+            optical_sets: Rc::new(RefCell::new(Histogram::withLabels(
+                "set_size",
+                "optical_sets",
+            ))),
         };
         // Keep the read groups from the supplied header, including libraries with zero reads.
         result
@@ -59,20 +69,20 @@ impl LibraryIdGenerator {
     pub fn getLibraryIdsMap(&mut self) -> &mut HashMap<String, i16> {
         &mut self.ids
     }
-    pub fn getMetricsByLibraryMap(&mut self) -> &mut BTreeMap<LibraryName, Metrics> {
+    pub fn getMetricsByLibraryMap(&mut self) -> &mut BTreeMap<LibraryName, Rc<RefCell<Metrics>>> {
         &mut self.metrics
     }
     pub fn getOpticalDuplicatesByLibraryIdMap(&mut self) -> &mut Histogram<i16> {
         &mut self.optical
     }
-    pub fn getDuplicateCountHist(&mut self) -> &mut Histogram<f64> {
-        &mut self.sets
+    pub fn getDuplicateCountHist(&mut self) -> RefMut<'_, Histogram<f64>> {
+        self.sets.borrow_mut()
     }
-    pub fn getNonOpticalDuplicateCountHist(&mut self) -> &mut Histogram<f64> {
-        &mut self.non_optical_sets
+    pub fn getNonOpticalDuplicateCountHist(&mut self) -> RefMut<'_, Histogram<f64>> {
+        self.non_optical_sets.borrow_mut()
     }
-    pub fn getOpticalDuplicateCountHist(&mut self) -> &mut Histogram<f64> {
-        &mut self.optical_sets
+    pub fn getOpticalDuplicateCountHist(&mut self) -> RefMut<'_, Histogram<f64>> {
+        self.optical_sets.borrow_mut()
     }
     pub fn getReadGroupLibraryName(group: &SAMReadGroupRecord) -> &str {
         group.getLibrary().unwrap_or(UNKNOWN)
@@ -96,23 +106,27 @@ impl LibraryIdGenerator {
         self.ids.insert(name.to_owned(), id);
         Ok(id)
     }
-    pub fn getMetricsByLibrary(&mut self, name: &str) -> Option<&mut Metrics> {
-        self.metrics.get_mut(&LibraryName(name.to_owned()))
+    pub fn getMetricsByLibrary(&mut self, name: &str) -> Option<RefMut<'_, Metrics>> {
+        self.metrics
+            .get(&LibraryName(name.to_owned()))
+            .map(|v| v.borrow_mut())
     }
     pub fn addMetricsByLibrary(&mut self, name: &str, m: Metrics) {
-        self.metrics.insert(LibraryName(name.to_owned()), m);
+        self.metrics
+            .insert(LibraryName(name.to_owned()), Rc::new(RefCell::new(m)));
     }
     pub fn getNumberOfOpticalDuplicateClusters(&self) -> i64 {
         self.optical.getSumOfValues() as i64
     }
-    pub(crate) fn row(&mut self, name: &str, flow: bool) -> &mut Metrics {
+    pub(crate) fn row(&mut self, name: &str, flow: bool) -> RefMut<'_, Metrics> {
         self.metrics
             .entry(LibraryName(name.to_owned()))
             .or_insert_with(|| {
                 let mut m = Factory::createMetricsWithFlow(flow);
                 m.base_mut().library = Some(name.to_owned());
-                m
+                Rc::new(RefCell::new(m))
             })
+            .borrow_mut()
     }
 }
 
@@ -133,7 +147,8 @@ impl LibraryIdGenerator {
     }
     pub(crate) fn record(&mut self, r: &SAMRecord, duplicate: bool) -> Result<(), SAMRecordError> {
         let name = Self::getLibraryName(&self.header, r)?.to_owned();
-        let m = self.row(&name, false).base_mut();
+        let mut row = self.row(&name, false);
+        let m = row.base_mut();
         if r.getReadUnmappedFlag() {
             m.unmapped_reads = m.unmapped_reads.wrapping_add(1)
         } else if r.isSecondaryOrSupplementary() {

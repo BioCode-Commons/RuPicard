@@ -805,6 +805,38 @@ impl<V> StringValueMap<V> {
             self.slots[i].as_mut().unwrap().value = value;
             return;
         }
+        self.insert_string(key, value, false);
+    }
+
+    /// Java HashMap.computeIfAbsent for a non-null value. A repeated key
+    /// can still resize the table, even if the callback is never invoked.
+    pub fn compute_if_absent(
+        &mut self,
+        key: Option<JStr>,
+        make: impl FnOnce(&Option<JStr>) -> V,
+    ) -> &mut V {
+        let n = self.bins.len();
+        if self.lookup.len() > n / 4 * 3 {
+            self.grow_string_table();
+        }
+        let i = if let Some(&i) = self.lookup.get(&key) {
+            i
+        } else {
+            let value = make(&key);
+            self.insert_string(key, value, true)
+        };
+        &mut self.slots[i].as_mut().unwrap().value
+    }
+
+    pub fn for_each_value_mut(&mut self, mut apply: impl FnMut(&mut V)) {
+        for bin in &self.bins {
+            for &i in &bin.order {
+                apply(&mut self.slots[i].as_mut().unwrap().value);
+            }
+        }
+    }
+
+    fn insert_string(&mut self, key: Option<JStr>, value: V, compute: bool) -> usize {
         let h = key.as_ref().map_or(0, JStr::hashCode) as u32;
         let hash = (h ^ (h >> 16)) as i32;
         let i = self.free.pop().unwrap_or_else(|| {
@@ -823,8 +855,12 @@ impl<V> StringValueMap<V> {
         if bin.tree.is_some() {
             bin.add_to_tree(i, &compare)
         } else {
-            bin.order.push(i);
-            if bin.order.len() > 8 {
+            if compute {
+                bin.order.insert(0, i);
+            } else {
+                bin.order.push(i);
+            }
+            if bin.order.len() >= (if compute { 8 } else { 9 }) {
                 if n < 64 {
                     grow = true
                 } else {
@@ -832,7 +868,16 @@ impl<V> StringValueMap<V> {
                 }
             }
         }
-        if n < (1 << 30) && (grow || self.lookup.len() > n / 4 * 3) {
+        if grow || (!compute && self.lookup.len() > n / 4 * 3) {
+            self.grow_string_table();
+        }
+        i
+    }
+
+    fn grow_string_table(&mut self) {
+        let n = self.bins.len();
+        if n > 0 && n < (1 << 30) {
+            let compare = |a, b| string_compare(&self.slots, a, b);
             let mut next = Vec::new();
             next.resize_with(n * 2, StringBin::default);
             for (j, bin) in self.bins.drain(..).enumerate() {

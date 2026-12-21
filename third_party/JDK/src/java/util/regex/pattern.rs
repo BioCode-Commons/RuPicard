@@ -381,6 +381,7 @@ fn named_property(name: &str, f: u8) -> Option<Class> {
 
 #[derive(Debug, Clone, Copy)]
 enum Boundary {
+    PreviousEnd,
     Start,
     End,
     BeginInput,
@@ -930,7 +931,8 @@ impl<'a> Parser<'a> {
         })?;
         if !in_class {
             let boundary = match c {
-                'A' | 'G' => Some(Boundary::BeginInput),
+                'A' => Some(Boundary::BeginInput),
+                'G' => Some(Boundary::PreviousEnd),
                 'z' => Some(Boundary::EndInput),
                 'Z' => Some(Boundary::FinalTerminator),
                 'b' if self.text[self.pos..].starts_with(&['{', 'g', '}']) => {
@@ -1174,6 +1176,7 @@ enum Op {
 pub struct Pattern {
     code: Vec<Op>,
     entry: usize,
+    names: HashMap<String, usize>,
     groups: usize,
     slots: usize,
     regular: bool,
@@ -1216,6 +1219,7 @@ impl Pattern {
         let groups = parser.groups + 1;
         let mut pattern = Self {
             code: vec![Op::Accept],
+            names: parser.names,
             entry: 0,
             groups,
             slots: groups * 3,
@@ -1375,6 +1379,133 @@ impl Pattern {
         }
     }
 
+    /// Replace non-overlapping matches with a literal string. Picard uses
+    /// this for the constant BAI suffix, including when the supplied
+    /// extension itself contains regex operators.
+    pub fn replace_all_literal(&self, name: &str, replacement: &str) -> JResult<String> {
+        self.replace_impl(name, replacement, true)
+    }
+
+    /// Apply Java replacement syntax only when a match is found.
+    pub fn replace_all(&self, name: &str, replacement: &str) -> JResult<String> {
+        self.replace_impl(name, replacement, false)
+    }
+    fn expand<'a>(
+        &self,
+        out: &mut String,
+        replacement: &str,
+        capture: impl Fn(usize) -> &'a str,
+    ) -> JResult<()> {
+        let invalid = |msg: &str| JavaException::new("java.lang.IllegalArgumentException", msg);
+        let mut chars = replacement.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => out.push(
+                    chars
+                        .next()
+                        .ok_or_else(|| invalid("character to be escaped is missing"))?,
+                ),
+                '$' => {
+                    let next = chars.next().ok_or_else(|| {
+                        invalid("Illegal group reference: group index is missing")
+                    })?;
+                    let index = if next == '{' {
+                        let mut name = String::new();
+                        while chars.peek().is_some_and(char::is_ascii_alphanumeric) {
+                            name.push(chars.next().unwrap());
+                        }
+                        if name.is_empty() {
+                            return Err(invalid("named capturing group has 0 length name"));
+                        }
+                        if chars.next() != Some('}') {
+                            return Err(invalid("named capturing group is missing trailing '}'"));
+                        }
+                        if name.as_bytes()[0].is_ascii_digit() {
+                            return Err(invalid(&format!(
+                                "capturing group name {{{name}}} starts with digit character"
+                            )));
+                        }
+                        *self
+                            .names
+                            .get(&name)
+                            .ok_or_else(|| invalid(&format!("No group with name {{{name}}}")))?
+                    } else {
+                        let mut n = next
+                            .to_digit(10)
+                            .ok_or_else(|| invalid("Illegal group reference"))?
+                            as usize;
+                        while let Some(d) = chars.peek().and_then(|d| d.to_digit(10)) {
+                            let candidate = n * 10 + d as usize;
+                            if candidate >= self.groups {
+                                break;
+                            }
+                            n = candidate;
+                            chars.next();
+                        }
+                        if n >= self.groups {
+                            return Err(JavaException::new(
+                                "java.lang.IndexOutOfBoundsException",
+                                format!("No group {n}"),
+                            ));
+                        }
+                        n
+                    };
+                    out.push_str(capture(index));
+                }
+                _ => out.push(c),
+            }
+        }
+        Ok(())
+    }
+    fn replace_impl(&self, name: &str, replacement: &str, literal: bool) -> JResult<String> {
+        let input: Vec<u32> = name.chars().map(u32::from).collect();
+        let offsets: Vec<usize> = name
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(name.len()))
+            .collect();
+        let mut output = String::with_capacity(name.len());
+        let (mut copied, mut start) = (0, 0);
+        while start <= input.len() {
+            let mut vm = Matcher {
+                pattern: self,
+                input: &input,
+                slots: vec![NONE; self.slots],
+                undo: Vec::new(),
+                last: copied,
+                error: None,
+            };
+            let found = vm.run(start, false, copied);
+            if let Some(error) = vm.error {
+                return Err(error);
+            }
+            if !found {
+                start += 1;
+                continue;
+            }
+            output.push_str(&name[offsets[copied]..offsets[start]]);
+            if literal {
+                output.push_str(replacement);
+            } else {
+                self.expand(&mut output, replacement, |group| {
+                    if group == 0 {
+                        return &name[offsets[start]..offsets[vm.last]];
+                    }
+                    let (a, b) = (vm.slots[group * 3], vm.slots[group * 3 + 1]);
+                    if a == NONE {
+                        ""
+                    } else {
+                        &name[offsets[a]..offsets[b]]
+                    }
+                })?;
+            }
+            copied = vm.last;
+            start = copied + usize::from(copied == start);
+        }
+        output.push_str(&name[offsets[copied]..]);
+        Ok(output)
+    }
+
     /// Match the whole input. Slot zero holds the input, and a group that
     /// did not participate is None, unlike a group that matched an empty span.
     pub fn matches(&self, name: &str) -> JResult<Option<Vec<Option<JStr>>>> {
@@ -1387,7 +1518,7 @@ impl Pattern {
             last: 0,
             error: None,
         };
-        let success = vm.run();
+        let success = vm.run(0, true, 0);
         if let Some(error) = vm.error {
             return Err(error);
         }
@@ -1437,10 +1568,11 @@ fn boundary_word(input: &[u32], at: usize, unicode: bool) -> bool {
             .find(|&&v| category(v) != 6)
             .is_some_and(|&v| is_base(v))
 }
-fn anchor(b: Boundary, f: u8, s: &[u32], at: usize) -> bool {
+fn anchor(b: Boundary, f: u8, s: &[u32], at: usize, previous_end: usize) -> bool {
     let d = f & D != 0;
     let crlf = !d && at > 0 && s.get(at) == Some(&10) && s[at - 1] == 13;
     match b {
+        Boundary::PreviousEnd => at == previous_end,
         Boundary::BeginInput => at == 0,
         Boundary::EndInput => at == s.len(),
         Boundary::Start => {
@@ -1524,9 +1656,9 @@ impl Matcher<'_> {
             self.slots[i] = v;
         }
     }
-    fn run(&mut self) -> bool {
+    fn run(&mut self, start: usize, require_end: bool, previous_end: usize) -> bool {
         let mut pc = self.pattern.entry;
-        let mut pos = 0;
+        let mut pos = start;
         let mut assertions = Vec::<Assertion>::new();
         let input = self.input;
         let mut choices = Vec::new();
@@ -1576,7 +1708,8 @@ impl Matcher<'_> {
                                     continue;
                                 }
                             }
-                        } else if pos == input.len() {
+                        } else if !require_end || pos == input.len() {
+                            self.last = pos;
                             return true;
                         }
                     }
@@ -1694,7 +1827,7 @@ impl Matcher<'_> {
                         }
                     }
                     Op::Anchor(b, f, next) => {
-                        if anchor(b, f, input, pos) {
+                        if anchor(b, f, input, pos, previous_end) {
                             pc = next;
                             continue;
                         }
@@ -1952,6 +2085,33 @@ fn named_character(name: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replacement_groups_and_empty_captures() {
+        let re = super::Pattern::compile("(?<prefix>a)(b)?").unwrap();
+        assert_eq!(re.replace_all("ab a", "$0:$2:$1").unwrap(), "ab:b:a a::a");
+        assert_eq!(re.replace_all("ab", r"\$1${prefix}").unwrap(), "$1a");
+        assert_eq!(re.replace_all("x", "$").unwrap(), "x");
+        assert_eq!(
+            re.replace_all("a", "$3").unwrap_err().class,
+            "java.lang.IndexOutOfBoundsException"
+        );
+    }
+
+    #[test]
+    fn literal_replacements_respect_match_positions() {
+        let replace = |expr: &str, name: &str| {
+            super::Pattern::compile(expr)
+                .unwrap()
+                .replace_all_literal(name, ".bai")
+                .unwrap()
+        };
+        assert_eq!(replace(".bam$", "q.bam"), "q.bai");
+        assert_eq!(replace(".*$", "a.gz"), ".bai.bai");
+        assert_eq!(replace("$", "abc"), "abc.bai");
+        assert_eq!(replace("a|z$", "az"), ".bai.bai");
+        assert_eq!(replace(r"\Gx", "xx-x"), ".bai.bai-x");
+    }
+
     use super::Pattern;
 
     fn matches(pattern: &str, s: &str) -> bool {

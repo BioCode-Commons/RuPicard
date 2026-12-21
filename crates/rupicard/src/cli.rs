@@ -7,6 +7,7 @@ use rupicard_core::picard::analysis::{
     collect_quality_yield_metrics_flow::CollectQualityYieldMetricsFlow,
     collect_quality_yield_metrics_snvq::CollectQualityYieldMetricsSNVQ,
     collect_umi_prevalence_metrics::CollectUmiPrevalenceMetrics,
+    compare_metrics::CompareMetrics,
     single_pass_sam_program::SinglePassSamProgram,
 };
 use rupicard_core::picard::arrays::collect_arrays_variant_calling_metrics::CollectArraysVariantCallingMetrics;
@@ -31,10 +32,14 @@ use rupicard_core::picard::sam::{
     add_oa_tag::AddOATag,
     add_or_replace_read_groups::AddOrReplaceReadGroups,
     clean_sam::CleanSam,
+    compare_sa_ms::CompareSAMs,
     fastq_to_sam::FastqToSam,
     fix_mate_information::FixMateInformation,
     gather_bam_files::GatherBamFiles,
+    markduplicates::check_duplicate_marking::{CheckDuplicateMarking, Mode as DuplicateMode},
     markduplicates::collect_duplicate_metrics::CollectDuplicateMetrics,
+    markduplicates::simple_mark_duplicates_with_mate_cigar::SimpleMarkDuplicatesWithMateCigar,
+    markduplicates::umi_aware_mark_duplicates_with_mate_cigar::UmiAwareMarkDuplicatesWithMateCigar,
     reorder_sam::ReorderSam,
     replace_sam_header::ReplaceSamHeader,
     revert_original_base_qualities_and_add_mate_cigar::RevertOriginalBaseQualitiesAndAddMateCigar,
@@ -44,6 +49,8 @@ use rupicard_core::picard::sam::{
     sort_sam::{SortOrder, SortSam},
     split_sam_by_library::SplitSamByLibrary,
     split_sam_by_number_of_reads::{SplitOptions, SplitSamByNumberOfReads},
+    util::read_name_parser::ReadNameParser,
+    util::sam_comparison_argument_collection::SAMComparisonArgumentCollection,
     view_sam::{Selection, ViewSam},
 };
 use rupicard_core::picard::util::accumulate_quality_yield_metrics::AccumulateQualityYieldMetrics;
@@ -116,6 +123,140 @@ fn legacy_name(key: &str) -> &str {
     }
 }
 
+const SIMPLE_MATE: &str = "SimpleMarkDuplicatesWithMateCigar";
+const UMI_MATE: &str = "UmiAwareMarkDuplicatesWithMateCigar";
+
+fn mate_command(tool: &str) -> bool {
+    matches!(tool, SIMPLE_MATE | UMI_MATE)
+}
+
+// These tools inherit the complete MarkDuplicates argument collection. Even
+// fields that are unused by Simple.doWork are parsed and appear in the header.
+fn mate_default<'a>(tool: &'a str, key: &str) -> Option<&'a str> {
+    Some(match key {
+        "MAX_EDIT_DISTANCE_TO_JOIN" => "1",
+        "UMI_TAG_NAME" => "RX",
+        "MAX_SEQUENCES_FOR_DISK_READ_ENDS_MAP" => "50000",
+        "MAX_FILE_HANDLES_FOR_READ_ENDS_MAP" => "8000",
+        "SORTING_COLLECTION_SIZE_RATIO" => "0.25",
+        "TAGGING_POLICY" => "DontTag",
+        "ADD_PG_TAG_TO_READS" | "CLEAR_DT" => "true",
+        "FLOW_DUP_STRATEGY" => "FLOW_QUALITY_SUM_STRATEGY",
+        "FLOW_UNPAIRED_END_UNCERTAINTY"
+        | "FLOW_UNPAIRED_START_UNCERTAINTY"
+        | "FLOW_SKIP_FIRST_N_FLOWS" => "0",
+        "FLOW_EFFECTIVE_QUALITY_THRESHOLD" => "15",
+        // MarkDuplicates() overrides the abstract parent's default.
+        "DUPLICATE_SCORING_STRATEGY" => "SUM_OF_BASE_QUALITIES",
+        "PROGRAM_RECORD_ID" => "MarkDuplicates",
+        "PROGRAM_GROUP_NAME" => tool,
+        "READ_NAME_REGEX" => ReadNameParser::DEFAULT_READ_NAME_REGEX,
+        "OPTICAL_DUPLICATE_PIXEL_DISTANCE" => "100",
+        "MAX_OPTICAL_DUPLICATE_SET_SIZE" => "300000",
+        _ => return None,
+    })
+}
+
+fn mate_number_error(key: &str, kind: &str, value: &str, legacy: bool) -> String {
+    if legacy {
+        format!("Problem constructing {kind} from the string '{value}'.")
+    } else {
+        format!(
+            "Argument {key} has a bad value: {value}. Failure constructing '{kind}' from the string '{value}'."
+        )
+    }
+}
+
+// The generated schema records boxed types for primitives. Restore the
+// declaring class when the legacy parser tries to assign a primitive null.
+fn mate_null_error(field: &ArgDef, legacy: bool) -> String {
+    let key = field.long.as_str();
+    if !legacy {
+        return format!(
+            "Illegal argument value: Argument '{key}' is not a nullable argument type."
+        );
+    }
+    let owner = match key {
+        "QUIET" | "CREATE_INDEX" | "USE_JDK_DEFLATER" | "USE_JDK_INFLATER" => {
+            return format!(
+                r#"java.lang.NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()" because "this.{key}" is null"#
+            );
+        }
+        "CREATE_MD5_FILE" | "COMPRESSION_LEVEL" => "picard.cmdline.CommandLineProgram",
+        "ADD_PG_TAG_TO_READS" => "picard.sam.util.PGTagArgumentCollection",
+        "MAX_EDIT_DISTANCE_TO_JOIN" | "ALLOW_MISSING_UMIS" => {
+            "picard.sam.markduplicates.UmiAwareMarkDuplicatesWithMateCigar"
+        }
+        "OPTICAL_DUPLICATE_PIXEL_DISTANCE" | "MAX_OPTICAL_DUPLICATE_SET_SIZE" => {
+            "picard.sam.markduplicates.util.AbstractOpticalDuplicateFinderCommandLineProgram"
+        }
+        "ASSUME_SORTED" | "REMOVE_DUPLICATES" => {
+            "picard.sam.markduplicates.util.AbstractMarkDuplicatesCommandLineProgram"
+        }
+        _ if key.starts_with("FLOW_") => {
+            "picard.sam.markduplicates.MarkDuplicatesForFlowArgumentCollection"
+        }
+        _ => "picard.sam.markduplicates.MarkDuplicates",
+    };
+    let kind = match field.java_type.as_str() {
+        "java.lang.Long" => "long",
+        "java.lang.Double" => "double",
+        "java.lang.Boolean" => "boolean",
+        _ => "int",
+    };
+    format!(
+        "java.lang.IllegalArgumentException: Can not set {kind} field {owner}.{key} to null value"
+    )
+}
+
+fn check_mate_value(field: &ArgDef, raw: &str, legacy: bool) -> NativeResult<()> {
+    let key = &field.long;
+    let choices: &[&str] = match key.as_str() {
+        "SORTING_COLLECTION_SIZE_RATIO" => {
+            parse_native_double(raw).map_err(|_| mate_number_error(key, "Double", raw, legacy))?;
+            return Ok(());
+        }
+        "MAX_OPTICAL_DUPLICATE_SET_SIZE" => {
+            raw.parse::<i64>()
+                .map_err(|_| mate_number_error(key, "Long", raw, legacy))?;
+            return Ok(());
+        }
+        "ASSUME_SORT_ORDER" => &[
+            "unsorted",
+            "queryname",
+            "coordinate",
+            "duplicate",
+            "unknown",
+        ],
+        "DUPLICATE_SCORING_STRATEGY" => &[
+            "SUM_OF_BASE_QUALITIES",
+            "TOTAL_MAPPED_REFERENCE_LENGTH",
+            "RANDOM",
+        ],
+        "FLOW_DUP_STRATEGY" => &["FLOW_QUALITY_SUM_STRATEGY", "FLOW_END_QUALITY_STRATEGY"],
+        "TAGGING_POLICY" => &["DontTag", "OpticalOnly", "All"],
+        "VALIDATION_STRINGENCY" => &["STRICT", "LENIENT", "SILENT"],
+        "VERBOSITY" => &["ERROR", "WARNING", "INFO", "DEBUG"],
+        _ => return Ok(()),
+    };
+    if !choices.contains(&raw) {
+        let ty = field
+            .java_type
+            .rsplit(['.', '$'])
+            .next()
+            .unwrap_or_default();
+        let reason = format!("'{raw}' is not a valid value for {ty}.");
+        if legacy {
+            return Err(reason.into());
+        }
+        return Err(format!(
+            "Argument {key} has a bad value: {raw}. {reason} Allowed values are Possible values: {{{}}}",
+            choices.join(", ")
+        ).into());
+    }
+    Ok(())
+}
+
 fn lookup<'a>(fields: &[&'a ArgDef], name: &str, legacy: bool) -> Option<&'a ArgDef> {
     let matches = |alias: &str| {
         if legacy {
@@ -125,7 +266,9 @@ fn lookup<'a>(fields: &[&'a ArgDef], name: &str, legacy: bool) -> Option<&'a Arg
         }
     };
     fields.iter().copied().find(|f| {
-        (!legacy || !f.special) && (matches(&f.long) || f.aliases.iter().any(|a| matches(a)))
+        f.long != "SAM_FILES"
+            && (!legacy || !f.special)
+            && (matches(&f.long) || f.aliases.iter().any(|a| matches(a)))
     })
 }
 
@@ -157,9 +300,28 @@ fn legacy_arguments<'a>(
         if from_file && (token.starts_with('#') || token.trim().is_empty()) {
             continue;
         }
-        let (name, raw) = token
-            .split_once('=')
-            .ok_or_else(|| format!("Expected NAME=value, got {token:?}"))?;
+        // Barclay treats SAM_FILES as the positional list, never as a named option.
+        if !from_file
+            && !token.contains('=')
+            && let Some(field) = fields.iter().copied().find(|f| f.long == "SAM_FILES")
+        {
+            result.push(Argument {
+                field,
+                raw: token,
+                from_file,
+            });
+            continue;
+        }
+        let (name, raw) = token.split_once('=').ok_or_else(|| {
+            if from_file && fields.iter().any(|f| f.long == "SAM_FILES") {
+                format!(
+                    "Strange line in OPTIONS_FILE {}: {token}",
+                    files.last().map_or("", String::as_str)
+                )
+            } else {
+                format!("Expected NAME=value, got {token:?}")
+            }
+        })?;
         let raw = if raw.is_empty() && !from_file {
             lines.pop_front().unwrap_or_default()
         } else {
@@ -185,6 +347,15 @@ fn legacy_arguments<'a>(
             }
             return Err(format!("Unrecognized option: {name}").into());
         };
+        if mate_command(&field.tool)
+            && raw == "null"
+            && matches!(
+                field.long.as_str(),
+                "OUTPUT" | "METRICS_FILE" | "UMI_METRICS_FILE"
+            )
+        {
+            return Err(format!("non-null value must be provided for '{name}'.").into());
+        }
         result.push(Argument {
             field,
             raw,
@@ -195,12 +366,22 @@ fn legacy_arguments<'a>(
 }
 fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<Vec<Argument<'a>>> {
     let mut tokens = args.to_vec();
+    let sam_files = fields.iter().copied().find(|f| f.long == "SAM_FILES");
     let mut loaded = HashSet::new();
     loop {
         let mut values = Vec::new();
         let mut positional = Vec::new();
+        let mut implicit = HashSet::new();
         let mut rest = tokens.iter().peekable();
         while let Some(token) = rest.next() {
+            if token == "-" && sam_files.is_some() {
+                positional.push(token);
+                continue;
+            }
+            if token == "--" && sam_files.is_some() {
+                positional.extend(rest);
+                break;
+            }
             let Some(name) = token.strip_prefix("--").or_else(|| token.strip_prefix('-')) else {
                 positional.push(token);
                 continue;
@@ -210,17 +391,30 @@ fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<
                     format!("Can't parse option name containing an embedded '=' ({name})").into(),
                 );
             }
+            let display = if sam_files.is_some() { name } else { token };
             let field = lookup(fields, name, false)
-                .ok_or_else(|| format!("{token} is not a recognized option"))?;
+                .ok_or_else(|| format!("{display} is not a recognized option"))?;
             // A required value may itself look like an option, including --help.
             let raw = if field.flag
                 && !rest.peek().is_some_and(|v| {
                     v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("false")
                 }) {
+                // An implicit Boolean switch contributes no argument value to
+                // Barclay. Repeated bare switches therefore still mean true.
+                if (sam_files.is_some() || mate_command(&field.tool)) && !field.special {
+                    implicit.insert(field.long.as_str());
+                    continue;
+                }
                 String::from("true")
             } else {
                 rest.next()
-                    .ok_or_else(|| format!("Missing value for {name}"))?
+                    .ok_or_else(|| {
+                        if sam_files.is_some() {
+                            format!("Option {name} requires an argument")
+                        } else {
+                            format!("Missing value for {name}")
+                        }
+                    })?
                     .clone()
             };
             values.push(Argument {
@@ -259,7 +453,29 @@ fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<
             }
         }
         if prefix.is_empty() {
-            if !positional.is_empty() {
+            if sam_files.is_some() || fields.first().is_some_and(|d| mate_command(&d.tool)) {
+                for flag in fields {
+                    if implicit.contains(flag.long.as_str())
+                        && !values.iter().any(|a| a.field.long == flag.long)
+                    {
+                        values.push(Argument {
+                            field: flag,
+                            raw: "true".into(),
+                            from_file: false,
+                        });
+                    }
+                }
+            }
+            if let Some(field) = sam_files {
+                values.extend(positional.into_iter().map(|raw| Argument {
+                    field,
+                    raw: raw.clone(),
+                    from_file: false,
+                }));
+            } else if !positional.is_empty() {
+                if fields.first().is_some_and(|d| mate_command(&d.tool)) {
+                    return Err(format!("Illegal argument value: Positional arguments were provided ',{}}}' but no positional argument is defined for this tool.", positional.iter().map(|s|s.as_str()).collect::<Vec<_>>().join(",")).into());
+                }
                 return Err(format!("Unexpected positional arguments {positional:?}").into());
             }
             return Ok(values);
@@ -312,6 +528,19 @@ impl Options {
             let key = &field.long;
             if !field.collection {
                 if explicit.contains(key) {
+                    if tool == "CompareSAMs" || mate_command(tool) {
+                        if legacy {
+                            return Err(format!(
+                                "Option '{key}' cannot be specified more than once."
+                            )
+                            .into());
+                        }
+                        let label = field
+                            .aliases
+                            .first()
+                            .map_or_else(|| key.clone(), |alias| format!("{alias}/{key}"));
+                        return Err(format!("Illegal argument value: Argument '{label}' cannot be specified more than once.").into());
+                    }
                     return Err(format!("{key} may only be specified once").into());
                 }
                 if !from_file {
@@ -333,14 +562,62 @@ impl Options {
                     .insert(key.clone(), if legacy { vec![raw] } else { vec![] });
                 continue;
             }
-            if raw == "null" {
+            if raw == "null" && tool == "CheckDuplicateMarking" && key == "MODE" {
+                parsed.values.remove(key);
+                parsed.supplied.insert(key.clone(), vec![raw]);
+                continue;
+            }
+            if mate_command(tool) && !field.collection {
+                if raw == "null" {
+                    // A missing option and a supplied Java null produce different
+                    // command lines, and nullable defaults must stay disabled.
+                    let nullable = !field.flag
+                        && (!field.has_default
+                            || matches!(
+                                key.as_str(),
+                                "PROGRAM_RECORD_ID"
+                                    | "PROGRAM_GROUP_NAME"
+                                    | "READ_NAME_REGEX"
+                                    | "UMI_TAG_NAME"
+                                    | "DUPLICATE_SCORING_STRATEGY"
+                                    | "TAGGING_POLICY"
+                                    | "FLOW_DUP_STRATEGY"
+                                    | "MAX_RECORDS_IN_RAM"
+                                    | "VERBOSITY"
+                                    | "VALIDATION_STRINGENCY"
+                            ));
+                    if !nullable {
+                        return Err(mate_null_error(field, legacy).into());
+                    }
+                    parsed
+                        .supplied
+                        .insert(key.clone(), if legacy { vec![raw] } else { vec![] });
+                    continue;
+                }
+                check_mate_value(field, &raw, legacy)?;
+            }
+            if raw == "null" && key != "SAM_FILES" {
                 if field.collection {
                     if !legacy && key == "INPUT" {
+                        if mate_command(tool) {
+                            return Err(r#"Non "null" value must be provided for 'I/INPUT'"#.into());
+                        }
                         return Err("Non-null value required for INPUT".into());
                     }
                     parsed.values.remove(key);
                     parsed.supplied.insert(key.clone(), Vec::new());
                 } else if field.has_default {
+                    if tool == "CompareSAMs"
+                        && (key.starts_with("LENIENT_")
+                            || key == "COMPARE_MQ"
+                            || key == "LOW_MQ_THRESHOLD")
+                    {
+                        if !legacy {
+                            return Err(format!("Illegal argument value: Argument '{key}' is not a nullable argument type.").into());
+                        }
+                        let kind = if field.flag { "boolean" } else { "int" };
+                        return Err(format!("java.lang.IllegalArgumentException: Can not set {kind} field picard.sam.util.SAMComparisonArgumentCollection.{key} to null value").into());
+                    }
                     return Err(format!("Non-null value required for {key}").into());
                 } else if legacy {
                     parsed.supplied.insert(key.clone(), vec![raw]);
@@ -349,7 +626,12 @@ impl Options {
             }
             let raw = if field.java_type == "java.lang.Integer" {
                 raw.parse::<i32>()
-                    .map_err(|e| format!("Invalid integer for {key}: {e}"))?
+                    .map_err(|e|match (tool,legacy){
+                        (SIMPLE_MATE | UMI_MATE, _) => mate_number_error(key, "Integer", &raw, legacy),
+                        ("CompareSAMs",true)=>format!("Problem constructing Integer from the string '{raw}'."),
+                        ("CompareSAMs",false)=>format!("Argument {key} has a bad value: {raw}. Failure constructing 'Integer' from the string '{raw}'."),
+                        _=>format!("Invalid integer for {key}: {e}")
+                    })?
                     .to_string()
             } else if field.flag {
                 raw.eq_ignore_ascii_case("true").to_string()
@@ -361,17 +643,22 @@ impl Options {
                 && !field.special
                 && (raw.ends_with(".list") || raw.ends_with(".args"));
             if expand {
-                let file =
-                    fs::read_to_string(&raw).map_err(|e| format!("Cannot read list {raw}: {e}"))?;
+                let file = fs::read_to_string(&raw).map_err(|e| {
+                    if key == "SAM_FILES" {
+                        format!("I/O error loading list file:{raw}")
+                    } else {
+                        format!("Cannot read list {raw}: {e}")
+                    }
+                })?;
                 for line in file
                     .lines()
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && !s.starts_with('#'))
                 {
-                    parsed.push_value(field, line)?;
+                    parsed.push_value(tool, field, line)?;
                 }
             } else {
-                parsed.push_value(field, &raw)?;
+                parsed.push_value(tool, field, &raw)?;
             }
             parsed.supplied.entry(key.clone()).or_default().push(raw);
         }
@@ -384,12 +671,59 @@ impl Options {
                 parsed.values.insert(key.to_owned(), ordered);
             }
         }
+        if mate_command(tool) && !parsed.flag("help", false) && !parsed.flag("version", false) {
+            let mut required = Vec::with_capacity(4);
+            if tool == UMI_MATE {
+                required.push("UMI_METRICS_FILE");
+            }
+            if !legacy {
+                required.push("INPUT");
+            }
+            required.extend(["OUTPUT", "METRICS_FILE"]);
+            for key in required {
+                if parsed.opt(key).is_none() {
+                    if parsed.supplied.contains_key(key) {
+                        return Err("java.lang.IllegalArgumentException: Cannot check readability of null file.".into());
+                    }
+                    if legacy {
+                        return Err(format!("Option '{key}' is required.").into());
+                    }
+                    return Err(format!(
+                        "Argument {key} was missing: Argument '{key}' is required"
+                    )
+                    .into());
+                }
+            }
+            if parsed.supplied.contains_key("ASSUME_SORTED")
+                && parsed.supplied.contains_key("ASSUME_SORT_ORDER")
+            {
+                return Err(if legacy {
+                    "Option 'ASSUME_SORTED' cannot be used in conjunction with option(s) ASSUME_SORT_ORDER"
+                } else {
+                    "Argument 'ASSUME_SORTED' cannot be used in conjunction with argument(s) ASSUME_SORT_ORDER"
+                }.into());
+            }
+        }
+        if tool == "CompareSAMs" && !parsed.flag("help", false) && !parsed.flag("version", false) {
+            match parsed.all("SAM_FILES").len() {
+                2 => {},
+                0 | 1 if legacy => return Err("At least 2 positional arguments must be specified.".into()),
+                0 | 1 => return Err("Argument Positional Argument was missing: At least 2 positional arguments must be specified.".into()),
+                _ if legacy => return Err("No more than 2 positional arguments may be specified on the command line.".into()),
+                _ => return Err("No more than 2 positional arguments may be specified.".into()),
+            }
+        }
         Ok(parsed)
     }
-    fn push_value(&mut self, field: &ArgDef, raw: &str) -> NativeResult<()> {
+    fn push_value(&mut self, tool: &str, field: &ArgDef, raw: &str) -> NativeResult<()> {
         let value = if raw.is_empty() && field.java_type.ends_with("HtsPath") {
             String::from(".")
-        } else if raw.starts_with("file:") && crate::argschema::is_path_type(&field.java_type) {
+        } else if tool != "CompareMetrics"
+            && !((matches!(tool, "CompareSAMs" | "CheckDuplicateMarking") || mate_command(tool))
+                && field.java_type == "java.io.File")
+            && raw.starts_with("file:")
+            && crate::argschema::is_path_type(&field.java_type)
+        {
             local_path(raw)?
                 .to_str()
                 .ok_or("Non-UTF8 file name")?
@@ -402,6 +736,13 @@ impl Options {
             .or_default()
             .push(value);
         Ok(())
+    }
+    fn mate_option<'a>(&'a self, tool: &'a str, key: &str) -> Option<&'a str> {
+        if self.supplied.contains_key(key) {
+            self.opt(key)
+        } else {
+            mate_default(tool, key)
+        }
     }
     fn all(&self, key: &str) -> &[String] {
         self.values.get(key).map_or(&[], Vec::as_slice)
@@ -430,7 +771,13 @@ impl Options {
                         // The java.io.File argument in the PED report is a
                         // directory. UnixFileSystem collapses duplicate slashes
                         // and removes the final slash, except at the root.
-                        "java.io.File" if tool == "FindMendelianViolations" => {
+                        "java.io.File"
+                            if mate_command(tool)
+                                || matches!(
+                                    tool,
+                                    "FindMendelianViolations" | "CompareMetrics" | "CompareSAMs"
+                                ) =>
+                        {
                             let mut path = String::with_capacity(value.len());
                             for ch in value.chars() {
                                 if ch != '/' || !path.ends_with('/') {
@@ -449,7 +796,9 @@ impl Options {
                         _ => value.clone(),
                     });
                 }
-                if legacy {
+                if key == "SAM_FILES" {
+                    supplied.extend(rendered);
+                } else if legacy {
                     let text = if d.collection {
                         format!("[{}]", rendered.join(", "))
                     } else {
@@ -479,6 +828,12 @@ impl Options {
                     continue;
                 }
                 let value = match key {
+                    _ if mate_command(tool)
+                        && let Some(value) = mate_default(tool, key) =>
+                    {
+                        value
+                    }
+                    "LOW_MQ_THRESHOLD" if tool == "CompareSAMs" => "3",
                     "THREAD_COUNT" if tool == "FindMendelianViolations" => "1",
                     "MIN_GQ" if tool == "FindMendelianViolations" => "30",
                     "MIN_DP" if tool == "FindMendelianViolations" => "0",
@@ -621,7 +976,7 @@ fn command_help(schema: &ArgSchema, tool: &str, show_hidden: bool) -> NativeResu
     let mut fields: Vec<_> = schema.tool(tool).into_iter().collect();
     fields.sort_by_cached_key(|d| d.long.to_ascii_lowercase());
     let mut printed_section = false;
-    for group in ["Required", "Optional", "Advanced"] {
+    for group in ["Positional", "Required", "Optional", "Advanced"] {
         let mut heading = false;
         for d in &fields {
             let name = d.long.as_str();
@@ -632,14 +987,18 @@ fn command_help(schema: &ArgSchema, tool: &str, show_hidden: bool) -> NativeResu
                 continue;
             }
             if !heading {
-                if group == "Required" || printed_section {
+                if matches!(group, "Required" | "Positional") || printed_section {
                     out.push('\n');
                 }
                 writeln!(out, "{group} Arguments:\n")?;
                 heading = true;
                 printed_section = true;
             }
-            let mut label = format!("--{name}");
+            let mut label = if group == "Positional" {
+                String::from("--POSITIONAL (must be first)")
+            } else {
+                format!("--{name}")
+            };
             for alias in &d.aliases {
                 write!(label, ",-{alias}")?;
             }
@@ -680,6 +1039,18 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
     if args.iter().any(|arg| arg.contains('\n')) {
         return Err("Supplied String contains illegal character '\n'.".into());
     }
+    if mate_command(tool) {
+        if opts.supplied.contains_key("VERBOSITY") && opts.opt("VERBOSITY").is_none() {
+            return Err(r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.util.Log$LogLevel.ordinal()" because "htsjdk.samtools.util.Log.globalLogLevel" is null"#.into());
+        }
+        if opts.supplied.contains_key("VALIDATION_STRINGENCY")
+            && opts.opt("VALIDATION_STRINGENCY").is_none()
+        {
+            return Err(
+                "java.lang.IllegalArgumentException: null validationStringency not allowed".into(),
+            );
+        }
+    }
     if !matches!(
         opts.opt("VERBOSITY").unwrap_or("INFO"),
         "DEBUG" | "INFO" | "WARNING" | "ERROR"
@@ -692,6 +1063,202 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
         opts.req("REFERENCE_SEQUENCE")?;
     }
     match tool {
+        SIMPLE_MATE | UMI_MATE => {
+            // The parser records the input spelling for the command header.
+            // Resolve file URIs only for the actual reader.
+            let inputs = opts
+                .all("INPUT")
+                .iter()
+                .map(|s| -> NativeResult<String> {
+                    Ok(local_path(s)?
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| "Non-UTF8 input")?)
+                })
+                .collect::<NativeResult<Vec<_>>>()?;
+            if inputs.is_empty() {
+                return Err(
+                    "java.lang.IndexOutOfBoundsException: Index 0 out of bounds for length 0"
+                        .into(),
+                );
+            }
+            for dir in opts.all("TMP_DIR") {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let io = AlignmentIo {
+                reference: opts
+                    .opt("REFERENCE_SEQUENCE")
+                    .map(|raw| -> NativeResult<_> {
+                        Ok(std::env::current_dir()?.join(local_path(raw)?))
+                    })
+                    .transpose()?,
+                policy: policy.to_owned(),
+                index: opts.flag("CREATE_INDEX", false),
+                md5: opts.flag("CREATE_MD5_FILE", false),
+                compression: opts.int("COMPRESSION_LEVEL", 5)?,
+                max_records: if opts.supplied.contains_key("MAX_RECORDS_IN_RAM") {
+                    opts.opt("MAX_RECORDS_IN_RAM").map(str::parse).transpose()?
+                } else {
+                    Some(500_000)
+                },
+                tmp: opts.all("TMP_DIR").last().map(Into::into),
+            };
+            let assume = if opts.flag("ASSUME_SORTED", false) {
+                Some("coordinate")
+            } else {
+                opts.opt("ASSUME_SORT_ORDER")
+            };
+            let command = opts.command_line(&schema, tool, opts.legacy)?;
+            let mut simple = SimpleMarkDuplicatesWithMateCigar {
+                inputs: &inputs,
+                output: opts.req("OUTPUT")?,
+                metrics: opts.req("METRICS_FILE")?,
+                comments: opts.all("COMMENT"),
+                io,
+                headers: metrics_file(&command, started)?,
+                assume,
+                scoring: opts.mate_option(tool, "DUPLICATE_SCORING_STRATEGY"),
+                remove: opts.flag("REMOVE_DUPLICATES", false),
+                program_record_id: opts.mate_option(tool, "PROGRAM_RECORD_ID"),
+                regex: opts.mate_option(tool, "READ_NAME_REGEX"),
+                distance: opts.int("OPTICAL_DUPLICATE_PIXEL_DISTANCE", 100)?,
+                max_set: opts
+                    .opt("MAX_OPTICAL_DUPLICATE_SET_SIZE")
+                    .unwrap_or("300000")
+                    .parse()?,
+            };
+            if tool == UMI_MATE {
+                UmiAwareMarkDuplicatesWithMateCigar {
+                    simple,
+                    umi_metrics: opts.req("UMI_METRICS_FILE")?,
+                    tag: opts.mate_option(tool, "UMI_TAG_NAME"),
+                    molecule: opts.opt("MOLECULAR_IDENTIFIER_TAG"),
+                    distance: opts.int("MAX_EDIT_DISTANCE_TO_JOIN", 1)?,
+                    allow: opts.flag("ALLOW_MISSING_UMIS", false),
+                    duplex: opts.flag("DUPLEX_UMI", false),
+                }
+                .doWork()?;
+            } else {
+                simple.doWork()?;
+            }
+        }
+        "CheckDuplicateMarking" => {
+            let mode = match opts.opt("MODE") {
+                Some(raw) => Some(DuplicateMode::parse(raw)?),
+                None if opts.supplied.contains_key("MODE") => None,
+                None => Some(DuplicateMode::ALL),
+            };
+            let input = opts.req("INPUT")?;
+            let tmp_dirs = opts.all("TMP_DIR");
+            for dir in tmp_dirs {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let io = AlignmentIo {
+                reference: opts
+                    .opt("REFERENCE_SEQUENCE")
+                    .map(|raw| -> NativeResult<_> {
+                        Ok(std::env::current_dir()?.join(local_path(raw)?))
+                    })
+                    .transpose()?,
+                policy: policy.to_owned(),
+                compression: opts.int("COMPRESSION_LEVEL", 5)?,
+                max_records: Some(opts.int("MAX_RECORDS_IN_RAM", 500000)?),
+                tmp: tmp_dirs.last().map(Into::into),
+                ..AlignmentIo::default()
+            };
+            return CheckDuplicateMarking::new(
+                input,
+                opts.opt("OUTPUT"),
+                mode,
+                io,
+                opts.opt("VERBOSITY").unwrap_or("INFO"),
+            )
+            .doWork();
+        }
+        "CompareSAMs" => {
+            let command = CompareSAMs {
+                SAM_FILES: Some(
+                    opts.all("SAM_FILES")
+                        .iter()
+                        .map(|s| Some(CompareSAMs::file(s)))
+                        .collect(),
+                ),
+                OUTPUT: opts.opt("OUTPUT").map(CompareSAMs::file),
+                // The CLI resolves PicardHtsPath to a File before doWork.
+                // Direct callers may supply a relative File instead.
+                REFERENCE_SEQUENCE: opts
+                    .opt("REFERENCE_SEQUENCE")
+                    .map(|raw| -> NativeResult<_> {
+                        Ok(std::env::current_dir()?.join(local_path(raw)?))
+                    })
+                    .transpose()?,
+                samComparisonArgumentCollection: Some(SAMComparisonArgumentCollection {
+                    LENIENT_HEADER: opts.flag("LENIENT_HEADER", false),
+                    LENIENT_DUP: opts.flag("LENIENT_DUP", false),
+                    LENIENT_LOW_MQ_ALIGNMENT: opts.flag("LENIENT_LOW_MQ_ALIGNMENT", false),
+                    LENIENT_UNKNOWN_MQ_ALIGNMENT: opts.flag("LENIENT_UNKNOWN_MQ_ALIGNMENT", false),
+                    LOW_MQ_THRESHOLD: opts.int("LOW_MQ_THRESHOLD", 3)?,
+                    COMPARE_MQ: opts.flag("COMPARE_MQ", false),
+                }),
+                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+            };
+            return command.doWork().map_err(|e| {
+                e.toString()
+                    .to_rust_string()
+                    .unwrap_or_else(|_| e.class().into())
+                    .into()
+            });
+        }
+        "CompareMetrics" => {
+            let inputs = opts.all("INPUT");
+            if opts.legacy && inputs.len() != 2 {
+                if inputs.len() < 2 {
+                    return Err("Option 'INPUT' must be specified at least 2 times.".into());
+                }
+                return Err("Option 'INPUT' cannot be used more than 2 times.".into());
+            }
+            if inputs.is_empty() {
+                return Err("Missing required INPUT".into());
+            }
+            let mut command = CompareMetrics {
+                INPUT: Some(inputs.iter().map(|s| CompareMetrics::file(s)).collect()),
+                OUTPUT: opts.opt("OUTPUT").map(CompareMetrics::file),
+                OUTPUT_TABLE: opts.opt("OUTPUT_TABLE").map(CompareMetrics::file),
+                METRICS_TO_IGNORE: Some(opts.all("METRICS_TO_IGNORE").to_vec()),
+                METRICS_NOT_REQUIRED: Some(opts.all("METRICS_NOT_REQUIRED").to_vec()),
+                METRIC_ALLOWABLE_RELATIVE_CHANGE: Some(
+                    opts.all("METRIC_ALLOWABLE_RELATIVE_CHANGE").to_vec(),
+                ),
+                IGNORE_HISTOGRAM_DIFFERENCES: opts.flag("IGNORE_HISTOGRAM_DIFFERENCES", false),
+                KEY: Some(opts.all("KEY").to_vec()),
+                ..Default::default()
+            };
+            if let Some(errors) = command.customCommandLineValidation().map_err(|e| {
+                e.toString()
+                    .to_rust_string()
+                    .unwrap_or_else(|_| e.class().into())
+            })? {
+                return Err(errors.join("\n").into());
+            }
+            command.headers =
+                metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?;
+            let code = command.doWork().map_err(|e| {
+                e.toString()
+                    .to_rust_string()
+                    .unwrap_or_else(|_| e.class().into())
+            })?;
+            if matches!(opts.opt("VERBOSITY").unwrap_or("INFO"), "INFO" | "DEBUG") {
+                let status = if code == 0 { "equal" } else { "NOT equal" };
+                eprintln!(
+                    "{} Metric files {} and {} are {status}",
+                    command.metricClassName, inputs[0], inputs[1]
+                );
+            }
+            for line in command.differences {
+                eprintln!("{line}");
+            }
+            return Ok(code);
+        }
         "AccumulateQualityYieldMetrics" => {
             AccumulateQualityYieldMetrics::doWork(opts.all("INPUT"), opts.req("OUTPUT")?)?
         }
@@ -1579,7 +2146,11 @@ mod tests {
             assert!(visible.contains(&format!("USAGE: {} [arguments]", t.name)));
             assert!(visible.contains("Version:3.5.0"));
             for d in schema.tool(t.name) {
-                let label = format!("--{}", d.long);
+                let label = if d.long == "SAM_FILES" {
+                    String::from("--POSITIONAL")
+                } else {
+                    format!("--{}", d.long)
+                };
                 let count = |s: &str| {
                     // Wrapped usage examples can start a line with an option.
                     // Only the sections after the version declare arguments.
@@ -1640,6 +2211,156 @@ mod tests {
             &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         )
     }
+    #[test]
+    fn mate_commands_preserve_inherited_defaults_and_metadata() {
+        let schema = ArgSchema::parse(ARG_SCHEMA).unwrap();
+        for (name, count) in [(SIMPLE_MATE, 52), (UMI_MATE, 56)] {
+            let mut args = vec!["I=a", "I=b", "O=out.bam", "M=metrics", "CO=x", "CO=y"];
+            if name == UMI_MATE {
+                args.push("UMI_METRICS=umi");
+            }
+            let parsed = options(name, &args).unwrap();
+            assert_eq!(parsed.all("INPUT"), ["a", "b"]);
+            assert_eq!(parsed.all("COMMENT"), ["x", "y"]);
+            let line = parsed.command_line(&schema, name, true).unwrap();
+            assert_eq!(schema.tool(name).len(), count);
+            assert!(
+                line.contains("INPUT=[a, b] OUTPUT=out.bam METRICS_FILE=metrics COMMENT=[x, y]")
+            );
+            assert!(line.contains("DUPLICATE_SCORING_STRATEGY=SUM_OF_BASE_QUALITIES"));
+            assert!(line.contains(&format!("PROGRAM_GROUP_NAME={name}")));
+            assert!(line.contains("CLEAR_DT=true DUPLEX_UMI=false"));
+            assert!(line.contains("ADD_PG_TAG_TO_READS=true"));
+            assert_eq!(line.contains("UMI_TAG_NAME=RX"), name == UMI_MATE);
+            assert_eq!(
+                parsed.mate_option(name, "READ_NAME_REGEX"),
+                Some(ReadNameParser::DEFAULT_READ_NAME_REGEX)
+            );
+            assert_eq!(
+                parsed.mate_option(name, "PROGRAM_RECORD_ID"),
+                Some("MarkDuplicates")
+            );
+            for d in schema.tool(name) {
+                if d.has_default && !d.special {
+                    assert!(line.contains(&format!("{}=", d.long)), "{}", d.long);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mate_commands_distinguish_null_and_validate_unused_inherited_options() {
+        let schema = ArgSchema::parse(ARG_SCHEMA).unwrap();
+        let parsed = options(
+            UMI_MATE,
+            &[
+                "-I",
+                "a",
+                "--OUTPUT",
+                "b",
+                "-M",
+                "c",
+                "--UMI_METRICS_FILE",
+                "d",
+                "--PROGRAM_RECORD_ID",
+                "null",
+                "--READ_NAME_REGEX",
+                "null",
+                "-DS",
+                "null",
+                "--UMI_TAG_NAME",
+                "null",
+                "--REMOVE_DUPLICATES",
+                "--REMOVE_DUPLICATES",
+            ],
+        )
+        .unwrap();
+        for key in [
+            "PROGRAM_RECORD_ID",
+            "READ_NAME_REGEX",
+            "DUPLICATE_SCORING_STRATEGY",
+            "UMI_TAG_NAME",
+        ] {
+            assert_eq!(parsed.mate_option(UMI_MATE, key), None);
+        }
+        assert!(parsed.flag("REMOVE_DUPLICATES", false));
+        let line = parsed.command_line(&schema, UMI_MATE, false).unwrap();
+        assert!(line.contains(
+            "--UMI_METRICS_FILE d  --INPUT a --OUTPUT b --METRICS_FILE c --REMOVE_DUPLICATES true"
+        ));
+        assert!(!line.contains("--READ_NAME_REGEX"));
+        assert!(options(UMI_MATE, &["I=a", "O=b", "M=c"]).is_err());
+        for extra in [
+            vec!["AS=false", "ASO=coordinate"],
+            vec!["DS=random"],
+            vec!["TAGGING_POLICY=all"],
+            vec!["FLOW_DUP_STRATEGY=other"],
+            vec!["MAX_OPTICAL_DUPLICATE_SET_SIZE=9223372036854775808"],
+            vec!["SORTING_COLLECTION_SIZE_RATIO=bad"],
+        ] {
+            let mut args = vec!["I=a", "O=b", "M=c"];
+            args.extend(extra);
+            assert!(options(SIMPLE_MATE, &args).is_err());
+        }
+    }
+
+    #[test]
+    fn compare_sams_requires_two_positional_files() {
+        for args in [
+            vec!["x"],
+            vec!["x", "x", "x"],
+            vec!["x", "SAM_FILES=y"],
+            vec!["--SAM_FILES", "x", "y"],
+            vec!["x", "y", "I=z"],
+        ] {
+            assert!(options("CompareSAMs", &args).is_err());
+        }
+        let schema = ArgSchema::parse(ARG_SCHEMA).unwrap();
+        for (args, legacy) in [
+            (vec!["x", "O=z", "y"], true),
+            (vec!["-O", "z", "x", "y"], false),
+        ] {
+            let parsed = options("CompareSAMs", &args).unwrap();
+            assert_eq!(parsed.all("SAM_FILES"), ["x", "y"]);
+            assert_eq!(parsed.opt("OUTPUT"), Some("z"));
+            let line = parsed.command_line(&schema, "CompareSAMs", legacy).unwrap();
+            assert!(line.starts_with("CompareSAMs x y "));
+            assert!(!line.contains("SAM_FILES"));
+            assert!(line.contains(if legacy {
+                "LOW_MQ_THRESHOLD=3"
+            } else {
+                "--LOW_MQ_THRESHOLD 3"
+            }));
+        }
+        assert!(
+            options("CompareSAMs", &["--help"])
+                .unwrap()
+                .flag("help", false)
+        );
+        for args in [
+            vec!["x", "y", "--COMPARE_MQ", "false", "--COMPARE_MQ"],
+            vec!["x", "y", "--COMPARE_MQ", "--COMPARE_MQ", "false"],
+        ] {
+            assert!(
+                !options("CompareSAMs", &args)
+                    .unwrap()
+                    .flag("COMPARE_MQ", true)
+            );
+        }
+        assert!(
+            options("CompareSAMs", &["x", "y", "--COMPARE_MQ", "--COMPARE_MQ"])
+                .unwrap()
+                .flag("COMPARE_MQ", false)
+        );
+        assert!(
+            options(
+                "CompareSAMs",
+                &["x", "y", "--COMPARE_MQ", "false", "--COMPARE_MQ", "false"]
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn same_input() {
         for args in [

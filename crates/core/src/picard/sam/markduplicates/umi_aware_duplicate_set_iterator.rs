@@ -1,123 +1,158 @@
-//! Port of `picard/sam/markduplicates/UmiAwareDuplicateSetIterator.java` (owner: T17).
+//! Port of picard/sam/markduplicates/UmiAwareDuplicateSetIterator.java (owner: T17).
+#![allow(non_snake_case)]
+use super::{
+    umi_graph::{Checked, UmiGraph, error, record_error},
+    umi_metrics::UmiMetrics,
+    umi_util::UmiUtil,
+};
+use ruhtsjdk::htsjdk::samtools::{DuplicateSet, DuplicateSetIterator, util::StringUtil};
+use rupicard_jdk::java::{
+    lang::{j_str::JStr, throwable::ThrowableRef},
+    util::hash_map::StringValueMap,
+};
+use std::sync::Arc;
 
-use super::umi_graph::{UmiGraph, order};
-use super::umi_metrics::Metrics;
-use super::util::read_ends_for_mate_cigar::record_error;
-use crate::helpers::hts_records::exception;
-use crate::picard::picard_exception::picard_exception;
-use ruhtsjdk::htsjdk::samtools::{DuplicateSet, util::StringUtil};
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use std::collections::BTreeMap;
+pub type UmiMetricsMap = StringValueMap<UmiMetrics>;
 
-pub(super) struct Umis {
-    tag: String,
-    distance: i32,
-    allow: bool,
-    seen: bool,
-    libraries: Vec<Option<String>>,
-    metrics: BTreeMap<Option<String>, Metrics>,
-    pub rows: Vec<Vec<Value>>,
+pub struct UmiAwareDuplicateSetIterator<'reader, 'metrics> {
+    wrappedIterator: DuplicateSetIterator<'reader>,
+    nextSetsIterator: std::vec::IntoIter<DuplicateSet>,
+    maxEditDistanceToJoin: i32,
+    umiTag: String,
+    molecularIdentifierTag: Option<String>,
+    allowMissingUmis: bool,
+    isOpen: bool,
+    duplexUmi: bool,
+    umiMetricsMap: &'metrics mut UmiMetricsMap,
+    haveWeSeenFirstRead: bool,
+    observedUmiBases: i64,
 }
 
-impl Umis {
-    pub fn new(tag: String, distance: i32, allow: bool) -> Self {
+impl<'reader, 'metrics> UmiAwareDuplicateSetIterator<'reader, 'metrics> {
+    pub fn new(
+        wrappedIterator: DuplicateSetIterator<'reader>,
+        maxEditDistanceToJoin: i32,
+        umiTag: String,
+        molecularIdentifierTag: Option<String>,
+        allowMissingUmis: bool,
+        duplexUmi: bool,
+        umiMetricsMap: &'metrics mut UmiMetricsMap,
+    ) -> Self {
         Self {
-            tag,
-            distance,
-            allow,
-            seen: false,
-            libraries: Vec::new(),
-            metrics: BTreeMap::new(),
-            rows: Vec::new(),
+            wrappedIterator,
+            nextSetsIterator: Vec::new().into_iter(),
+            maxEditDistanceToJoin,
+            umiTag,
+            molecularIdentifierTag,
+            allowMissingUmis,
+            isOpen: true,
+            duplexUmi,
+            umiMetricsMap,
+            haveWeSeenFirstRead: false,
+            observedUmiBases: 0,
         }
     }
 
-    pub fn process<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        mut set: DuplicateSet,
-    ) -> Result<Vec<DuplicateSet>, Fault> {
-        let rep = set
-            .getRepresentative()
-            .ok_or_else(|| Fault::Internal("empty duplicate set".into()))?
-            .clone();
-        let records = set.getRecordsMut(true).map_err(|e| record_error(ch, e))?;
-        let graph = UmiGraph::new(ch, records, &self.tag, self.allow)?;
-        // Message observed on the stock missing-group fixture.
-        const MISSING_GROUP: &str = concat!(
-            r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getLibrary()" "#,
-            r#"because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#
-        );
-        let group = rep
-            .getReadGroup()
-            .map_err(|e| record_error(ch, e))?
-            .ok_or_else(|| {
-                exception(
-                    ch,
-                    "java.lang.NullPointerException",
-                    Some(MISSING_GROUP.into()),
+    pub fn close(&mut self) {
+        self.isOpen = false;
+        self.wrappedIterator.close();
+        self.umiMetricsMap
+            .for_each_value_mut(UmiMetrics::calculateDerivedFields);
+    }
+
+    pub fn hasNext(&mut self) -> bool {
+        if self.isOpen && self.nextSetsIterator.len() == 0 && !self.wrappedIterator.hasNext() {
+            self.isOpen = false;
+        }
+        self.isOpen
+    }
+
+    // Java next() does not ask hasNext() first. Buffered sets remain
+    // reachable through this method after close().
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Checked<DuplicateSet> {
+        if self.nextSetsIterator.len() == 0 {
+            let set = self.wrappedIterator.nextSet().map_err(|e| {
+                ThrowableRef::message(
+                    e.className(),
+                    e.getMessage().map(|s| Arc::new(JStr::from(s))),
                 )
             })?;
-        let library = group.getLibrary().map(str::to_owned);
-        let m = self.metrics.entry(library.clone()).or_insert_with(|| {
-            self.libraries.push(library);
-            Metrics::default()
-        });
-        let mut subsets = Vec::new();
-        for (mut subset, inferred) in graph.join(ch, caps, self.distance)? {
-            for rec in subset.getRecords().map_err(|e| record_error(ch, e))? {
-                let Some(umi) = rec
-                    .getStringAttribute(self.tag.as_str())
-                    .map_err(|e| record_error(ch, e.into()))?
+            self.process(set)?;
+        }
+        self.nextSetsIterator
+            .next()
+            .ok_or_else(|| ThrowableRef::message("java.util.NoSuchElementException", None))
+    }
+
+    fn process(&mut self, mut set: DuplicateSet) -> Checked<()> {
+        if self.nextSetsIterator.len() != 0 {
+            return Err(error(
+                "picard.PicardException",
+                "nextSetsIterator is expected to be empty, but already contains data.",
+            ));
+        }
+        let mut graph = UmiGraph::new(
+            &mut set,
+            &self.umiTag,
+            self.molecularIdentifierTag.as_deref(),
+            self.allowMissingUmis,
+            self.duplexUmi,
+        )?;
+        let rep=graph.set.getRepresentative().ok_or_else(||error("java.lang.NullPointerException",
+            r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadGroup()" because the return value of "htsjdk.samtools.DuplicateSet.getRepresentative()" is null"#))?;
+        let group=rep.getReadGroup().map_err(record_error)?.ok_or_else(||error("java.lang.NullPointerException",
+            r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getLibrary()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#))?;
+        let library = group.getLibrary().map(JStr::from);
+        let metrics = self
+            .umiMetricsMap
+            .compute_if_absent(library, |key| UmiMetrics::with_library(key.clone()));
+        let mut subsets = graph.joinUmisIntoDuplicateSets(self.maxEditDistanceToJoin)?;
+        for subset in &mut subsets {
+            for rec in subset.getRecords().map_err(record_error)? {
+                let Some(current) = UmiUtil::getTopStrandNormalizedUmi(
+                    Some(rec),
+                    Some(&self.umiTag),
+                    self.duplexUmi,
+                )?
                 else {
                     continue;
                 };
-                if umi.contains('N') {
-                    m.with_n += 1;
+                if current.contains('N') {
+                    metrics.addUmiObservationN();
                     continue;
                 }
-                let len = umi.len() - umi.matches('-').count();
-                // The first-read flag belongs to the iterator. The length
-                // belongs to the library, including on a library change.
-                if !self.seen {
-                    m.length = len;
-                    self.seen = true;
-                } else if m.length != len {
-                    return Err(picard_exception(
-                        ch,
-                        &JavaString::of("UMIs of differing lengths were found."),
+                let observed = JStr::from(current.as_str());
+                let length = UmiUtil::getUmiLength(Some(&observed))?;
+                // The first-read flag is shared by all libraries in this
+                // iterator, while the mean is stored in each library.
+                if !self.haveWeSeenFirstRead {
+                    metrics.MEAN_UMI_LENGTH = f64::from(length);
+                    self.haveWeSeenFirstRead = true;
+                } else if metrics.MEAN_UMI_LENGTH != f64::from(length) {
+                    return Err(error(
+                        "picard.PicardException",
+                        "UMIs of differing lengths were found.",
                     ));
                 }
-                m.errors += StringUtil::hammingDistance(umi, &inferred)
-                    .map_err(|e| exception(ch, "java.lang.IllegalArgumentException", Some(e)))?
-                    as i64;
-                m.add(umi, &inferred);
+                let inferred = rec
+                    .getTransientAttribute(UmiUtil::INFERRED_UMI_TRANSIENT_TAG)
+                    .and_then(|v| v.downcast::<String>().ok())
+                    .ok_or_else(|| ThrowableRef::message("java.lang.NullPointerException", None))?;
+                let distance = StringUtil::hammingDistance(&current, &inferred)
+                    .map_err(|s| error("java.lang.IllegalArgumentException", s))?;
+                metrics.OBSERVED_BASE_ERRORS = metrics
+                    .OBSERVED_BASE_ERRORS
+                    .wrapping_add(i64::from(distance));
+                self.observedUmiBases = self.observedUmiBases.wrapping_add(i64::from(length));
+                metrics.addUmiObservation(Some(&observed), Some(&JStr::from(inferred.as_str())))?;
             }
-            subsets.push(subset);
         }
-        m.sets += 1;
-        m.subsets += subsets.len() as i64;
-        Ok(subsets)
-    }
-
-    pub fn close<T: Transport>(&mut self, ch: &mut Channel<T>, caps: &Caps) -> Result<(), Fault> {
-        let keys = self
-            .libraries
-            .iter()
-            .map(|s| {
-                s.as_deref()
-                    .map_or(Value::Null, |s| Value::Str(JavaString::of(s)))
-            })
-            .collect();
-        for i in order(ch, caps, keys, false)? {
-            let library = &self.libraries[i];
-            self.rows
-                .push(self.metrics[library].row(ch, caps, library.as_deref())?);
-        }
+        metrics.DUPLICATE_SETS_WITH_UMI = metrics
+            .DUPLICATE_SETS_WITH_UMI
+            .wrapping_add(subsets.len() as i64);
+        metrics.DUPLICATE_SETS_IGNORING_UMI = metrics.DUPLICATE_SETS_IGNORING_UMI.wrapping_add(1);
+        self.nextSetsIterator = subsets.into_iter();
         Ok(())
     }
 }

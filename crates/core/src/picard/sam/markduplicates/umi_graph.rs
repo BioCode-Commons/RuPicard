@@ -1,190 +1,237 @@
-//! Port of `picard/sam/markduplicates/UmiGraph.java` (owner: T17).
+//! Port of picard/sam/markduplicates/UmiGraph.java (owner: T17).
+#![allow(non_snake_case)]
 
-use super::util::read_ends_for_mate_cigar::record_error;
-use crate::helpers::hts_records::exception;
-use crate::picard::picard_exception::picard_exception;
-use crate::picard::util::graph_utils::Graph;
-use ruhtsjdk::htsjdk::samtools::util::StringUtil;
-use ruhtsjdk::htsjdk::samtools::{DuplicateSet, SAMRecord};
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::functions::{History, Key, orders};
-use std::collections::BTreeMap;
+use super::umi_util::UmiUtil;
+use crate::picard::util::graph_utils::{Graph, map_order};
+use ruhtsjdk::htsjdk::samtools::{
+    DuplicateSet, SAMRecord, SAMRecordError, SAMTagValue, util::StringUtil,
+};
+use rupicard_jdk::java::{
+    lang::{j_str::JStr, throwable::ThrowableRef},
+    util::hash_map::StringValueMap,
+};
+use std::{collections::HashMap, sync::Arc};
 
-// The caller supplies distinct keys in first-observation order. Use the JVM
-// for both the stream collector and the explicit map of cluster IDs.
-pub(super) fn order<T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    keys: Vec<Value>,
-    collector: bool,
-) -> Result<Vec<usize>, Fault> {
-    if keys.len() < 2 {
-        return Ok((0..keys.len()).collect());
-    }
-    let mut h = History::new();
-    let places: Vec<_> = keys.into_iter().map(|v| h.key(Key::Value(v))).collect();
-    let map = if collector {
-        h.to_map(&places)
-    } else {
-        let m = h.map(None);
-        for p in places {
-            h.put(m, p);
-        }
-        m
-    };
-    h.ask(map);
-    Ok(orders(ch, caps, &[h])?[0][0]
-        .iter()
-        .map(|&p| p as usize)
-        .collect())
+pub(super) type Checked<T> = Result<T, ThrowableRef>;
+
+pub(super) fn error(class: &'static str, msg: impl Into<String>) -> ThrowableRef {
+    ThrowableRef::message(class, Some(Arc::new(JStr::from(msg.into()))))
+}
+pub(super) fn record_error(e: SAMRecordError) -> ThrowableRef {
+    ThrowableRef::message(
+        e.className(),
+        e.getMessageOrNull().map(|m| Arc::new(JStr::from(m))),
+    )
 }
 
-pub(super) struct UmiGraph<'a> {
-    records: &'a mut [SAMRecord],
-    tag: &'a str,
-    allow: bool,
-    labels: Vec<String>,
-    counts: Vec<usize>,
-    index: Vec<usize>,
+pub struct UmiGraph<'a> {
+    pub(super) set: &'a mut DuplicateSet,
+    umiTag: &'a str,
+    molecularIdentifierTag: Option<&'a str>,
+    allowMissingUmis: bool,
+    duplexUmis: bool,
+    umi: Vec<String>,
+    umiCounts: HashMap<String, i64>,
+    duplicateSetID: Vec<i32>,
 }
 
 impl<'a> UmiGraph<'a> {
-    pub(super) fn new<T: Transport>(
-        ch: &mut Channel<T>,
-        records: &'a mut [SAMRecord],
-        tag: &'a str,
-        allow: bool,
-    ) -> Result<Self, Fault> {
-        // Check missing attributes across the entire set before testing
-        // the alphabet. Empty strings stand in for allowed missing tags.
-        for rec in records.iter() {
+    pub fn new(
+        set: &'a mut DuplicateSet,
+        umiTag: &'a str,
+        molecularIdentifierTag: Option<&'a str>,
+        allowMissingUmis: bool,
+        duplexUmis: bool,
+    ) -> Checked<Self> {
+        let records = set.getRecordsMut(true).map_err(record_error)?;
+        // Fill every missing attribute before normalization, including the
+        // empty value left behind if subsequent duplex validation fails.
+        for rec in &mut *records {
             if rec
-                .getStringAttribute(tag)
-                .map_err(|e| record_error(ch, e.into()))?
+                .getStringAttribute(umiTag)
+                .map_err(|e| record_error(e.into()))?
                 .is_none()
-                && !allow
             {
-                return Err(picard_exception(
-                    ch,
-                    &JavaString::of(&format!(
-                        "Read {} does not contain a UMI with the {tag} attribute.",
-                        rec.getReadName().unwrap_or("null")
-                    )),
-                ));
+                if !allowMissingUmis {
+                    return Err(error(
+                        "picard.PicardException",
+                        format!(
+                            "Read {} does not contain a UMI with the {umiTag} attribute.",
+                            rec.getReadName().unwrap_or("null")
+                        ),
+                    ));
+                }
+                rec.setAttribute(umiTag, SAMTagValue::String(String::new()))
+                    .map_err(|e| record_error(e.into()))?;
             }
         }
-        let mut lookup = BTreeMap::new();
-        let mut labels = Vec::new();
-        let mut counts = Vec::new();
-        let mut index = Vec::new();
-        for rec in records.iter() {
-            let umi = rec
-                .getStringAttribute(tag)
-                .map_err(|e| record_error(ch, e.into()))?
-                .unwrap_or_default();
-            if !umi.bytes().all(|b| b"ATCGNatcgn-".contains(&b)) {
-                return Err(picard_exception(
-                    ch,
-                    &JavaString::of(
-                        "UMI found with illegal characters.  UMIs must match the regular expression ^[ATCGNatcgn-]*$.",
-                    ),
-                ));
-            }
-            let i = *lookup.entry(umi).or_insert_with(|| {
-                labels.push(umi.to_owned());
-                counts.push(0);
-                labels.len() - 1
-            });
-            counts[i] += 1;
-            index.push(i);
+        let mut order = StringValueMap::default();
+        let mut umiCounts = HashMap::<String, i64>::new();
+        for rec in records {
+            let label = normalized(rec, umiTag, duplexUmis)?;
+            // groupingBy uses computeIfAbsent, including on repeated keys.
+            order.compute_if_absent(Some(JStr::from(label.as_str())), |_| label.clone());
+            let count = umiCounts.entry(label).or_default();
+            *count = count.wrapping_add(1);
         }
+        let umi = order.values().cloned().collect::<Vec<_>>();
+        let duplicateSetID = (0..umi.len() as i32).collect();
         Ok(Self {
-            records,
-            tag,
-            allow,
-            labels,
-            counts,
-            index,
+            set,
+            umiTag,
+            molecularIdentifierTag,
+            allowMissingUmis,
+            duplexUmis,
+            umi,
+            umiCounts,
+            duplicateSetID,
         })
     }
 
-    pub(super) fn join<T: Transport>(
-        self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        distance: i32,
-    ) -> Result<Vec<(DuplicateSet, String)>, Fault> {
-        let keys = self
-            .labels
-            .iter()
-            .map(|s| Value::Str(JavaString::of(s)))
-            .collect();
-        let ids = order(ch, caps, keys, true)?;
+    pub fn joinUmisIntoDuplicateSets(
+        &mut self,
+        maxEditDistanceToJoin: i32,
+    ) -> Checked<Vec<DuplicateSet>> {
         let mut graph = Graph::new();
-        for (i, &a) in ids.iter().enumerate() {
-            graph.add_node(a);
-            for &b in &ids[i + 1..] {
-                if StringUtil::isWithinHammingDistance(&self.labels[a], &self.labels[b], distance)
-                    .map_err(|e| exception(ch, "java.lang.IllegalArgumentException", Some(e)))?
+        for (i, left) in self.umi.iter().enumerate() {
+            graph.add_node(i);
+            for (j, right) in self.umi.iter().enumerate().skip(i + 1) {
+                if StringUtil::isWithinHammingDistance(left, right, maxEditDistanceToJoin)
+                    .map_err(|s| error("java.lang.IllegalArgumentException", s))?
                 {
-                    graph.add_edge(a, b);
+                    graph.add_edge(i, j);
                 }
             }
         }
-        let mut components = vec![0; ids.len()];
-        for (&key, c) in graph.get_nodes().iter().zip(graph.cluster_of_each_node()) {
-            components[key] = c;
+        for (&k, id) in graph.get_nodes().iter().zip(graph.cluster_of_each_node()) {
+            self.duplicateSetID[k] = id;
         }
-        let mut groups = BTreeMap::<i32, Vec<usize>>::new();
-        let mut group_ids = Vec::new();
-        for (i, &key) in self.index.iter().enumerate() {
-            let id = components[key];
+
+        let ids = self.getDuplicateSetsFromUmis();
+        let mut keys = Vec::new();
+        let mut groups = HashMap::<Option<i32>, Vec<usize>>::new();
+        let records = self.set.getRecordsMut(true).map_err(record_error)?;
+        for (i, rec) in records.iter().enumerate() {
+            let label =
+                UmiUtil::getTopStrandNormalizedUmi(Some(rec), Some(self.umiTag), self.duplexUmis)?;
+            let key = label.as_ref().and_then(|s| ids.get(s)).copied();
             groups
-                .entry(id)
+                .entry(key)
                 .or_insert_with(|| {
-                    group_ids.push(id);
+                    keys.push(key);
                     Vec::new()
                 })
                 .push(i);
         }
-        let mut result = Vec::new();
-        for slot in order(
-            ch,
-            caps,
-            group_ids.iter().copied().map(Value::Int).collect(),
-            false,
-        )? {
-            let group = &groups[&group_ids[slot]];
+
+        let mut sets = Vec::with_capacity(groups.len());
+        for slot in map_order(&keys) {
+            let group = &groups[&keys[slot]];
             let mut subset = DuplicateSet::new();
-            // First occurrence breaks ties. Prefer any unambiguous UMI,
-            // otherwise take the one with fewest uppercase Ns.
-            let mut best = None;
-            let mut fewest = usize::MAX;
-            let mut most = 0;
+            // DuplicateSet.add can reject a record. Picard ignores its return
+            // code but still considers that record when selecting a label.
+            let mut added = Vec::with_capacity(group.len());
             for &i in group {
-                let k = self.index[i];
-                let umi = &self.labels[k];
-                let n = umi.matches('N').count();
-                if n == 0 && self.counts[k] > most {
-                    most = self.counts[k];
-                    best = Some(umi);
-                } else if most == 0 && n < fewest {
-                    fewest = n;
-                    best = Some(umi);
-                }
-                let rec = &mut self.records[i];
-                if self.allow && umi.is_empty() {
-                    rec.setAttribute(self.tag, None)
-                        .map_err(|e| record_error(ch, e.into()))?;
-                }
-                subset.add(rec.clone()).map_err(|e| record_error(ch, e))?;
+                added.push(subset.add(records[i].clone()).map_err(record_error)? == 0);
             }
-            let inferred = best.ok_or_else(|| Fault::Internal("empty UMI component".into()))?;
-            result.push((subset, inferred.clone()));
+            let mut max_count = 0;
+            let mut assigned = None;
+            let mut fewest_n = None;
+            let mut n_count = usize::MAX;
+            for &i in group {
+                let label = normalized(&records[i], self.umiTag, self.duplexUmis)?;
+                let ns = label.matches('N').count();
+                if ns > 0 {
+                    if ns < n_count {
+                        n_count = ns;
+                        fewest_n = Some(label);
+                    }
+                } else {
+                    let count = *self.umiCounts.get(&label).ok_or_else(|| {
+                        ThrowableRef::message("java.lang.NullPointerException", None)
+                    })?;
+                    if count > max_count {
+                        max_count = count;
+                        assigned = Some(label);
+                    }
+                }
+            }
+            let assigned = assigned.or(fewest_n).map(Arc::new);
+            let mut children = subset
+                .getRecordsMut(false)
+                .map_err(record_error)?
+                .iter_mut();
+            for (&i, in_set) in group.iter().zip(added) {
+                let rec = &mut records[i];
+                let clear = self.allowMissingUmis
+                    && rec
+                        .getStringAttribute(self.umiTag)
+                        .map_err(|e| record_error(e.into()))?
+                        == Some("");
+                if clear {
+                    rec.setAttribute(self.umiTag, None)
+                        .map_err(|e| record_error(e.into()))?;
+                } else {
+                    UmiUtil::setMolecularIdentifier(
+                        Some(rec),
+                        assigned.as_deref().map(String::as_str),
+                        self.molecularIdentifierTag,
+                        self.duplexUmis,
+                    )?;
+                }
+                rec.setTransientAttribute(
+                    UmiUtil::INFERRED_UMI_TRANSIENT_TAG,
+                    assigned
+                        .clone()
+                        .map(|s| s as Arc<dyn std::any::Any + Send + Sync>),
+                );
+                if in_set {
+                    // RuHTSJDK owns each record. Mirror the original's new
+                    // attributes before any lazy sorting of the child set.
+                    let child = children.next().expect("accepted subset entry");
+                    if clear || self.molecularIdentifierTag.is_some() {
+                        *child = rec.clone();
+                    } else {
+                        child.setTransientAttribute(
+                            UmiUtil::INFERRED_UMI_TRANSIENT_TAG,
+                            assigned
+                                .clone()
+                                .map(|s| s as Arc<dyn std::any::Any + Send + Sync>),
+                        );
+                    }
+                }
+            }
+            sets.push(subset);
         }
-        Ok(result)
+        Ok(sets)
+    }
+
+    fn getDuplicateSetsFromUmis(&self) -> HashMap<String, i32> {
+        self.umi
+            .iter()
+            .cloned()
+            .zip(self.duplicateSetID.iter().copied())
+            .collect()
+    }
+}
+
+fn normalized(rec: &SAMRecord, tag: &str, duplex: bool) -> Checked<String> {
+    UmiUtil::getTopStrandNormalizedUmi(Some(rec), Some(tag), duplex)?.ok_or_else(|| {
+        error(
+            "java.lang.NullPointerException",
+            r#"Cannot invoke "String.contains(java.lang.CharSequence)" because "umi" is null"#,
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn empty_input_has_no_components() {
+        let mut input = DuplicateSet::new();
+        let mut graph = UmiGraph::new(&mut input, "RX", Some("MI"), false, false).unwrap();
+        assert!(graph.getDuplicateSetsFromUmis().is_empty());
+        assert!(graph.joinUmisIntoDuplicateSets(1).unwrap().is_empty());
     }
 }

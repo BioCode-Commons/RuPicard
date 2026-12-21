@@ -8,6 +8,7 @@ rupicard-model	crates/model/Cargo.toml
 rupicard	crates/rupicard/Cargo.toml
 rupicard-spi	crates/spi/Cargo.toml
 commons-math	third_party/Commons Math/Cargo.toml
+rupicard-barclay	third_party/Barclay/Cargo.toml
 rupicard-commons-io	third_party/Commons IO/Cargo.toml
 rupicard-commons-lang	third_party/Commons Lang/Cargo.toml
 rupicard-gcs-nio	third_party/Google Cloud Storage NIO/Cargo.toml

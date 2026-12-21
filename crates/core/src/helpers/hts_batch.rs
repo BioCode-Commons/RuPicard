@@ -162,7 +162,7 @@ pub(crate) const MERGEABLE: &[&str] = &[
 type Group = (FormatType<'static>, bool, &'static str);
 use FormatType::{Boolean, Char, Double, Enum, Float, Int, Iso8601Date, Long, Other};
 #[rustfmt::skip]
-const SCHEMAS: &[(&str, &[Group])] = &[
+pub(crate) const SCHEMAS: &[(&str, &[Group])] = &[
     ("picard.analysis.AlignmentSummaryMetrics", &[
         (Enum { name: "picard.analysis.AlignmentSummaryMetrics$Category", constants: &["UNPAIRED", "FIRST_OF_PAIR", "SECOND_OF_PAIR", "PAIR"] }, false, "CATEGORY"),
         (Long, false, "TOTAL_READS PF_READS"),

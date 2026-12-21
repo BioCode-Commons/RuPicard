@@ -1,51 +1,113 @@
 //! Port of `picard/sam/markduplicates/ElcDuplicatesFinder.java` (owner: T16).
-
-use super::util::optical_duplicate_finder::Finder;
-use super::util::read_ends_for_mark_duplicates::End;
+#![allow(non_snake_case)]
+use super::estimate_library_complexity::PairedReadSequence;
+use super::util::optical_duplicate_finder::OpticalDuplicateFinder;
+use crate::picard::sam::util::physical_location::PhysicalLocation;
 use ruhtsjdk::htsjdk::samtools::util::Histogram;
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use std::collections::BTreeMap;
+use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 
-#[derive(Default)]
-pub(super) struct Groups {
-    // Duplicate groups and optical duplicates, by number of pairs.
-    bins: BTreeMap<i32, (i64, i64)>,
+pub struct Groups {
+    pub duplication: Histogram<i32>,
+    pub optical: Histogram<i32>,
+}
+
+impl Default for Groups {
+    fn default() -> Self {
+        Self {
+            duplication: Histogram::new(),
+            optical: Histogram::new(),
+        }
+    }
 }
 
 impl Groups {
-    pub fn fill<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        finder: &Finder,
-        first: End,
-        mut duplicates: Vec<End>,
-    ) -> Result<(), Fault> {
-        let size = (duplicates.len() + 1) as i32;
-        let counts = self.bins.entry(size).or_default();
-        counts.0 += 1;
-        if !duplicates.is_empty() {
-            // Picard adds the keeper at the end of the list.
-            let keeper = duplicates.len();
-            duplicates.push(first);
-            let optical = finder.find(ch, caps, &duplicates, keeper)?;
-            counts.1 += optical.iter().filter(|&&x| x).count() as i64;
-        }
-        Ok(())
-    }
-
-    pub fn summarize(self, minimum: i32) -> (Histogram<i32>, i64, i64, i64) {
+    pub(super) fn summarize(self, minimum: i32) -> (Histogram<i32>, i64, i64, i64) {
         let (mut total, mut duplicates, mut optical) = (0, 0, 0);
-        let mut hist = Histogram::new();
-        for (n, (count, found)) in self.bins {
-            hist.incrementBy(n, count as f64);
+        for &n in self.duplication.keySet() {
+            let count = self.duplication.get(&n).unwrap().getValue() as i64;
             if count >= i64::from(minimum) {
                 total += i64::from(n) * count;
                 duplicates += i64::from(n - 1) * count;
-                optical += found;
+                optical += self.optical.get(&n).map_or(0, |b| b.getValue() as i64);
             }
         }
-        (hist, total, duplicates, optical)
+        (self.duplication, total, duplicates, optical)
+    }
+}
+
+pub(super) fn failure(class: &'static str) -> JavaException {
+    JavaException {
+        class,
+        message: None,
+    }
+}
+pub(super) fn null() -> JavaException {
+    failure("java.lang.NullPointerException")
+}
+pub(super) fn bounds() -> JavaException {
+    failure("java.lang.ArrayIndexOutOfBoundsException")
+}
+
+/// Slots index a stable pool. Two slots may refer to the same object.
+/// Direct comparison clears only the matched slot.
+pub trait DuplicateSearch {
+    fn searchDuplicates(
+        &mut self,
+        rows: &mut [PairedReadSequence],
+        slots: &mut [Option<usize>],
+        hist: &mut Groups,
+    ) -> JResult<()>;
+}
+
+pub struct ElcDuplicatesFinder<'a> {
+    pub max_read_length: i32,
+    pub max_diff_rate: f64,
+    pub min_identical_bases: i32,
+    pub optical_duplicate_finder: Option<&'a OpticalDuplicateFinder>,
+}
+
+impl<'a> ElcDuplicatesFinder<'a> {
+    pub fn new(
+        rate: f64,
+        limit: i32,
+        prefix: i32,
+        finder: Option<&'a OpticalDuplicateFinder>,
+    ) -> Self {
+        Self {
+            max_read_length: if limit > 0 { limit } else { i32::MAX },
+            max_diff_rate: rate,
+            min_identical_bases: prefix,
+            optical_duplicate_finder: finder,
+        }
+    }
+    pub(super) fn fillHistogram(
+        &self,
+        hist: &mut Groups,
+        rows: &[PairedReadSequence],
+        keeper: usize,
+        dupes: &mut Vec<usize>,
+    ) -> JResult<()> {
+        if dupes.is_empty() {
+            hist.duplication.increment(1);
+            return Ok(());
+        }
+        dupes.push(keeper);
+        let n = dupes.len() as i32;
+        // Picard counts the group even if optical detection throws.
+        hist.duplication.increment(n);
+        let finder = self.optical_duplicate_finder.ok_or_else(null)?;
+        let locs: Vec<&dyn PhysicalLocation> = dupes
+            .iter()
+            .map(|&i| &rows[i].end as &dyn PhysicalLocation)
+            .collect();
+        for flag in finder.findOpticalDuplicates(&locs, Some(&rows[keeper].end))? {
+            if flag {
+                hist.optical.increment(n);
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn minLength(&self, a: &[u8], b: &[u8]) -> i32 {
+        a.len().min(b.len()).min(self.max_read_length as usize) as i32
     }
 }
