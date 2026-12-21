@@ -577,6 +577,7 @@ third_party/JDK/src/java/lang/character_data.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/double.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/integer.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/j_str.rs	module:jdk	B4J
+third_party/JDK/src/java/lang/j_str_uppercase.rs	module:jdk-private	B4J
 third_party/JDK/src/java/lang/jls.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/long.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/math.rs	module:jdk	B4J

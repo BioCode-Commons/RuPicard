@@ -1,6 +1,8 @@
 //! Port of `picard/sam/CompareSAMs.java` (owner: T22).
 
-use super::util::{sam_comparison, sam_comparison_argument_collection::Options};
+use super::util::{
+    sam_comparison, sam_comparison_argument_collection::SAMComparisonArgumentCollection,
+};
 use crate::helpers::hts_records as hts;
 use crate::picard::{
     cmdline::command_line_program::{Clp, Program},
@@ -30,7 +32,7 @@ impl<T: Transport> Program<T> for CompareSAMs {
         let [Value::File(left), Value::File(right)] = files.as_slice() else {
             return Err(Fault::Internal("expected two input files".into()));
         };
-        let opts = Options::read(clp)?;
+        let opts = read_options(clp)?;
         let reference = clp
             .reference_sequence
             .as_ref()
@@ -105,4 +107,44 @@ fn wrap_io<T: Transport>(ch: &mut Channel<T>, result: Result<i32, Fault>) -> Res
         }
         r => r,
     }
+}
+
+// The pending CompareSAMs command owns access to its argument carrier.
+fn read_options<T: Transport>(
+    clp: &mut Clp<'_, T>,
+) -> Result<SAMComparisonArgumentCollection, Fault> {
+    use rupicard_spi::arguments::{self, Handle, Target};
+    let Value::Object { handle, .. } = hts::field(
+        clp,
+        "picard.sam.CompareSAMs",
+        "samComparisonArgumentCollection",
+    )?
+    else {
+        return Err(Fault::Internal("missing comparison arguments".into()));
+    };
+    let mut get = |field| {
+        arguments::field_get(
+            clp.ch,
+            Target::Object(Handle(handle)),
+            "picard.sam.util.SAMComparisonArgumentCollection",
+            field,
+        )
+    };
+    let Value::Int(threshold) = get("LOW_MQ_THRESHOLD")? else {
+        return Err(Fault::Internal("missing LOW_MQ_THRESHOLD".into()));
+    };
+    let mut flag = |field| match get(field)? {
+        Value::Bool(b) => Ok(b),
+        _ => Err(Fault::Internal(format!("missing {field}"))),
+    };
+    let options = SAMComparisonArgumentCollection {
+        LENIENT_HEADER: flag("LENIENT_HEADER")?,
+        LENIENT_DUP: flag("LENIENT_DUP")?,
+        LENIENT_LOW_MQ_ALIGNMENT: flag("LENIENT_LOW_MQ_ALIGNMENT")?,
+        LENIENT_UNKNOWN_MQ_ALIGNMENT: flag("LENIENT_UNKNOWN_MQ_ALIGNMENT")?,
+        LOW_MQ_THRESHOLD: threshold,
+        COMPARE_MQ: flag("COMPARE_MQ")?,
+    };
+    runtime::release(clp.ch, handle)?;
+    Ok(options)
 }

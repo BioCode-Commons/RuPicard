@@ -62,7 +62,7 @@ fn check_position(position: i32, limit: i32) -> JResult<()> {
 }
 
 impl ByteBuffer {
-    fn little_endian(bytes: Vec<u8>) -> Self {
+    pub(crate) fn little_endian(bytes: Vec<u8>) -> Self {
         // Both header and payload lengths have passed the Java array checks.
         Self {
             limit: bytes.len() as i32,

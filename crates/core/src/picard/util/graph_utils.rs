@@ -199,7 +199,7 @@ impl<K: GraphKey> GraphKey for Option<K> {
 /// Only the insertion and traversal rules of the JDK 17 map are needed here.
 /// The graph has already removed duplicate keys. Buckets follow putIfAbsent
 /// order, including early growth when a chain gets its ninth entry.
-fn map_order<K: GraphKey>(keys: &[K]) -> Vec<usize> {
+pub(crate) fn map_order<K: GraphKey>(keys: &[K]) -> Vec<usize> {
     let hashes: Vec<i32> = keys
         .iter()
         .map(|key| {

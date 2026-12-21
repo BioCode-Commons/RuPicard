@@ -13,11 +13,11 @@ analysis/AbstractWgsMetricsCollector.java	AbstractWgsMetricsCollector	getMetrics
 analysis/AbstractWgsMetricsCollector.java	AbstractWgsMetricsCollector	isTimeToStop	long	boolean	196	198	true	-
 analysis/AbstractWgsMetricsCollector.java	AbstractWgsMetricsCollector	setCounter	long	void	206	208	true	-
 analysis/AbstractWgsMetricsCollector.java	AbstractWgsMetricsCollector	isReferenceBaseN	int,ReferenceSequence	boolean	217	220	true	-
-analysis/AdapterUtility.java	AdapterUtility	<init>	List<String>	null	64	66	true	-
-analysis/AdapterUtility.java	AdapterUtility	prepareAdapterSequences	List<String>	byte[][]	69	93	true	-
-analysis/AdapterUtility.java	AdapterUtility	isAdapter	SAMRecord	boolean	102	116	true	-
-analysis/AdapterUtility.java	AdapterUtility	isAdapterSequence	byte[],boolean	boolean	128	147	true	-
-analysis/AdapterUtility.java	AdapterUtility	isAdapterSequence	byte[]	boolean	156	158	true	-
+analysis/AdapterUtility.java	AdapterUtility	<init>	List<String>	null	64	66	true	AdapterUtility::new
+analysis/AdapterUtility.java	AdapterUtility	prepareAdapterSequences	List<String>	byte[][]	69	93	true	AdapterUtility::prepareAdapterSequences
+analysis/AdapterUtility.java	AdapterUtility	isAdapter	SAMRecord	boolean	102	116	true	AdapterUtility::isAdapter
+analysis/AdapterUtility.java	AdapterUtility	isAdapterSequence	byte[],boolean	boolean	128	147	true	AdapterUtility::isAdapterSequence
+analysis/AdapterUtility.java	AdapterUtility	isAdapterSequence	byte[]	boolean	156	158	true	AdapterUtility::isAdapterSequenceForward
 analysis/AlignmentSummaryMetricsCollector.java	AlignmentSummaryMetricsCollector	<init>	Set<MetricAccumulationLevel>,List<SAMReadGroupRecord>,boolean,List<String>,int,Set<PairOrientation>,boolean	null	74	83	true	-
 analysis/AlignmentSummaryMetricsCollector.java	AlignmentSummaryMetricsCollector	makeChildCollector	String,String,String	PerUnitMetricCollector<AlignmentSummaryMetrics, Integer, SAMRecordAndReference>	85	88	true	-
 analysis/AlignmentSummaryMetricsCollector.java	AlignmentSummaryMetricsCollector	acceptRecord	SAMRecord,ReferenceSequence	void	90	95	true	-
@@ -39,10 +39,10 @@ analysis/AlignmentSummaryMetricsCollector.java	AlignmentSummaryMetricsCollector$
 analysis/AlignmentSummaryMetricsCollector.java	AlignmentSummaryMetricsCollector$IndividualAlignmentSummaryMetricsCollector	getMetrics		AlignmentSummaryMetrics	488	490	true	-
 analysis/AlignmentSummaryMetricsCollector.java	AlignmentSummaryMetricsCollector$IndividualAlignmentSummaryMetricsCollector	getReadHistogram		Histogram<Integer>	492	494	true	-
 analysis/AlignmentSummaryMetricsCollector.java	AlignmentSummaryMetricsCollector$IndividualAlignmentSummaryMetricsCollector	getAlignedReadHistogram		Histogram<Integer>	496	498	true	-
-analysis/ChimeraUtil.java	ChimeraUtil	isChimeric	SAMRecord,int,Set<PairOrientation>	boolean	48	53	true	-
-analysis/ChimeraUtil.java	ChimeraUtil	isChimeric	SAMRecord,SAMRecord,int,Set<PairOrientation>	boolean	65	71	true	-
-analysis/ChimeraUtil.java	ChimeraUtil	isMappedPair	SAMRecord	boolean	73	75	true	-
-analysis/ChimeraUtil.java	ChimeraUtil	matchesExpectedOrientations	SAMRecord,Set<PairOrientation>	boolean	77	79	true	-
+analysis/ChimeraUtil.java	ChimeraUtil	isChimeric	SAMRecord,int,Set<PairOrientation>	boolean	48	53	true	ChimeraUtil::isChimeric
+analysis/ChimeraUtil.java	ChimeraUtil	isChimeric	SAMRecord,SAMRecord,int,Set<PairOrientation>	boolean	65	71	true	ChimeraUtil::isChimericPair
+analysis/ChimeraUtil.java	ChimeraUtil	isMappedPair	SAMRecord	boolean	73	75	true	ChimeraUtil::isMappedPair
+analysis/ChimeraUtil.java	ChimeraUtil	matchesExpectedOrientations	SAMRecord,Set<PairOrientation>	boolean	77	79	true	ChimeraUtil::matchesExpectedOrientations
 analysis/CollectAlignmentSummaryMetrics.java	CollectAlignmentSummaryMetrics	customCommandLineValidation		String[]	138	146	true	-
 analysis/CollectAlignmentSummaryMetrics.java	CollectAlignmentSummaryMetrics	setup	SAMFileHeader,File	void	148	172	true	-
 analysis/CollectAlignmentSummaryMetrics.java	CollectAlignmentSummaryMetrics	acceptRead	SAMRecord,ReferenceSequence	void	174	176	true	-
@@ -224,17 +224,17 @@ analysis/CompareMetrics.java	CompareMetrics	compareMetricValues	Object,Object,St
 analysis/CompareMetrics.java	CompareMetrics	writeTextToFile	File,String,List<String>	void	406	411	true	-
 analysis/CompareMetrics.java	CompareMetrics	validateMetricNames	MetricsFile<?, ?>,File,Collection<String>	void	413	419	true	-
 analysis/CompareMetrics.java	CompareMetrics$SimpleResult	<init>	boolean,String	null	425	428	true	-
-analysis/CounterManager.java	CounterManager	<init>	int,int	null	65	68	true	-
-analysis/CounterManager.java	CounterManager	getOffset		int	75	77	true	-
-analysis/CounterManager.java	CounterManager	setOffset	int	void	84	86	true	-
-analysis/CounterManager.java	CounterManager	checkOutOfBounds	int	void	98	107	true	-
-analysis/CounterManager.java	CounterManager	rebase	int	void	115	126	true	-
-analysis/CounterManager.java	CounterManager	clear		void	131	137	true	-
-analysis/CounterManager.java	CounterManager	newCounter		Counter	144	148	true	-
-analysis/CounterManager.java	CounterManager$Counter	<init>	int	null	164	166	true	-
-analysis/CounterManager.java	CounterManager$Counter	increment	int	void	173	176	true	-
-analysis/CounterManager.java	CounterManager$Counter	get	int	int	182	185	true	-
-analysis/CounterManager.java	CounterManager$Counter	checkIndex	int	void	187	192	true	-
+analysis/CounterManager.java	CounterManager	<init>	int,int	null	65	68	true	CounterManager::new
+analysis/CounterManager.java	CounterManager	getOffset		int	75	77	true	CounterManager::getOffset
+analysis/CounterManager.java	CounterManager	setOffset	int	void	84	86	true	CounterManager::setOffset
+analysis/CounterManager.java	CounterManager	checkOutOfBounds	int	void	98	107	true	CounterManager::checkOutOfBounds
+analysis/CounterManager.java	CounterManager	rebase	int	void	115	126	true	CounterManager::rebase
+analysis/CounterManager.java	CounterManager	clear		void	131	137	true	CounterManager::clear
+analysis/CounterManager.java	CounterManager	newCounter		Counter	144	148	true	CounterManager::newCounter
+analysis/CounterManager.java	CounterManager$Counter	<init>	int	null	164	166	true	Counter::new
+analysis/CounterManager.java	CounterManager$Counter	increment	int	void	173	176	true	Counter::increment
+analysis/CounterManager.java	CounterManager$Counter	get	int	int	182	185	true	Counter::get
+analysis/CounterManager.java	CounterManager$Counter	checkIndex	int	void	187	192	true	Counter::checkIndex
 analysis/FastWgsMetricsCollector.java	FastWgsMetricsCollector	<init>	CollectWgsMetrics,int,IntervalList	null	90	96	true	-
 analysis/FastWgsMetricsCollector.java	FastWgsMetricsCollector	addInfo	AbstractLocusInfo<EdgingRecordAndOffset>,ReferenceSequence,boolean	void	98	121	true	-
 analysis/FastWgsMetricsCollector.java	FastWgsMetricsCollector	processRecord	int,ReferenceSequence,EdgingRecordAndOffset,Set<EdgingRecordAndOffset>	void	123	157	true	-
@@ -260,37 +260,37 @@ analysis/GcBiasMetricsCollector.java	GcBiasMetricsCollector	addRead	GcObject,SAM
 analysis/GcBiasMetricsCollector.java	GcBiasCollectorArgs	getRec		SAMRecord	406	406	true	-
 analysis/GcBiasMetricsCollector.java	GcBiasCollectorArgs	getRef		ReferenceSequence	407	407	true	-
 analysis/GcBiasMetricsCollector.java	GcBiasCollectorArgs	<init>	SAMRecord,ReferenceSequence	null	408	411	true	-
-analysis/GcBiasUtils.java	GcBiasUtils	calculateGc	byte[],int,int,CalculateGcState	int	43	64	true	-
-analysis/GcBiasUtils.java	GcBiasUtils	calculateRefWindowsByGc	int,File,int	int[]	70	92	true	-
-analysis/GcBiasUtils.java	GcBiasUtils	calculateAllGcs	byte[],int,int	byte[]	97	111	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	<init>	boolean	null	48	50	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	<init>	double[],double[],long[],double[],double[],long[],int	null	52	63	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	addRecord	SAMRecord	void	65	87	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	addOtherHistogramGenerator	HistogramGenerator	void	93	107	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	calculateLQ	int,int,int	int	109	131	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	applySpanningWindowMean	List<Double>,List<Long>,int	void	133	144	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	longestHighQuality	List<Double>,double	int	146	166	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	isEmpty		boolean	168	170	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	ensureArraysBigEnough	int	void	173	183	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	getMeanQualityHistogram		Histogram<Integer>	185	206	true	-
-analysis/HistogramGenerator.java	HistogramGenerator	getMeanErrorProbHistogram		Histogram<Integer>	208	229	true	-
+analysis/GcBiasUtils.java	GcBiasUtils	calculateGc	byte[],int,int,CalculateGcState	int	43	64	true	GcBiasUtils::calculateGc
+analysis/GcBiasUtils.java	GcBiasUtils	calculateRefWindowsByGc	int,File,int	int[]	70	92	true	GcBiasUtils::calculateRefWindowsByGc
+analysis/GcBiasUtils.java	GcBiasUtils	calculateAllGcs	byte[],int,int	byte[]	97	111	true	GcBiasUtils::calculateAllGcs
+analysis/HistogramGenerator.java	HistogramGenerator	<init>	boolean	null	48	50	true	HistogramGenerator::new
+analysis/HistogramGenerator.java	HistogramGenerator	<init>	double[],double[],long[],double[],double[],long[],int	null	52	63	true	HistogramGenerator::with_arrays
+analysis/HistogramGenerator.java	HistogramGenerator	addRecord	SAMRecord	void	65	87	true	HistogramGenerator::addRecord
+analysis/HistogramGenerator.java	HistogramGenerator	addOtherHistogramGenerator	HistogramGenerator	void	93	107	true	HistogramGenerator::addOtherHistogramGenerator
+analysis/HistogramGenerator.java	HistogramGenerator	calculateLQ	int,int,int	int	109	131	true	HistogramGenerator::calculateLQ
+analysis/HistogramGenerator.java	HistogramGenerator	applySpanningWindowMean	List<Double>,List<Long>,int	void	133	144	true	HistogramGenerator::applySpanningWindowMean
+analysis/HistogramGenerator.java	HistogramGenerator	longestHighQuality	List<Double>,double	int	146	166	true	HistogramGenerator::longestHighQuality
+analysis/HistogramGenerator.java	HistogramGenerator	isEmpty		boolean	168	170	true	HistogramGenerator::isEmpty
+analysis/HistogramGenerator.java	HistogramGenerator	ensureArraysBigEnough	int	void	173	183	true	HistogramGenerator::ensureArraysBigEnough
+analysis/HistogramGenerator.java	HistogramGenerator	getMeanQualityHistogram		Histogram<Integer>	185	206	true	HistogramGenerator::getMeanQualityHistogram
+analysis/HistogramGenerator.java	HistogramGenerator	getMeanErrorProbHistogram		Histogram<Integer>	208	229	true	HistogramGenerator::getMeanErrorProbHistogram
 analysis/MeanQualityByCycle.java	MeanQualityByCycle	customCommandLineValidation		String[]	98	107	true	-
 analysis/MeanQualityByCycle.java	MeanQualityByCycle	setup	SAMFileHeader,File	void	109	120	true	-
 analysis/MeanQualityByCycle.java	MeanQualityByCycle	acceptRead	SAMRecord,ReferenceSequence	void	122	131	true	-
 analysis/MeanQualityByCycle.java	MeanQualityByCycle	finish		void	133	159	true	-
-analysis/MergeableMetricBase.java	MergeableMetricBase	canMerge	MergeableMetricBase	boolean	110	130	true	-
-analysis/MergeableMetricBase.java	MergeableMetricBase	mergeIfCan	MergeableMetricBase	boolean	138	146	true	-
-analysis/MergeableMetricBase.java	MergeableMetricBase	merge	Collection<? extends MergeableMetricBase>	MergeableMetricBase	153	157	true	-
-analysis/MergeableMetricBase.java	MergeableMetricBase	merge	MergeableMetricBase	MergeableMetricBase	164	253	true	-
-analysis/MergeableMetricBase.java	MergeableMetricBase	getAllFields	Class	List<Field>	255	263	true	-
-analysis/MergeableMetricBase.java	MergeableMetricBase	calculateDerivedFields		void	270	270	true	-
+analysis/MergeableMetricBase.java	MergeableMetricBase	canMerge	MergeableMetricBase	boolean	110	130	true	MergeableMetricBase::canMerge
+analysis/MergeableMetricBase.java	MergeableMetricBase	mergeIfCan	MergeableMetricBase	boolean	138	146	true	MergeableMetricBase::mergeIfCan
+analysis/MergeableMetricBase.java	MergeableMetricBase	merge	Collection<? extends MergeableMetricBase>	MergeableMetricBase	153	157	true	MergeableMetricBase::merge_collection
+analysis/MergeableMetricBase.java	MergeableMetricBase	merge	MergeableMetricBase	MergeableMetricBase	164	253	true	MergeableMetricBase::merge
+analysis/MergeableMetricBase.java	MergeableMetricBase	getAllFields	Class	List<Field>	255	263	true	MergeableMetricBase::getAllFields
+analysis/MergeableMetricBase.java	MergeableMetricBase	calculateDerivedFields		void	270	270	true	MergeableMetricBase::calculateDerivedFields
 analysis/QualityScoreDistribution.java	QualityScoreDistribution	customCommandLineValidation		String[]	101	110	true	-
 analysis/QualityScoreDistribution.java	QualityScoreDistribution	setup	SAMFileHeader,File	void	112	125	true	-
 analysis/QualityScoreDistribution.java	QualityScoreDistribution	acceptRead	SAMRecord,ReferenceSequence	void	127	146	true	-
 analysis/QualityScoreDistribution.java	QualityScoreDistribution	finish		void	148	182	true	-
-analysis/RrbsMetrics.java	RrbsMetrics	<init>	RrbsSummaryMetrics,List<RrbsCpgDetailMetrics>	null	47	50	true	-
-analysis/RrbsMetrics.java	RrbsMetrics	getDetailMetrics		List<RrbsCpgDetailMetrics>	52	54	true	-
-analysis/RrbsMetrics.java	RrbsMetrics	getSummaryMetrics		RrbsSummaryMetrics	56	58	true	-
+analysis/RrbsMetrics.java	RrbsMetrics	<init>	RrbsSummaryMetrics,List<RrbsCpgDetailMetrics>	null	47	50	true	RrbsMetrics::new
+analysis/RrbsMetrics.java	RrbsMetrics	getDetailMetrics		List<RrbsCpgDetailMetrics>	52	54	true	RrbsMetrics::getDetailMetrics
+analysis/RrbsMetrics.java	RrbsMetrics	getSummaryMetrics		RrbsSummaryMetrics	56	58	true	RrbsMetrics::getSummaryMetrics
 analysis/RrbsMetricsCollector.java	RrbsMetricsCollector	<init>	Set<MetricAccumulationLevel>,List<SAMReadGroupRecord>,int,int,int,double	null	50	58	true	-
 analysis/RrbsMetricsCollector.java	RrbsMetricsCollector	makeChildCollector	String,String,String	PerUnitMetricCollector<RrbsMetrics, Comparable<?>, SAMRecordAndReference>	60	63	true	-
 analysis/RrbsMetricsCollector.java	RrbsMetricsCollector$PerUnitRrbsMetricsCollector	<init>	String,String,String	null	90	94	true	-
@@ -343,17 +343,17 @@ analysis/WgsMetricsProcessor.java	WgsMetricsProcessor	addToMetricsFile	MetricsFi
 analysis/WgsMetricsProcessorImpl.java	WgsMetricsProcessorImpl	<init>	AbstractLocusIterator<T, AbstractLocusInfo<T>>,ReferenceSequenceFileWalker,AbstractWgsMetricsCollector<T>,ProgressLogger	null	72	80	true	-
 analysis/WgsMetricsProcessorImpl.java	WgsMetricsProcessorImpl	processFile		void	85	110	true	-
 analysis/WgsMetricsProcessorImpl.java	WgsMetricsProcessorImpl	addToMetricsFile	MetricsFile<WgsMetrics, Integer>,boolean,CountingFilter,CountingFilter,CountingFilter,CountingPairedFilter	void	112	120	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter$RefContext	<init>	String,String,String,String	null	44	49	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter	<init>	String,String,int,boolean	null	52	93	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter	countRecord	String,char,SAMRecord	void	98	100	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter	finish		void	105	119	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getPreAdapterSummaryMetrics		List<PreAdapterSummaryMetrics>	121	121	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getPreAdapterDetailMetrics		List<PreAdapterDetailMetrics>	122	122	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getBaitBiasSummaryMetrics		List<BaitBiasSummaryMetrics>	123	123	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getBaitBiasDetailMetrics		List<BaitBiasDetailMetrics>	124	124	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getSummaryMetrics		Map<Transition, SummaryPair>	134	207	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getDetailMetrics		ListMap<Transition, DetailPair>	209	211	true	-
-analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getWorstMetrics	List<DetailPair>	DetailPair	217	227	true	-
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter$RefContext	<init>	String,String,String,String	null	44	49	true	RefContext::new
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter	<init>	String,String,int,boolean	null	52	93	true	ArtifactCounter::new
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter	countRecord	String,char,SAMRecord	void	98	100	true	ArtifactCounter::countRecord
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter	finish		void	105	119	true	ArtifactCounter::finish
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getPreAdapterSummaryMetrics		List<PreAdapterSummaryMetrics>	121	121	true	ArtifactCounter::getPreAdapterSummaryMetrics
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getPreAdapterDetailMetrics		List<PreAdapterDetailMetrics>	122	122	true	ArtifactCounter::getPreAdapterDetailMetrics
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getBaitBiasSummaryMetrics		List<BaitBiasSummaryMetrics>	123	123	true	ArtifactCounter::getBaitBiasSummaryMetrics
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getBaitBiasDetailMetrics		List<BaitBiasDetailMetrics>	124	124	true	ArtifactCounter::getBaitBiasDetailMetrics
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getSummaryMetrics		Map<Transition, SummaryPair>	134	207	true	ArtifactCounter::getSummaryMetrics
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getDetailMetrics		ListMap<Transition, DetailPair>	209	211	true	ArtifactCounter::getDetailMetrics
+analysis/artifacts/ArtifactCounter.java	ArtifactCounter	getWorstMetrics	List<DetailPair>	DetailPair	217	227	true	ArtifactCounter::getWorstMetrics
 analysis/artifacts/CollectSequencingArtifactMetrics.java	CollectSequencingArtifactMetrics	requiresReference		boolean	159	162	true	-
 analysis/artifacts/CollectSequencingArtifactMetrics.java	CollectSequencingArtifactMetrics	customCommandLineValidation		String[]	164	183	true	-
 analysis/artifacts/CollectSequencingArtifactMetrics.java	CollectSequencingArtifactMetrics	setup	SAMFileHeader,File	void	185	234	true	-
@@ -361,33 +361,33 @@ analysis/artifacts/CollectSequencingArtifactMetrics.java	CollectSequencingArtifa
 analysis/artifacts/CollectSequencingArtifactMetrics.java	CollectSequencingArtifactMetrics	getRefContext	ReferenceSequence,int,int	String	306	313	true	-
 analysis/artifacts/CollectSequencingArtifactMetrics.java	CollectSequencingArtifactMetrics	finish		void	315	377	true	-
 analysis/artifacts/CollectSequencingArtifactMetrics.java	CollectSequencingArtifactMetrics	usesNoRefReads		boolean	379	380	true	-
-analysis/artifacts/ContextAccumulator.java	ContextAccumulator	<init>	Set<String>,boolean	null	28	42	true	-
-analysis/artifacts/ContextAccumulator.java	ContextAccumulator	countRecord	String,char,SAMRecord	void	44	49	true	-
-analysis/artifacts/ContextAccumulator.java	ContextAccumulator	fillHalfRecords	ContextAccumulator,int	void	54	72	true	-
-analysis/artifacts/ContextAccumulator.java	ContextAccumulator	fillZeroRecords	ContextAccumulator,int	void	77	92	true	-
-analysis/artifacts/ContextAccumulator.java	ContextAccumulator	calculateMetrics	String,String	ListMap<Transition, DetailPair>	97	164	true	-
-analysis/artifacts/ContextAccumulator.java	ContextAccumulator$AlignmentAccumulator	countRecord	SAMRecord	void	175	185	true	-
-analysis/artifacts/ContextAccumulator.java	ContextAccumulator$AlignmentAccumulator	merge	AlignmentAccumulator	void	187	192	true	-
+analysis/artifacts/ContextAccumulator.java	ContextAccumulator	<init>	Set<String>,boolean	null	28	42	true	ContextAccumulator::new
+analysis/artifacts/ContextAccumulator.java	ContextAccumulator	countRecord	String,char,SAMRecord	void	44	49	true	ContextAccumulator::countRecord
+analysis/artifacts/ContextAccumulator.java	ContextAccumulator	fillHalfRecords	ContextAccumulator,int	void	54	72	true	ContextAccumulator::fillHalfRecords
+analysis/artifacts/ContextAccumulator.java	ContextAccumulator	fillZeroRecords	ContextAccumulator,int	void	77	92	true	ContextAccumulator::fillZeroRecords
+analysis/artifacts/ContextAccumulator.java	ContextAccumulator	calculateMetrics	String,String	ListMap<Transition, DetailPair>	97	164	true	ContextAccumulator::calculateMetrics
+analysis/artifacts/ContextAccumulator.java	ContextAccumulator$AlignmentAccumulator	countRecord	SAMRecord	void	175	185	true	AlignmentAccumulator::countRecord
+analysis/artifacts/ContextAccumulator.java	ContextAccumulator$AlignmentAccumulator	merge	AlignmentAccumulator	void	187	192	true	AlignmentAccumulator::merge
 analysis/artifacts/ConvertSequencingArtifactToOxoG.java	ConvertSequencingArtifactToOxoG	customCommandLineValidation		String[]	87	116	true	-
 analysis/artifacts/ConvertSequencingArtifactToOxoG.java	ConvertSequencingArtifactToOxoG	doWork		int	118	237	true	-
 analysis/artifacts/ConvertSequencingArtifactToOxoG.java	ConvertSequencingArtifactToOxoG	isOxoG	Transition	boolean	239	241	true	-
-analysis/artifacts/ErrorSummaryMetrics.java	ErrorSummaryMetrics	calculateDerivedFields		void	34	38	true	-
-analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$PreAdapterSummaryMetrics	inferArtifactName		void	76	80	true	-
-analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$BaitBiasSummaryMetrics	inferArtifactName		void	135	139	true	-
-analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$PreAdapterDetailMetrics	calculateDerivedStatistics		void	179	187	true	-
-analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$PreAdapterDetailMetrics	compareTo	PreAdapterDetailMetrics	int	189	202	true	-
-analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$BaitBiasDetailMetrics	calculateDerivedStatistics		void	245	262	true	-
-analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$BaitBiasDetailMetrics	compareTo	BaitBiasDetailMetrics	int	264	277	true	-
-analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$DetailPair	<init>	PreAdapterDetailMetrics,BaitBiasDetailMetrics	null	287	290	true	-
-analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$SummaryPair	<init>	PreAdapterSummaryMetrics,BaitBiasSummaryMetrics	null	300	303	true	-
-analysis/artifacts/Transition.java	Transition	<init>	char,char	null	23	26	true	-
-analysis/artifacts/Transition.java	Transition	transitionOf	char,char	Transition	38	44	true	-
-analysis/artifacts/Transition.java	Transition	altValues		Transition[]	49	49	true	-
-analysis/artifacts/Transition.java	Transition	complement		Transition	54	56	true	-
-analysis/artifacts/Transition.java	Transition	ref		char	59	59	true	-
-analysis/artifacts/Transition.java	Transition	call		char	62	62	true	-
-analysis/artifacts/Transition.java	Transition	toString		String	64	67	true	-
-analysis/artifacts/Transition.java	Transition$Base	<init>	char	null	77	79	true	-
+analysis/artifacts/ErrorSummaryMetrics.java	ErrorSummaryMetrics	calculateDerivedFields		void	34	38	true	ErrorSummaryMetrics::calculateDerivedFields
+analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$PreAdapterSummaryMetrics	inferArtifactName		void	76	80	true	PreAdapterSummaryMetrics::inferArtifactName
+analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$BaitBiasSummaryMetrics	inferArtifactName		void	135	139	true	BaitBiasSummaryMetrics::inferArtifactName
+analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$PreAdapterDetailMetrics	calculateDerivedStatistics		void	179	187	true	PreAdapterDetailMetrics::calculateDerivedStatistics
+analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$PreAdapterDetailMetrics	compareTo	PreAdapterDetailMetrics	int	189	202	true	PreAdapterDetailMetrics::compareTo
+analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$BaitBiasDetailMetrics	calculateDerivedStatistics		void	245	262	true	BaitBiasDetailMetrics::calculateDerivedStatistics
+analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$BaitBiasDetailMetrics	compareTo	BaitBiasDetailMetrics	int	264	277	true	BaitBiasDetailMetrics::compareTo
+analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$DetailPair	<init>	PreAdapterDetailMetrics,BaitBiasDetailMetrics	null	287	290	true	DetailPair::new
+analysis/artifacts/SequencingArtifactMetrics.java	SequencingArtifactMetrics$SummaryPair	<init>	PreAdapterSummaryMetrics,BaitBiasSummaryMetrics	null	300	303	true	SummaryPair::new
+analysis/artifacts/Transition.java	Transition	<init>	char,char	null	23	26	true	Transition::new
+analysis/artifacts/Transition.java	Transition	transitionOf	char,char	Transition	38	44	true	Transition::transitionOf
+analysis/artifacts/Transition.java	Transition	altValues		Transition[]	49	49	true	Transition::altValues
+analysis/artifacts/Transition.java	Transition	complement		Transition	54	56	true	Transition::complement
+analysis/artifacts/Transition.java	Transition	ref		char	59	59	true	Transition::ref
+analysis/artifacts/Transition.java	Transition	call		char	62	62	true	Transition::call
+analysis/artifacts/Transition.java	Transition	toString		String	64	67	true	Transition::toString
+analysis/artifacts/Transition.java	Transition$Base	<init>	char	null	77	79	true	Base::new
 analysis/directed/CollectHsMetrics.java	CollectHsMetrics	<init>		null	137	142	true	-
 analysis/directed/CollectHsMetrics.java	CollectHsMetrics	getProbeIntervals		IntervalList	144	148	true	-
 analysis/directed/CollectHsMetrics.java	CollectHsMetrics	getProbeSetName		String	150	161	true	-
@@ -1029,8 +1029,8 @@ fastq/SamToBfqWriter.java	SamToBfqWriter	encodeSeqsAndQuals	char[],char[],int	by
 fastq/SamToBfqWriter.java	SamToBfqWriter	encodeBaseAndQuality	int,int	byte	376	378	true	SamToBfqWriter::encodeBaseAndQuality
 fastq/SamToBfqWriter.java	SamToBfqWriter	countWritableRecords		int	385	429	true	SamToBfqWriter::countWritableRecords
 fastq/SamToBfqWriter.java	SamToBfqWriter	getOutputFile	String,int,int	File	439	443	true	SamToBfqWriter::getOutputFile
-filter/CountingAdapterFilter.java	CountingAdapterFilter	<init>		null	37	37	true	-
-filter/CountingAdapterFilter.java	CountingAdapterFilter	reallyFilterOut	SAMRecord	boolean	39	40	true	-
+filter/CountingAdapterFilter.java	CountingAdapterFilter	<init>		null	37	37	true	CountingAdapterFilter::new
+filter/CountingAdapterFilter.java	CountingAdapterFilter	reallyFilterOut	SAMRecord	boolean	39	40	true	CountingAdapterFilter::reallyFilterOut
 filter/CountingDuplicateFilter.java	CountingDuplicateFilter	reallyFilterOut	SAMRecord	boolean	31	32	true	CountingDuplicateFilter::reallyFilterOut
 filter/CountingFilter.java	CountingFilter	getFilteredRecords		long	41	41	true	CountingFilter::getFilteredRecords
 filter/CountingFilter.java	CountingFilter	getFilteredBases		long	44	44	true	CountingFilter::getFilteredBases
@@ -1446,16 +1446,16 @@ illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLane
 illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	writeLaneMetrics	Map<Integer, ? extends Collection<Tile>>,File,String,MetricsFile<MetricBase, Comparable<?>>,String	void	202	213	true	-
 illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	writeMetrics	MetricsFile<MetricBase, Comparable<?>>,File,String,String	void	215	220	true	-
 illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	calculateLaneDensityFromTiles	Collection<Tile>	double	222	230	true	-
-illumina/CustomAdapterPair.java	CustomAdapterPair	<init>	String,String	null	36	44	true	-
-illumina/CustomAdapterPair.java	CustomAdapterPair	get3PrimeAdapter		String	46	46	true	-
-illumina/CustomAdapterPair.java	CustomAdapterPair	get5PrimeAdapter		String	48	48	true	-
-illumina/CustomAdapterPair.java	CustomAdapterPair	get3PrimeAdapterInReadOrder		String	50	50	true	-
-illumina/CustomAdapterPair.java	CustomAdapterPair	get5PrimeAdapterInReadOrder		String	52	52	true	-
-illumina/CustomAdapterPair.java	CustomAdapterPair	get3PrimeAdapterBytes		byte[]	54	54	true	-
-illumina/CustomAdapterPair.java	CustomAdapterPair	get5PrimeAdapterBytes		byte[]	56	56	true	-
-illumina/CustomAdapterPair.java	CustomAdapterPair	get3PrimeAdapterBytesInReadOrder		byte[]	58	58	true	-
-illumina/CustomAdapterPair.java	CustomAdapterPair	get5PrimeAdapterBytesInReadOrder		byte[]	60	60	true	-
-illumina/CustomAdapterPair.java	CustomAdapterPair	getName		String	62	62	true	-
+illumina/CustomAdapterPair.java	CustomAdapterPair	<init>	String,String	null	36	44	true	CustomAdapterPair::new
+illumina/CustomAdapterPair.java	CustomAdapterPair	get3PrimeAdapter		String	46	46	true	CustomAdapterPair::get3PrimeAdapter
+illumina/CustomAdapterPair.java	CustomAdapterPair	get5PrimeAdapter		String	48	48	true	CustomAdapterPair::get5PrimeAdapter
+illumina/CustomAdapterPair.java	CustomAdapterPair	get3PrimeAdapterInReadOrder		String	50	50	true	CustomAdapterPair::get3PrimeAdapterInReadOrder
+illumina/CustomAdapterPair.java	CustomAdapterPair	get5PrimeAdapterInReadOrder		String	52	52	true	CustomAdapterPair::get5PrimeAdapterInReadOrder
+illumina/CustomAdapterPair.java	CustomAdapterPair	get3PrimeAdapterBytes		byte[]	54	54	true	CustomAdapterPair::get3PrimeAdapterBytes
+illumina/CustomAdapterPair.java	CustomAdapterPair	get5PrimeAdapterBytes		byte[]	56	56	true	CustomAdapterPair::get5PrimeAdapterBytes
+illumina/CustomAdapterPair.java	CustomAdapterPair	get3PrimeAdapterBytesInReadOrder		byte[]	58	58	true	CustomAdapterPair::get3PrimeAdapterBytesInReadOrder
+illumina/CustomAdapterPair.java	CustomAdapterPair	get5PrimeAdapterBytesInReadOrder		byte[]	60	60	true	CustomAdapterPair::get5PrimeAdapterBytesInReadOrder
+illumina/CustomAdapterPair.java	CustomAdapterPair	getName		String	62	62	true	CustomAdapterPair::getName
 illumina/DistanceMetric.java	DistanceMetric$anonymous1_L31	distance0	SingleBarcodeDistanceMetric	int	33	36	true	Hamming::distance0
 illumina/DistanceMetric.java	DistanceMetric$anonymous2_L39	distance0	SingleBarcodeDistanceMetric	int	41	44	true	LenientHamming::distance0
 illumina/DistanceMetric.java	DistanceMetric$anonymous3_L47	distance0	SingleBarcodeDistanceMetric	int	51	54	true	Free::distance0
@@ -1478,7 +1478,7 @@ illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtr
 illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	getNoMatchMetric		BarcodeMetric	336	338	true	-
 illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	getException		Exception	340	342	true	-
 illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	run		void	347	394	true	-
-illumina/IlluminaBasecallingMetrics.java	IlluminaBasecallingMetrics	toString		String	72	86	true	-
+illumina/IlluminaBasecallingMetrics.java	IlluminaBasecallingMetrics	toString		String	72	86	true	IlluminaBasecallingMetrics::toString
 illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	doWork		int	234	248	true	-
 illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	customCommandLineValidation		String[]	250	292	true	-
 illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	initialize		void	297	362	true	-
@@ -1520,13 +1520,13 @@ illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	setInputStream
 illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	encode	SAMRecordsForCluster	void	677	686	true	-
 illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	decode		SAMRecordsForCluster	688	701	true	-
 illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	clone		SortingCollection.Codec<SAMRecordsForCluster>	703	706	true	-
-illumina/IlluminaLaneMetrics.java	IlluminaLaneMetrics	getExtension		String	24	26	true	-
-illumina/IlluminaPhasingMetrics.java	IlluminaPhasingMetrics	getPhasingMetricsForTiles	long,Collection<Tile>,boolean	Collection<IlluminaPhasingMetrics>	56	69	true	-
-illumina/IlluminaPhasingMetrics.java	IlluminaPhasingMetrics	getExtension		String	72	74	true	-
-illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	<init>	Collection<Tile>,boolean	null	45	68	true	-
-illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	getMedianPhasingMap		Map<TileTemplateRead, Float>	70	72	true	-
-illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	getMedianPrePhasingMap		Map<TileTemplateRead, Float>	74	76	true	-
-illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	median	Collection<Float>,boolean	float	79	88	true	-
+illumina/IlluminaLaneMetrics.java	IlluminaLaneMetrics	getExtension		String	24	26	true	IlluminaLaneMetrics::getExtension
+illumina/IlluminaPhasingMetrics.java	IlluminaPhasingMetrics	getPhasingMetricsForTiles	long,Collection<Tile>,boolean	Collection<IlluminaPhasingMetrics>	56	69	true	IlluminaPhasingMetrics::getPhasingMetricsForTiles
+illumina/IlluminaPhasingMetrics.java	IlluminaPhasingMetrics	getExtension		String	72	74	true	IlluminaPhasingMetrics::getExtension
+illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	<init>	Collection<Tile>,boolean	null	45	68	true	LanePhasingMetricsCollector::new
+illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	getMedianPhasingMap		Map<TileTemplateRead, Float>	70	72	true	LanePhasingMetricsCollector::getMedianPhasingMap
+illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	getMedianPrePhasingMap		Map<TileTemplateRead, Float>	74	76	true	LanePhasingMetricsCollector::getMedianPrePhasingMap
+illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	median	Collection<Float>,boolean	float	79	88	true	LanePhasingMetricsCollector::median
 illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	customCommandLineValidation		String[]	141	148	true	-
 illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	hasEitherAdapter		boolean	150	152	true	-
 illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	doWork		int	154	252	true	-
@@ -1615,17 +1615,17 @@ illumina/parser/ClusterData.java	ClusterData	setPf	boolean	void	174	176	true	Clu
 illumina/parser/ClusterData.java	ClusterData	setOrCheckPf	boolean	void	181	187	true	ClusterData::set_or_check_pf
 illumina/parser/ClusterData.java	ClusterData	getMatchedBarcode		String	193	195	true	ClusterData::get_matched_barcode
 illumina/parser/ClusterData.java	ClusterData	setMatchedBarcode	String	void	197	199	true	ClusterData::set_matched_barcode
-illumina/parser/CycleIlluminaFileMap.java	CycleIlluminaFileMap	keep	List<Integer>,Set<Integer>	CycleIlluminaFileMap	42	55	true	-
-illumina/parser/CycleIlluminaFileMap.java	CycleIlluminaFileMap	assertValid	List<Integer>,int[]	void	64	72	true	-
-illumina/parser/FilterParser.java	FilterParser	<init>	IlluminaFileMap	null	43	45	true	-
-illumina/parser/FilterParser.java	FilterParser	<init>	IlluminaFileMap,int	null	47	49	true	-
-illumina/parser/FilterParser.java	FilterParser	makeTileIterator	File	CloseableIterator<PfData>	52	78	true	-
-illumina/parser/FilterParser.java	FilterParser$makeTileIterator_L52$anonymous1_L54	close		void	57	59	true	-
-illumina/parser/FilterParser.java	FilterParser$makeTileIterator_L52$anonymous1_L54	hasNext		boolean	61	63	true	-
-illumina/parser/FilterParser.java	FilterParser$makeTileIterator_L52$anonymous1_L54	next		PfData	65	72	true	-
-illumina/parser/FilterParser.java	FilterParser$makeTileIterator_L52$anonymous1_L54$next_L65$anonymous2_L67	isPf		boolean	68	70	true	-
-illumina/parser/FilterParser.java	FilterParser$makeTileIterator_L52$anonymous1_L54	remove		void	74	76	true	-
-illumina/parser/FilterParser.java	FilterParser	supportedTypes		Set<IlluminaDataType>	80	82	true	-
+illumina/parser/CycleIlluminaFileMap.java	CycleIlluminaFileMap	keep	List<Integer>,Set<Integer>	CycleIlluminaFileMap	42	55	true	CycleIlluminaFileMap::keep
+illumina/parser/CycleIlluminaFileMap.java	CycleIlluminaFileMap	assertValid	List<Integer>,int[]	void	64	72	true	CycleIlluminaFileMap::assertValid
+illumina/parser/FilterParser.java	FilterParser	<init>	IlluminaFileMap	null	43	45	true	FilterParser::new
+illumina/parser/FilterParser.java	FilterParser	<init>	IlluminaFileMap,int	null	47	49	true	FilterParser::starting_at
+illumina/parser/FilterParser.java	FilterParser	makeTileIterator	File	CloseableIterator<PfData>	52	78	true	FilterParser::makeTileIterator
+illumina/parser/FilterParser.java	FilterParser$makeTileIterator_L52$anonymous1_L54	close		void	57	59	true	FilterIterator::close
+illumina/parser/FilterParser.java	FilterParser$makeTileIterator_L52$anonymous1_L54	hasNext		boolean	61	63	true	FilterIterator::hasNext
+illumina/parser/FilterParser.java	FilterParser$makeTileIterator_L52$anonymous1_L54	next		PfData	65	72	true	FilterIterator::next
+illumina/parser/FilterParser.java	FilterParser$makeTileIterator_L52$anonymous1_L54$next_L65$anonymous2_L67	isPf		boolean	68	70	true	FilterRecord::is_pf
+illumina/parser/FilterParser.java	FilterParser$makeTileIterator_L52$anonymous1_L54	remove		void	74	76	true	FilterIterator::remove
+illumina/parser/FilterParser.java	FilterParser	supportedTypes		Set<IlluminaDataType>	80	82	true	FilterParser::supportedTypes
 illumina/parser/IlluminaData.java	PositionalData	getXCoordinate		int	41	41	false	PositionalData::get_x_coordinate
 illumina/parser/IlluminaData.java	PositionalData	getYCoordinate		int	42	42	false	PositionalData::get_y_coordinate
 illumina/parser/IlluminaData.java	BaseData	getBases		byte[][]	46	46	false	BaseData::get_bases
@@ -1652,10 +1652,10 @@ illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	fin
 illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	findPreferredFormat	IlluminaDataType,IlluminaFileUtil	SupportedIlluminaFormat	328	330	true	-
 illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	findPreferredFormat	IlluminaDataType,IlluminaFileUtil,boolean	SupportedIlluminaFormat	332	345	true	-
 illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	makeParser	SupportedIlluminaFormat,List<Integer>	IlluminaParser	355	404	true	-
-illumina/parser/IlluminaFileMap.java	IlluminaFileMap	keep	List<Integer>	IlluminaFileMap	38	47	true	-
-illumina/parser/IlluminaFileMap.java	IlluminaFileMap	getFilesStartingAt	int	List<File>	55	57	true	-
-illumina/parser/IlluminaFileNotFoundException.java	IlluminaFileNotFoundException	<init>	File,String	null	35	38	true	-
-illumina/parser/IlluminaFileNotFoundException.java	IlluminaFileNotFoundException	<init>	File,String,Throwable	null	40	43	true	-
+illumina/parser/IlluminaFileMap.java	IlluminaFileMap	keep	List<Integer>	IlluminaFileMap	38	47	true	IlluminaFileMap::keep
+illumina/parser/IlluminaFileMap.java	IlluminaFileMap	getFilesStartingAt	int	List<File>	55	57	true	IlluminaFileMap::getFilesStartingAt
+illumina/parser/IlluminaFileNotFoundException.java	IlluminaFileNotFoundException	<init>	File,String	null	35	38	true	IlluminaFileNotFoundException::new
+illumina/parser/IlluminaFileNotFoundException.java	IlluminaFileNotFoundException	<init>	File,String,Throwable	null	40	43	true	IlluminaFileNotFoundException::with_cause
 illumina/parser/IlluminaFileUtil.java	IlluminaFileUtil	<init>	File,int	null	73	75	true	-
 illumina/parser/IlluminaFileUtil.java	IlluminaFileUtil	<init>	File,File,int	null	78	88	true	-
 illumina/parser/IlluminaFileUtil.java	IlluminaFileUtil	getLane		int	94	96	true	-
@@ -1675,13 +1675,13 @@ illumina/parser/IlluminaMetricsCode.java	IlluminaMetricsCode	<init>	int	null	17	
 illumina/parser/IlluminaMetricsCode.java	IlluminaMetricsCode	getPhasingCode	int,IlluminaMetricsCode	int	27	33	true	IlluminaMetricsCode::get_phasing_code
 illumina/parser/IlluminaMetricsCode.java	IlluminaMetricsCode	isPhasing	IlluminaMetricsCode	boolean	35	37	true	IlluminaMetricsCode::is_phasing
 illumina/parser/IlluminaMetricsCode.java	IlluminaMetricsCode	getMetricsCode		int	39	41	true	IlluminaMetricsCode::get_metrics_code
-illumina/parser/IlluminaParser.java	IlluminaParser	seekToTile	int	void	38	38	false	-
-illumina/parser/IlluminaParser.java	IlluminaParser	next		DATA_TYPE	44	44	false	-
-illumina/parser/IlluminaParser.java	IlluminaParser	hasNext		boolean	52	52	false	-
-illumina/parser/IlluminaParser.java	IlluminaParser	getTileOfNextCluster		int	58	58	false	-
-illumina/parser/IlluminaParser.java	IlluminaParser	verifyData	List<Integer>,int[]	void	68	68	false	-
-illumina/parser/IlluminaParser.java	IlluminaParser	supportedTypes		Set<IlluminaDataType>	71	71	false	-
-illumina/parser/IlluminaParser.java	IlluminaParser	close		void	73	73	false	-
+illumina/parser/IlluminaParser.java	IlluminaParser	seekToTile	int	void	38	38	false	IlluminaParser::seekToTile
+illumina/parser/IlluminaParser.java	IlluminaParser	next		DATA_TYPE	44	44	false	IlluminaParser::next
+illumina/parser/IlluminaParser.java	IlluminaParser	hasNext		boolean	52	52	false	IlluminaParser::hasNext
+illumina/parser/IlluminaParser.java	IlluminaParser	getTileOfNextCluster		int	58	58	false	IlluminaParser::getTileOfNextCluster
+illumina/parser/IlluminaParser.java	IlluminaParser	verifyData	List<Integer>,int[]	void	68	68	false	IlluminaParser::verifyData
+illumina/parser/IlluminaParser.java	IlluminaParser	supportedTypes		Set<IlluminaDataType>	71	71	false	IlluminaParser::supportedTypes
+illumina/parser/IlluminaParser.java	IlluminaParser	close		void	73	73	false	IlluminaParser::close
 illumina/parser/IlluminaTextIterator.java	IlluminaTextIterator	<init>	int,IlluminaFileMap	null	55	59	true	-
 illumina/parser/IlluminaTextIterator.java	IlluminaTextIterator	<init>	int,IlluminaFileMap,boolean	null	61	66	true	-
 illumina/parser/IlluminaTextIterator.java	IlluminaTextIterator	seekToTile	int	void	71	75	true	-
@@ -1816,18 +1816,18 @@ illumina/parser/PerTileOrPerRunFileUtil.java	PerTileOrPerRunFileUtil	filesAvaila
 illumina/parser/PerTileOrPerRunFileUtil.java	PerTileOrPerRunFileUtil	setTilesForPerRunFile	List<Integer>	void	24	30	true	-
 illumina/parser/PerTileOrPerRunFileUtil.java	PerTileOrPerRunFileUtil	checkTileCount		boolean	32	35	true	-
 illumina/parser/PerTileOrPerRunFileUtil.java	PerTileOrPerRunFileUtil	verify	List<Integer>,int[]	List<String>	37	43	true	-
-illumina/parser/PerTileParser.java	PerTileParser	makeTileIterator	File	CloseableIterator<ILLUMINA_DATA>	43	43	false	-
-illumina/parser/PerTileParser.java	PerTileParser	<init>	IlluminaFileMap	null	45	49	true	-
-illumina/parser/PerTileParser.java	PerTileParser	<init>	IlluminaFileMap,int	null	51	59	true	-
-illumina/parser/PerTileParser.java	PerTileParser	getTileOfNextCluster		int	66	69	true	-
-illumina/parser/PerTileParser.java	PerTileParser	advanceTile		void	71	83	true	-
-illumina/parser/PerTileParser.java	PerTileParser	seekToTile	int	void	85	96	true	-
-illumina/parser/PerTileParser.java	PerTileParser	maybeAdvance		void	98	106	true	-
-illumina/parser/PerTileParser.java	PerTileParser	next		ILLUMINA_DATA	108	112	true	-
-illumina/parser/PerTileParser.java	PerTileParser	remove		void	114	116	true	-
-illumina/parser/PerTileParser.java	PerTileParser	hasNext		boolean	118	124	true	-
-illumina/parser/PerTileParser.java	PerTileParser	close		void	126	130	true	-
-illumina/parser/PerTileParser.java	PerTileParser	verifyData	List<Integer>,int[]	void	132	141	true	-
+illumina/parser/PerTileParser.java	PerTileParser	makeTileIterator	File	CloseableIterator<ILLUMINA_DATA>	43	43	false	PerTileParser::makeTileIterator
+illumina/parser/PerTileParser.java	PerTileParser	<init>	IlluminaFileMap	null	45	49	true	PerTileParser::new
+illumina/parser/PerTileParser.java	PerTileParser	<init>	IlluminaFileMap,int	null	51	59	true	PerTileParser::starting_at
+illumina/parser/PerTileParser.java	PerTileParser	getTileOfNextCluster		int	66	69	true	PerTileParser::getTileOfNextCluster
+illumina/parser/PerTileParser.java	PerTileParser	advanceTile		void	71	83	true	PerTileParser::advanceTile
+illumina/parser/PerTileParser.java	PerTileParser	seekToTile	int	void	85	96	true	PerTileParser::seekToTile
+illumina/parser/PerTileParser.java	PerTileParser	maybeAdvance		void	98	106	true	PerTileParser::maybeAdvance
+illumina/parser/PerTileParser.java	PerTileParser	next		ILLUMINA_DATA	108	112	true	PerTileParser::next
+illumina/parser/PerTileParser.java	PerTileParser	remove		void	114	116	true	PerTileParser::remove
+illumina/parser/PerTileParser.java	PerTileParser	hasNext		boolean	118	124	true	PerTileParser::hasNext
+illumina/parser/PerTileParser.java	PerTileParser	close		void	126	130	true	PerTileParser::close
+illumina/parser/PerTileParser.java	PerTileParser	verifyData	List<Integer>,int[]	void	132	141	true	PerTileParser::verifyData
 illumina/parser/PerTilePerCycleFileUtil.java	PerTilePerCycleFileUtil	<init>	String,File,FileFaker,int	null	25	30	true	-
 illumina/parser/PerTilePerCycleFileUtil.java	PerTilePerCycleFileUtil	getPerTilePerCycleFiles		CycleIlluminaFileMap	40	64	true	-
 illumina/parser/PerTilePerCycleFileUtil.java	PerTilePerCycleFileUtil	getFiles		CycleIlluminaFileMap	66	68	true	-
@@ -1842,18 +1842,18 @@ illumina/parser/PerTilePerCycleFileUtil.java	PerTilePerCycleFileUtil	verify	List
 illumina/parser/PerTilePerCycleFileUtil.java	PerTilePerCycleFileUtil	fakeFiles	List<Integer>,int[],IlluminaFileUtil.SupportedIlluminaFormat	List<String>	181	251	true	-
 illumina/parser/PerTilePerCycleFileUtil.java	PerTilePerCycleFileUtil	getFileForCycle	int,int	String	253	255	true	-
 illumina/parser/PerTilePerCycleFileUtil.java	PerTilePerCycleFileUtil	getCycleFromDir	File	int	257	266	true	-
-illumina/parser/PosParser.java	PosParser	<init>	IlluminaFileMap,IlluminaFileUtil.SupportedIlluminaFormat	null	52	55	true	-
-illumina/parser/PosParser.java	PosParser	<init>	IlluminaFileMap,int,IlluminaFileUtil.SupportedIlluminaFormat	null	57	60	true	-
-illumina/parser/PosParser.java	PosParser	makeTileIterator	File	CloseableIterator<PositionalData>	69	126	true	-
-illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90	close		void	93	95	true	-
-illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90	hasNext		boolean	97	99	true	-
-illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90	next		PositionalData	101	120	true	-
-illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90$next_L101$anonymous2_L103	getXCoordinate		int	104	106	true	-
-illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90$next_L101$anonymous2_L103	getYCoordinate		int	108	110	true	-
-illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90$next_L101$anonymous2_L103	getLane		int	112	114	true	-
-illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90$next_L101$anonymous2_L103	getTile		int	116	118	true	-
-illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90	remove		void	122	124	true	-
-illumina/parser/PosParser.java	PosParser	supportedTypes		Set<IlluminaDataType>	128	131	true	-
+illumina/parser/PosParser.java	PosParser	<init>	IlluminaFileMap,IlluminaFileUtil.SupportedIlluminaFormat	null	52	55	true	PosParser::new
+illumina/parser/PosParser.java	PosParser	<init>	IlluminaFileMap,int,IlluminaFileUtil.SupportedIlluminaFormat	null	57	60	true	PosParser::starting_at
+illumina/parser/PosParser.java	PosParser	makeTileIterator	File	CloseableIterator<PositionalData>	69	126	true	PosParser::makeTileIterator
+illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90	close		void	93	95	true	PosIterator::close
+illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90	hasNext		boolean	97	99	true	PosIterator::hasNext
+illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90	next		PositionalData	101	120	true	PosIterator::next
+illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90$next_L101$anonymous2_L103	getXCoordinate		int	104	106	true	PosRecord::get_x_coordinate
+illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90$next_L101$anonymous2_L103	getYCoordinate		int	108	110	true	PosRecord::get_y_coordinate
+illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90$next_L101$anonymous2_L103	getLane		int	112	114	true	PosRecord::getLane
+illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90$next_L101$anonymous2_L103	getTile		int	116	118	true	PosRecord::getTile
+illumina/parser/PosParser.java	PosParser$makeTileIterator_L69$anonymous1_L90	remove		void	122	124	true	PosIterator::remove
+illumina/parser/PosParser.java	PosParser	supportedTypes		Set<IlluminaDataType>	128	131	true	PosParser::supportedTypes
 illumina/parser/Range.java	Range	<init>	int,int	null	36	44	true	Range::new
 illumina/parser/Range.java	Range	equals	Object	boolean	46	54	true	Range::equals
 illumina/parser/Range.java	Range	hashCode		int	56	59	true	Range::hash_code
@@ -1928,45 +1928,45 @@ illumina/parser/TilePhasingValue.java	TilePhasingValue	<init>	TileTemplateRead,f
 illumina/parser/TilePhasingValue.java	TilePhasingValue	getTileTemplateRead		TileTemplateRead	19	21	true	TilePhasingValue::get_tile_template_read
 illumina/parser/TilePhasingValue.java	TilePhasingValue	getPhasingValue		float	23	25	true	TilePhasingValue::get_phasing_value
 illumina/parser/TilePhasingValue.java	TilePhasingValue	getPrePhasingValue		float	27	29	true	TilePhasingValue::get_pre_phasing_value
-illumina/parser/fakers/BarcodeFileFaker.java	BarcodeFileFaker	fakeFile	ByteBuffer	void	11	14	true	-
-illumina/parser/fakers/BarcodeFileFaker.java	BarcodeFileFaker	addLeadingZeros		boolean	16	19	true	-
-illumina/parser/fakers/BarcodeFileFaker.java	BarcodeFileFaker	bufferSize		int	21	24	true	-
-illumina/parser/fakers/BciFileFaker.java	BciFileFaker	fakeFile	ByteBuffer	void	18	24	true	-
-illumina/parser/fakers/BciFileFaker.java	BciFileFaker	addLeadingZeros		boolean	26	29	true	-
-illumina/parser/fakers/BciFileFaker.java	BciFileFaker	bufferSize		int	31	34	true	-
-illumina/parser/fakers/BciFileFaker.java	BciFileFaker	fakeBciFile	File,List<Integer>	void	36	51	true	-
-illumina/parser/fakers/BclFileFaker.java	BclFileFaker	fakeFile	ByteBuffer	void	7	20	true	-
-illumina/parser/fakers/BclFileFaker.java	BclFileFaker	addLeadingZeros		boolean	22	25	true	-
-illumina/parser/fakers/BclFileFaker.java	BclFileFaker	bufferSize		int	27	29	true	-
-illumina/parser/fakers/BclIndexFaker.java	BclIndexFaker	fakeFile	ByteBuffer	void	15	23	true	-
-illumina/parser/fakers/BclIndexFaker.java	BclIndexFaker	addLeadingZeros		boolean	25	28	true	-
-illumina/parser/fakers/BclIndexFaker.java	BclIndexFaker	bufferSize		int	30	33	true	-
-illumina/parser/fakers/BclIndexFaker.java	BclIndexFaker	fakeBciFile	File,TileIndex	void	35	51	true	-
-illumina/parser/fakers/ClocsFileFaker.java	ClocsFileFaker	fakeFile	ByteBuffer	void	7	14	true	-
-illumina/parser/fakers/ClocsFileFaker.java	ClocsFileFaker	addLeadingZeros		boolean	16	19	true	-
-illumina/parser/fakers/ClocsFileFaker.java	ClocsFileFaker	bufferSize		int	21	24	true	-
-illumina/parser/fakers/FileFaker.java	FileFaker	fakeFile	ByteBuffer	void	23	23	false	-
-illumina/parser/fakers/FileFaker.java	FileFaker	addLeadingZeros		boolean	25	25	false	-
-illumina/parser/fakers/FileFaker.java	FileFaker	bufferSize		int	27	27	false	-
-illumina/parser/fakers/FileFaker.java	FileFaker	fakeFile	File,int,int,String	void	29	31	true	-
-illumina/parser/fakers/FileFaker.java	FileFaker	fakeFile	File,List<Integer>,int,String	void	33	53	true	-
-illumina/parser/fakers/FileFaker.java	FileFaker	fakeFile	File,Integer	void	55	78	true	-
-illumina/parser/fakers/FilterFileFaker.java	FilterFileFaker	fakeFile	ByteBuffer	void	17	23	true	-
-illumina/parser/fakers/FilterFileFaker.java	FilterFileFaker	addLeadingZeros		boolean	25	28	true	-
-illumina/parser/fakers/FilterFileFaker.java	FilterFileFaker	bufferSize		int	30	33	true	-
-illumina/parser/fakers/LocsFileFaker.java	LocsFileFaker	fakeFile	ByteBuffer	void	10	17	true	-
-illumina/parser/fakers/LocsFileFaker.java	LocsFileFaker	addLeadingZeros		boolean	19	22	true	-
-illumina/parser/fakers/LocsFileFaker.java	LocsFileFaker	bufferSize		int	24	27	true	-
-illumina/parser/fakers/MultiTileBclFileFaker.java	MultiTileBclFileFaker	fakeFile	ByteBuffer	void	21	30	true	-
-illumina/parser/fakers/MultiTileBclFileFaker.java	MultiTileBclFileFaker	addLeadingZeros		boolean	32	35	true	-
-illumina/parser/fakers/MultiTileBclFileFaker.java	MultiTileBclFileFaker	bufferSize		int	37	40	true	-
-illumina/parser/fakers/MultiTileBclFileFaker.java	MultiTileBclFileFaker	fakeMultiTileBclFile	File,TileIndex	void	42	65	true	-
-illumina/parser/fakers/MultiTileLocsFileFaker.java	MultiTileLocsFileFaker	fakeFile	ByteBuffer	void	10	19	true	-
-illumina/parser/fakers/MultiTileLocsFileFaker.java	MultiTileLocsFileFaker	addLeadingZeros		boolean	21	24	true	-
-illumina/parser/fakers/MultiTileLocsFileFaker.java	MultiTileLocsFileFaker	bufferSize		int	26	29	true	-
-illumina/parser/fakers/PosFileFaker.java	PosFileFaker	fakeFile	ByteBuffer	void	11	14	true	-
-illumina/parser/fakers/PosFileFaker.java	PosFileFaker	addLeadingZeros		boolean	16	19	true	-
-illumina/parser/fakers/PosFileFaker.java	PosFileFaker	bufferSize		int	21	24	true	-
+illumina/parser/fakers/BarcodeFileFaker.java	BarcodeFileFaker	fakeFile	ByteBuffer	void	11	14	true	BarcodeFileFaker::fakeFile
+illumina/parser/fakers/BarcodeFileFaker.java	BarcodeFileFaker	addLeadingZeros		boolean	16	19	true	BarcodeFileFaker::addLeadingZeros
+illumina/parser/fakers/BarcodeFileFaker.java	BarcodeFileFaker	bufferSize		int	21	24	true	BarcodeFileFaker::bufferSize
+illumina/parser/fakers/BciFileFaker.java	BciFileFaker	fakeFile	ByteBuffer	void	18	24	true	BciFileFaker::fakeFile
+illumina/parser/fakers/BciFileFaker.java	BciFileFaker	addLeadingZeros		boolean	26	29	true	BciFileFaker::addLeadingZeros
+illumina/parser/fakers/BciFileFaker.java	BciFileFaker	bufferSize		int	31	34	true	BciFileFaker::bufferSize
+illumina/parser/fakers/BciFileFaker.java	BciFileFaker	fakeBciFile	File,List<Integer>	void	36	51	true	BciFileFaker::fakeBciFile
+illumina/parser/fakers/BclFileFaker.java	BclFileFaker	fakeFile	ByteBuffer	void	7	20	true	BclFileFaker::fakeFile
+illumina/parser/fakers/BclFileFaker.java	BclFileFaker	addLeadingZeros		boolean	22	25	true	BclFileFaker::addLeadingZeros
+illumina/parser/fakers/BclFileFaker.java	BclFileFaker	bufferSize		int	27	29	true	BclFileFaker::bufferSize
+illumina/parser/fakers/BclIndexFaker.java	BclIndexFaker	fakeFile	ByteBuffer	void	15	23	true	BclIndexFaker::fakeFile
+illumina/parser/fakers/BclIndexFaker.java	BclIndexFaker	addLeadingZeros		boolean	25	28	true	BclIndexFaker::addLeadingZeros
+illumina/parser/fakers/BclIndexFaker.java	BclIndexFaker	bufferSize		int	30	33	true	BclIndexFaker::bufferSize
+illumina/parser/fakers/BclIndexFaker.java	BclIndexFaker	fakeBciFile	File,TileIndex	void	35	51	true	BclIndexFaker::fakeBciFile
+illumina/parser/fakers/ClocsFileFaker.java	ClocsFileFaker	fakeFile	ByteBuffer	void	7	14	true	ClocsFileFaker::fakeFile
+illumina/parser/fakers/ClocsFileFaker.java	ClocsFileFaker	addLeadingZeros		boolean	16	19	true	ClocsFileFaker::addLeadingZeros
+illumina/parser/fakers/ClocsFileFaker.java	ClocsFileFaker	bufferSize		int	21	24	true	ClocsFileFaker::bufferSize
+illumina/parser/fakers/FileFaker.java	FileFaker	fakeFile	ByteBuffer	void	23	23	false	FileFaker::fakeFile
+illumina/parser/fakers/FileFaker.java	FileFaker	addLeadingZeros		boolean	25	25	false	FileFaker::addLeadingZeros
+illumina/parser/fakers/FileFaker.java	FileFaker	bufferSize		int	27	27	false	FileFaker::bufferSize
+illumina/parser/fakers/FileFaker.java	FileFaker	fakeFile	File,int,int,String	void	29	31	true	FileFaker::fakeFileForTile
+illumina/parser/fakers/FileFaker.java	FileFaker	fakeFile	File,List<Integer>,int,String	void	33	53	true	FileFaker::fakeFileForTiles
+illumina/parser/fakers/FileFaker.java	FileFaker	fakeFile	File,Integer	void	55	78	true	FileFaker::fakeCycleFile
+illumina/parser/fakers/FilterFileFaker.java	FilterFileFaker	fakeFile	ByteBuffer	void	17	23	true	FilterFileFaker::fakeFile
+illumina/parser/fakers/FilterFileFaker.java	FilterFileFaker	addLeadingZeros		boolean	25	28	true	FilterFileFaker::addLeadingZeros
+illumina/parser/fakers/FilterFileFaker.java	FilterFileFaker	bufferSize		int	30	33	true	FilterFileFaker::bufferSize
+illumina/parser/fakers/LocsFileFaker.java	LocsFileFaker	fakeFile	ByteBuffer	void	10	17	true	LocsFileFaker::fakeFile
+illumina/parser/fakers/LocsFileFaker.java	LocsFileFaker	addLeadingZeros		boolean	19	22	true	LocsFileFaker::addLeadingZeros
+illumina/parser/fakers/LocsFileFaker.java	LocsFileFaker	bufferSize		int	24	27	true	LocsFileFaker::bufferSize
+illumina/parser/fakers/MultiTileBclFileFaker.java	MultiTileBclFileFaker	fakeFile	ByteBuffer	void	21	30	true	MultiTileBclFileFaker::fakeFile
+illumina/parser/fakers/MultiTileBclFileFaker.java	MultiTileBclFileFaker	addLeadingZeros		boolean	32	35	true	MultiTileBclFileFaker::addLeadingZeros
+illumina/parser/fakers/MultiTileBclFileFaker.java	MultiTileBclFileFaker	bufferSize		int	37	40	true	MultiTileBclFileFaker::bufferSize
+illumina/parser/fakers/MultiTileBclFileFaker.java	MultiTileBclFileFaker	fakeMultiTileBclFile	File,TileIndex	void	42	65	true	MultiTileBclFileFaker::fakeMultiTileBclFile
+illumina/parser/fakers/MultiTileLocsFileFaker.java	MultiTileLocsFileFaker	fakeFile	ByteBuffer	void	10	19	true	MultiTileLocsFileFaker::fakeFile
+illumina/parser/fakers/MultiTileLocsFileFaker.java	MultiTileLocsFileFaker	addLeadingZeros		boolean	21	24	true	MultiTileLocsFileFaker::addLeadingZeros
+illumina/parser/fakers/MultiTileLocsFileFaker.java	MultiTileLocsFileFaker	bufferSize		int	26	29	true	MultiTileLocsFileFaker::bufferSize
+illumina/parser/fakers/PosFileFaker.java	PosFileFaker	fakeFile	ByteBuffer	void	11	14	true	PosFileFaker::fakeFile
+illumina/parser/fakers/PosFileFaker.java	PosFileFaker	addLeadingZeros		boolean	16	19	true	PosFileFaker::addLeadingZeros
+illumina/parser/fakers/PosFileFaker.java	PosFileFaker	bufferSize		int	21	24	true	PosFileFaker::bufferSize
 illumina/parser/readers/AbstractIlluminaPositionFileReader.java	AbstractIlluminaPositionFileReader$PositionInfo	<init>	float,float,int,int	null	86	100	true	PositionInfo::new
 illumina/parser/readers/AbstractIlluminaPositionFileReader.java	AbstractIlluminaPositionFileReader$PositionInfo	posToQSeqCoord	float	int	105	107	true	PositionInfo::pos_to_qseq_coord
 illumina/parser/readers/AbstractIlluminaPositionFileReader.java	AbstractIlluminaPositionFileReader$PositionInfo	equals	Object	boolean	109	118	true	PositionInfo::equals
@@ -3115,15 +3115,15 @@ util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	setName	String	void	3
 util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	equals	Object	boolean	398	409	true	-
 util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	hashCode		int	411	416	true	-
 util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	toString		String	418	425	true	-
-util/AdapterPair.java	AdapterPair	get3PrimeAdapter		String	5	5	false	-
-util/AdapterPair.java	AdapterPair	get3PrimeAdapterInReadOrder		String	6	6	false	-
-util/AdapterPair.java	AdapterPair	get3PrimeAdapterBytes		byte[]	7	7	false	-
-util/AdapterPair.java	AdapterPair	get3PrimeAdapterBytesInReadOrder		byte[]	8	8	false	-
-util/AdapterPair.java	AdapterPair	get5PrimeAdapter		String	10	10	false	-
-util/AdapterPair.java	AdapterPair	get5PrimeAdapterInReadOrder		String	11	11	false	-
-util/AdapterPair.java	AdapterPair	get5PrimeAdapterBytes		byte[]	12	12	false	-
-util/AdapterPair.java	AdapterPair	get5PrimeAdapterBytesInReadOrder		byte[]	13	13	false	-
-util/AdapterPair.java	AdapterPair	getName		String	15	15	false	-
+util/AdapterPair.java	AdapterPair	get3PrimeAdapter		String	5	5	false	AdapterPair::get3PrimeAdapter
+util/AdapterPair.java	AdapterPair	get3PrimeAdapterInReadOrder		String	6	6	false	AdapterPair::get3PrimeAdapterInReadOrder
+util/AdapterPair.java	AdapterPair	get3PrimeAdapterBytes		byte[]	7	7	false	AdapterPair::get3PrimeAdapterBytes
+util/AdapterPair.java	AdapterPair	get3PrimeAdapterBytesInReadOrder		byte[]	8	8	false	AdapterPair::get3PrimeAdapterBytesInReadOrder
+util/AdapterPair.java	AdapterPair	get5PrimeAdapter		String	10	10	false	AdapterPair::get5PrimeAdapter
+util/AdapterPair.java	AdapterPair	get5PrimeAdapterInReadOrder		String	11	11	false	AdapterPair::get5PrimeAdapterInReadOrder
+util/AdapterPair.java	AdapterPair	get5PrimeAdapterBytes		byte[]	12	12	false	AdapterPair::get5PrimeAdapterBytes
+util/AdapterPair.java	AdapterPair	get5PrimeAdapterBytesInReadOrder		byte[]	13	13	false	AdapterPair::get5PrimeAdapterBytesInReadOrder
+util/AdapterPair.java	AdapterPair	getName		String	15	15	false	AdapterPair::getName
 util/AlleleSubsettingUtils.java	AlleleSubsettingUtils	subsetVCToMatchSnp	VariantContext,Snp	VariantContext	38	77	true	-
 util/AlleleSubsettingUtils.java	AlleleSubsettingUtils	subsetAlleles	VariantContext,List<Allele>	VariantContext	79	85	true	-
 util/AlleleSubsettingUtils.java	AlleleSubsettingUtils	swapAlleles	VariantContext,Allele,Allele	VariantContext	97	118	true	-

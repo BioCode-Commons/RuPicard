@@ -1,5 +1,5 @@
 //! Port of `picard/analysis/directed/RnaSeqMetricsCollector.java` (owner: T29).
-use super::super::rna_seq_metrics::Counts;
+use super::super::collect_rna_seq_metrics::pending_rna::Counts;
 use crate::helpers::{
     hts_metrics2::{Groups, pair_error},
     hts_records::exception,
@@ -178,6 +178,7 @@ impl Unit {
                 match f {
                     LocusFunction::Intergenic => m.intergenic += 1,
                     LocusFunction::Intronic => m.intronic += 1,
+                    LocusFunction::Ribosomal => m.ribosomal = m.ribosomal.wrapping_add(1),
                     LocusFunction::Utr => {
                         m.utr += 1;
                         exon = true;

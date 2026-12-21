@@ -4,6 +4,7 @@ pub mod character_data;
 pub mod double;
 pub mod integer;
 pub mod j_str;
+mod j_str_uppercase;
 pub mod jls;
 pub mod long;
 pub mod math;

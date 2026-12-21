@@ -109,3 +109,7 @@ module	htsjdk	third_party/HTSJDK/src/quality_util.rs	HTSJDK
 module	commons-io	third_party/Commons IO/src/filename_utils.rs	CommonsIO
 module	lang	third_party/Commons Lang/src/string_utils.rs	CommonsLang
 macro	crates/core/src/picard/metrics/multilevel_metrics.rs	metric_fields	U-COLLECT
+macro	crates/core/src/picard/analysis/mergeable_metric_base.rs	sam_metric	U-COLLECT
+module	inline	crates/core/src/picard/analysis/collect_rna_seq_metrics.rs#pending_rna	T29
+module	inline	crates/core/src/picard/analysis/directed/collect_targeted_metrics.rs#pending_target	T18
+module	jdk-private	third_party/JDK/src/java/lang/j_str_uppercase.rs	B4J

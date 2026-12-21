@@ -5,8 +5,8 @@ use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 
 use super::collect_targeted_metrics::Panel;
+use super::collect_targeted_metrics::pending_target::Metrics;
 use super::collect_targeted_pcr_metrics::CollectTargetedPcrMetrics;
-use super::target_metrics::Metrics;
 
 impl Panel for CollectTargetedPcrMetrics {
     const COMMAND: &'static str = "picard.analysis.directed.CollectTargetedPcrMetrics";

@@ -1,6 +1,6 @@
 //! Port of `picard/sam/util/SamComparison.java` (owner: T22).
 
-use super::sam_comparison_argument_collection::Options;
+use super::sam_comparison_argument_collection::SAMComparisonArgumentCollection as Options;
 use crate::helpers::hts_pipeline2::bam_sort_error;
 use crate::helpers::{hts_records as hts, hts_records2::record_error};
 use crate::picard::{
@@ -355,8 +355,10 @@ impl Comparison {
             (false, false)
                 if (a.getReferenceName() == b.getReferenceName()
                     && a.getAlignmentStart() == b.getAlignmentStart())
-                    || (opts.low_mq && x <= opts.threshold && y <= opts.threshold)
-                    || (opts.unknown_mq && x == 255 && y == 255) =>
+                    || (opts.LENIENT_LOW_MQ_ALIGNMENT
+                        && x <= opts.LOW_MQ_THRESHOLD
+                        && y <= opts.LOW_MQ_THRESHOLD)
+                    || (opts.LENIENT_UNKNOWN_MQ_ALIGNMENT && x == 255 && y == 255) =>
             {
                 &mut metric.mappings_match
             }
@@ -371,7 +373,7 @@ impl Comparison {
             }
         }
         *counter = counter.wrapping_add(1);
-        if opts.compare_mq {
+        if opts.COMPARE_MQ {
             *metric.mq.entry(format!("{x},{y}")).or_default() += 1.;
         }
         Ok(())
@@ -570,7 +572,7 @@ pub(crate) fn compare<T: Transport>(
     let b = right
         .getSharedFileHeader()
         .ok_or_else(|| Fault::Internal("missing right header".into()))?;
-    let duplicates = if options.lenient_dup {
+    let duplicates = if options.LENIENT_DUP {
         let max = hts::common(clp)?
             .max_records_in_ram
             .unwrap_or_else(SAMFileWriterImpl::getDefaultMaxRecordsInRam);
@@ -585,7 +587,7 @@ pub(crate) fn compare<T: Transport>(
         None
     };
     let mut diffs = Differences::default();
-    let dictionary = diffs.headers(&a, &b, options.lenient_header);
+    let dictionary = diffs.headers(&a, &b, options.LENIENT_HEADER);
     let order = a.getSortOrder();
     let comparable = if !diffs.check(
         "Sort Order",

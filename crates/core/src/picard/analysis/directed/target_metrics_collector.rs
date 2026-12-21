@@ -15,7 +15,7 @@ use rupicard_spi::{
 };
 
 use super::collect_targeted_metrics::Settings;
-use super::target_metrics::{Metrics, Output, THRESHOLDS, Table};
+use super::collect_targeted_metrics::pending_target::{Metrics, Output, THRESHOLDS, Table};
 use crate::helpers::hts_records::exception;
 use crate::picard::analysis::theoretical_sensitivity;
 use crate::picard::picard_exception::picard_exception;

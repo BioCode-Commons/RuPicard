@@ -2,7 +2,7 @@
 
 use super::collect_hs_metrics::CollectHsMetrics;
 use super::collect_targeted_metrics::Panel;
-use super::target_metrics::Metrics;
+use super::collect_targeted_metrics::pending_target::Metrics;
 use rupicard_boundary::batch::Caps;
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
