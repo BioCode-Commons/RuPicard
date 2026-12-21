@@ -1,14 +1,29 @@
 //! Standalone commands. This entry point must never dispatch to the JVM.
 use crate::{ARG_SCHEMA, argschema::ArgSchema, preflight, registry::TOOLS};
 use rupicard_core::helpers::hts_records::AlignmentIo;
+use rupicard_core::picard::analysis::{
+    collect_jumping_library_metrics::CollectJumpingLibraryMetrics,
+    collect_quality_yield_metrics::{CollectQualityYieldMetrics, metrics_file},
+    collect_quality_yield_metrics_flow::CollectQualityYieldMetricsFlow,
+    collect_quality_yield_metrics_snvq::CollectQualityYieldMetricsSNVQ,
+    collect_umi_prevalence_metrics::CollectUmiPrevalenceMetrics,
+    single_pass_sam_program::SinglePassSamProgram,
+};
+use rupicard_core::picard::cmdline::command_line_program::{
+    NativeCommandLine, native_double_text, parse_native_double,
+};
+use rupicard_core::picard::flow::flow_based_argument_collection::FlowBasedArgumentCollection;
 use rupicard_core::picard::sam::add_comments_to_bam::AddCommentsToBam;
 use rupicard_core::picard::sam::calculate_read_group_checksum::CalculateReadGroupChecksum;
+use rupicard_core::picard::sam::downsample_sam::DownsampleSam;
 use rupicard_core::picard::sam::{
     add_oa_tag::AddOATag,
     add_or_replace_read_groups::AddOrReplaceReadGroups,
     clean_sam::CleanSam,
+    fastq_to_sam::FastqToSam,
     fix_mate_information::FixMateInformation,
     gather_bam_files::GatherBamFiles,
+    markduplicates::collect_duplicate_metrics::CollectDuplicateMetrics,
     reorder_sam::ReorderSam,
     replace_sam_header::ReplaceSamHeader,
     revert_original_base_qualities_and_add_mate_cigar::RevertOriginalBaseQualitiesAndAddMateCigar,
@@ -20,6 +35,7 @@ use rupicard_core::picard::sam::{
     split_sam_by_number_of_reads::{SplitOptions, SplitSamByNumberOfReads},
     view_sam::{Selection, ViewSam},
 };
+use rupicard_core::picard::util::accumulate_quality_yield_metrics::AccumulateQualityYieldMetrics;
 use rupicard_core::picard::util::{
     interval_list::interval_list_scatter_mode::IntervalListScatterMode,
     interval_list_tools::{Action, IntervalListTools},
@@ -30,7 +46,10 @@ use rupicard_core::picard::{
         command_line_program::{NativeResult, configure_native, local_path},
         command_line_syntax_translater::report_syntax,
     },
-    reference::{extract_sequences::ExtractSequences, normalize_fasta::NormalizeFasta},
+    reference::{
+        extract_sequences::ExtractSequences, non_n_fasta_size::NonNFastaSize,
+        normalize_fasta::NormalizeFasta,
+    },
     sam::{
         bam_index_stats::BamIndexStats,
         build_bam_index::BuildBamIndex,
@@ -39,7 +58,10 @@ use rupicard_core::picard::{
 };
 use rupicard_core::picard::{
     sam::create_sequence_dictionary::CreateSequenceDictionary,
-    util::{bed_to_interval_list::BedToIntervalList, interval_list_to_bed::IntervalListToBed},
+    util::{
+        bed_to_interval_list::BedToIntervalList, interval_list_to_bed::IntervalListToBed,
+        lift_over_interval_list::LiftOverIntervalList,
+    },
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -62,10 +84,19 @@ struct Argument<'a> {
     raw: String,
     from_file: bool,
 }
+// Picard legacy syntax uses Java field names for the flow argument collection.
+fn legacy_name(key: &str) -> &str {
+    match key {
+        "flow-ignore-t0-tag" => "IGNORET0TAG",
+        "flow-fill-empty-bins-value" => "FILLINGVALUE",
+        _ => key,
+    }
+}
+
 fn lookup<'a>(fields: &[&'a ArgDef], name: &str, legacy: bool) -> Option<&'a ArgDef> {
     let matches = |alias: &str| {
         if legacy {
-            name.eq_ignore_ascii_case(alias)
+            name.eq_ignore_ascii_case(legacy_name(alias))
         } else {
             name == alias
         }
@@ -246,6 +277,12 @@ impl Options {
                 parsed.values.remove(key);
                 parsed.supplied.remove(key);
             }
+            if raw == "null" && tool == "DownsampleSam" && key == "RANDOM_SEED" {
+                parsed
+                    .supplied
+                    .insert(key.clone(), if legacy { vec![raw] } else { vec![] });
+                continue;
+            }
             if raw == "null" {
                 if field.collection {
                     if !legacy && key == "INPUT" {
@@ -313,21 +350,28 @@ impl Options {
     // Barclay prints explicitly supplied values first in declaration order.
     // The legacy parser groups collections and separates defaults by four spaces.
     fn interval_command_line(&self, schema: &ArgSchema, legacy: bool) -> NativeResult<String> {
-        let mut supplied = vec![String::from("IntervalListTools")];
+        self.command_line(schema, "IntervalListTools", legacy)
+    }
+    fn command_line(&self, schema: &ArgSchema, tool: &str, legacy: bool) -> NativeResult<String> {
+        let mut supplied = vec![String::from(tool)];
         supplied.extend(
             self.options_files
                 .iter()
                 .map(|f| format!("OPTIONS_FILE={f}")),
         );
         let mut defaults = Vec::new();
-        for d in schema.tool("IntervalListTools") {
+        for d in schema.tool(tool) {
             let key = d.long.as_str();
+            let label = if legacy { legacy_name(key) } else { key };
             if let Some(values) = self.supplied.get(key) {
                 let mut rendered = Vec::with_capacity(values.len());
                 for value in values {
                     rendered.push(match d.java_type.as_str() {
                         "java.lang.Boolean" => value.to_ascii_lowercase(),
+                        "java.lang.Integer" if value == "null" => value.clone(),
                         "java.lang.Integer" => value.parse::<i32>()?.to_string(),
+                        "java.lang.Double" => native_double_text(parse_native_double(value)?),
+                        "java.lang.Long" => value.parse::<i64>()?.to_string(),
                         _ => value.clone(),
                     });
                 }
@@ -337,7 +381,7 @@ impl Options {
                     } else {
                         rendered.remove(0)
                     };
-                    supplied.push(format!("{key}={text}"));
+                    supplied.push(format!("{label}={text}"));
                 } else {
                     if rendered.is_empty() {
                         supplied.push(String::new());
@@ -348,7 +392,35 @@ impl Options {
                 }
             } else {
                 let value = match key {
-                    "PADDING" | "BREAK_BANDS_AT_MULTIPLES_OF" => "0",
+                    "STOP_AFTER" | "PADDING" | "BREAK_BANDS_AT_MULTIPLES_OF" => "0",
+                    "USE_ORIGINAL_QUALITIES" | "ASSUME_SORTED"
+                        if matches!(
+                            tool,
+                            "CollectQualityYieldMetrics"
+                                | "CollectQualityYieldMetricsSNVQ"
+                                | "CollectQualityYieldMetricsFlow"
+                                | "CollectDuplicateMetrics"
+                        ) =>
+                    {
+                        "true"
+                    }
+                    "flow-fill-empty-bins-value" => "0.0",
+                    "RANDOM_SEED" => "1",
+                    "MINIMUM_MQ" | "MINIMUM_BARCODE_BQ"
+                        if tool == "CollectUmiPrevalenceMetrics" =>
+                    {
+                        "30"
+                    }
+                    "BARCODE_TAG" if tool == "CollectUmiPrevalenceMetrics" => "RX",
+                    "BARCODE_BQ" if tool == "CollectUmiPrevalenceMetrics" => "BQ",
+                    "FILTER_UNPAIRED_READS" if tool == "CollectUmiPrevalenceMetrics" => "true",
+                    "PROGRESS_STEP_INTERVAL" if tool == "CollectUmiPrevalenceMetrics" => "1000000",
+                    "MINIMUM_MAPPING_QUALITY" if tool == "CollectJumpingLibraryMetrics" => "0",
+                    "TAIL_LIMIT" if tool == "CollectJumpingLibraryMetrics" => "10000",
+                    "CHIMERA_KB_MIN" if tool == "CollectJumpingLibraryMetrics" => "100000",
+                    "PROBABILITY" => "1.0",
+                    "STRATEGY" => "ConstantMemory",
+                    "ACCURACY" => "1.0E-4",
                     "SCATTER_COUNT" => "1",
                     "SORT" => "true",
                     "ACTION" => "CONCAT",
@@ -363,7 +435,7 @@ impl Options {
                     _ => continue,
                 };
                 defaults.push(if legacy {
-                    format!("{key}={value}")
+                    format!("{label}={value}")
                 } else {
                     format!("--{key} {value}")
                 });
@@ -405,41 +477,101 @@ fn run_check(path: &str) -> NativeResult<i32> {
     eprintln!("{status}");
     Ok(code)
 }
-fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
-    let schema = ArgSchema::parse(ARG_SCHEMA)?;
-    report_syntax(tool, args);
-    let opts = Options::parse(&schema, tool, args)?;
-    // These requests finish in argument parsing, before the program creates any files.
-    if opts.flag("help", false) {
-        eprintln!("USAGE: {tool} [arguments]\n");
-        if let Some(props) = rupicard_core::helpers::h_discover::PROGRAMS
-            .iter()
-            .find(|entry| entry.name == tool)
-            .and_then(|entry| entry.properties)
-        {
-            eprintln!("{}\n", props.summary);
+/// The descriptions are Picard documentation. Names, argument types and aliases come
+/// from the same schema used for parsing. Shared options carry one description per variant.
+fn command_help(schema: &ArgSchema, tool: &str, show_hidden: bool) -> NativeResult<String> {
+    use std::fmt::Write as _;
+    let docs = crate::NATIVE_HELP;
+    let decode = |text: &str| {
+        // Only a trailing escape represents a final space. Preserve paths such as \stdin.
+        let mut decoded = text.replace("\\n", "\n").replace("\\t", "\t");
+        if decoded.ends_with("\\s") {
+            decoded.truncate(decoded.len() - 2);
+            decoded.push(' ');
         }
-        eprintln!("Version:3.5.0");
-        for d in schema.tool(tool) {
-            // The argument is accepted on the command line but annotated @Hidden.
-            if tool == "BedToIntervalList"
-                && d.long == "DROP_MISSING_CONTIGS"
-                && !opts.flag("showHidden", false)
+        decoded
+    };
+    let mut summary = None;
+    let mut options = std::collections::HashMap::new();
+    for line in docs.lines().filter(|l| !l.starts_with('#')) {
+        let parts: Vec<_> = line.split('\t').collect();
+        match parts.as_slice() {
+            ["tool", name, experimental, body] if *name == tool => {
+                summary = Some((*experimental == "1", *body))
+            }
+            ["option", key, section, hidden, commands, body]
+                if commands.split(',').any(|t| t == tool) =>
             {
+                let previous = options.insert(*key, (*section, *hidden == "1", *body));
+                if previous.is_some() {
+                    return Err(format!("Duplicate help for {tool} {key}").into());
+                }
+            }
+            _ => {}
+        }
+    }
+    let (experimental, summary) = summary.ok_or_else(|| format!("Missing help for {tool}"))?;
+    let mut out = String::new();
+    if experimental {
+        out.push_str("\n\n**EXPERIMENTAL FEATURE - USE AT YOUR OWN RISK**\n\n");
+    }
+    writeln!(
+        out,
+        "USAGE: {tool} [arguments]\n\n{}\nVersion:3.5.0\n",
+        decode(summary)
+    )?;
+    let mut fields: Vec<_> = schema.tool(tool).into_iter().collect();
+    fields.sort_by_cached_key(|d| d.long.to_ascii_lowercase());
+    let mut printed_section = false;
+    for group in ["Required", "Optional", "Advanced"] {
+        let mut heading = false;
+        for d in &fields {
+            let name = d.long.as_str();
+            let &(section, hidden, body) = options
+                .get(name)
+                .ok_or_else(|| format!("Missing help for {tool} {name}"))?;
+            if group != section || (hidden && !show_hidden) {
                 continue;
             }
-            let mut name = format!("--{}", d.long);
+            if !heading {
+                if group == "Required" || printed_section {
+                    out.push('\n');
+                }
+                writeln!(out, "{group} Arguments:\n")?;
+                heading = true;
+                printed_section = true;
+            }
+            let mut label = format!("--{name}");
             for alias in &d.aliases {
-                name.push_str(&format!(", -{alias}"));
+                write!(label, ",-{alias}")?;
             }
             let kind = d
                 .java_type
                 .rsplit(['.', '$'])
                 .next()
                 .unwrap_or(&d.java_type);
-            let repeat = if d.collection { " (repeatable)" } else { "" };
-            eprintln!("{name} <{kind}>{repeat}");
+            write!(label, " <{kind}>")?;
+            if label.len() > 30 {
+                writeln!(out, "{label}")?;
+                label.clear();
+            }
+            writeln!(out, "{label:<30}{}\n", decode(body))?;
         }
+    }
+    Ok(out)
+}
+
+fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
+    let started = std::time::SystemTime::now();
+    let schema = ArgSchema::parse(ARG_SCHEMA)?;
+    report_syntax(tool, args);
+    let opts = Options::parse(&schema, tool, args)?;
+    // These requests finish in argument parsing, before the program creates any files.
+    if opts.flag("help", false) {
+        eprint!(
+            "{}",
+            command_help(&schema, tool, opts.flag("showHidden", false))?
+        );
         return Ok(1);
     }
     if opts.flag("version", false) {
@@ -462,12 +594,160 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
         opts.req("REFERENCE_SEQUENCE")?;
     }
     match tool {
+        "AccumulateQualityYieldMetrics" => {
+            AccumulateQualityYieldMetrics::doWork(opts.all("INPUT"), opts.req("OUTPUT")?)?
+        }
+        "CollectJumpingLibraryMetrics" => {
+            let mut collector = CollectJumpingLibraryMetrics {
+                inputs: opts.all("INPUT"),
+                output: opts.req("OUTPUT")?,
+                minimum_mapping_quality: opts.int("MINIMUM_MAPPING_QUALITY", 0)?,
+                tail_limit: opts.int("TAIL_LIMIT", 10000)?,
+                chimera_kb_min: opts.int("CHIMERA_KB_MIN", 100000)?,
+                io: AlignmentIo {
+                    policy: policy.into(),
+                    reference: opts.opt("REFERENCE_SEQUENCE").map(Into::into),
+                    ..Default::default()
+                },
+                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+            };
+            collector.doWork()?;
+        }
+        "CollectDuplicateMetrics" => {
+            let scan = SinglePassSamProgram {
+                input: opts.req("INPUT")?,
+                io: AlignmentIo {
+                    policy: policy.into(),
+                    reference: opts.opt("REFERENCE_SEQUENCE").map(Into::into),
+                    ..Default::default()
+                },
+                assume_sorted: opts.flag("ASSUME_SORTED", true),
+                stop_after: opts.opt("STOP_AFTER").unwrap_or("0").parse()?,
+            };
+            let file = metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?;
+            let mut collector = CollectDuplicateMetrics::new(opts.req("METRICS_FILE")?, &file);
+            scan.doWork(&mut collector)?;
+        }
+        "CollectUmiPrevalenceMetrics" => {
+            let input = local_path(opts.req("INPUT")?)?;
+            let mut collector = CollectUmiPrevalenceMetrics {
+                input: input.to_str().ok_or("Invalid UTF-8 input path")?,
+                output: opts.req("OUTPUT")?,
+                barcode_tag: opts.opt("BARCODE_TAG").unwrap_or("RX"),
+                barcode_bq: opts.opt("BARCODE_BQ").unwrap_or("BQ"),
+                minimum_mq: opts.int("MINIMUM_MQ", 30)?,
+                minimum_barcode_bq: opts.int("MINIMUM_BARCODE_BQ", 30)?,
+                filter_unpaired: opts.flag("FILTER_UNPAIRED_READS", true),
+                progress_interval: opts.int("PROGRESS_STEP_INTERVAL", 1000000)?,
+                io: AlignmentIo {
+                    policy: policy.into(),
+                    max_records: Some(opts.int("MAX_RECORDS_IN_RAM", 500000)?),
+                    reference: opts.opt("REFERENCE_SEQUENCE").map(Into::into),
+                    ..Default::default()
+                },
+                file: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+            };
+            collector.doWork()?;
+        }
+        "CollectQualityYieldMetrics" => {
+            let mut scan = SinglePassSamProgram {
+                input: opts.req("INPUT")?,
+                io: AlignmentIo {
+                    policy: policy.into(),
+                    ..Default::default()
+                },
+                assume_sorted: opts.flag("ASSUME_SORTED", true),
+                stop_after: opts.opt("STOP_AFTER").unwrap_or("0").parse()?,
+            };
+            scan.setReferenceSequence(opts.opt("REFERENCE_SEQUENCE"));
+            let mut args = SinglePassSamProgram::getOutputArgumentCollection();
+            args.output = opts.opt("OUTPUT");
+            let mut collector = CollectQualityYieldMetrics {
+                output: args.getOutputFile().ok_or("Missing required OUTPUT")?,
+                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                original: opts.flag("USE_ORIGINAL_QUALITIES", true),
+                secondary: opts.flag("INCLUDE_SECONDARY_ALIGNMENTS", false),
+                supplementary: opts.flag("INCLUDE_SUPPLEMENTAL_ALIGNMENTS", false),
+                flow: opts.flag("FLOW_MODE", false),
+                collector: None,
+            };
+            scan.doWork(&mut collector)?;
+        }
+        "CollectQualityYieldMetricsSNVQ" => {
+            let mut scan = SinglePassSamProgram {
+                input: opts.req("INPUT")?,
+                io: AlignmentIo {
+                    policy: policy.into(),
+                    ..Default::default()
+                },
+                assume_sorted: opts.flag("ASSUME_SORTED", true),
+                stop_after: opts.opt("STOP_AFTER").unwrap_or("0").parse()?,
+            };
+            scan.setReferenceSequence(opts.opt("REFERENCE_SEQUENCE"));
+            let mut args = SinglePassSamProgram::getOutputArgumentCollection();
+            args.output = opts.opt("OUTPUT");
+            let mut collector = CollectQualityYieldMetricsSNVQ {
+                output: args.getOutputFile().ok_or("Missing required OUTPUT")?,
+                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                alternate: opts.opt("ALTERNATE_QUALITY_ATTRIBUTE").map(str::to_owned),
+                secondary: opts.flag("INCLUDE_SECONDARY_ALIGNMENTS", false),
+                supplementary: opts.flag("INCLUDE_SUPPLEMENTAL_ALIGNMENTS", false),
+                histogram: opts.flag("INCLUDE_BQ_HISTOGRAM", false),
+                collector: None,
+            };
+            scan.doWork(&mut collector)?;
+        }
+        "CollectQualityYieldMetricsFlow" => {
+            let mut scan = SinglePassSamProgram {
+                input: opts.req("INPUT")?,
+                io: AlignmentIo {
+                    policy: policy.into(),
+                    ..Default::default()
+                },
+                assume_sorted: opts.flag("ASSUME_SORTED", true),
+                stop_after: opts.opt("STOP_AFTER").unwrap_or("0").parse()?,
+            };
+            scan.setReferenceSequence(opts.opt("REFERENCE_SEQUENCE"));
+            let mut args = SinglePassSamProgram::getOutputArgumentCollection();
+            args.output = opts.opt("OUTPUT");
+            let mut collector = CollectQualityYieldMetricsFlow {
+                output: args.getOutputFile().ok_or("Missing required OUTPUT")?,
+                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                args: FlowBasedArgumentCollection {
+                    ignore_t0_tag: opts.flag("flow-ignore-t0-tag", false),
+                    filling_value: parse_native_double(
+                        opts.opt("flow-fill-empty-bins-value").unwrap_or("0"),
+                    )?,
+                },
+                secondary: opts.flag("INCLUDE_SECONDARY_ALIGNMENTS", false),
+                supplementary: opts.flag("INCLUDE_SUPPLEMENTAL_ALIGNMENTS", false),
+                histogram: opts.flag("INCLUDE_BQ_HISTOGRAM", false),
+                collector: None,
+            };
+            scan.doWork(&mut collector)?;
+        }
+        "FifoBuffer" => {
+            let mut fifo = rupicard_core::picard::util::fifo_buffer::FifoBuffer::new();
+            fifo.buffer_size = opts.int("BUFFER_SIZE", fifo.buffer_size)?;
+            fifo.io_size = opts.int("IO_SIZE", fifo.io_size)?;
+            fifo.debug_frequency = opts.int("DEBUG_FREQUENCY", fifo.debug_frequency)?;
+            if matches!(opts.opt("VERBOSITY"), Some("WARNING" | "ERROR")) {
+                fifo.debug_frequency = 0;
+            }
+            fifo.name = opts.opt("NAME").map(String::from);
+            return fifo.doWork();
+        }
         "CheckTerminatorBlock" => return run_check(opts.req("INPUT")?),
         "NormalizeFasta" => NormalizeFasta::doWork(
             opts.req("INPUT")?,
             opts.req("OUTPUT")?,
             opts.flag("TRUNCATE_SEQUENCE_NAMES_AT_WHITESPACE", false),
             opts.int("LINE_LENGTH", 100)?,
+        )?,
+        "NonNFastaSize" => NonNFastaSize::doWork(
+            opts.req("INPUT")?,
+            opts.req("OUTPUT")?,
+            opts.opt("INTERVALS"),
         )?,
         "ExtractSequences" => ExtractSequences::doWork(
             opts.req("INTERVAL_LIST")?,
@@ -512,6 +792,21 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 command_line: opts.interval_command_line(&schema, opts.legacy)?,
             };
             job.doWork()?;
+        }
+        "LiftOverIntervalList" => {
+            return LiftOverIntervalList {
+                input: opts.req("INPUT")?,
+                output: opts.req("OUTPUT")?,
+                sequence_dictionary: opts.req("SEQUENCE_DICTIONARY")?,
+                chain: opts.req("CHAIN")?,
+                min_liftover_pct: opts
+                    .opt("MIN_LIFTOVER_PCT")
+                    .map(parse_native_double)
+                    .transpose()?
+                    .unwrap_or(LiftOverIntervalList::DEFAULT_MIN_MATCH),
+                reject: opts.opt("REJECT"),
+            }
+            .doWork();
         }
         "BedToIntervalList" => BedToIntervalList::doWork(
             opts.req("INPUT")?,
@@ -562,7 +857,8 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
             opts.flag("CREATE_MD5_FILE", false),
             opts.flag("CREATE_INDEX", false),
         )?,
-        "FixMateInformation"
+        "DownsampleSam"
+        | "FixMateInformation"
         | "RevertOriginalBaseQualitiesAndAddMateCigar"
         | "ReorderSam"
         | "GatherBamFiles"
@@ -575,9 +871,14 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
         | "ViewSam"
         | "AddOrReplaceReadGroups"
         | "CleanSam"
+        | "FastqToSam"
         | "SortSam"
         | "SamFormatConverter" => {
-            let input = opts.req("INPUT")?;
+            let input = opts.req(if tool == "FastqToSam" {
+                "FASTQ"
+            } else {
+                "INPUT"
+            })?;
 
             let tmp_dirs = opts.values.get("TMP_DIR").into_iter().flatten();
             for dir in tmp_dirs.clone() {
@@ -592,6 +893,68 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 max_records: Some(opts.int("MAX_RECORDS_IN_RAM", 500000)?),
                 tmp: tmp_dirs.last().map(Into::into),
             };
+            if tool == "FastqToSam" {
+                return FastqToSam {
+                    fastq: input,
+                    mate: opts.opt("FASTQ2"),
+                    output: opts.req("OUTPUT")?,
+                    sequential: opts.flag("USE_SEQUENTIAL_FASTQS", false),
+                    quality: opts
+                        .opt("QUALITY_FORMAT")
+                        .map(FastqToSam::parse_quality)
+                        .transpose()?,
+                    rg: opts.opt("READ_GROUP_NAME").unwrap_or("A"),
+                    sample: opts.req("SAMPLE_NAME")?,
+                    library: opts.opt("LIBRARY_NAME"),
+                    platform: opts.opt("PLATFORM"),
+                    unit: opts.opt("PLATFORM_UNIT"),
+                    center: opts.opt("SEQUENCING_CENTER"),
+                    insert: opts
+                        .opt("PREDICTED_INSERT_SIZE")
+                        .map(str::parse)
+                        .transpose()?,
+                    description: opts.opt("DESCRIPTION"),
+                    date: opts
+                        .opt("RUN_DATE")
+                        .map(FastqToSam::parse_date)
+                        .transpose()?,
+                    model: opts.opt("PLATFORM_MODEL"),
+                    program: opts.opt("PROGRAM_GROUP"),
+                    comments: opts.all("COMMENT"),
+                    order: FastqToSam::parse_order(opts.opt("SORT_ORDER").unwrap_or("queryname"))?,
+                    min: opts.int("MIN_Q", 0)?,
+                    max: opts.int("MAX_Q", 93)?,
+                    skip: opts.flag("ALLOW_AND_IGNORE_EMPTY_LINES", false),
+                    allow_empty: opts.flag("ALLOW_EMPTY_FASTQ", false),
+                }
+                .doWork(&io);
+            }
+            if tool == "DownsampleSam" {
+                let mut io = io;
+                io.reference =
+                    DownsampleSam::makeReferenceArgumentCollection(opts.opt("REFERENCE_SEQUENCE"))
+                        .getReferenceFile()?;
+                let line = opts.command_line(&schema, tool, opts.legacy)?;
+                let job = DownsampleSam {
+                    strategy: opts.opt("STRATEGY").unwrap_or("ConstantMemory"),
+                    probability: parse_native_double(opts.opt("PROBABILITY").unwrap_or("1"))?,
+                    accuracy: parse_native_double(opts.opt("ACCURACY").unwrap_or("0.0001"))?,
+                    seed: if opts.supplied.contains_key("RANDOM_SEED") {
+                        opts.opt("RANDOM_SEED").map(str::parse).transpose()?
+                    } else {
+                        Some(1)
+                    },
+                    metrics: opts.opt("METRICS_FILE"),
+                    started,
+                    program: NativeCommandLine {
+                        name: tool,
+                        command: &line,
+                        legacy: opts.legacy,
+                    },
+                };
+                job.doWork(input, opts.req("OUTPUT")?, &io)?;
+                return Ok(0);
+            }
             if tool == "FixMateInformation" {
                 let job = FixMateInformation {
                     assume_sorted: opts.flag("ASSUME_SORTED", false),
@@ -745,6 +1108,39 @@ pub fn run(args: impl Iterator<Item = String>) -> i32 {
 mod tests {
     use super::*;
     #[test]
+    fn native_help_documents_every_argument_once() {
+        let schema = ArgSchema::parse(ARG_SCHEMA).unwrap();
+        for t in TOOLS
+            .iter()
+            .filter(|t| t.route == crate::tool::Route::Native)
+        {
+            let all = command_help(&schema, t.name, true).unwrap();
+            let visible = command_help(&schema, t.name, false).unwrap();
+            assert!(visible.contains(&format!("USAGE: {} [arguments]", t.name)));
+            assert!(visible.contains("Version:3.5.0"));
+            for d in schema.tool(t.name) {
+                let label = format!("--{}", d.long);
+                let count = |s: &str| {
+                    s.lines()
+                        .filter(|line| line.split([',', ' ']).next() == Some(label.as_str()))
+                        .count()
+                };
+                assert_eq!(count(&all), 1, "{} {label}", t.name);
+                let hidden = t.name == "BedToIntervalList" && d.long == "DROP_MISSING_CONTIGS";
+                assert_eq!(count(&visible), usize::from(!hidden), "{} {label}", t.name);
+            }
+        }
+    }
+    #[test]
+    fn flow_help_retains_experimental_notice_and_advanced_flags() {
+        let schema = ArgSchema::parse(ARG_SCHEMA).unwrap();
+        let text = command_help(&schema, "CollectQualityYieldMetricsFlow", false).unwrap();
+        assert!(text.starts_with("\n\n**EXPERIMENTAL FEATURE"));
+        let advanced = text.split_once("Advanced Arguments:").unwrap().1;
+        assert!(advanced.contains("--flow-fill-empty-bins-value <Double>"));
+        assert!(advanced.contains("--flow-ignore-t0-tag <Boolean>"));
+    }
+    #[test]
     fn registry_matches_program_properties() {
         use rupicard_core::helpers::h_discover::PROGRAMS;
         assert_eq!(PROGRAMS.len(), TOOLS.len());
@@ -752,7 +1148,16 @@ mod tests {
             let tool = crate::tool::find(TOOLS, p.name).unwrap();
             assert_eq!(tool.group, p.properties.unwrap().group);
             if tool.route == crate::tool::Route::Native {
-                let result = execute(tool.name, &[]).unwrap_err();
+                // FifoBuffer accepts no arguments and then waits on stdin. Exercise its
+                // registered dispatch through a deterministic constructor error instead.
+                let args = match tool.name {
+                    "FifoBuffer" => vec!["BUFFER_SIZE=-1".to_string()],
+                    _ => Vec::new(),
+                };
+                let result = execute(tool.name, &args).unwrap_err();
+                if tool.name == "FifoBuffer" {
+                    assert!(result.to_string().contains("NegativeArraySizeException"));
+                }
                 assert!(
                     !result
                         .to_string()

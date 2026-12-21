@@ -1,249 +1,307 @@
-//! Port of `picard/analysis/CollectQualityYieldMetricsSNVQ.java` (owner: T30).
+//! Single-pass quality yield, alternative nucleotide scores and per-cycle means.
+use super::single_pass_sam_program::SinglePassCollector;
+use crate::picard::{
+    cmdline::command_line_program::{NativeResult, check_files},
+    util::series_stats::SeriesStats,
+};
+use ruhtsjdk::htsjdk::samtools::{
+    SAMAttributeKey, SAMFileHeader, SAMRecord, SAMUtils,
+    metrics::{MetricBase, MetricField, MetricsFile},
+    reference::ReferenceSequence,
+    util::Histogram,
+};
+const BEAN: &str = "picard.analysis.CollectQualityYieldMetricsSNVQ$QualityYieldMetrics";
 
-use super::single_pass_sam_program::boolean;
-use crate::helpers::hts_metrics2::{Pass, Report, run};
-use crate::helpers::hts_metrics3::{bounds, null};
-use crate::helpers::hts_records::{exception, field};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::picard_exception::picard_exception;
-use ruhtsjdk::htsjdk::samtools::util::Histogram;
-use ruhtsjdk::htsjdk::samtools::{SAMAttributeKey, SAMFileHeader, SAMRecord, SAMUtils};
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::bytes;
-
-const CLASS: &str = "picard.analysis.CollectQualityYieldMetricsSNVQ";
-
-#[derive(Default)]
-pub struct CollectQualityYieldMetricsSNVQ;
-
-impl<T: Transport> Program<T> for CollectQualityYieldMetricsSNVQ {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        run::<Collector, _>(clp)
-    }
-}
-
-struct Collector {
-    secondary: bool,
-    supplemental: bool,
-    histogram: bool,
-    alternate: Option<String>,
-    alternate_scores: Vec<u8>,
-    reads: [i64; 2],
-    base: Scores,
-    snv: Scores,
-}
-
-// Columns are interleaved all/PF for counts, grouped for percentages.
 #[derive(Default)]
 struct Scores {
+    // The first row counts all values. Rows 1..=3 count Q20, Q30 and Q40.
     counts: [[i64; 2]; 4],
-    bins: Vec<f64>,
-    cycles: Vec<(f64, i32)>,
+    pct: [[f64; 3]; 2],
 }
-
 impl Scores {
-    #[inline]
-    fn add(&mut self, q: i32, i: usize, pf: bool, hist: bool) {
-        // Update just the containing interval. Recover cumulative counts
-        // once at the end using the same wrapping integer arithmetic.
-        let bucket = usize::from(q >= 20) + usize::from(q >= 30) + usize::from(q >= 40);
-        let count = &mut self.counts[bucket];
-        count[0] = count[0].wrapping_add(1);
-        count[1] = count[1].wrapping_add(i64::from(pf));
-        if hist {
-            // Both the signed BAM qualities and decoded FASTQ scores fit
-            // in one byte. Update each double in the original order.
-            if self.bins.is_empty() {
-                self.bins.resize(256, 0.);
-            }
-            self.bins[(q + 128) as usize] += 1.;
-            if i == self.cycles.len() {
-                self.cycles.push((0., 0));
-            }
-            let (sum, n) = &mut self.cycles[i];
-            *sum += f64::from(q);
-            *n = n.wrapping_add(1);
+    fn total(&mut self, amount: i64, pf: bool) {
+        self.counts[0][0] = self.counts[0][0].wrapping_add(amount);
+        if pf {
+            self.counts[0][1] = self.counts[0][1].wrapping_add(amount);
         }
     }
-
-    fn accumulate_thresholds(&mut self) {
-        for i in (1..self.counts.len()).rev() {
-            for k in 0..2 {
-                self.counts[i - 1][k] = self.counts[i - 1][k].wrapping_add(self.counts[i][k]);
-            }
+    fn add(&mut self, q: i32, pf: bool) {
+        let last = usize::from(q >= 20) + usize::from(q >= 30) + usize::from(q >= 40);
+        for pair in &mut self.counts[1..1 + last] {
+            pair[0] = pair[0].wrapping_add(1);
+            pair[1] = pair[1].wrapping_add(i64::from(pf));
         }
     }
-
-    fn columns(&self, name: &str, columns: &mut String, row: &mut Vec<Value>) {
-        for (key, count) in ["TOTAL", "Q20", "Q30", "Q40"].iter().zip(self.counts) {
-            let prefix = if *key == "TOTAL" {
-                String::new()
-            } else {
-                format!("{key}_")
-            };
-            columns.push_str(&format!("\t{key}_{name}\tPF_{prefix}{name}"));
-            row.extend(count.map(Value::Long));
-        }
-        for (k, prefix) in ["", "PF_"].iter().enumerate() {
-            let total = self.counts[0][k];
-            for (q, count) in [20, 30, 40].into_iter().zip(&self.counts[1..]) {
-                columns.push_str(&format!("\tPCT_{prefix}Q{q}_{name}"));
-                row.push(Value::double(if total == 0 {
-                    0.
+    fn derive(&mut self) {
+        for (k, fields) in self.pct.iter_mut().enumerate() {
+            let count = self.counts[0][k];
+            for (pct, pair) in fields.iter_mut().zip(&self.counts[1..]) {
+                *pct = if count == 0 {
+                    0.0
                 } else {
-                    count[k] as f64 / total as f64
-                }));
+                    pair[k] as f64 / count as f64
+                };
             }
         }
     }
-
-    fn histogram(&self) -> Histogram<i32> {
-        let mut h = Histogram::new();
-        for (i, &count) in self.bins.iter().enumerate() {
-            if count != 0. {
-                h.incrementBy(i as i32 - 128, count);
+    fn add_counts(&mut self, other: &Self) {
+        for (x, y) in self
+            .counts
+            .iter_mut()
+            .flatten()
+            .zip(other.counts.iter().flatten())
+        {
+            *x = x.wrapping_add(*y);
+        }
+    }
+    fn columns(&self, group: &str, row: &mut Vec<MetricField>) {
+        for (prefix, pair) in ["", "Q20_", "Q30_", "Q40_"].into_iter().zip(self.counts) {
+            let total = if prefix.is_empty() { "TOTAL_" } else { prefix };
+            row.push(MetricField::new(format!("{total}{group}"), pair[0]));
+            row.push(MetricField::new(format!("PF_{prefix}{group}"), pair[1]));
+        }
+        for (prefix, col) in ["", "PF_"].into_iter().zip(self.pct) {
+            for (cutoff, pct) in [20, 30, 40].into_iter().zip(col) {
+                row.push(MetricField::new(
+                    format!("PCT_{prefix}Q{cutoff}_{group}"),
+                    pct,
+                ));
             }
         }
-        h
     }
+}
+#[derive(Default)]
+pub struct QualityYieldMetrics {
+    reads: [i64; 2],
+    read_length: i32,
+    base: Scores,
+    snv: Scores,
+    alternate: Option<String>,
+}
+#[allow(non_snake_case)]
+impl QualityYieldMetrics {
+    pub fn new() -> Self {
+        Self::withAlternateQualityAttribute(None)
+    }
+    pub fn withAlternateQualityAttribute(alternate: Option<String>) -> Self {
+        Self {
+            alternate,
+            ..Self::default()
+        }
+    }
+    pub fn calculateDerivedFields(&mut self) {
+        self.read_length = if self.reads[0] == 0 {
+            0
+        } else {
+            self.base.counts[0][0].wrapping_div(self.reads[0]) as i32
+        };
+        self.base.derive();
+        self.snv.derive();
+    }
+    pub fn merge(&mut self, other: &dyn std::any::Any) -> NativeResult<&mut Self> {
+        let other = other
+            .downcast_ref::<Self>()
+            .ok_or("Only objects of the same type can be merged")?;
+        for (v, n) in self.reads.iter_mut().zip(other.reads) {
+            *v = v.wrapping_add(n);
+        }
+        self.base.add_counts(&other.base);
+        self.snv.add_counts(&other.snv);
+        // Picard checks the final, non-additive field after the numeric fields.
+        match (&self.alternate, &other.alternate) {
+            (None, _) => self.alternate = other.alternate.clone(),
+            (Some(a), Some(b)) if a != b => {
+                return Err("Field alternateQualityAttribute has different values".into());
+            }
+            _ => {}
+        }
+        self.calculateDerivedFields();
+        Ok(self)
+    }
+    fn row(&self) -> MetricBase {
+        let mut row = vec![
+            MetricField::new("TOTAL_READS", self.reads[0]),
+            MetricField::new("PF_READS", self.reads[1]),
+            MetricField::new("READ_LENGTH", self.read_length),
+        ];
+        self.base.columns("BASES", &mut row);
+        self.snv.columns("SNVQ", &mut row);
+        MetricBase::withFields(BEAN, row)
+    }
+}
 
-    fn means(&self) -> Histogram<i32> {
-        let mut h = Histogram::new();
-        for (i, &(sum, n)) in self.cycles.iter().enumerate() {
-            h.incrementBy(i as i32, sum / f64::from(n));
+struct Distribution {
+    bins: Histogram<i32>,
+    cycles: Vec<SeriesStats>,
+}
+impl Distribution {
+    fn new(label: &str) -> Self {
+        Self {
+            bins: Histogram::withLabels("KEY", label),
+            cycles: Vec::new(),
+        }
+    }
+    fn add(&mut self, position: usize, q: i32) {
+        self.bins.incrementBy(q, 1.0);
+        if position == self.cycles.len() {
+            self.cycles.push(SeriesStats::new());
+        }
+        self.cycles[position].add(f64::from(q));
+    }
+    fn means(&self, label: &str) -> Histogram<i32> {
+        let mut h = Histogram::withLabels("KEY", label);
+        for (i, s) in self.cycles.iter().enumerate() {
+            h.incrementBy(i as i32, s.getMean());
         }
         h
     }
 }
-
-fn tag<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    rec: &'a SAMRecord,
-    key: impl SAMAttributeKey,
-) -> Result<&'a [u8], Fault> {
-    rec.getStringAttribute(key).map_err(|e|exception(ch,e.className(),e.getMessageOrNull().map(str::to_owned)))?
+fn tag(rec: &SAMRecord, key: impl SAMAttributeKey) -> NativeResult<&[u8]> {
+    rec.getStringAttribute(key)?
         .map(str::as_bytes)
-        .ok_or_else(||null(ch,r#"Cannot invoke "String.getBytes()" because the return value of "htsjdk.samtools.SAMRecord.getStringAttribute(String)" is null"#))
+        .ok_or_else(|| "Missing quality string attribute".into())
 }
 
-impl Pass for Collector {
-    fn setup<T: Transport>(
-        clp: &mut Clp<'_, T>,
-        _: &SAMFileHeader,
-        _: &JavaString,
-        output: &JavaString,
-    ) -> Result<Self, Fault> {
-        bytes::assert_file_is_writable(clp.ch, output)?;
-        Ok(Self {
-            secondary: boolean(clp, CLASS, "INCLUDE_SECONDARY_ALIGNMENTS")?,
-            supplemental: boolean(clp, CLASS, "INCLUDE_SUPPLEMENTAL_ALIGNMENTS")?,
-            histogram: boolean(clp, CLASS, "INCLUDE_BQ_HISTOGRAM")?,
-            alternate: match field(clp, CLASS, "ALTERNATE_QUALITY_ATTRIBUTE")? {
-                Value::Null => None,
-                Value::Str(s) => Some(s.to_string_lossy()),
-                _ => return Err(Fault::Internal("bad alternate tag".into())),
-            },
+pub struct QualityYieldMetricsCollector {
+    secondary: bool,
+    supplementary: bool,
+    metrics: QualityYieldMetrics,
+    alternate_scores: Vec<u8>,
+    hist: Option<[Distribution; 2]>,
+}
+#[allow(non_snake_case)]
+impl QualityYieldMetricsCollector {
+    pub fn new(alternate: Option<String>, secondary: bool, supplementary: bool) -> Self {
+        Self {
+            secondary,
+            supplementary,
+            metrics: QualityYieldMetrics::withAlternateQualityAttribute(alternate),
             alternate_scores: Vec::new(),
-            reads: [0; 2],
-            base: Scores::default(),
-            snv: Scores::default(),
-        })
+            hist: None,
+        }
     }
-    fn accept<T: Transport>(
+    pub fn acceptRecord(
         &mut self,
-        ch: &mut Channel<T>,
         rec: &SAMRecord,
-        _: Option<&[u8]>,
-    ) -> Result<(), Fault> {
+        _reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
         if (!self.secondary && rec.isSecondaryAlignment())
-            || (!self.supplemental && rec.getSupplementaryAlignmentFlag())
+            || (!self.supplementary && rec.getSupplementaryAlignmentFlag())
         {
             return Ok(());
         }
         let pf = !rec.getReadFailsVendorQualityCheckFlag();
-        self.reads[0] = self.reads[0].wrapping_add(1);
-        self.reads[1] = self.reads[1].wrapping_add(i64::from(pf));
-        let quals = if let Some(key) = &self.alternate {
+        let m = &mut self.metrics;
+        m.reads[0] = m.reads[0].wrapping_add(1);
+        m.reads[1] = m.reads[1].wrapping_add(i64::from(pf));
+        m.base.total(i64::from(rec.getReadLength()), pf);
+        let quals = if let Some(key) = &m.alternate {
             let alt = &mut self.alternate_scores;
             alt.clear();
-            alt.extend_from_slice(tag(ch, rec, key)?);
-            SAMUtils::fastqToPhredInPlace(alt)
-                .map_err(|e| exception(ch, e.className(), Some(e.getMessage())))?;
+            alt.extend_from_slice(tag(rec, key.as_str())?);
+            SAMUtils::fastqToPhredInPlace(alt)?;
             &alt[..]
         } else {
             rec.getBaseQualities().unwrap_or_default()
         };
         let bases = rec.getReadBases().unwrap_or_default();
         if quals.len() != bases.len() {
-            return Err(picard_exception(
-                ch,
-                &JavaString::of("quality string length does not match bases string"),
-            ));
+            return Err("quality string length does not match bases string".into());
         }
-        // The four fixed BAM tag keys have the first character in the low byte.
         let tags = [
-            tag(ch, rec, i16::from_le_bytes(*b"qa"))?,
-            tag(ch, rec, i16::from_le_bytes(*b"qc"))?,
-            tag(ch, rec, i16::from_le_bytes(*b"qg"))?,
-            tag(ch, rec, i16::from_le_bytes(*b"qt"))?,
+            tag(rec, i16::from_le_bytes(*b"qa"))?,
+            tag(rec, i16::from_le_bytes(*b"qc"))?,
+            tag(rec, i16::from_le_bytes(*b"qg"))?,
+            tag(rec, i16::from_le_bytes(*b"qt"))?,
         ];
-        for (i, &q) in quals.iter().enumerate() {
-            self.base.add(i32::from(q as i8), i, pf, self.histogram);
+        for (position, &byte) in quals.iter().enumerate() {
+            let qual = i32::from(byte as i8);
+            m.base.add(qual, pf);
             for (&base, values) in b"ACGT".iter().zip(tags) {
-                if bases[i] != base {
-                    let &byte = values.get(i).ok_or_else(|| bounds(ch, i, values.len()))?;
-                    // Printable Phred+33. Delegate invalid characters to
-                    // SAMUtils with Picard's signed byte to char conversion.
-                    let score = if (b'!'..=b'~').contains(&byte) {
-                        i32::from(byte - b'!')
-                    } else {
-                        let symbol = char::from_u32(u32::from(byte as i8 as u16))
-                            .expect("sign-extended bytes cannot be surrogates");
-                        SAMUtils::fastqToPhredChar(symbol)
-                            .map_err(|e| exception(ch, e.className(), Some(e.getMessage())))?
-                    };
-                    self.snv.add(score, i, pf, self.histogram);
+                if bases[position] == base {
+                    continue;
                 }
+                let &v = values
+                    .get(position)
+                    .ok_or("SNV quality string is shorter than the read")?;
+                let symbol = char::from_u32(u32::from(v as i8 as u16))
+                    .expect("a sign-extended byte is never a surrogate");
+                let q = SAMUtils::fastqToPhredChar(symbol)?;
+                m.snv.total(1, pf);
+                m.snv.add(q, pf);
+                if let Some(hist) = &mut self.hist {
+                    hist[1].add(position, q);
+                }
+            }
+            if let Some(hist) = &mut self.hist {
+                hist[0].add(position, qual);
             }
         }
         Ok(())
     }
-    fn finish<T: Transport>(
-        mut self,
-        clp: &mut Clp<'_, T>,
-        output: &JavaString,
-    ) -> Result<(), Fault> {
-        self.base.accumulate_thresholds();
-        self.snv.accumulate_thresholds();
-        let mut report = Report::default();
-        let mut columns = String::from("TOTAL_READS\tPF_READS\tREAD_LENGTH");
-        let mut row = self.reads.map(Value::Long).to_vec();
-        row.push(Value::Int(if self.reads[0] == 0 {
-            0
-        } else {
-            self.base.counts[0][0].wrapping_div(self.reads[0]) as i32
-        }));
-        self.base.columns("BASES", &mut columns, &mut row);
-        self.snv.columns("SNVQ", &mut columns, &mut row);
-        report.rows.push(row);
-        if self.histogram {
-            let bq = self.base.means();
-            let snvq = self.snv.means();
-            report.histograms = vec![
-                ("BQ_COUNT".into(), self.base.histogram()),
-                ("SNVQ_COUNT".into(), self.snv.histogram()),
-                ("READ_INDEX_MEAN_BQ".into(), bq),
-                ("READ_INDEX_MEAN_SNVQ".into(), snvq),
-            ];
+    pub fn finish(&mut self) {
+        self.metrics.calculateDerivedFields();
+    }
+    pub fn addMetricsToFile(&self, file: &mut MetricsFile<i32>) {
+        file.addMetric(self.metrics.row());
+    }
+    pub fn addHistograms(&self, file: &mut MetricsFile<i32>) {
+        if let Some([b, s]) = &self.hist {
+            file.addHistogram(b.means("READ_INDEX_MEAN_BQ"));
+            file.addHistogram(s.means("READ_INDEX_MEAN_SNVQ"));
         }
-        report.write(
-            clp,
-            output,
-            "picard.analysis.CollectQualityYieldMetricsSNVQ$QualityYieldMetrics",
-            &columns,
-            "KEY",
-        )
+    }
+}
+
+pub struct CollectQualityYieldMetricsSNVQ<'a> {
+    pub output: &'a str,
+    pub headers: MetricsFile<i32>,
+    pub alternate: Option<String>,
+    pub secondary: bool,
+    pub supplementary: bool,
+    pub histogram: bool,
+    pub collector: Option<QualityYieldMetricsCollector>,
+}
+#[allow(non_snake_case)]
+impl SinglePassCollector for CollectQualityYieldMetricsSNVQ<'_> {
+    fn usesNoRefReads(&self) -> bool {
+        true
+    }
+    fn setup(&mut self, _header: &SAMFileHeader, input: &str) -> NativeResult<()> {
+        check_files(&[input], Some(self.output))?;
+        let mut c = QualityYieldMetricsCollector::new(
+            self.alternate.clone(),
+            self.secondary,
+            self.supplementary,
+        );
+        if self.histogram {
+            c.hist = Some([
+                Distribution::new("BQ_COUNT"),
+                Distribution::new("SNVQ_COUNT"),
+            ]);
+        }
+        self.collector = Some(c);
+        Ok(())
+    }
+    fn acceptRead(
+        &mut self,
+        record: &SAMRecord,
+        reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
+        self.collector
+            .as_mut()
+            .ok_or("Collector not initialized")?
+            .acceptRecord(record, reference)
+    }
+    fn finish(&mut self) -> NativeResult<()> {
+        let c = self.collector.as_mut().ok_or("Collector not initialized")?;
+        c.finish();
+        c.addMetricsToFile(&mut self.headers);
+        if let Some([b, s]) = &c.hist {
+            self.headers.addHistogram(b.bins.clone());
+            self.headers.addHistogram(s.bins.clone());
+            c.addHistograms(&mut self.headers);
+        }
+        Ok(self.headers.writeFile(self.output)?)
     }
 }

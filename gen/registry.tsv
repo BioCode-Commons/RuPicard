@@ -1,4 +1,4 @@
-AccumulateQualityYieldMetrics	util/AccumulateQualityYieldMetrics.java	Diagnostics and Quality Control	T10	pending
+AccumulateQualityYieldMetrics	util/AccumulateQualityYieldMetrics.java	Diagnostics and Quality Control	T10	native
 AccumulateVariantCallingMetrics	vcf/AccumulateVariantCallingMetrics.java	Diagnostics and Quality Control	T27	pending
 AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01	native
 AddOATag	sam/AddOATag.java	Read Data Manipulation	T02	native
@@ -20,7 +20,7 @@ ClusterCrosscheckMetrics	fingerprint/ClusterCrosscheckMetrics.java	Diagnostics a
 CollectAlignmentSummaryMetrics	analysis/CollectAlignmentSummaryMetrics.java	Diagnostics and Quality Control	T11	pending
 CollectArraysVariantCallingMetrics	arrays/CollectArraysVariantCallingMetrics.java	Diagnostics and Quality Control	T32B	pending
 CollectBaseDistributionByCycle	analysis/CollectBaseDistributionByCycle.java	Diagnostics and Quality Control	T10	pending
-CollectDuplicateMetrics	sam/markduplicates/CollectDuplicateMetrics.java	Read Data Manipulation	T15	pending
+CollectDuplicateMetrics	sam/markduplicates/CollectDuplicateMetrics.java	Read Data Manipulation	T15	native
 CollectGcBiasMetrics	analysis/CollectGcBiasMetrics.java	Diagnostics and Quality Control	T12	pending
 CollectHiSeqXPfFailMetrics	illumina/quality/CollectHiSeqXPfFailMetrics.java	Diagnostics and Quality Control	T33B	pending
 CollectHsMetrics	analysis/directed/CollectHsMetrics.java	Diagnostics and Quality Control	T18	pending
@@ -28,19 +28,19 @@ CollectIlluminaBasecallingMetrics	illumina/CollectIlluminaBasecallingMetrics.jav
 CollectIlluminaLaneMetrics	illumina/CollectIlluminaLaneMetrics.java	Base Calling	T33B	pending
 CollectIndependentReplicateMetrics	analysis/replicates/CollectIndependentReplicateMetrics.java	Diagnostics and Quality Control	T30	pending
 CollectInsertSizeMetrics	analysis/CollectInsertSizeMetrics.java	Diagnostics and Quality Control	T10	pending
-CollectJumpingLibraryMetrics	analysis/CollectJumpingLibraryMetrics.java	Diagnostics and Quality Control	T30	pending
+CollectJumpingLibraryMetrics	analysis/CollectJumpingLibraryMetrics.java	Diagnostics and Quality Control	T30	native
 CollectMultipleMetrics	analysis/CollectMultipleMetrics.java	Diagnostics and Quality Control	T14	pending
 CollectOxoGMetrics	analysis/CollectOxoGMetrics.java	Diagnostics and Quality Control	T13	pending
-CollectQualityYieldMetrics	analysis/CollectQualityYieldMetrics.java	Diagnostics and Quality Control	T10	pending
-CollectQualityYieldMetricsFlow	analysis/CollectQualityYieldMetricsFlow.java	Diagnostics and Quality Control	T30	pending
-CollectQualityYieldMetricsSNVQ	analysis/CollectQualityYieldMetricsSNVQ.java	Diagnostics and Quality Control	T30	pending
+CollectQualityYieldMetrics	analysis/CollectQualityYieldMetrics.java	Diagnostics and Quality Control	T10	native
+CollectQualityYieldMetricsFlow	analysis/CollectQualityYieldMetricsFlow.java	Diagnostics and Quality Control	T30	native
+CollectQualityYieldMetricsSNVQ	analysis/CollectQualityYieldMetricsSNVQ.java	Diagnostics and Quality Control	T30	native
 CollectRawWgsMetrics	analysis/CollectRawWgsMetrics.java	Diagnostics and Quality Control	T19	pending
 CollectRnaSeqMetrics	analysis/CollectRnaSeqMetrics.java	Diagnostics and Quality Control	T29	pending
 CollectRrbsMetrics	analysis/CollectRrbsMetrics.java	Diagnostics and Quality Control	T30	pending
 CollectSamErrorMetrics	sam/SamErrorMetric/CollectSamErrorMetrics.java	Diagnostics and Quality Control	T31	pending
 CollectSequencingArtifactMetrics	analysis/artifacts/CollectSequencingArtifactMetrics.java	Diagnostics and Quality Control	T13	pending
 CollectTargetedPcrMetrics	analysis/directed/CollectTargetedPcrMetrics.java	Diagnostics and Quality Control	T18	pending
-CollectUmiPrevalenceMetrics	analysis/CollectUmiPrevalenceMetrics.java	Diagnostics and Quality Control	T30	pending
+CollectUmiPrevalenceMetrics	analysis/CollectUmiPrevalenceMetrics.java	Diagnostics and Quality Control	T30	native
 CollectVariantCallingMetrics	vcf/CollectVariantCallingMetrics.java	Diagnostics and Quality Control	T27	pending
 CollectWgsMetrics	analysis/CollectWgsMetrics.java	Diagnostics and Quality Control	T19	pending
 CollectWgsMetricsWithNonZeroCoverage	analysis/CollectWgsMetricsWithNonZeroCoverage.java	Diagnostics and Quality Control	T19	pending
@@ -56,13 +56,13 @@ CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06	native
 CreateVerifyIDIntensityContaminationMetricsFile	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	Genotyping Arrays Manipulation	T07	pending
 CrosscheckFingerprints	fingerprint/CrosscheckFingerprints.java	Diagnostics and Quality Control	T24	pending
 CrosscheckReadGroupFingerprints	fingerprint/CrosscheckReadGroupFingerprints.java	Diagnostics and Quality Control	T24	pending
-DownsampleSam	sam/DownsampleSam.java	Read Data Manipulation	T03	pending
+DownsampleSam	sam/DownsampleSam.java	Read Data Manipulation	T03	native
 EstimateLibraryComplexity	sam/markduplicates/EstimateLibraryComplexity.java	Diagnostics and Quality Control	T16	pending
 ExtractFingerprint	fingerprint/ExtractFingerprint.java	Diagnostics and Quality Control	T25	pending
 ExtractIlluminaBarcodes	illumina/ExtractIlluminaBarcodes.java	Base Calling	T33C	pending
 ExtractSequences	reference/ExtractSequences.java	Reference	T06	native
-FastqToSam	sam/FastqToSam.java	Read Data Manipulation	T04	pending
-FifoBuffer	util/FifoBuffer.java	Other	T34	pending
+FastqToSam	sam/FastqToSam.java	Read Data Manipulation	T04	native
+FifoBuffer	util/FifoBuffer.java	Other	T34	native
 FilterSamReads	sam/FilterSamReads.java	Read Data Manipulation	T03	pending
 FilterVcf	vcf/filter/FilterVcf.java	Variant Filtering	T28	pending
 FindMendelianViolations	vcf/MendelianViolations/FindMendelianViolations.java	Variant Evaluation and Refinement	T28	pending
@@ -78,7 +78,7 @@ IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	pe
 IntervalListToBed	util/IntervalListToBed.java	Intervals Manipulation	T06	native
 IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06	native
 LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25	pending
-LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	pending
+LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	native
 LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23	pending
 MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	pending
 MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	pending
@@ -90,7 +90,7 @@ MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20	pending
 MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B	pending
 MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02	pending
 MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	pending
-NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	pending
+NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	native
 NormalizeFasta	reference/NormalizeFasta.java	Reference	T06	native
 PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03	pending
 QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10	pending

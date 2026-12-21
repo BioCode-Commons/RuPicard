@@ -1,26 +1,9 @@
-//! Port of `picard/util/MathUtil.java` (owner: U-BASE).
-//!
-//! `round(double, int)` and `seq` have no caller and are not ported.
-//!
-//! What a method throws is a [`JavaException`]; a tool raises it with
-//! [`throwable`](crate::picard::picard_exception::throwable). A method that needs `java.lang.Math`
-//! asks Java (service family 4), a whole array at a time, and raises what it throws itself.
-//!
-//! An overload has its parameter types in its name. An array argument may be null, as in Java.
-//! Arithmetic is in stock's order: sums run from the first element to the last, starting at 0.0.
-
-use crate::picard::picard_exception::{picard_exception, throwable};
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
+//! Native translation of picard.util.MathUtil.
+use commons_math::random::RandomGenerator;
 use rupicard_jdk::java::lang::math;
 use rupicard_jdk::java::lang::throwable::JavaException;
 use rupicard_jdk::java::util::{arrays, random::Random};
-use rupicard_spi::functions::{self, Function, Permutations};
-use rupicard_spi::runtime;
 use std::borrow::Cow;
-use std::sync::OnceLock;
 
 fn illegal_argument(message: &str) -> JavaException {
     JavaException {
@@ -425,293 +408,281 @@ pub fn random_sublist<'a, T: Clone>(
     Ok(Cow::Owned(short_list))
 }
 
-/// Raises in Java what the arithmetic above threw.
-fn raise<T: Transport, R>(
-    ch: &mut Channel<T>,
-    result: Result<R, JavaException>,
-) -> Result<R, Fault> {
-    result.map_err(|e| {
-        let message = e.message.map(|m| JavaString(m.into_units()));
-        throwable(ch, e.class, message.as_ref(), None)
-    })
-}
-
-/// `function(x)` of one value.
-fn math_of<T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    function: Function,
-    x: f64,
-) -> Result<f64, Fault> {
-    only(functions::math(ch, caps, function, &[x])?)
-}
-
-fn only(values: Vec<f64>) -> Result<f64, Fault> {
-    match values[..] {
-        [v] => Ok(v),
-        _ => Err(Fault::Internal("not one value for one argument".into())),
+/// The original static utility class has a no-op constructor.
+#[derive(Default)]
+pub struct MathUtil;
+impl MathUtil {
+    pub fn new() -> Self {
+        Self
     }
 }
 
-/// What the class initializer computes. Nobody can see when stock does, so it is asked for once, at
-/// the first use.
-#[derive(Clone, Copy)]
-struct Constants {
-    log_4: f64,
-    e: f64,
-    log_2: f64,
-    log_e: f64,
-    log_10: f64,
-}
-
-fn constants<T: Transport>(ch: &mut Channel<T>, caps: &Caps) -> Result<Constants, Fault> {
-    static CONSTANTS: OnceLock<Constants> = OnceLock::new();
-    if let Some(c) = CONSTANTS.get() {
-        return Ok(*c);
+fn error(class: &'static str, message: impl Into<String>) -> JavaException {
+    let message: String = message.into();
+    JavaException {
+        class,
+        message: Some(message.into()),
     }
-    let e = math_of(ch, caps, Function::Exp, 1.0)?;
-    let logs = functions::math(ch, caps, Function::Log, &[4.0, 2.0, e, 10.0])?;
-    let [log_4, log_2, log_e, log_10] = logs[..] else {
-        return Err(Fault::Internal("not four values for four arguments".into()));
+}
+fn decimal_input(x: f64) -> Result<(), JavaException> {
+    if x.is_finite() {
+        Ok(())
+    } else {
+        Err(error("java.lang.NumberFormatException", "Infinite or NaN"))
+    }
+}
+/// BigDecimal(double) preserves the exact binary input. Even the smallest
+/// subnormal has at most 1074 fractional decimal places. Round the magnitude
+/// half up and convert the scaled integer back with a single binary rounding.
+pub fn round_precision(num: f64, precision: i32) -> Result<f64, JavaException> {
+    decimal_input(num)?;
+    if num == 0.0 {
+        return Ok(0.0);
+    }
+    let text = format!("{:.1074}", num.abs());
+    let (whole, frac) = text.split_once('.').unwrap();
+    let scale = frac.trim_end_matches('0').len() as i64;
+    let p = i64::from(precision);
+    let drop = scale - p;
+    if drop > i64::from(i32::MAX) {
+        return Err(error("java.lang.ArithmeticException", "Underflow"));
+    }
+    // BigInteger stores the magnitude in at most i32::MAX bits.
+    if drop.abs() > 646_456_992
+        || (p > scale
+            && num.abs().log2() + p as f64 * std::f64::consts::LOG2_10 >= f64::from(i32::MAX))
+    {
+        return Err(error(
+            "java.lang.ArithmeticException",
+            "BigInteger would overflow supported range",
+        ));
+    }
+    if p >= scale {
+        return Ok(num);
+    }
+    let Ok(cut) = usize::try_from(whole.len() as i64 + p) else {
+        return Ok(0.0);
     };
-    Ok(*CONSTANTS.get_or_init(|| Constants {
-        log_4,
-        e,
-        log_2,
-        log_e,
-        log_10,
-    }))
-}
-
-/// `LOG_4_BASE_E`: converts between the natural base and 4.
-pub fn log_4_base_e<T: Transport>(ch: &mut Channel<T>, caps: &Caps) -> Result<f64, Fault> {
-    Ok(constants(ch, caps)?.log_4)
-}
-
-/// `log10_1p(double)`.
-pub fn log10_1p<T: Transport>(ch: &mut Channel<T>, caps: &Caps, x: f64) -> Result<f64, Fault> {
-    Ok(math_of(ch, caps, Function::Log1p, x)? / constants(ch, caps)?.log_10)
-}
-
-/// `logLikelihoodsToProbs(double[])`, the old name of [`p_normalize_log_probability`].
-pub fn log_likelihoods_to_probs<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    likelihoods: impl Into<Option<&'a [f64]>>,
-) -> Result<Vec<f64>, Fault> {
-    p_normalize_log_probability(ch, caps, likelihoods)
-}
-
-/// `getProbabilityFromLog(double[])`.
-pub fn get_probability_from_log<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    l_likelihood: impl Into<Option<&'a [f64]>>,
-) -> Result<Vec<f64>, Fault> {
-    let l_likelihood = l_likelihood.into();
-    let max_likelihood = raise(ch, max(l_likelihood))?;
-    if max_likelihood < -300.0 {
-        let message = runtime::format(
-            ch,
-            "Underflow detected, needed to calculate pow(10,x) with x=%f.",
-            &[Value::Double(max_likelihood.to_bits())],
-        )?;
-        return Err(picard_exception(ch, &message));
+    let mut digits: Vec<_> = whole.bytes().chain(frac.bytes()).collect();
+    let mut carry = digits[cut] >= b'5';
+    digits.truncate(cut);
+    if carry {
+        for d in digits.iter_mut().rev() {
+            if *d != b'9' {
+                *d += 1;
+                carry = false;
+                break;
+            }
+            *d = b'0';
+        }
+        if carry {
+            digits.insert(0, b'1')
+        }
     }
-    let l_likelihood = raise(ch, array(l_likelihood, "lLikelihood"))?;
-    functions::pow_of(ch, caps, 10.0, l_likelihood)
+    if digits.iter().all(|d| *d == b'0') {
+        return Ok(0.0);
+    }
+    let coefficient = std::str::from_utf8(&digits).unwrap();
+    Ok(format!("{coefficient}e{}", -p)
+        .parse::<f64>()
+        .unwrap()
+        .copysign(num))
 }
-
-/// `getLogFromProbability(double[])`.
-pub fn get_log_from_probability<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    likelihood: impl Into<Option<&'a [f64]>>,
-) -> Result<Vec<f64>, Fault> {
-    let likelihood = raise(ch, array(likelihood.into(), "likelihood"))?;
-    functions::math(ch, caps, Function::Log10, likelihood)
-}
-
-/// `pNormalizeLogProbability(double[])`.
-pub fn p_normalize_log_probability<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    l_posterior: impl Into<Option<&'a [f64]>>,
-) -> Result<Vec<f64>, Fault> {
-    let l_posterior = raise(ch, array(l_posterior.into(), "lPosterior"))?;
-    if l_posterior.is_empty() {
+/// Repeated exact decimal addition is equivalent to one rounding of from + i * by.
+pub fn seq(from: f64, to: f64, by: f64) -> Result<Vec<f64>, JavaException> {
+    if (from < to && by <= 0.0) || (from > to && by >= 0.0) {
         return Ok(Vec::new());
     }
-    let bump = 300.0 - raise(ch, max(l_posterior))?;
-    let bumped: Vec<f64> = l_posterior.iter().map(|l| l + bump).collect();
-    let tmp = functions::pow_of(ch, caps, 10.0, &bumped)?;
-    let total = raise(ch, sum(&tmp[..]))?;
-    Ok(shares(&tmp, total))
+    let n = (((to - from) / by).floor() as i32).wrapping_add(1);
+    let len = usize::try_from(n)
+        .map_err(|_| error("java.lang.NegativeArraySizeException", n.to_string()))?;
+    if n >= i32::MAX - 1 {
+        return Err(error(
+            "java.lang.OutOfMemoryError",
+            "Requested array size exceeds VM limit",
+        ));
+    }
+    let mut results = Vec::new();
+    results
+        .try_reserve_exact(len)
+        .map_err(|_| error("java.lang.OutOfMemoryError", "Java heap space"))?;
+    decimal_input(from)?;
+    decimal_input(by)?;
+    for i in 0..n {
+        let value = by.mul_add(f64::from(i), from);
+        results.push(if value == 0.0 { 0.0 } else { value });
+    }
+    Ok(results)
 }
 
-/// `klDivergance(double[], double[])`: from `measured` to `distribution`.
-pub fn kl_divergance<'a, 'b, T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
+pub const LOG_4_BASE_E: f64 = 2.0 * std::f64::consts::LN_2;
+pub fn log10_1p(x: f64) -> f64 {
+    x.ln_1p() / LOG_10_MATH.log_of_base
+}
+
+pub fn log_likelihoods_to_probs<'a>(
+    likelihoods: impl Into<Option<&'a [f64]>>,
+) -> Result<Vec<f64>, JavaException> {
+    p_normalize_log_probability(likelihoods)
+}
+pub fn get_probability_from_log<'a>(
+    likelihood: impl Into<Option<&'a [f64]>>,
+) -> Result<Vec<f64>, JavaException> {
+    let values = likelihood.into();
+    let largest = max(values)?;
+    if largest < -300.0 {
+        let value = if largest.is_infinite() {
+            "-Infinity".to_owned()
+        } else {
+            format!("{largest:.6}")
+        };
+        return Err(error(
+            "picard.PicardException",
+            format!("Underflow detected, needed to calculate pow(10,x) with x={value}."),
+        ));
+    }
+    Ok(values.unwrap().iter().map(|&x| 10.0f64.powf(x)).collect())
+}
+pub fn get_log_from_probability<'a>(
+    likelihood: impl Into<Option<&'a [f64]>>,
+) -> Result<Vec<f64>, JavaException> {
+    LOG_10_MATH.get_log_values(array(likelihood.into(), "likelihood")?)
+}
+pub fn p_normalize_log_probability<'a>(
+    posterior: impl Into<Option<&'a [f64]>>,
+) -> Result<Vec<f64>, JavaException> {
+    let values = array(posterior.into(), "lPosterior")?;
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bump = 300.0 - max(values)?;
+    let tmp: Vec<_> = values.iter().map(|&x| 10.0f64.powf(x + bump)).collect();
+    Ok(shares(&tmp, sum(tmp.as_slice())?))
+}
+pub fn kl_divergance<'a, 'b>(
     measured: impl Into<Option<&'a [f64]>>,
     distribution: impl Into<Option<&'b [f64]>>,
-) -> Result<f64, Fault> {
-    let measured = raise(ch, array(measured.into(), "measured"))?;
-    let distribution = raise(ch, array(distribution.into(), "distribution"))?;
-    if measured.len() != distribution.len() {
-        let message = format!(
+) -> Result<f64, JavaException> {
+    let m = array(measured.into(), "measured")?;
+    let d = array(distribution.into(), "distribution")?;
+    if m.len() != d.len() {
+        return Err(illegal_argument(&format!(
             "length of measuered and distribution differ. Found {} and {}.",
-            measured.len(),
-            distribution.len()
-        );
-        let message = JavaString::of(&message);
-        return Err(functions::validate_arg_failure(ch, Some(&message)));
+            m.len(),
+            d.len()
+        )));
     }
-    let measured = raise(ch, p_normalize_vector(measured))?;
-    let distribution = raise(ch, p_normalize_vector(distribution))?;
-    let ratios = raise(ch, divide_arrays(&distribution[..], &measured[..]))?;
-    let logs = LogMath::natural(ch, caps)?.get_log_values(ch, caps, &ratios[..])?;
-    let products = raise(ch, multiply(&measured[..], &logs[..]))?;
-    Ok(-raise(ch, sum(&products[..]))?)
+    let nm = p_normalize_vector(m)?;
+    let nd = p_normalize_vector(d)?;
+    let div = divide_arrays(nd.as_slice(), nm.as_slice())?;
+    let log = NATURAL_LOG_MATH.get_log_values(div.as_slice())?;
+    let products = multiply(nm.as_slice(), log.as_slice())?;
+    Ok(-sum(products.as_slice())?)
 }
-
-/// `permute(double[], RandomDataGenerator)`: the array in a random order.
-pub fn permute<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    array: impl Into<Option<&'a [f64]>>,
-    rdg: Option<&mut Permutations>,
-) -> Result<Vec<f64>, Fault> {
-    let values = raise(ch, self::array(array.into(), "array"))?;
+pub fn permute<'a>(
+    values: impl Into<Option<&'a [f64]>>,
+    rdg: Option<&mut dyn RandomGenerator>,
+) -> Result<Vec<f64>, JavaException> {
+    let values = array(values.into(), "array")?;
     let n = values.len() as i32;
-    let Some(rdg) = rdg else {
-        let call = "org.apache.commons.math3.random.RandomDataGenerator.nextPermutation(int, int)";
-        let thrown = null_pointer(&format!("invoke \"{call}\""), "rdg");
-        return raise(ch, Err(thrown));
-    };
-    let drawn = rdg.next(ch, caps, (n, n), 1)?;
-    drawn
-        .iter()
-        .flatten()
-        .map(|&i| raise(ch, load(Some(values), i, "array")))
-        .collect()
+    let rng=rdg.ok_or_else(||null_pointer("invoke \"org.apache.commons.math3.random.RandomDataGenerator.nextPermutation(int, int)\"","rdg"))?;
+    let indices = rng.next_permutation(n, n).map_err(|_| {
+        error(
+            "org.apache.commons.math3.exception.NotStrictlyPositiveException",
+            "permutation size (0)",
+        )
+    })?;
+    Ok(indices.into_iter().map(|i| values[i as usize]).collect())
 }
 
-/// `MathUtil.LogMath`: sums and products of values that are kept as logarithms.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
+enum LogKind {
+    Generic,
+    Natural,
+    Decimal,
+}
+#[derive(Clone, Copy)]
 pub struct LogMath {
     base: f64,
     log_of_base: f64,
-    /// The function of `Math` that an instance has in place of a division by `log_of_base`.
-    own: Option<Function>,
+    kind: LogKind,
 }
-
+pub const LOG_2_MATH: LogMath = LogMath {
+    base: 2.0,
+    log_of_base: std::f64::consts::LN_2,
+    kind: LogKind::Generic,
+};
+pub const NATURAL_LOG_MATH: LogMath = LogMath {
+    base: std::f64::consts::E,
+    log_of_base: 1.0,
+    kind: LogKind::Natural,
+};
+pub const LOG_10_MATH: LogMath = LogMath {
+    base: 10.0,
+    log_of_base: std::f64::consts::LN_10,
+    kind: LogKind::Decimal,
+};
+/// Implementations of the two anonymous getLogValue overrides.
+pub struct NaturalLog;
+impl NaturalLog {
+    pub fn get_log_value(value: f64) -> f64 {
+        commons_math::special::natural_log(value)
+    }
+}
+pub struct Log10;
+impl Log10 {
+    pub fn get_log_value(value: f64) -> f64 {
+        commons_math::special::log10(value)
+    }
+}
 impl LogMath {
-    /// `LOG_2_MATH`.
-    pub fn log_2<T: Transport>(ch: &mut Channel<T>, caps: &Caps) -> Result<LogMath, Fault> {
-        Ok(LogMath {
-            base: 2.0,
-            log_of_base: constants(ch, caps)?.log_2,
-            own: None,
-        })
+    pub fn new(base: f64) -> Self {
+        Self {
+            base,
+            log_of_base: base.ln(),
+            kind: LogKind::Generic,
+        }
     }
-
-    /// `NATURAL_LOG_MATH`.
-    pub fn natural<T: Transport>(ch: &mut Channel<T>, caps: &Caps) -> Result<LogMath, Fault> {
-        let c = constants(ch, caps)?;
-        Ok(LogMath {
-            base: c.e,
-            log_of_base: c.log_e,
-            own: Some(Function::Log),
-        })
-    }
-
-    /// `LOG_10_MATH`.
-    pub fn log_10<T: Transport>(ch: &mut Channel<T>, caps: &Caps) -> Result<LogMath, Fault> {
-        Ok(LogMath {
-            base: 10.0,
-            log_of_base: constants(ch, caps)?.log_10,
-            own: Some(Function::Log10),
-        })
-    }
-
-    /// `getLog_of_base()`.
     pub fn get_log_of_base(&self) -> f64 {
         self.log_of_base
     }
-
-    /// `getNonLogValue(double)`.
-    pub fn get_non_log_value<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        log_value: f64,
-    ) -> Result<f64, Fault> {
-        only(functions::pow_of(ch, caps, self.base, &[log_value])?)
-    }
-
-    /// `getLogValue(double)`.
-    pub fn get_log_value<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        non_log_value: f64,
-    ) -> Result<f64, Fault> {
-        only(self.get_log_values(ch, caps, &[non_log_value][..])?)
-    }
-
-    /// `getLogValue(double[])`.
-    pub fn get_log_values<'a, T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        non_log_array: impl Into<Option<&'a [f64]>>,
-    ) -> Result<Vec<f64>, Fault> {
-        let values = raise(ch, array(non_log_array.into(), "nonLogArray"))?;
-        if let Some(function) = self.own {
-            return functions::math(ch, caps, function, values);
+    pub fn get_non_log_value(&self, value: f64) -> f64 {
+        if value.is_nan() || (value.is_infinite() && self.base.abs() == 1.0) {
+            f64::NAN
+        } else {
+            self.base.powf(value)
         }
-        let mut logs = functions::math(ch, caps, Function::Log, values)?;
-        logs.iter_mut().for_each(|l| *l /= self.log_of_base);
-        Ok(logs)
     }
-
-    /// `mean(double...)`.
-    pub fn mean<'a, T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        log_values: impl Into<Option<&'a [f64]>>,
-    ) -> Result<f64, Fault> {
-        let log_values = log_values.into();
-        let sum = self.sum(ch, caps, log_values)?;
-        let n = raise(ch, array(log_values, "logValues"))?.len() as i32;
-        Ok(sum - self.get_log_value(ch, caps, n.into())?)
-    }
-
-    /// `sum(double...)`.
-    pub fn sum<'a, T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        log_values: impl Into<Option<&'a [f64]>>,
-    ) -> Result<f64, Fault> {
-        let log_values = log_values.into();
-        let scaling_factor = raise(ch, max(log_values))?;
-        let values = raise(ch, array(log_values, "logValues"))?;
-        let scaled: Vec<f64> = values.iter().map(|v| v - scaling_factor).collect();
-        let mut simple_addition_result = 0.0;
-        for v in functions::pow_of(ch, caps, self.base, &scaled)? {
-            simple_addition_result += v;
+    pub fn get_log_value(&self, value: f64) -> f64 {
+        match self.kind {
+            LogKind::Generic => value.ln() / self.log_of_base,
+            LogKind::Natural => NaturalLog::get_log_value(value),
+            LogKind::Decimal => Log10::get_log_value(value),
         }
-        Ok(self.get_log_value(ch, caps, simple_addition_result)? + scaling_factor)
     }
-
-    /// `product(double...)`.
-    pub fn product<'a>(
+    pub fn get_log_values<'a>(
         &self,
-        log_values: impl Into<Option<&'a [f64]>>,
-    ) -> Result<f64, JavaException> {
-        sum(log_values)
+        values: impl Into<Option<&'a [f64]>>,
+    ) -> Result<Vec<f64>, JavaException> {
+        Ok(array(values.into(), "nonLogArray")?
+            .iter()
+            .map(|&v| self.get_log_value(v))
+            .collect())
+    }
+    pub fn mean<'a>(&self, values: impl Into<Option<&'a [f64]>>) -> Result<f64, JavaException> {
+        let values = values.into();
+        Ok(self.sum(values)? - self.get_log_value(values.unwrap().len() as f64))
+    }
+    pub fn sum<'a>(&self, values: impl Into<Option<&'a [f64]>>) -> Result<f64, JavaException> {
+        let values = values.into();
+        let scale = max(values)?;
+        let mut accumulated = 0.0;
+        for &v in values.unwrap() {
+            accumulated += self.get_non_log_value(v - scale)
+        }
+        Ok(self.get_log_value(accumulated) + scale)
+    }
+    pub fn product<'a>(&self, values: impl Into<Option<&'a [f64]>>) -> Result<f64, JavaException> {
+        sum(values)
     }
 }

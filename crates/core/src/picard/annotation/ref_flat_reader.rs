@@ -56,25 +56,38 @@ pub(crate) fn load<T: Transport>(
     dict: &SAMSequenceDictionary,
 ) -> Result<Annotation, Fault> {
     let labels = LABELS.iter().map(|s| Some(s.to_string())).collect();
-    let mut parser = TabbedTextFileWithHeaderParser::file(ch, file, Some(labels))?;
-    let rows = parser.iterator(ch)?;
+    use crate::picard::util::tabbed_text_file_with_header_parser::HeaderError;
+    let parser = TabbedTextFileWithHeaderParser::file_with_headers(&file.to_string_lossy(), labels)
+        .map_err(|e| header_fault(ch, e))?;
+    let rows = parser.iterator().map_err(|e| header_fault(ch, e))?;
+    fn header_fault<T: Transport>(ch: &mut Channel<T>, e: HeaderError) -> Fault {
+        match e {
+            HeaderError::Parser(error) => crate::picard::picard_exception::parser_fault(ch, error),
+            HeaderError::ConcurrentModificationException => exception(
+                ch,
+                "java.util.ConcurrentModificationException",
+                Some(e.to_string()),
+            ),
+            _ => exception(ch, "picard.PicardException", Some(e.to_string())),
+        }
+    }
     let mut index = BTreeMap::new();
     let mut groups: Vec<Vec<Vec<String>>> = Vec::new();
-    while rows.has_next(ch)? {
-        let row = rows.next_row(ch)?;
-        if row.fields.len() != LABELS.len() {
+    while rows.hasNext().map_err(|e| header_fault(ch, e))? {
+        let row = rows.next().map_err(|e| header_fault(ch, e))?;
+        if row.getFields().len() != LABELS.len() {
             return Err(exception(
                 ch,
                 "picard.annotation.AnnotationException",
                 Some(format!(
                     "Wrong number of fields in refFlat file  {file} at line {}. Found '{}' but expected '11'.",
-                    rows.current_line_number(),
-                    row.fields.len()
+                    parser.getCurrentLineNumber(),
+                    row.getFields().len()
                 )),
             ));
         }
         let fields: Vec<_> = row
-            .fields
+            .into_fields()
             .into_iter()
             .map(Option::unwrap_or_default)
             .collect();

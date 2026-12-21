@@ -18,3 +18,4 @@ pub mod sha256;
 pub mod toml_subset;
 pub mod tool;
 pub(crate) const ARG_SCHEMA: &[u8] = include_bytes!("../../../layout/args-schema.tsv");
+pub(crate) const NATIVE_HELP: &str = include_str!("../../../layout/native-help.tsv");

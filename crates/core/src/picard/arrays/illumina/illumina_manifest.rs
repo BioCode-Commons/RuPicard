@@ -4,7 +4,8 @@ use super::build37_extended_illumina_manifest::EXTENDED;
 use crate::{
     helpers::{hts_records::exception, hts_vcf::unmapped},
     picard::util::{
-        abstract_input_parser::Fields, basic_input_parser::BasicInputParser,
+        abstract_input_parser::{Fields, InputParser},
+        basic_input_parser::BasicInputParser,
         csv_input_parser::CsvInputParser,
     },
 };
@@ -92,10 +93,15 @@ impl Manifest {
         };
         let mut header = Vec::new();
         let mut loci = 0;
-        let mut parser =
-            CsvInputParser::streams(false, vec![Box::new(open(ch)?)]).map_err(|e| e.raise(ch))?;
-        while parser.has_next().map_err(|e| e.raise(ch))? {
-            let row = parser.next_fields().map_err(|e| e.raise(ch))?;
+        let mut parser = CsvInputParser::streams(false, vec![Box::new(open(ch)?)])
+            .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?;
+        while parser
+            .has_next()
+            .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?
+        {
+            let row = parser
+                .next_fields()
+                .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?;
             let tag = row[0]
                 .as_deref()
                 .ok_or_else(|| {
@@ -167,8 +173,8 @@ impl Manifest {
                 )],
             )?;
         }
-        let parser =
-            CsvInputParser::streams(false, vec![Box::new(input)]).map_err(|e| e.raise(ch))?;
+        let parser = CsvInputParser::streams(false, vec![Box::new(input)])
+            .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?;
         Ok(Self {
             header,
             columns,

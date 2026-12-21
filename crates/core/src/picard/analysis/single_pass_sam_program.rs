@@ -1,7 +1,6 @@
 //! Port of `picard/analysis/SinglePassSamProgram.java` (owner: U-COLLECT).
 //!
-//! The four standalone collectors consume unmapped reads too. References
-//! stay on stock. Charts are optional and drawn after metrics close.
+//! Native collectors share one pass over an alignment stream. Legacy collectors below still use the original transport.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -528,5 +527,110 @@ impl<'a, T: Transport> Metrics<'a, T> {
         }
         writeln!(self.out).map_err(write_error)?;
         self.out.flush().map_err(write_error)
+    }
+}
+
+use crate::helpers::hts_records::AlignmentIo;
+use crate::picard::cmdline::{
+    argumentcollections::required_output_argument_collection::RequiredOutputArgumentCollection,
+    command_line_program::NativeResult,
+};
+use crate::picard::util::sequence_dictionary_utils::SequenceDictionaryUtils;
+use ruhtsjdk::htsjdk::samtools::{
+    SAMFileHeader,
+    reference::{ReferenceSequence, ReferenceSequenceFileWalker},
+    util::IOUtil,
+};
+
+/// Each collector receives the same alignment and reference before any early stop.
+#[allow(non_snake_case)]
+pub trait SinglePassCollector {
+    fn usesNoRefReads(&self) -> bool {
+        true
+    }
+    fn setup(&mut self, header: &SAMFileHeader, input: &str) -> NativeResult<()>;
+    fn acceptRead(
+        &mut self,
+        record: &SAMRecord,
+        reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()>;
+    fn finish(&mut self) -> NativeResult<()>;
+}
+
+pub struct SinglePassSamProgram<'a> {
+    pub input: &'a str,
+    pub io: AlignmentIo,
+    pub assume_sorted: bool,
+    pub stop_after: i64,
+}
+#[allow(non_snake_case)]
+impl SinglePassSamProgram<'_> {
+    pub fn getOutputArgumentCollection<'a>() -> RequiredOutputArgumentCollection<'a> {
+        RequiredOutputArgumentCollection::new()
+    }
+    pub fn setReferenceSequence(&mut self, path: Option<&str>) {
+        self.io.reference = path.map(Into::into);
+    }
+    pub fn doWork(&self, collector: &mut dyn SinglePassCollector) -> NativeResult<()> {
+        self.makeItSo(&mut [collector])
+    }
+    pub fn makeItSo(&self, collectors: &mut [&mut dyn SinglePassCollector]) -> NativeResult<()> {
+        IOUtil::assertFileIsReadable(self.input)?;
+        let mut reader = self.io.reader(self.input)?;
+        let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
+        let mut walker = if let Some(path) = self.io.reference.as_deref() {
+            IOUtil::assertFileIsReadable(path)?;
+            let ref_reader = ReferenceSequenceFileWalker::fromPath(path)?;
+            let dict = header.getSequenceDictionary();
+            if !dict.isEmpty() {
+                SequenceDictionaryUtils::assertSequenceDictionariesEqual(
+                    Some(dict),
+                    self.input,
+                    ref_reader.getSequenceDictionary(),
+                    &path.to_string_lossy(),
+                )?;
+            }
+            Some(ref_reader)
+        } else {
+            None
+        };
+        let order = header.getSortOrder();
+        if order != SortOrder::coordinate && !self.assume_sorted {
+            return Err(format!("File {} should be coordinate sorted but the header says the sort order is {order:?}. If you believe the file to be coordinate sorted you may pass ASSUME_SORTED=true",self.input).into());
+        }
+        let mut all_records = false;
+        for collector in collectors.iter_mut() {
+            collector.setup(&header, self.input)?;
+            all_records |= collector.usesNoRefReads();
+        }
+        for (index, item) in reader.iterator()?.enumerate() {
+            let record = item?;
+            let reference = if let Some(w) = walker.as_mut() {
+                let i = record.getReferenceIndex()?;
+                if i == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX {
+                    None
+                } else {
+                    Some(w.get(i)?)
+                }
+            } else {
+                None
+            };
+            for collector in collectors.iter_mut() {
+                collector.acceptRead(&record, reference)?;
+            }
+            if self.stop_after > 0 && (index as i64) + 1 >= self.stop_after {
+                break;
+            }
+            if !all_records
+                && record.getReferenceIndex()? == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX
+            {
+                break;
+            }
+        }
+        drop(reader);
+        for collector in collectors {
+            collector.finish()?;
+        }
+        Ok(())
     }
 }

@@ -1,1 +1,88 @@
-//! Reserved for picard/reference/NonNFastaSize.java.
+//! Port of picard/reference/NonNFastaSize.java.
+use crate::helpers::hts_records::{field, paths};
+use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program, check_files};
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+use ruhtsjdk::htsjdk::samtools::{
+    reference::ReferenceSequenceFileFactory,
+    util::{
+        IntervalList, IntervalListReferenceSequenceMask, ReferenceSequenceMask,
+        WholeGenomeReferenceSequenceMask,
+    },
+};
+use rupicard_boundary::{
+    channel::{Fault, Transport},
+    value::Value,
+};
+use std::io::Write;
+const CLASS: &str = "picard.reference.NonNFastaSize";
+#[derive(Default)]
+pub struct NonNFastaSize;
+#[allow(non_snake_case)]
+impl NonNFastaSize {
+    pub fn doWork(input: &str, output: &str, intervals: Option<&str>) -> NativeResult<()> {
+        check_files(&[input], Some(output))?;
+        if let Some(path) = intervals {
+            check_files(&[path], Some(output))?;
+        }
+        let mut reference = ReferenceSequenceFileFactory::getReferenceSequenceFile(input)?;
+        let list = intervals.map(IntervalList::fromFile).transpose()?;
+        let selected = list
+            .as_ref()
+            .map(IntervalListReferenceSequenceMask::new)
+            .transpose()?;
+        let dict = reference
+            .getSequenceDictionary()
+            .cloned()
+            .ok_or("Reference sequence dictionary is missing")?;
+        let whole = WholeGenomeReferenceSequenceMask::new(&dict);
+        let mask: &dyn ReferenceSequenceMask = match &selected {
+            Some(m) => m,
+            None => &whole,
+        };
+        let mut count = 0_i64;
+        for record in dict.getSequences() {
+            let name = record
+                .getSequenceName()
+                .ok_or("Reference name is missing")?;
+            let seq = reference
+                .getSequence(name)?
+                .ok_or_else(|| format!("Missing reference sequence {name}"))?;
+            let index = seq.getContigIndex();
+            let bases = seq.getBases();
+            let mut i = 0;
+            while i < bases.len() {
+                let position = (i as i32).wrapping_add(1);
+                if mask.get(index, position)? {
+                    count += i64::from(!bases[i].eq_ignore_ascii_case(&b'N'));
+                    i += 1;
+                } else {
+                    // Both masks are 1-based. Jump across a gap only after
+                    // get has validated this contig and its interval bounds.
+                    let next = mask.nextPosition(index, position)?;
+                    if next < 0 {
+                        break;
+                    }
+                    i = (next - 1) as usize;
+                }
+            }
+        }
+        let mut writer = IOUtil::openFileForBufferedWriting(output)?;
+        writeln!(writer, "{count}")?;
+        writer.flush()?;
+        writer.get_mut().close()?;
+        Ok(())
+    }
+}
+impl<T: Transport> Program<T> for NonNFastaSize {
+    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
+        let (input, output) = paths(clp, CLASS)?;
+        let intervals = match field(clp, CLASS, "INTERVALS")? {
+            Value::Null => None,
+            Value::File(f) => Some(f.to_string_lossy()),
+            _ => return Err(Fault::InvalidInput("Invalid INTERVALS".into())),
+        };
+        Self::doWork(&input, &output, intervals.as_deref())
+            .map(|_| 0)
+            .map_err(|e| Fault::InvalidInput(e.to_string()))
+    }
+}

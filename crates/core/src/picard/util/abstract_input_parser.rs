@@ -1,26 +1,20 @@
-//! Port of `picard/util/AbstractInputParser.java` (owner: U-TEXT).
-use crate::picard::picard_exception::{picard_exception_from, throwable, throwable_from};
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    wire::JavaString,
-};
-
+//! Native implementation of picard.util.AbstractInputParser.
+#![allow(non_snake_case)]
+use super::{csv_input_parser::CsvInputParser, tabbed_input_parser::TabbedInputParser};
+use std::{fmt, io};
 pub type Fields = Vec<Option<String>>;
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Delimiter {
     Whitespace,
     Csv,
     Tab,
 }
-
 pub struct AbstractInputParser {
-    pub delimiter: Delimiter,
-    pub grouped: bool,
-    pub word_count: usize,
-    pub skip_blank_lines: bool,
+    delimiter: Delimiter,
+    grouped: bool,
+    word_count: i32,
+    skip_blank_lines: bool,
 }
-
 impl AbstractInputParser {
     pub fn new(delimiter: Delimiter, grouped: bool) -> Self {
         Self {
@@ -30,39 +24,85 @@ impl AbstractInputParser {
             skip_blank_lines: true,
         }
     }
-
-    pub fn is_comment(line: &str) -> bool {
-        line.starts_with('#')
-    }
-
-    fn delimiter(&self, b: u8) -> bool {
-        match self.delimiter {
-            Delimiter::Whitespace => matches!(b, b' ' | b'\t'),
-            Delimiter::Tab => b == b'\t',
-            Delimiter::Csv => b == b',',
-        }
-    }
-
-    pub fn calculate_word_count(&self, line: &str) -> usize {
+    pub fn calculateWordCount(&mut self, line: &str) {
+        let mut words = 0_i32;
         let mut delimiter = true;
-        let mut count = 0;
         for b in line.bytes() {
-            let next = self.delimiter(b);
-            if delimiter && (!next || !self.grouped) {
-                count += 1;
+            let next = self.isDelimiter(b);
+            if delimiter && (!next || !self.isTreatGroupedDelimitersAsOne()) {
+                words = words.wrapping_add(1);
             }
             delimiter = next;
         }
-        count + usize::from(delimiter && !self.grouped)
-    }
-
-    /// The final empty field counts towards the inferred width but never
-    /// causes an assignment. At a delimiter Picard increments even on failure.
-    pub fn parse_line(&mut self, line: &str, file: &str) -> Result<Fields, ParseError> {
-        if self.word_count == 0 {
-            self.word_count = self.calculate_word_count(line);
+        if delimiter && !self.isTreatGroupedDelimitersAsOne() {
+            words = words.wrapping_add(1);
         }
-        let mut out = Vec::with_capacity(self.word_count);
+        self.setWordCount(words);
+    }
+    pub fn isComment(line: &str) -> bool {
+        line.starts_with('#')
+    }
+    pub fn isBlank(line: &str) -> bool {
+        line.is_empty()
+    }
+    pub fn isDelimiter(&self, b: u8) -> bool {
+        match self.delimiter {
+            Delimiter::Whitespace => matches!(b, b' ' | b'\t'),
+            Delimiter::Csv => CsvInputParser::isDelimiter(b),
+            Delimiter::Tab => TabbedInputParser::isDelimiter(b),
+        }
+    }
+    pub fn getWordCount(&self) -> i32 {
+        self.word_count
+    }
+    pub fn setWordCount(&mut self, count: i32) {
+        self.word_count = count;
+    }
+    pub fn isTreatGroupedDelimitersAsOne(&self) -> bool {
+        self.grouped
+    }
+    pub fn setTreatGroupedDelimitersAsOne(&mut self, grouped: bool) {
+        self.grouped = grouped;
+    }
+    pub fn isSkipBlankLines(&self) -> bool {
+        self.skip_blank_lines
+    }
+    pub fn setSkipBlankLines(&mut self, skip: bool) {
+        self.skip_blank_lines = skip;
+    }
+}
+pub trait InputParser {
+    fn close(&mut self);
+    fn readNextLine(&mut self) -> Result<Option<String>, ParseError>;
+    fn getFileName(&self) -> &str;
+    fn config(&mut self) -> &mut AbstractInputParser;
+    fn has_next(&mut self) -> Result<bool, ParseError>;
+    fn is_iterating(&self) -> bool;
+    fn iterator(&mut self) -> Result<(), ParseError> {
+        if self.is_iterating() {
+            return Err(ParseError::AlreadyIterating);
+        }
+        self.has_next().map(|_| ())
+    }
+    fn advance(&mut self) -> Result<Option<Fields>, ParseError> {
+        while let Some(line) = self.readNextLine()? {
+            if (self.config().isSkipBlankLines() && AbstractInputParser::isBlank(&line))
+                || AbstractInputParser::isComment(&line)
+            {
+                continue;
+            }
+            return self.parseLine(&line).map(Some);
+        }
+        Ok(None)
+    }
+    fn parseLine(&mut self, line: &str) -> Result<Fields, ParseError> {
+        let config = self.config();
+        if config.getWordCount() == 0 {
+            config.calculateWordCount(line);
+        }
+        let count = config.getWordCount();
+        let width = usize::try_from(count).map_err(|_| ParseError::NegativeWidth(count))?;
+        let mut parts = Vec::with_capacity(width);
         let mut start = 0;
         for (i, byte) in line
             .bytes()
@@ -70,27 +110,28 @@ impl AbstractInputParser {
             .chain(std::iter::once((line.len(), 0)))
         {
             let end = i == line.len();
-            if !end && !self.delimiter(byte) {
+            if !end && !config.isDelimiter(byte) {
                 continue;
             }
-            if start != i || (!self.grouped && !end) {
-                if out.len() == self.word_count {
+            // The final empty field changes the inferred width without assigning a value.
+            if start != i || (!end && !config.isTreatGroupedDelimitersAsOne()) {
+                if parts.len() == width {
+                    // Delimiter assignments increment the index before checking bounds.
                     return Err(ParseError::Wide {
-                        file: file.into(),
-                        line: line.into(),
-                        width: out.len(),
-                        index: out.len() + usize::from(!end),
+                        file: self.getFileName().to_owned(),
+                        line: line.to_owned(),
+                        width,
+                        index: width + usize::from(!end),
                     });
                 }
-                out.push((i != start).then(|| line[start..i].to_owned()));
+                parts.push((start != i).then(|| line[start..i].to_owned()));
             }
             start = i + 1;
         }
-        out.resize(self.word_count, None);
-        Ok(out)
+        parts.resize(width, None);
+        Ok(parts)
     }
 }
-
 #[derive(Debug)]
 pub enum ParseError {
     EmptyInputs,
@@ -103,65 +144,39 @@ pub enum ParseError {
         width: usize,
         index: usize,
     },
-    Read(String, std::io::Error),
+    Read(String, io::Error),
+    NegativeWidth(i32),
+    Open(String, String),
 }
-
-impl ParseError {
-    pub fn raise<T: Transport>(self, ch: &mut Channel<T>) -> Fault {
-        let (class, message) = match self {
-            Self::EmptyInputs => (
-                "java.lang.IllegalArgumentException",
-                "At least one input must be specified.",
-            ),
-            Self::AlreadyIterating => (
-                "java.lang.IllegalStateException",
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyInputs => f.write_str("At least one input must be specified."),
+            Self::AlreadyIterating => f.write_str(
                 "iterator() method can only be called once, before thefirst call to hasNext()",
             ),
-            Self::Exhausted => {
-                return throwable(ch, "java.util.NoSuchElementException", None, None);
-            }
-            Self::Remove => (
-                "java.lang.UnsupportedOperationException",
-                "Remove() not supported.",
-            ),
+            Self::Exhausted => f.write_str("NoSuchElementException"),
+            Self::Remove => f.write_str("Remove() not supported."),
             Self::Wide {
                 file,
                 line,
                 width,
                 index,
-            } => {
-                let message = format!(
-                    "Unexpected number of elements found when parsing file {file}: {index}.  Expected a maximum of {width} elements per line:{line}"
-                );
-                let cause = format!("Index {width} out of bounds for length {width}");
-                return match throwable(
-                    ch,
-                    "java.lang.ArrayIndexOutOfBoundsException",
-                    Some(&JavaString::of(&cause)),
-                    None,
-                ) {
-                    Fault::Thrown(t) => picard_exception_from(ch, &JavaString::of(&message), &t),
-                    f => f,
-                };
-            }
-            Self::Read(file, error) => {
-                let io = throwable(
-                    ch,
-                    "java.io.IOException",
-                    Some(&JavaString::of(&error.to_string())),
-                    None,
-                );
-                let Fault::Thrown(t) = io else { return io };
-                return match throwable_from(ch, "htsjdk.samtools.util.RuntimeIOException", &t) {
-                    Fault::Thrown(t) => picard_exception_from(
-                        ch,
-                        &JavaString::of(&format!("Error reading from file {file}")),
-                        &t,
-                    ),
-                    f => f,
-                };
-            }
-        };
-        throwable(ch, class, Some(&JavaString::of(message)), None)
+            } => write!(
+                f,
+                "Unexpected number of elements found when parsing file {file}: {index}.  Expected a maximum of {width} elements per line:{line}"
+            ),
+            Self::Read(file, _) => write!(f, "Error reading from file {file}"),
+            Self::NegativeWidth(width) => write!(f, "{width}"),
+            Self::Open(file, detail) => write!(f, "Error opening file: {file} ({detail})"),
+        }
+    }
+}
+impl std::error::Error for ParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Read(_, error) => Some(error),
+            _ => None,
+        }
     }
 }

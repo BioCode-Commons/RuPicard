@@ -1206,6 +1206,7 @@ version = "0.0.0"
 name = "rupicard-core"
 version = "0.0.0"
 dependencies = [
+ "commons-math",
  "ruhtsjdk",
  "rupicard-boundary",
  "rupicard-jdk",

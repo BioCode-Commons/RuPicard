@@ -1,10 +1,7 @@
 //! Port of `picard/util/SeriesStats.java` (owner: U-BASE).
 
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_jdk::java::lang::{jls, math};
 use rupicard_jdk::java::util::tree_map::{NaturalDouble, TreeMap};
-use rupicard_spi::functions;
 
 /// Statistics of a series of numbers. The bins have `Double`'s order: -0.0 and 0.0 have a bin each,
 /// and all NaNs share the last one.
@@ -30,6 +27,7 @@ impl Default for SeriesStats {
     }
 }
 
+#[allow(non_snake_case)]
 impl SeriesStats {
     pub fn new() -> Self {
         SeriesStats::default()
@@ -55,28 +53,28 @@ impl SeriesStats {
         }
     }
 
-    pub fn get_last(&self) -> f64 {
+    pub fn getLast(&self) -> f64 {
         self.last
     }
 
-    pub fn get_count(&self) -> i32 {
+    pub fn getCount(&self) -> i32 {
         self.count
     }
 
-    pub fn get_min(&self) -> f64 {
+    pub fn getMin(&self) -> f64 {
         if self.count != 0 { self.min } else { f64::NAN }
     }
 
-    pub fn get_max(&self) -> f64 {
+    pub fn getMax(&self) -> f64 {
         if self.count != 0 { self.max } else { f64::NAN }
     }
 
     /// The number of different values.
-    pub fn get_uniq(&self) -> i32 {
+    pub fn getUniq(&self) -> i32 {
         self.bins.size() as i32
     }
 
-    pub fn get_mean(&self) -> f64 {
+    pub fn getMean(&self) -> f64 {
         if self.count != 0 {
             self.sum / f64::from(self.count)
         } else {
@@ -84,12 +82,12 @@ impl SeriesStats {
         }
     }
 
-    pub fn get_median(&self) -> f64 {
-        self.get_percentile(50.0)
+    pub fn getMedian(&self) -> f64 {
+        self.getPercentile(50.0)
     }
 
     /// The value at a percentile; the greatest one for an index outside the series.
-    pub fn get_percentile(&self, percentile: f64) -> f64 {
+    pub fn getPercentile(&self, percentile: f64) -> f64 {
         if self.count == 0 {
             return f64::NAN;
         }
@@ -113,17 +111,16 @@ impl SeriesStats {
     }
 
     /// The standard deviation. The squares are added in the order of the bins.
-    pub fn get_std<T: Transport>(&self, ch: &mut Channel<T>, caps: &Caps) -> Result<f64, Fault> {
+    pub fn getStd(&self) -> f64 {
         if self.count == 0 {
-            return Ok(f64::NAN);
+            return f64::NAN;
         }
-        let mean = self.get_mean();
-        let deviations: Vec<f64> = self.bins.entrySet().map(|(v, _)| v - mean).collect();
-        let squares = functions::pow_to(ch, caps, &deviations, 2.0)?;
+        let mean = self.getMean();
         let mut vsum = 0.0;
-        for (square, (_, size)) in squares.iter().zip(self.bins.entrySet()) {
-            vsum += square * *size as f64;
+        for (value, size) in self.bins.entrySet() {
+            let deviation = *value - mean;
+            vsum += (deviation * deviation) * *size as f64;
         }
-        Ok(math::sqrt(vsum / f64::from(self.count)))
+        (vsum / f64::from(self.count)).sqrt()
     }
 }

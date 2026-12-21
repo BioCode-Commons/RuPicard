@@ -149,3 +149,24 @@ impl Ranges {
         })
     }
 }
+
+pub struct ReadEndsForMarkDuplicates;
+#[allow(non_snake_case)]
+impl ReadEndsForMarkDuplicates {
+    pub fn isSingleEndReadKnownFragment(
+        rec: &SAMRecord,
+    ) -> crate::picard::cmdline::command_line_program::NativeResult<bool> {
+        use super::super::mark_duplicates_for_flow_helper::MarkDuplicatesForFlowHelper;
+        if rec.getReadUnmappedFlag() || rec.getReadPairedFlag() {
+            return Ok(false);
+        }
+        if MarkDuplicatesForFlowHelper::isAdapterClipped(rec)? {
+            return Ok(true);
+        }
+        Ok(if rec.getReadNegativeStrandFlag() {
+            rec.getStart() != rec.getUnclippedStart()?
+        } else {
+            rec.getEnd()? != rec.getUnclippedEnd()?
+        })
+    }
+}

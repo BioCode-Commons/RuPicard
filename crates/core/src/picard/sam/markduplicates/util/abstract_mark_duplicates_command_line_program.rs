@@ -211,3 +211,149 @@ impl Programs {
             .map(|&i| self.chained[i].clone())
     }
 }
+
+// Shared native operations for collecting metrics from already marked reads.
+use super::library_id_generator::LibraryIdGenerator;
+use crate::picard::{
+    cmdline::command_line_program::NativeResult, sam::duplication_metrics_factory::Metrics,
+};
+use ruhtsjdk::htsjdk::samtools::{
+    SAMRecord,
+    metrics::{MetricBase, MetricField, MetricsFile, StringHeader},
+    util::FormatValue,
+};
+
+pub struct AbstractMarkDuplicatesCommandLineProgram;
+#[allow(non_snake_case)]
+impl AbstractMarkDuplicatesCommandLineProgram {
+    pub fn addReadToLibraryMetrics<'a>(
+        rec: &SAMRecord,
+        header: &SAMFileHeader,
+        libs: &'a mut LibraryIdGenerator,
+        flow: bool,
+    ) -> NativeResult<&'a mut Metrics> {
+        let name = LibraryIdGenerator::getLibraryName(header, rec)?;
+        let m = libs.row(name, flow);
+        m.addReadToLibraryMetrics(rec)?;
+        Ok(m)
+    }
+    pub fn addSingletonToCount(libs: &mut LibraryIdGenerator) {
+        libs.getDuplicateCountHist().increment(1.);
+        libs.getNonOpticalDuplicateCountHist().increment(1.);
+    }
+    pub(crate) fn trackDuplicateCounts(size: i32, optical: i32, libs: &mut LibraryIdGenerator) {
+        libs.getDuplicateCountHist().increment(f64::from(size));
+        let other = size.wrapping_sub(optical);
+        if other > 0 {
+            libs.getNonOpticalDuplicateCountHist()
+                .increment(f64::from(other));
+        }
+        if optical > 0 {
+            libs.getOpticalDuplicateCountHist()
+                .increment(f64::from(optical) + 1.);
+        }
+    }
+    pub fn finalizeAndWriteMetrics(
+        libs: &mut LibraryIdGenerator,
+        file: &mut MetricsFile<f64>,
+        path: &str,
+    ) -> NativeResult<()> {
+        for (key, value) in &mut libs.metrics {
+            let m = value.base_mut();
+            m.read_pairs_examined /= 2;
+            m.read_pair_duplicates /= 2;
+            if let Some(bin) = libs.ids.get(&key.0).and_then(|id| libs.optical.get(id)) {
+                m.read_pair_optical_duplicates = bin.getValue() as i64;
+            }
+            value.calculateDerivedFields()?;
+            file.addMetric(Self::bean(value));
+        }
+        if libs.metrics.len() == 1
+            && let Some(m) = libs.metrics.values_mut().next()
+        {
+            file.setHistogram(m.calculateRoiHistogram());
+        }
+        file.addHistogram(libs.sets.clone());
+        file.addHistogram(libs.optical_sets.clone());
+        file.addHistogram(libs.non_optical_sets.clone());
+        file.writeFile(path)
+            .map_err(|e| format!("Could not write metrics to file: {path}: {e}"))?;
+        Ok(())
+    }
+    fn bean(value: &Metrics) -> MetricBase {
+        let m = value.base();
+        let mut fields = vec![
+            MetricField::new(
+                "LIBRARY",
+                m.library
+                    .clone()
+                    .map_or(FormatValue::Null, FormatValue::String),
+            ),
+            MetricField::new("UNPAIRED_READS_EXAMINED", m.unpaired_reads_examined),
+            MetricField::new("READ_PAIRS_EXAMINED", m.read_pairs_examined),
+            MetricField::new(
+                "SECONDARY_OR_SUPPLEMENTARY_RDS",
+                m.secondary_or_supplementary_rds,
+            ),
+            MetricField::new("UNMAPPED_READS", m.unmapped_reads),
+            MetricField::new("UNPAIRED_READ_DUPLICATES", m.unpaired_read_duplicates),
+            MetricField::new("READ_PAIR_DUPLICATES", m.read_pair_duplicates),
+            MetricField::new(
+                "READ_PAIR_OPTICAL_DUPLICATES",
+                m.read_pair_optical_duplicates,
+            ),
+            MetricField::new(
+                "PERCENT_DUPLICATION",
+                m.percent_duplication
+                    .map_or(FormatValue::Null, FormatValue::Double),
+            ),
+            MetricField::new(
+                "ESTIMATED_LIBRARY_SIZE",
+                m.estimated_library_size
+                    .map_or(FormatValue::Null, FormatValue::Long),
+            ),
+        ];
+        if let Metrics::Flow(f) = value {
+            let mut first = vec![
+                MetricField::new("UNPAIRED_WITH_TLEN", f.unpaired_with_tlen),
+                MetricField::new("UNPAIRED_DUPS_WITHOUT_TLEN", f.unpaired_dups_without_tlen),
+                MetricField::new("UNPAIRED_DUPS_WITH_TLEN", f.unpaired_dups_with_tlen),
+                MetricField::new(
+                    "UNPAIRED_DUP_RATE_WITHOUT_TLEN",
+                    f.unpaired_dup_rate_without_tlen
+                        .map_or(FormatValue::Null, FormatValue::Double),
+                ),
+                MetricField::new(
+                    "UNPAIRED_DUP_RATE_WITH_TLEN",
+                    f.unpaired_dup_rate_with_tlen
+                        .map_or(FormatValue::Null, FormatValue::Double),
+                ),
+            ];
+            first.append(&mut fields);
+            MetricBase::withFields("picard.sam.FlowBasedDuplicationMetrics", first)
+        } else {
+            MetricBase::withFields("picard.sam.DuplicationMetrics", fields)
+        }
+    }
+}
+
+impl LibraryIdGenerator {
+    pub(crate) fn write<T: Transport>(
+        mut self,
+        clp: &mut Clp<'_, T>,
+        _caps: &Caps,
+        path: &str,
+    ) -> Result<(), Fault> {
+        let mut file = MetricsFile::new();
+        for h in clp.default_headers() {
+            file.addHeader(
+                StringHeader::withValue(&h.to_string_lossy())
+                    .map_err(|e| Fault::Internal(e.to_string()))?,
+            );
+        }
+        AbstractMarkDuplicatesCommandLineProgram::finalizeAndWriteMetrics(
+            &mut self, &mut file, path,
+        )
+        .map_err(|e| Fault::Internal(e.to_string()))
+    }
+}

@@ -590,11 +590,19 @@ fn write<T: Transport>(
         let mut failure = None;
         for _ in 0..64 {
             let item = (|| {
-                if index >= manifest.loci || !manifest.parser.has_next().map_err(|e| e.raise(ch))? {
+                if index >= manifest.loci
+                    || !manifest
+                        .parser
+                        .has_next()
+                        .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?
+                {
                     done = true;
                     return Ok(());
                 }
-                let row = manifest.parser.next_fields().map_err(|e| e.raise(ch))?;
+                let row = manifest
+                    .parser
+                    .next_fields()
+                    .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?;
                 let assay = Assay::parse(ch, &manifest.columns, row)?;
                 let r = Extended::read(ch, assay)?;
                 let k = egt.names.get(&r.assay.name).ok_or_else(|| {

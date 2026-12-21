@@ -42,22 +42,7 @@ pub(crate) fn read_beans<T: Transport>(
         .map_err(|e| Fault::Internal(format!("metrics input after preflight: {e}")))?
         .read_to_end(&mut data)
         .map_err(|e| Fault::Internal(format!("reading metrics: {e}")))?;
-    let text = String::from_utf8_lossy(&data);
-    let key = text
-        .split(['\n', '\r'])
-        .find_map(|l| l.trim().strip_prefix("## HISTOGRAM\t"))
-        .map(str::trim);
-    match key {
-        Some("java.lang.Double") => rows::<f64>(&data),
-        Some("java.lang.Float") => rows::<f32>(&data),
-        Some("java.lang.Long") => rows::<i64>(&data),
-        Some("java.lang.Short") => rows::<i16>(&data),
-        Some("java.lang.String") => rows::<String>(&data),
-        Some("java.lang.Character") => rows::<char>(&data),
-        Some("java.lang.Boolean") => rows::<bool>(&data),
-        _ => rows::<i32>(&data),
-    }
-    .map_err(|e| read_error(ch, e.to_string()))
+    parse_native_beans(&data).map_err(|e| read_error(ch, e.to_string()))
 }
 
 // Observed for casts between Picard beans in the launcher's application loader.
@@ -752,3 +737,28 @@ const SCHEMAS: &[(&str, &[Group])] = &[
         (Long, false, "TOTAL_MENDELIAN_VIOLATIONS"),
     ]),
 ];
+
+pub(crate) fn read_native_beans(path: &str) -> std::io::Result<Vec<MetricBase>> {
+    let mut data = Vec::new();
+    IOUtil::openFileForBufferedReading(path)
+        .map_err(std::io::Error::other)?
+        .read_to_end(&mut data)?;
+    parse_native_beans(&data)
+}
+fn parse_native_beans(data: &[u8]) -> std::io::Result<Vec<MetricBase>> {
+    let text = String::from_utf8_lossy(data);
+    let key = text
+        .split(['\n', '\r'])
+        .find_map(|l| l.trim().strip_prefix("## HISTOGRAM\t"))
+        .map(str::trim);
+    match key {
+        Some("java.lang.Double") => rows::<f64>(data),
+        Some("java.lang.Float") => rows::<f32>(data),
+        Some("java.lang.Long") => rows::<i64>(data),
+        Some("java.lang.Short") => rows::<i16>(data),
+        Some("java.lang.String") => rows::<String>(data),
+        Some("java.lang.Character") => rows::<char>(data),
+        Some("java.lang.Boolean") => rows::<bool>(data),
+        _ => rows::<i32>(data),
+    }
+}

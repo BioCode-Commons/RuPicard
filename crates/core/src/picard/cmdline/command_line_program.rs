@@ -887,3 +887,60 @@ pub fn check_files(inputs: &[&str], output: Option<&str>) -> NativeResult<()> {
     }
     Ok(())
 }
+
+/// Program metadata carried by a native command's alignment output.
+pub struct NativeCommandLine<'a> {
+    pub name: &'a str,
+    pub command: &'a str,
+    pub legacy: bool,
+}
+#[allow(non_snake_case)]
+impl NativeCommandLine<'_> {
+    pub fn getVersion(&self) -> &'static str {
+        if self.legacy {
+            "3.5.0"
+        } else {
+            "Version:3.5.0"
+        }
+    }
+    pub fn getPGRecord(
+        &self,
+        header: &ruhtsjdk::htsjdk::samtools::SAMFileHeader,
+    ) -> ruhtsjdk::htsjdk::samtools::SAMProgramRecord {
+        use ruhtsjdk::htsjdk::samtools::{PgIdGenerator, SAMProgramRecord};
+        let mut record =
+            SAMProgramRecord::new(PgIdGenerator::new(header).getNonCollidingId(self.name));
+        record.setProgramName(Some(self.name));
+        record.setCommandLine(Some(self.command));
+        record.setProgramVersion(Some(self.getVersion()));
+        record
+    }
+}
+
+pub fn parse_native_double(value: &str) -> NativeResult<f64> {
+    use rupicard_jdk::java::lang::{double::parseDouble, j_str::JStr};
+    Ok(parseDouble(&JStr::from(value)).map_err(|_| format!("For input string: {value:?}"))?)
+}
+pub fn native_double_text(v: f64) -> String {
+    if v.is_nan() {
+        return "NaN".into();
+    }
+    if v.is_infinite() {
+        return if v.is_sign_negative() {
+            "-Infinity"
+        } else {
+            "Infinity"
+        }
+        .into();
+    }
+    if v == 0.0 || (0.001..1.0e7).contains(&v.abs()) {
+        return format!("{v:?}");
+    }
+    let s = format!("{v:E}");
+    let (n, e) = s.split_once('E').expect("finite exponential");
+    if n.contains('.') {
+        s
+    } else {
+        format!("{n}.0E{e}")
+    }
+}

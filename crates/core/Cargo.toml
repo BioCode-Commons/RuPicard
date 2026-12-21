@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+commons-math = { path = "../../Commons Math" }
 rupicard-boundary = { path = "../boundary" }
 rupicard-jdk = { path = "../jdk" }
 rupicard-spi = { path = "../spi" }

@@ -507,6 +507,7 @@ def plan(model):
                     out.append("%smod %s;\n" % ("" if kind == "private-file" else "pub ", ident(name)))
             if crate == "rupicard" and not d:
                 out.append('pub(crate) const ARG_SCHEMA: &[u8] = include_bytes!("../../../layout/args-schema.tsv");\n')
+                out.append('pub(crate) const NATIVE_HELP: &str = include_str!("../../../layout/native-help.tsv");\n')
             body = "".join(out)
             if d == "":
                 doc = "//! RuPicard crate `%s`.\n" % ("rupicard" if crate == "rupicard" else "rupicard-" + crate)

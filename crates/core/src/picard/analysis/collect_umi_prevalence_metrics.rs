@@ -1,175 +1,143 @@
-//! Port of `picard/analysis/CollectUmiPrevalenceMetrics.java` (owner: T30).
-//!
-//! Filtering precedes duplicate sorting. The two progress loggers count
-//! accepted records and completed sets respectively.
-use crate::helpers::hts_dupmisc::{DuplicateSort, Locations, record_error};
-use crate::helpers::{hts_metrics2::Report, hts_records as hts, hts_sort::info};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::nio::picard_hts_path::PicardHtsPath;
-use crate::picard::sam::markduplicates::util::optical_duplicate_finder::Progress;
-use ruhtsjdk::htsjdk::samtools::util::Histogram;
-use ruhtsjdk::htsjdk::samtools::{SAMRecord, SAMUtils, SAMUtilsError, SamReader};
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_spi::{bytes, runtime};
-use std::collections::BTreeSet;
+//! UMI prevalence among duplicate sets, in Picard's filtering order.
+use crate::{
+    helpers::hts_records::AlignmentIo,
+    picard::{
+        cmdline::command_line_program::NativeResult,
+        filter::{
+            counting_filter::CountingFilter, counting_filter_wrapper::CountingFilterWrapper,
+            counting_map_q_filter::CountingMapQFilter,
+            counting_paired_filter::CountingPairedFilter,
+        },
+    },
+};
+use ruhtsjdk::htsjdk::samtools::{
+    DuplicateSetIterator, SAMRecord, SAMUtils, SamReader, SamReaderError,
+    metrics::MetricsFile,
+    util::{CloseableIterator, Histogram, IOUtil},
+};
+use std::{collections::HashSet, iter::Peekable};
 
-const CLASS: &str = "picard.analysis.CollectUmiPrevalenceMetrics";
-
-#[derive(Default)]
-pub struct CollectUmiPrevalenceMetrics;
-
-struct Filters {
-    mq: i32,
-    tag: String,
-    quality: String,
-    bq: i32,
-    paired: bool,
-    unaligned: i64,
-    low_mq: i64,
-    secondary: i64,
-    missing: i64,
-    poor: i64,
-    unpaired: i64,
+pub struct BarcodeQualityFilter<'a> {
+    pub tag: &'a str,
+    minimum: i32,
 }
-
-impl Filters {
-    fn accept(&mut self, r: &SAMRecord) -> Result<bool, SAMUtilsError> {
-        // AggregateFilter stops at the first rejection. Picard's quality
-        // filter returns !badQuality, including for an empty quality string.
-        let count = if r.getReadUnmappedFlag() {
-            &mut self.unaligned
-        } else if r.getMappingQuality() < self.mq {
-            &mut self.low_mq
-        } else if r.isSecondaryOrSupplementary() {
-            &mut self.secondary
-        } else if !r.hasAttribute(&self.tag)? {
-            &mut self.missing
-        } else if let Some(q) = r.getStringAttribute(&self.quality)?
-            && (if q.contains(' ') {
-                SAMUtils::fastqToPhred(q.replace(' ', "").as_str())
-            } else {
-                SAMUtils::fastqToPhred(q)
-            })?
-            .is_some_and(|scores| scores.iter().all(|&s| i32::from(s) >= self.bq))
-        {
-            &mut self.poor
-        } else if self.paired && (!r.getReadPairedFlag() || r.getMateUnmappedFlag()?) {
-            &mut self.unpaired
-        } else {
-            return Ok(true);
-        };
-        *count = count.wrapping_add(1);
-        Ok(false)
+#[allow(non_snake_case)]
+impl<'a> BarcodeQualityFilter<'a> {
+    pub fn new(tag: &'a str, minimum: i32) -> Self {
+        Self { tag, minimum }
     }
-
-    fn log<T: Transport>(&self, ch: &mut Channel<T>, sets: i64) -> Result<(), Fault> {
-        info(ch, CLASS, "Iteration done. Emitting metrics.")?;
-        for (pattern, count) in [
-            ("Processed %d sets", sets),
-            ("Filtered %d unpaired reads", self.unpaired),
-            ("Filtered %d unaligned reads", self.unaligned),
-            ("Filtered %d low mapQ reads", self.low_mq),
-            (
-                "Filtered %d Secondary or Supplementary reads",
-                self.secondary,
-            ),
-            ("Filtered %d reads that had no UMI tag", self.missing),
-            ("Filtered %d reads that had poor quality UMI", self.poor),
-        ] {
-            let line = runtime::format(ch, pattern, &[Value::Long(count)])?;
-            info(ch, CLASS, &line.to_string_lossy())?;
+    pub fn filterOut(&self, r: &SAMRecord) -> NativeResult<bool> {
+        if !r.hasAttribute(self.tag)? {
+            return Ok(false);
         }
-        Ok(())
+        let quality = r
+            .getStringAttribute(self.tag)?
+            .ok_or("NullPointerException: null barcode quality")?;
+        let scores = SAMUtils::fastqToPhred(quality.replace(' ', "").as_str())?
+            .ok_or("NullPointerException: null barcode qualities")?;
+        // The reference returns !badQuality. A present tag with no low scores is rejected.
+        Ok(!scores.iter().any(|&q| i32::from(q) < self.minimum))
+    }
+    pub fn filterOutPair(&self, a: &SAMRecord, b: &SAMRecord) -> NativeResult<bool> {
+        Ok(self.filterOut(a)? && self.filterOut(b)?)
     }
 }
+pub struct UMITagPresentFilter<'a> {
+    pub tag: &'a str,
+}
+#[allow(non_snake_case)]
+impl UMITagPresentFilter<'_> {
+    pub fn filterOut(&self, r: &SAMRecord) -> NativeResult<bool> {
+        Ok(!r.hasAttribute(self.tag)?)
+    }
+    pub fn filterOutPair(&self, a: &SAMRecord, b: &SAMRecord) -> NativeResult<bool> {
+        Ok(self.filterOut(a)? && self.filterOut(b)?)
+    }
+}
+struct Filtered<I: Iterator>(Peekable<I>);
+impl<I: Iterator> Iterator for Filtered<I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}
+impl<I: Iterator> CloseableIterator for Filtered<I> {
+    fn hasNext(&mut self) -> bool {
+        self.0.peek().is_some()
+    }
+    fn close(&mut self) {}
+}
 
-impl<T: Transport> Program<T> for CollectUmiPrevalenceMetrics {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let (
-            Value::HtsPath { raw, .. },
-            Value::File(output),
-            Value::Int(mq),
-            Value::Str(tag),
-            Value::Str(quality),
-            Value::Int(bq),
-            Value::Bool(paired),
-            Value::Int(step),
-        ) = (
-            hts::field(clp, CLASS, "INPUT")?,
-            hts::field(clp, CLASS, "OUTPUT")?,
-            hts::field(clp, CLASS, "MINIMUM_MQ")?,
-            hts::field(clp, CLASS, "BARCODE_TAG")?,
-            hts::field(clp, CLASS, "BARCODE_BQ")?,
-            hts::field(clp, CLASS, "MINIMUM_BARCODE_BQ")?,
-            hts::field(clp, CLASS, "FILTER_UNPAIRED_READS")?,
-            hts::field(clp, CLASS, "PROGRESS_STEP_INTERVAL")?,
-        )
-        else {
-            return Err(Fault::Internal("missing UMI arguments".into()));
+pub struct CollectUmiPrevalenceMetrics<'a> {
+    pub input: &'a str,
+    pub output: &'a str,
+    pub minimum_mq: i32,
+    pub barcode_tag: &'a str,
+    pub barcode_bq: &'a str,
+    pub minimum_barcode_bq: i32,
+    pub filter_unpaired: bool,
+    pub progress_interval: i32,
+    pub io: AlignmentIo,
+    pub file: MetricsFile<i32>,
+}
+#[allow(non_snake_case)]
+impl CollectUmiPrevalenceMetrics<'_> {
+    pub fn doWork(&mut self) -> NativeResult<()> {
+        if let Some(limit) = self.io.max_records {
+            ruhtsjdk::htsjdk::samtools::SAMFileWriterImpl::setDefaultMaxRecordsInRam(limit);
+        }
+        IOUtil::assertFileIsReadable(self.input)?;
+        let mut hist = Histogram::withLabels("numUmis", "duplicateSets");
+        let tag = UMITagPresentFilter {
+            tag: self.barcode_tag,
         };
-        let opts = hts::common(clp)?;
-        let ch = &mut *clp.ch;
-        let input = PicardHtsPath::new(raw).to_file(ch)?.to_string_lossy();
-        let mut filters = Filters {
-            mq,
-            tag: tag.to_string_lossy(),
-            quality: quality.to_string_lossy(),
-            bq,
-            paired,
-            unaligned: 0,
-            low_mq: 0,
-            secondary: 0,
-            missing: 0,
-            poor: 0,
-            unpaired: 0,
+        let qual = BarcodeQualityFilter::new(self.barcode_bq, self.minimum_barcode_bq);
+        let mut aligned = CountingFilterWrapper::new(|r| Ok(r.getReadUnmappedFlag()));
+        let mut mapq = CountingMapQFilter::new(self.minimum_mq);
+        let mut secondary = CountingFilterWrapper::new(|r| Ok(r.isSecondaryOrSupplementary()));
+        let mut present = CountingFilterWrapper::new(|r| tag.filterOut(r));
+        let mut quality = CountingFilterWrapper::new(|r| qual.filterOut(r));
+        let mut paired = CountingPairedFilter::default();
+        let mut reader = self.io.reader(self.input)?;
+        IOUtil::assertFileIsWritable(self.output)?;
+        let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
+        let mut reject = |r: &SAMRecord| -> NativeResult<bool> {
+            Ok(aligned.filterOut(r)?
+                || mapq.filterOut(r)?
+                || secondary.filterOut(r)?
+                || present.filterOut(r)?
+                || quality.filterOut(r)?
+                || (self.filter_unpaired && paired.filterOut(r)?))
         };
-        let mut progress = Progress::new(ch, i64::from(step), "examined", "duplicate sets", true)?;
-        let mut representatives = Locations::default();
-        let mut hist = Histogram::new();
-        {
-            let mut reader = hts::pipeline_reader(ch, &input, &opts.validation_stringency)?;
-            bytes::assert_file_is_writable(ch, &output)?;
-            let header = reader
-                .getSharedFileHeader()
-                .ok_or_else(|| Fault::Internal("missing header".into()))?;
-            let it = reader.iterator().map_err(|e| hts::read_error(ch, e))?;
-            let barcode = filters.tag.clone();
-            DuplicateSort {
-                class: CLASS,
-                start: "Starting iteration on duplicate sets",
-                max: opts.max_records_in_ram,
+        let iter = reader.iterator()?.filter_map(|item| {
+            let r = match item {
+                Ok(r) => r,
+                Err(e) => return Some(Err(e)),
+            };
+            match reject(&r) {
+                Ok(true) => None,
+                Ok(false) => Some(Ok(r)),
+                Err(e) => Some(Err(SamReaderError::Io(std::io::Error::other(
+                    e.to_string(),
+                )))),
             }
-            .run(
-                ch,
-                header,
-                it,
-                |r| filters.accept(r),
-                |ch, mut set| {
-                    let rep = set
-                        .getRepresentative()
-                        .ok_or_else(|| Fault::Internal("empty duplicate set".into()))?;
-                    representatives.observe(rep);
-                    representatives.record(ch, &mut progress, CLASS)?;
-                    let mut barcodes = BTreeSet::new();
-                    for read in set.getRecords().map_err(|e| record_error(ch, &e))? {
-                        barcodes.insert(
-                            read.getStringAttribute(&barcode)
-                                .map_err(|e| record_error(ch, &e.into()))?,
-                        );
-                    }
-                    hist.increment(barcodes.len() as i32);
-                    Ok(true)
-                },
-            )?;
-            reader.close().map_err(|e| hts::read_error(ch, e))?;
+        });
+        let sets = DuplicateSetIterator::new(Filtered(iter.peekable()), header)?;
+        for item in sets {
+            let mut set = item?;
+            // ProgressLogger.record performs its division only on the first accepted set.
+            if self.progress_interval == 0 {
+                return Err("ArithmeticException: / by zero".into());
+            }
+            let mut codes = HashSet::new();
+            for r in set.getRecords()? {
+                codes.insert(r.getStringAttribute(self.barcode_tag)?);
+            }
+            hist.increment(codes.len() as i32);
         }
-        filters.log(ch, representatives.count)?;
-        Report {
-            rows: vec![],
-            histograms: vec![("duplicateSets".into(), hist)],
-        }
-        .write(clp, &output, "", "", "numUmis")?;
-        Ok(0)
+        drop(reader);
+        self.file.addHistogram(hist);
+        self.file.writeFile(self.output)?;
+        Ok(())
     }
 }

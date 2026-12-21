@@ -154,7 +154,11 @@ fn run<T: Transport>(ch: &mut Channel<T>, o: &Options) -> Result<i32, Fault> {
     )?;
     let mut records = Vec::new();
     // Manifest.iterator has another level of lookahead above the CSV parser.
-    let mut next = Some(m.parser.next_fields().map_err(|e| e.raise(ch))?);
+    let mut next = Some(
+        m.parser
+            .next_fields()
+            .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?,
+    );
     while (records.len() as i32) < m.loci {
         let Some(row) = next.take() else { break };
         if row.len() != m.columns.len()
@@ -171,8 +175,15 @@ fn run<T: Transport>(ch: &mut Channel<T>, o: &Options) -> Result<i32, Fault> {
             break;
         }
         progress.advance(ch, 1, "0", 0)?;
-        if m.parser.has_next().map_err(|e| e.raise(ch))? {
-            next = Some(m.parser.next_fields().map_err(|e| e.raise(ch))?);
+        if m.parser
+            .has_next()
+            .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?
+        {
+            next = Some(
+                m.parser
+                    .next_fields()
+                    .map_err(|e| crate::picard::picard_exception::parser_fault(ch, e))?,
+            );
         }
         let a = Assay::parse(ch, &m.columns, row)?;
         let r = creator.create(ch, a, reference.as_mut())?;

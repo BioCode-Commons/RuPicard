@@ -55,3 +55,75 @@ pub fn picard_exception_from<T: Transport>(
 ) -> Fault {
     throwable(ch, CLASS, Some(message), Some(cause))
 }
+
+use crate::helpers::hts_records::exception;
+use crate::picard::util::abstract_input_parser::ParseError;
+use rupicard_spi::bytes;
+// Only the legacy manifest and annotation consumers still require translated faults.
+pub(crate) fn parser_fault<T: Transport>(ch: &mut Channel<T>, error: ParseError) -> Fault {
+    let (class, message) = match error {
+        ParseError::NegativeWidth(width) => {
+            return exception(
+                ch,
+                "java.lang.NegativeArraySizeException",
+                Some(width.to_string()),
+            );
+        }
+        ParseError::Open(path, _) => {
+            return bytes::failed_io_util_open(ch, &JavaString::of(&path), false);
+        }
+        ParseError::EmptyInputs => (
+            "java.lang.IllegalArgumentException",
+            "At least one input must be specified.",
+        ),
+        ParseError::AlreadyIterating => (
+            "java.lang.IllegalStateException",
+            "iterator() method can only be called once, before thefirst call to hasNext()",
+        ),
+        ParseError::Exhausted => {
+            return throwable(ch, "java.util.NoSuchElementException", None, None);
+        }
+        ParseError::Remove => (
+            "java.lang.UnsupportedOperationException",
+            "Remove() not supported.",
+        ),
+        ParseError::Wide {
+            file,
+            line,
+            width,
+            index,
+        } => {
+            let message = format!(
+                "Unexpected number of elements found when parsing file {file}: {index}.  Expected a maximum of {width} elements per line:{line}"
+            );
+            let cause = format!("Index {width} out of bounds for length {width}");
+            return match throwable(
+                ch,
+                "java.lang.ArrayIndexOutOfBoundsException",
+                Some(&JavaString::of(&cause)),
+                None,
+            ) {
+                Fault::Thrown(t) => picard_exception_from(ch, &JavaString::of(&message), &t),
+                f => f,
+            };
+        }
+        ParseError::Read(file, error) => {
+            let io = throwable(
+                ch,
+                "java.io.IOException",
+                Some(&JavaString::of(&error.to_string())),
+                None,
+            );
+            let Fault::Thrown(t) = io else { return io };
+            return match throwable_from(ch, "htsjdk.samtools.util.RuntimeIOException", &t) {
+                Fault::Thrown(t) => picard_exception_from(
+                    ch,
+                    &JavaString::of(&format!("Error reading from file {file}")),
+                    &t,
+                ),
+                f => f,
+            };
+        }
+    };
+    throwable(ch, class, Some(&JavaString::of(message)), None)
+}

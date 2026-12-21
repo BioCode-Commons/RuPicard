@@ -1,4 +1,5 @@
 # Standalone Rust commands. Columns are kind, command name and owning package.
+native	AccumulateQualityYieldMetrics	T10
 native	AddCommentsToBam	T01
 native	AddOATag	T02
 native	AddOrReplaceReadGroups	T02
@@ -8,12 +9,23 @@ native	BuildBamIndex	T01
 native	CalculateReadGroupChecksum	S0B
 native	CheckTerminatorBlock	T01
 native	CleanSam	T02
+native	CollectDuplicateMetrics	T15
+native	CollectJumpingLibraryMetrics	T30
+native	CollectQualityYieldMetrics	T10
+native	CollectQualityYieldMetricsFlow	T30
+native	CollectQualityYieldMetricsSNVQ	T30
+native	CollectUmiPrevalenceMetrics	T30
 native	CreateSequenceDictionary	T06
+native	DownsampleSam	T03
 native	ExtractSequences	T06
+native	FastqToSam	T04
+native	FifoBuffer	T34
 native	FixMateInformation	T03
 native	GatherBamFiles	T01
 native	IntervalListToBed	T06
 native	IntervalListTools	T06
+native	LiftOverIntervalList	T06
+native	NonNFastaSize	T06
 native	NormalizeFasta	T06
 native	ReorderSam	T02
 native	ReplaceSamHeader	T01

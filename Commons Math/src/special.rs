@@ -2,6 +2,7 @@
 //! Special functions for binomial probabilities and chi-square tests.
 use crate::error::MathError;
 use crate::logarithm::{ln, ln1p};
+pub use crate::logarithm::{log10, natural_log};
 const EPSILON: f64 = 1e-14;
 // Stirling remainder coefficients in the scaling of Apache's Beta.DELTA.
 const DELTA: [f64; 15] = [

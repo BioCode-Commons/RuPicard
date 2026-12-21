@@ -101,6 +101,32 @@ pub(crate) fn ln1p(x: f64) -> f64 {
     let (h, l) = log_parts(arg, true);
     ((0.5 * r + 1.) * r + l) + h
 }
+/// Retain the low part until the final rounding for logarithms that are
+/// subsequently combined with terms of opposite signs in a KL sum.
+pub fn natural_log(x: f64) -> f64 {
+    if x <= 0.0 || !x.is_normal() || (0.99..=1.01).contains(&x) {
+        return x.ln();
+    }
+    let (h, l) = log_parts(x, true);
+    h + l
+}
+
+/// Convert the compensated natural logarithm to base 10. Preserve both
+/// multiplication and log residuals until the final addition. This matters
+/// when a caller subtracts a nearly equal logarithm from the result.
+pub fn log10(x: f64) -> f64 {
+    if x <= 0.0 || !x.is_normal() || (0.99..=1.01).contains(&x) {
+        return x.log10();
+    }
+    const HIGH: f64 = std::f64::consts::LOG10_E;
+    // Residual of 1/ln(10) after rounding to binary64.
+    const LOW: f64 = 1.098319650216765e-17;
+    let (h, l) = log_parts(x, true);
+    let product = h * HIGH;
+    let residual = h.mul_add(HIGH, -product) + (h * LOW + l * HIGH);
+    product + residual
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

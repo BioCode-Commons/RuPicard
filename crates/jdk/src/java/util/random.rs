@@ -44,7 +44,11 @@ impl Random {
         ((self.seed as u64) >> (48 - bits)) as i32
     }
 
-    /// `nextDouble()`.
+    pub fn nextInt(&mut self) -> i32 {
+        self.next(32)
+    }
+
+    /// Draw the next floating-point sample.
     pub fn nextDouble(&mut self) -> f64 {
         let hi = (self.next(26) as i64) << 27;
         let lo = self.next(27) as i64;

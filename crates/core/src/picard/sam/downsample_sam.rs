@@ -1,420 +1,133 @@
-//! Port of `picard/sam/DownsampleSam.java` (owner: T03).
-use crate::helpers::hts_records2::record_error;
-use crate::helpers::{hts_records as hts, hts_records3 as records, hts_sort::info};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::nio::picard_hts_path::PicardHtsPath;
-use crate::picard::picard_exception::picard_exception_from;
-use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, SamReaderError, util::Murmur3};
-use ruhtsjdk::htsjdk::samtools::{SamInputResource, SamReader, ValidationStringency};
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_boundary::{batch::Caps, channel::Channel};
-use rupicard_spi::functions::{self, Container, JavaRandom, Key, Order, Step};
-use rupicard_spi::{bytes, runtime};
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+//! Deterministic template downsampling with Picard seed history and metrics.
+use crate::helpers::hts_records::AlignmentIo;
+use crate::picard::analysis::collect_quality_yield_metrics::{
+    QualityYieldMetricsCollector, metrics_file,
+};
+use crate::picard::cmdline::command_line_program::{
+    NativeCommandLine, NativeResult, check_files, local_path,
+};
+use ruhtsjdk::htsjdk::samtools::{
+    DownsamplingIteratorFactory, DownsamplingStrategy, SAMFileHeader, SamReader,
+};
+use rupicard_jdk::java::util::random::Random;
+use std::{collections::HashSet, io::Read, path::PathBuf, time::SystemTime};
 
-const CLASS: &str = "picard.sam.DownsampleSam";
-
-#[derive(Default)]
-pub struct DownsampleSam;
-
-fn path<T: Transport>(clp: &mut Clp<'_, T>, key: &str) -> Result<JavaString, Fault> {
-    let Value::HtsPath { raw, .. } = hts::field(clp, CLASS, key)? else {
-        return Err(Fault::Internal(format!("missing path {key}")));
-    };
-    PicardHtsPath::new(raw).to_file(clp.ch)
+pub struct DownsampleSam<'a> {
+    pub strategy: &'a str,
+    pub seed: Option<i32>,
+    pub probability: f64,
+    pub accuracy: f64,
+    pub metrics: Option<&'a str>,
+    pub program: NativeCommandLine<'a>,
+    pub started: SystemTime,
 }
-
-impl<T: Transport> Program<T> for DownsampleSam {
-    // The anonymous reference collection reserves -R for RANDOM_SEED. Its
-    // REFERENCE_SEQUENCE field defaults to null and is outside these rules.
-    fn reference_hts_path(
-        &mut self,
-        _clp: &mut Clp<'_, T>,
-    ) -> Result<Option<PicardHtsPath>, Fault> {
-        Ok(None)
+pub struct DownsampleReference<'a>(Option<&'a str>);
+#[allow(non_snake_case)]
+impl<'a> DownsampleReference<'a> {
+    pub fn getReferenceFile(&self) -> NativeResult<Option<PathBuf>> {
+        self.getHtsPath().map(local_path).transpose()
     }
-
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let opts = hts::common(clp)?;
-        let input = path(clp, "INPUT")?.to_string_lossy();
-        let output = path(clp, "OUTPUT")?;
-        bytes::assert_file_is_writable(clp.ch, &output)?;
-        let output = output.to_string_lossy();
-        let Value::Double(probability) = hts::field(clp, CLASS, "PROBABILITY")? else {
-            return Err(Fault::Internal("missing PROBABILITY".into()));
-        };
-        let Value::Int(seed) = hts::field(clp, CLASS, "RANDOM_SEED")? else {
-            return Err(Fault::Internal("missing RANDOM_SEED".into()));
-        };
-        let Value::Double(accuracy) = hts::field(clp, CLASS, "ACCURACY")? else {
-            return Err(Fault::Internal("missing ACCURACY".into()));
-        };
-        let p = f64::from_bits(probability);
-        let templates = (1.0 / f64::from_bits(accuracy)).ceil() as usize;
-        let Value::Enum { name, .. } = hts::field(clp, CLASS, "STRATEGY")? else {
-            return Err(Fault::Internal("missing STRATEGY".into()));
-        };
-        let strategy = name.to_string_lossy();
-        let metrics = match hts::field(clp, CLASS, "METRICS_FILE")? {
-            Value::HtsPath { raw, .. } => Some(PicardHtsPath::new(raw)),
-            Value::Null => None,
-            _ => return Err(Fault::Internal("bad METRICS_FILE".into())),
-        };
-        if p == 1.0 {
-            warn(
-                clp.ch,
-                "Running DownsampleSam with PROBABILITY=1! This will likely just recreate the input file.",
-            )?;
-        }
-        if p == 0.0 {
-            warn(
-                clp.ch,
-                "Running DownsampleSam with PROBABILITY=0! This will create an empty file.",
-            )?;
-        }
-        let mut reader = crate::helpers::hts_pipeline2::factory()
-            .setValidationStringency(
-                ValidationStringency::valueOf(&opts.validation_stringency)
-                    .map_err(Fault::Internal)?,
-            )
-            .openResource(SamInputResource::ofPath(input))
-            .map_err(|e| hts::exception(clp.ch, e.className(), e.getMessage()))?;
-        let mut header = reader
-            .getFileHeader()
-            .ok_or_else(|| Fault::Internal("missing SAM header".into()))?
-            .tryClone()
-            .map_err(|e| hts::write_error(clp.ch, e.into(), &output))?;
-        let caps = hts::order_caps(clp.ch)?;
-        let seed = if strategy == "HighAccuracy" {
-            seed
-        } else {
-            check_seed(clp.ch, &caps, &header, seed)?
-        };
-        let mut pg = records::program(clp, &header, "DownsampleSam")?;
-        let ch = &mut *clp.ch;
-        let text = runtime::to_string(ch, &Value::Int(seed))?;
-        pg.setAttribute("rs", Some(&text.to_string_lossy()));
-        header
-            .addProgramRecord(pg)
-            .map_err(|e| hts::exception(ch, "java.lang.IllegalArgumentException", Some(e)))?;
-        let mut writer = hts::writer_with_header(ch, header.into(), &output, &opts)?;
-        let mut totals = Yield::default();
-        let mut sampler = Sampler::new(strategy.as_str(), p, seed, templates, caps);
-        let result = (|| {
-            let mut progress = records::Progress::new(ch, CLASS, "Wrote")?;
-            let mut iter = reader.iterator().map_err(|e| hts::read_error(ch, e))?;
-            writer.pipeline(ch, &output, &opts, |ch, writer| {
-                sampler.sample(ch, &mut iter, |ch, mut rec| {
-                    writer.add(ch, &mut rec, &output)?;
-                    if metrics.is_some() {
-                        totals.accept(ch, &rec)?;
-                    }
-                    progress.sync_before_record(ch, writer, &output)?;
-                    progress.record(ch, &rec)
-                })?;
-                Ok(())
-            })?;
-            writer.close(ch, &output)
-        })();
-        let (accepted, seen) = (sampler.accepted, sampler.seen);
-        sampler.random.release(ch)?;
-        if let Err(e) = result {
-            writer.abandon(ch)?;
-            return Err(e);
-        }
-        let _ = reader.close();
-        info(ch, CLASS, "Finished downsampling.")?;
-        let fraction = runtime::decimal_format(ch, "0.00%", accepted as f64 / seen as f64)?;
-        info(
-            ch,
-            CLASS,
-            &format!("Kept {accepted} out of {seen} reads ({fraction})."),
-        )?;
-        if let Some(path) = metrics {
-            totals.write(clp, &path)?;
-        }
-        Ok(0)
+    pub fn getHtsPath(&self) -> Option<&'a str> {
+        self.0
     }
 }
 
-fn warn<T: Transport>(ch: &mut Channel<T>, msg: &str) -> Result<(), Fault> {
-    runtime::log(
-        ch,
-        CLASS,
-        runtime::Level::Warning,
-        None,
-        &[Value::Str(JavaString::of(msg))],
-    )?;
-    ch.flush()
-}
-
-fn check_seed<T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
+fn next_seed(
     header: &SAMFileHeader,
-    user: i32,
-) -> Result<i32, Fault> {
-    let mut seed = user;
-    let mut previous = BTreeSet::new();
+    strategy: DownsamplingStrategy,
+    user: Option<i32>,
+) -> NativeResult<i32> {
+    let mut seed = if let Some(v) = user {
+        v
+    } else {
+        let mut b = [0; 4];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+        i32::from_ne_bytes(b)
+    };
+    if strategy == DownsamplingStrategy::HighAccuracy {
+        return Ok(seed);
+    }
+    let mut used = HashSet::new();
     for pg in header
         .getProgramRecords()
         .iter()
         .filter(|pg| pg.getProgramName() == Some("DownsampleSam"))
     {
         if let Some(text) = pg.getAttribute("rs") {
-            let Value::Int(n) =
-                runtime::parse_number(ch, runtime::Number::Integer, &JavaString::of(text))?
-            else {
-                return Err(Fault::Internal("invalid seed type".into()));
-            };
-            previous.insert(n);
+            used.insert(
+                text.parse::<i32>()
+                    .map_err(|_| format!("For input string: {text:?}"))?,
+            );
         } else {
-            let hash =
-                functions::program_hash(ch, pg.getId().unwrap_or_default(), pg.getAttributes())?;
-            let mut rng = JavaRandom::new(i64::from(hash), caps);
-            seed = rng.ints(ch, 1)?[0];
-            rng.release(ch)?;
-            warn(
-                ch,
-                "DownsampleSam has been run before on this data, but the previous seed was not recorded.  The used seed will be changed to minimize the chance of using the same seed as in a previous run.",
-            )?;
+            // This uses the program record's contents, independent of object identity.
+            seed = Random::new(i64::from(pg.hashCode())).nextInt();
         }
     }
-    let mut rng = JavaRandom::new(i64::from(seed), caps);
-    while previous.contains(&seed) {
-        seed = rng.ints(ch, 1)?[0];
-        warn(
-            ch,
-            &format!(
-                "DownsampleSam has been run before on this data with the seed {seed}.  The random seed will be changed to avoid using the same seed as previously."
-            ),
-        )?;
-    }
-    rng.release(ch)?;
-    if user != seed {
-        warn(ch, &format!("RANDOM_SEED has been changed to {seed}."))?;
+    let mut rng = Random::new(i64::from(seed));
+    while used.contains(&seed) {
+        seed = rng.nextInt();
     }
     Ok(seed)
 }
-
-// HTSJDK ConstantMemoryDownsamplingIterator filters on a signed Murmur3
-// threshold. Chained feeds its accepted records into the template sampler.
-struct Sampler {
-    caps: Caps,
-    random: JavaRandom,
-    filter: Option<(Murmur3, i32)>,
-    constant: bool,
-    target: f64,
-    templates: usize,
-    accepted: i64,
-    seen: i64,
-}
-impl Sampler {
-    fn new(mode: &str, p: f64, seed: i32, templates: usize, caps: Caps) -> Self {
-        let filter = (mode != "HighAccuracy").then(|| {
-            let adjusted = if mode == "Chained" {
-                (p + 3.3 * (p / 50000.0).sqrt()).min(1.0)
-            } else {
-                p
-            };
-            let rounded = (f64::from(u32::MAX) * adjusted).round() as i64;
-            (Murmur3::new(seed), i32::MIN.wrapping_add(rounded as i32))
-        });
-        Self {
-            random: JavaRandom::new(i64::from(seed), &caps),
-            caps,
-            filter,
-            constant: mode == "ConstantMemory",
-            target: p,
-            templates,
-            accepted: 0,
-            seen: 0,
-        }
+#[allow(non_snake_case)]
+impl DownsampleSam<'_> {
+    pub fn makeReferenceArgumentCollection(path: Option<&str>) -> DownsampleReference<'_> {
+        DownsampleReference(path)
     }
-    fn advance<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        it: &mut impl Iterator<Item = Result<SAMRecord, SamReaderError>>,
-    ) -> Result<Option<SAMRecord>, Fault> {
-        for rec in it {
-            let rec = rec.map_err(|e| hts::read_error(ch, e))?;
-            self.seen = self.seen.wrapping_add(1);
-            if self.filter.as_ref().is_none_or(|(hasher, limit)| {
-                hasher.hashUnencodedChars(rec.getReadName().unwrap_or_default()) <= *limit
-            }) {
-                return Ok(Some(rec));
-            }
-        }
-        Ok(None)
-    }
-
-    fn sample<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        it: &mut impl Iterator<Item = Result<SAMRecord, SamReaderError>>,
-        mut emit: impl FnMut(&mut Channel<T>, SAMRecord) -> Result<(), Fault>,
-    ) -> Result<(), Fault> {
-        let mut next = self.advance(ch, it)?;
-        if self.constant {
-            while let Some(rec) = next {
-                next = self.advance(ch, it)?;
-                self.accepted = self.accepted.wrapping_add(1);
-                emit(ch, rec)?;
-            }
-            return Ok(());
-        }
-        let mut decisions = BTreeMap::<String, bool>::new();
-        let (mut kept, mut total) = (0i64, 0i64);
-        let mut pending = None;
-        while next.is_some() {
-            // Chained resets the inner counts after it has skipped the initial
-            // rejects. Its next() always reads through to the next survivor.
-            let before = self.seen;
-            let mut names = Vec::new();
-            let mut chunk = Vec::new();
-            while names.len() < self.templates
-                && let Some(rec) = next.take()
-            {
-                let name = rec.getReadName().unwrap_or_default();
-                if !decisions.contains_key(name) {
-                    names.push(name.to_owned());
-                    decisions.insert(name.to_owned(), false);
-                }
-                chunk.push(rec);
-                if self.filter.is_none() && names.len() == self.templates {
-                    break;
-                }
-                next = self.advance(ch, it)?;
-            }
-            let proportion = if self.filter.is_some() {
-                let observed = self.seen - before + i64::from(next.is_none());
-                (self.target / (chunk.len() as f64 / observed as f64)).clamp(0.0, 1.0)
-            } else {
-                self.target
-            };
-            let raw = names.len() as f64 * proportion;
-            let take = if (kept as f64 / total as f64) < proportion {
-                raw.ceil()
-            } else {
-                raw.floor()
-            } as usize;
-            let steps = names
-                .iter()
-                .map(|s| Step::Put(Key::Value(Value::Str(JavaString::of(s)))))
-                .collect::<Vec<_>>();
-            let mut set = Order::new(Container::HashSet(None));
-            let order = set.after(ch, &self.caps, &steps)?;
-            set.release(ch)?;
-            let indices = self.random.shuffle(ch, names.len())?;
-            for &i in &indices[names.len() - take..] {
-                decisions.insert(names[order[i] as usize].clone(), true);
-            }
-            total = total.wrapping_add(names.len() as i64);
-            kept = kept.wrapping_add(take as i64);
-            for r in chunk {
-                if decisions[r.getReadName().unwrap_or_default()] {
-                    self.accepted = self.accepted.wrapping_add(1);
-                    if let Some(previous) = pending.replace(r) {
-                        emit(ch, previous)?;
-                    }
-                }
-            }
-            if self.filter.is_none() && next.is_none() {
-                next = self.advance(ch, it)?;
-            }
-        }
-        if let Some(last) = pending {
-            emit(ch, last)?;
+    pub fn customCommandLineValidation(&self) -> NativeResult<()> {
+        // The separate comparisons preserve Picard's handling of NaN.
+        if self.probability < 0.0 || self.probability > 1.0 {
+            return Err(format!(
+                "Downsampling requires 0<=PROBABILITY<=1. Found invalid value: {}",
+                self.probability
+            )
+            .into());
         }
         Ok(())
     }
-}
-
-// QualityYieldMetricsCollector(true, false, false). The output is opened via
-// Files.newBufferedWriter in stock, distinct from MetricsFile.write(File).
-#[derive(Default)]
-struct Yield {
-    reads: [i64; 2],
-    bases: [i64; 2],
-    q20: [i64; 2],
-    q30: [i64; 2],
-    sum: [i64; 2],
-}
-impl Yield {
-    fn accept<T: Transport>(&mut self, ch: &mut Channel<T>, r: &SAMRecord) -> Result<(), Fault> {
-        if r.isSecondaryOrSupplementary() {
-            return Ok(());
-        }
-        let oq = r
-            .getOriginalBaseQualities()
-            .map_err(|e| record_error(ch, e))?;
-        let qualities = oq
-            .as_deref()
-            .or_else(|| r.getBaseQualities())
-            .unwrap_or_default();
-        for i in 0..=usize::from(!r.getReadFailsVendorQualityCheckFlag()) {
-            self.reads[i] = self.reads[i].wrapping_add(1);
-            self.bases[i] = self.bases[i].wrapping_add(i64::from(r.getReadLength()));
-            for &q in qualities {
-                let q = q as i8;
-                self.q20[i] = self.q20[i].wrapping_add(i64::from(q >= 20));
-                self.q30[i] = self.q30[i].wrapping_add(i64::from(q >= 30));
-                self.sum[i] = self.sum[i].wrapping_add(i64::from(q));
+    pub fn doWork(&self, input: &str, output: &str, io: &AlignmentIo) -> NativeResult<()> {
+        let strategy = DownsamplingStrategy::valueOf(self.strategy)?;
+        self.customCommandLineValidation()?;
+        io.check(input, output)?;
+        let mut reader = io.reader(input)?;
+        let mut header = reader
+            .getFileHeader()
+            .ok_or("Missing SAM header")?
+            .tryClone()?;
+        let seed = next_seed(&header, strategy, self.seed)?;
+        let mut pg = self.program.getPGRecord(&header);
+        pg.setAttribute("rs", Some(&seed.to_string()));
+        header.addProgramRecord(pg)?;
+        let mut writer = io.writer(header, true, output)?;
+        let mut collector = QualityYieldMetricsCollector::new(true, false, false);
+        {
+            let mut sampler = DownsamplingIteratorFactory::makeReader(
+                &mut reader,
+                strategy,
+                self.probability,
+                self.accuracy,
+                seed,
+            )?;
+            // HighAccuracy and Chained populate their first record in hasNext.
+            while sampler.tryHasNext()? {
+                let record = sampler
+                    .nextRecord()?
+                    .ok_or("Sampler ended after hasNext returned true")?;
+                if self.metrics.is_some() {
+                    collector.acceptRecord(&record, None)?;
+                }
+                writer.addAlignment(record)?;
             }
         }
-        Ok(())
-    }
-    fn write<T: Transport>(&self, clp: &mut Clp<'_, T>, path: &PicardHtsPath) -> Result<(), Fault> {
-        let file = path.to_file(clp.ch)?;
-        let mut out = match std::fs::File::create(file.to_string_lossy()) {
-            Ok(f) => f,
-            Err(e) => match bytes::write_text(clp.ch, bytes::Write::BufferedWriter, &file, &[]) {
-                Err(Fault::Thrown(t))
-                    if runtime::token_instanceof(clp.ch, t.id, "java.io.IOException")? =>
-                {
-                    let uri = path.uri_string(clp.ch)?;
-                    return Err(picard_exception_from(
-                        clp.ch,
-                        &JavaString::of(&format!(
-                            "Encountered an error while writing the metrics file: {uri}"
-                        )),
-                        &t,
-                    ));
-                }
-                Err(f) => return Err(f),
-                Ok(()) => return Err(Fault::Internal(format!("metrics open changed after {e}"))),
-            },
-        };
-        let mut text = String::new();
-        for h in clp.default_headers() {
-            text.push_str(&format!("## htsjdk.samtools.metrics.StringHeader\n# {h}\n"));
+        writer.close()?;
+        drop(reader);
+        if let Some(metrics) = self.metrics {
+            check_files(&[input, output], Some(metrics))?;
+            let mut file = metrics_file(self.program.command, self.started)?;
+            collector.finish();
+            collector.addMetricsToFile(&mut file);
+            file.writeFile(metrics)?;
         }
-        text.push_str(concat!("\n## METRICS CLASS\tpicard.analysis.CollectQualityYieldMetrics$QualityYieldMetrics\n",
-            "TOTAL_READS\tPF_READS\tREAD_LENGTH\tTOTAL_BASES\tPF_BASES\tQ20_BASES\tPF_Q20_BASES\tQ30_BASES\tPF_Q30_BASES\tQ20_EQUIVALENT_YIELD\tPF_Q20_EQUIVALENT_YIELD\n"));
-        let length = self.bases[0].checked_div(self.reads[0]).unwrap_or(0) as i32;
-        let row = [
-            self.reads[0],
-            self.reads[1],
-            i64::from(length),
-            self.bases[0],
-            self.bases[1],
-            self.q20[0],
-            self.q20[1],
-            self.q30[0],
-            self.q30[1],
-            self.sum[0] / 20,
-            self.sum[1] / 20,
-        ];
-        let formatted = runtime::format(
-            clp.ch,
-            "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n\n\n",
-            &row.map(Value::Long),
-        )?;
-        text.push_str(&formatted.to_string_lossy());
-        out.write_all(text.as_bytes())
-            .map_err(|e| Fault::Internal(format!("writing quality yield metrics: {e}")))
+        Ok(())
     }
 }

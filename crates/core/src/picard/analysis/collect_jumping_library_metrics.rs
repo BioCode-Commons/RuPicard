@@ -1,278 +1,196 @@
-//! Port of `picard/analysis/CollectJumpingLibraryMetrics.java` (owner: T30).
-
-use super::directed::insert_size_metrics_collector::Sizes;
-use crate::helpers::hts_metrics2::{Report, pair_error};
-use crate::helpers::hts_records as hts;
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::picard_exception::picard_exception;
-use crate::picard::sam::markduplicates::util::abstract_mark_duplicates_command_line_program::caps;
+//! Two-pass insert-size and pair-orientation metrics for Picard 3.5.0.
+use super::jumping_library_metrics::JumpingLibraryMetrics;
+use crate::{
+    helpers::hts_records::AlignmentIo,
+    picard::{
+        cmdline::command_line_program::NativeResult, sam::duplication_metrics::DuplicationMetrics,
+    },
+};
 use ruhtsjdk::htsjdk::samtools::{
-    PairOrientation, SAMRecord, SamPairError, SamPairUtil, SamReader, SortOrder,
+    PairOrientation, SAMRecord, SamPairUtil, SamReader, SortOrder,
+    metrics::MetricsFile,
+    util::{Histogram, IOUtil},
 };
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{
-    bytes,
-    functions::{self, Function},
-    runtime,
-};
+use std::path::Path;
 
-const CLASS: &str = "picard.analysis.CollectJumpingLibraryMetrics";
-const COLUMNS: &str = concat!(
-    "JUMP_PAIRS\tJUMP_DUPLICATE_PAIRS\tJUMP_DUPLICATE_PCT\tJUMP_LIBRARY_SIZE\tJUMP_MEAN_INSERT_SIZE\tJUMP_STDEV_INSERT_SIZE\t",
-    "NONJUMP_PAIRS\tNONJUMP_DUPLICATE_PAIRS\tNONJUMP_DUPLICATE_PCT\tNONJUMP_LIBRARY_SIZE\tNONJUMP_MEAN_INSERT_SIZE\tNONJUMP_STDEV_INSERT_SIZE\t",
-    "CHIMERIC_PAIRS\tFRAGMENTS\tPCT_JUMPS\tPCT_NONJUMPS\tPCT_CHIMERAS"
-);
-
-#[derive(Default)]
-pub struct CollectJumpingLibraryMetrics;
-
+pub struct CollectJumpingLibraryMetrics<'a> {
+    pub inputs: &'a [String],
+    pub output: &'a str,
+    pub minimum_mapping_quality: i32,
+    pub tail_limit: i32,
+    pub chimera_kb_min: i32,
+    pub io: AlignmentIo,
+    pub headers: MetricsFile<i32>,
+}
 #[derive(Default)]
 struct Pairs {
-    pairs: i32,
+    count: i32,
     duplicates: i32,
-    sizes: Sizes,
+    sizes: Histogram<i32>,
 }
-
-#[derive(Default)]
-struct Library {
-    out: Pairs,
-    inward: Pairs,
-    fragments: i32,
-    chimeras: i32,
-}
-
-fn fraction(n: i32, total: f64) -> Value {
-    Value::double(if total == 0. {
-        0.
-    } else {
-        f64::from(n) / total
-    })
-}
-
 impl Pairs {
-    fn columns<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        tail: i32,
-    ) -> Result<[Value; 6], Fault> {
-        let size = if self.pairs > 0 && self.duplicates > 0 {
-            estimate(
-                ch,
-                caps,
-                self.pairs.into(),
-                self.pairs.wrapping_sub(self.duplicates).into(),
-            )?
-            .unwrap_or_default()
+    fn add(&mut self, size: i32, duplicate: bool) {
+        self.sizes.increment(size);
+        self.count = self.count.wrapping_add(1);
+        if duplicate {
+            self.duplicates = self.duplicates.wrapping_add(1);
+        }
+    }
+    fn fraction(&self) -> f64 {
+        if self.count != 0 {
+            f64::from(self.duplicates) / f64::from(self.count)
         } else {
-            0
-        };
-        let mut sizes = self.sizes.histogram();
-        sizes.trimByTailLimit(tail).map_err(Fault::Internal)?;
-        let mean = sizes.getMean().map_err(Fault::Internal)?;
-        let diffs: Vec<_> = sizes.keySet().map(|&k| f64::from(k) - mean).collect();
-        let squares = functions::pow_to(ch, caps, &diffs, 2.)?;
-        let mut count = 0.;
-        let mut total = 0.;
-        for (b, sq) in sizes.values().zip(squares) {
-            count += b.getValue();
-            total += b.getValue() * sq;
+            0.
         }
-        Ok([
-            Value::Long(self.pairs.into()),
-            Value::Long(self.duplicates.into()),
-            fraction(self.duplicates, self.pairs.into()),
-            Value::Long(size),
-            Value::double(mean),
-            Value::double((total / (count - 1.)).sqrt()),
-        ])
+    }
+    fn library_size(&self) -> NativeResult<i64> {
+        if self.count <= 0 || self.duplicates <= 0 {
+            return Ok(0);
+        }
+        DuplicationMetrics::estimateLibrarySize(
+            i64::from(self.count),
+            i64::from(self.count.wrapping_sub(self.duplicates)),
+        )?
+        .ok_or_else(|| "NullPointerException: estimateLibrarySize returned null".into())
     }
 }
-
-// Same Picard calculation as the private MarkDuplicates helper.
-// DuplicationMetrics.estimateLibrarySize. Each bisection step depends on
-// the previous JVM result. The independent ROI values above go in one batch.
-fn estimate<T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    pairs: i64,
-    unique: i64,
-) -> Result<Option<i64>, Fault> {
-    if pairs <= 0 || pairs <= unique {
-        return Ok(None);
+#[allow(non_snake_case)]
+impl CollectJumpingLibraryMetrics<'_> {
+    const SAMPLE_FOR_MODE: usize = 50000;
+    fn passes_quality(&self, r: &SAMRecord) -> NativeResult<bool> {
+        // Picard checks the mate tag before MAPQ, so a malformed tag still raises an error.
+        Ok(r.getIntegerAttribute("MQ")?
+            .is_none_or(|q| q >= self.minimum_mapping_quality)
+            && r.getMappingQuality() >= self.minimum_mapping_quality)
     }
-    let c = unique as f64;
-    let mut f = |x: f64| -> Result<f64, Fault> {
-        Ok(c / x - 1. + functions::math(ch, caps, Function::Exp, &[-(pairs as f64) / x])?[0])
-    };
-    let (mut lo, mut hi) = (1., 100.);
-    if f(c)? < 0. {
-        let msg = runtime::format(
-            ch,
-            "Invalid values for pairs and unique pairs: %d, %d",
-            &[Value::Long(pairs), Value::Long(unique)],
-        )?;
-        return Err(hts::exception(
-            ch,
-            "java.lang.IllegalStateException",
-            Some(msg.to_string_lossy()),
-        ));
-    }
-    while f(hi * c)? > 0. {
-        hi *= 10.;
-    }
-    for _ in 0..40 {
-        let r = (lo + hi) / 2.;
-        let u = f(r * c)?;
-        if u == 0. {
-            break;
+    pub fn doWork(&mut self) -> NativeResult<()> {
+        for f in self.inputs {
+            IOUtil::assertFileIsReadable(f)?;
         }
-        if u > 0. {
-            lo = r
-        } else if u < 0. {
-            hi = r
-        }
-    }
-    Ok(Some((c * (lo + hi) / 2.) as i64))
-}
-
-impl Library {
-    // The first pass stops at the first unplaced first end, even if its mate
-    // is mapped. The second pass counts such a fragment and keeps going.
-    fn visit(
-        &mut self,
-        rec: &SAMRecord,
-        min: i32,
-        cutoff: Option<f64>,
-    ) -> Result<bool, SamPairError> {
-        if !rec.getFirstOfPairFlag()? {
-            return Ok(true);
-        }
-        if rec.getReadUnmappedFlag() {
-            if cutoff.is_some() && !rec.getMateUnmappedFlag()? {
-                self.fragments = self.fragments.wrapping_add(1);
-                return Ok(true);
+        IOUtil::assertFileIsWritable(self.output)?;
+        let (mut innies, mut outies) = (Pairs::default(), Pairs::default());
+        let (mut fragments, mut cross, mut large, mut tandem) = (0i32, 0i32, 0i32, 0i32);
+        // Preserve the actual threshold. The upstream option description says twice the mode.
+        let minimum = self.getOutieMode()?.max(f64::from(self.chimera_kb_min));
+        for f in self.inputs {
+            let mut reader = self.io.reader(f)?;
+            let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
+            if header.getSortOrder() != SortOrder::coordinate {
+                let name = Path::new(f)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                return Err(
+                    format!("SAM file must {name} must be sorted in coordintate order").into(),
+                );
             }
-            return Ok(rec.getReferenceIndex()? != -1);
-        }
-        if rec.getMateUnmappedFlag()? {
-            self.fragments = self.fragments.wrapping_add(1);
-            return Ok(true);
-        }
-        if rec.getIntegerAttribute("MQ")?.is_some_and(|mq| mq < min)
-            || rec.getMappingQuality() < min
-        {
-            return Ok(true);
-        }
-        let size = rec.getInferredInsertSize().wrapping_abs();
-        if cutoff.is_some_and(|max| f64::from(size) > max)
-            || rec.getMateNegativeStrandFlag()? == rec.getReadNegativeStrandFlag()
-            || rec.getMateReferenceIndex()? != rec.getReferenceIndex()?
-        {
-            self.chimeras = self.chimeras.wrapping_add(1);
-            return Ok(true);
-        }
-        let group = if SamPairUtil::getPairOrientation(rec)? == PairOrientation::RF {
-            &mut self.out
-        } else if cutoff.is_some() {
-            &mut self.inward
-        } else {
-            return Ok(true);
-        };
-        group.pairs = group.pairs.wrapping_add(1);
-        group.duplicates = group
-            .duplicates
-            .wrapping_add(i32::from(rec.getDuplicateReadFlag()));
-        group.sizes.increment(size);
-        Ok(true)
-    }
-}
-
-impl<T: Transport> Program<T> for CollectJumpingLibraryMetrics {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let Value::List(inputs) = hts::field(clp, CLASS, "INPUT")? else {
-            return Err(Fault::Internal("missing inputs".into()));
-        };
-        let output = JavaString::of(&hts::file(clp, CLASS, "OUTPUT")?);
-        bytes::assert_file_is_writable(clp.ch, &output)?;
-        let mut int = |k| match hts::field(clp, CLASS, k)? {
-            Value::Int(n) => Ok(n),
-            _ => Err(Fault::Internal(format!("missing {k}"))),
-        };
-        let min = int("MINIMUM_MAPPING_QUALITY")?;
-        let tail = int("TAIL_LIMIT")?;
-        let chimera = int("CHIMERA_KB_MIN")?;
-        let policy = hts::common(clp)?.validation_stringency;
-        let mut cutoff = None;
-        let mut data = Library::default();
-        let limit = 50000 / inputs.len() as i32;
-        for pass in 0..2 {
-            for input in &inputs {
-                let Value::File(path) = input else {
-                    return Err(Fault::Internal("non-file input".into()));
-                };
-                let mut reader = hts::pipeline_reader(clp.ch, &path.to_string_lossy(), &policy)?;
-                if pass == 1
-                    && reader
-                        .getFileHeader()
-                        .is_some_and(|h| h.getSortOrder() != SortOrder::coordinate)
-                {
-                    let name = bytes::file_name(clp.ch, path)?;
-                    return Err(picard_exception(
-                        clp.ch,
-                        &JavaString::of(&format!(
-                            "SAM file must {name} must be sorted in coordintate order"
-                        )),
-                    ));
+            for item in reader.iterator()? {
+                let r = item?;
+                if !r.getFirstOfPairFlag()? {
+                    continue;
                 }
-                let start = data.out.pairs;
-                for record in reader.iterator().map_err(|e| hts::read_error(clp.ch, e))? {
-                    let rec = record.map_err(|e| hts::read_error(clp.ch, e))?;
-                    if !data
-                        .visit(&rec, min, cutoff)
-                        .map_err(|e| pair_error(clp.ch, e))?
-                        || (pass == 0 && data.out.pairs.wrapping_sub(start) >= limit)
-                    {
+                if r.getReadUnmappedFlag() {
+                    if !r.getMateUnmappedFlag()? {
+                        fragments = fragments.wrapping_add(1);
+                        continue;
+                    }
+                    if r.getReferenceIndex()? == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX {
                         break;
                     }
+                    continue;
                 }
-                let _ = reader.close();
-            }
-            if pass == 0 {
-                let sizes = data.out.sizes.histogram();
-                let mode = if sizes.isEmpty() {
-                    0.
+                if r.getMateUnmappedFlag()? {
+                    fragments = fragments.wrapping_add(1);
+                    continue;
+                }
+                if !self.passes_quality(&r)? {
+                    continue;
+                }
+                let size = r.getInferredInsertSize().wrapping_abs();
+                if f64::from(size) > minimum {
+                    large = large.wrapping_add(1)
+                } else if r.getMateNegativeStrandFlag()? == r.getReadNegativeStrandFlag() {
+                    tandem = tandem.wrapping_add(1)
+                } else if r.getMateReferenceIndex()? != r.getReferenceIndex()? {
+                    cross = cross.wrapping_add(1)
                 } else {
-                    sizes.getMode().map_err(Fault::Internal)?
-                };
-                cutoff = Some(mode.max(f64::from(chimera)));
-                data = Library::default();
+                    match SamPairUtil::getPairOrientation(&r)? {
+                        PairOrientation::RF => outies.add(size, r.getDuplicateReadFlag()),
+                        PairOrientation::FR => innies.add(size, r.getDuplicateReadFlag()),
+                        _ => return Err("This should never happen".into()),
+                    }
+                }
             }
         }
-        let caps = caps(runtime::memory(clp.ch)?.max)?;
-        let mut row = data.out.columns(clp.ch, &caps, tail)?.to_vec();
-        row.extend(data.inward.columns(clp.ch, &caps, tail)?);
+        let jump_library_size = outies.library_size()?;
+        outies.sizes.trimByTailLimit(self.tail_limit)?;
+        let nonjump_library_size = innies.library_size()?;
+        innies.sizes.trimByTailLimit(self.tail_limit)?;
+        let chimeric_pairs = i64::from(cross.wrapping_add(large).wrapping_add(tandem));
         let total =
-            f64::from(data.out.pairs.wrapping_add(data.inward.pairs)) + f64::from(data.chimeras);
-        row.extend([
-            Value::Long(data.chimeras.into()),
-            Value::Long(data.fragments.into()),
-            fraction(data.out.pairs, total),
-            fraction(data.inward.pairs, total),
-            fraction(data.chimeras, total),
-        ]);
-        let mut report = Report::default();
-        report.rows.push(row);
-        report.write(
-            clp,
-            &output,
-            "picard.analysis.JumpingLibraryMetrics",
-            COLUMNS,
-            "",
-        )?;
-        Ok(0)
+            i64::from(outies.count.wrapping_add(innies.count)).wrapping_add(chimeric_pairs) as f64;
+        let fraction = |n: i64| if total != 0. { n as f64 / total } else { 0. };
+        let m = JumpingLibraryMetrics {
+            jump_pairs: outies.count.into(),
+            jump_duplicate_pairs: outies.duplicates.into(),
+            jump_duplicate_pct: outies.fraction(),
+            jump_library_size,
+            jump_mean_insert_size: outies.sizes.getMean()?,
+            jump_stdev_insert_size: outies.sizes.getStandardDeviation()?,
+            nonjump_pairs: innies.count.into(),
+            nonjump_duplicate_pairs: innies.duplicates.into(),
+            nonjump_duplicate_pct: innies.fraction(),
+            nonjump_library_size,
+            nonjump_mean_insert_size: innies.sizes.getMean()?,
+            nonjump_stdev_insert_size: innies.sizes.getStandardDeviation()?,
+            chimeric_pairs,
+            fragments: fragments.into(),
+            pct_jumps: fraction(outies.count.into()),
+            pct_nonjumps: fraction(innies.count.into()),
+            pct_chimeras: fraction(chimeric_pairs),
+        };
+        self.headers.addMetric(m.as_metric());
+        self.headers.writeFile(self.output)?;
+        Ok(())
+    }
+    fn getOutieMode(&self) -> NativeResult<f64> {
+        let sample_per_file = Self::SAMPLE_FOR_MODE
+            .checked_div(self.inputs.len())
+            .ok_or("ArithmeticException: / by zero")?;
+        let mut sizes = Histogram::new();
+        for f in self.inputs {
+            let mut reader = self.io.reader(f)?;
+            let mut sampled = 0;
+            for item in reader.iterator()? {
+                if sampled >= sample_per_file {
+                    break;
+                }
+                let r = item?;
+                if !r.getFirstOfPairFlag()? {
+                    continue;
+                }
+                if r.getReadUnmappedFlag()
+                    && r.getReferenceIndex()? == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX
+                {
+                    break;
+                }
+                if r.getReadUnmappedFlag() || r.getMateUnmappedFlag()? {
+                    continue;
+                }
+                if self.passes_quality(&r)?
+                    && r.getMateNegativeStrandFlag()? != r.getReadNegativeStrandFlag()
+                    && r.getMateReferenceIndex()? == r.getReferenceIndex()?
+                    && SamPairUtil::getPairOrientation(&r)? == PairOrientation::RF
+                {
+                    sizes.increment(r.getInferredInsertSize().wrapping_abs());
+                    sampled += 1;
+                }
+            }
+        }
+        if sizes.size() > 0 {
+            Ok(sizes.getMode()?)
+        } else {
+            Ok(0.)
+        }
     }
 }
