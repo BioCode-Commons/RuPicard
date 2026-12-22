@@ -10,7 +10,7 @@ use super::{
 };
 use crate::picard::sam::duplication_metrics::DuplicationMetrics;
 use ruhtsjdk::htsjdk::samtools::{
-    DuplicateScoringStrategy, SAMFileHeader, SAMRecordError, SAMUtils, SAMUtilsError,
+    DuplicateScoringStrategy, SAMFileHeader, SAMRecordError, SAMTag, SAMUtils, SAMUtilsError,
     util::JavaComparable,
 };
 use rupicard_jdk::java::{
@@ -107,6 +107,14 @@ impl ReadEndsMCComparator {
         }
     }
     pub fn compare(&self, lhs: &ReadEndsForMateCigar, rhs: &ReadEndsForMateCigar) -> JResult<i32> {
+        self.compare_with_names(lhs, rhs, None)
+    }
+    fn compare_with_names(
+        &self,
+        lhs: &ReadEndsForMateCigar,
+        rhs: &ReadEndsForMateCigar,
+        same_group_names: Option<(&str, &str)>,
+    ) -> JResult<i32> {
         let mut result = first_key(lhs, rhs);
         if result != 0 {
             return Ok(result);
@@ -119,15 +127,42 @@ impl ReadEndsMCComparator {
             result = second_key(lhs, rhs);
         }
         if result == 0 {
-            result = DuplicateScoringStrategy::compareWithMate(
-                &record(lhs)?.borrow(),
-                &record(rhs)?.borrow(),
-                self.strategy.ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.DuplicateScoringStrategy$ScoringStrategy.ordinal()" because "scoringStrategy" is null"#))?,
-                true,
-            )
-            .map_err(record_exception)?;
+            let left = record(lhs)?;
+            let right = record(rhs)?;
+            let strategy = self.strategy.ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.DuplicateScoringStrategy$ScoringStrategy.ordinal()" because "scoringStrategy" is null"#))?;
+            result = if let Some((a, b)) = same_group_names {
+                // compareWithMate scores right first. With equal RG prefixes,
+                // Java's UTF-16 comparison of canonical names reduces to the
+                // unprefixed names, including the exact nonzero difference.
+                let r = DuplicateScoringStrategy::computeDuplicateScoreWithMate(
+                    &right.borrow(),
+                    strategy,
+                    true,
+                )
+                .map_err(record_exception)?;
+                let l = DuplicateScoringStrategy::computeDuplicateScoreWithMate(
+                    &left.borrow(),
+                    strategy,
+                    true,
+                )
+                .map_err(record_exception)?;
+                let delta = i32::from(r) - i32::from(l);
+                if delta == 0 {
+                    a.javaCompareTo(b)
+                } else {
+                    delta
+                }
+            } else {
+                DuplicateScoringStrategy::compareWithMate(
+                    &left.borrow(),
+                    &right.borrow(),
+                    strategy,
+                    true,
+                )
+                .map_err(record_exception)?
+            };
         }
-        if result == 0 {
+        if result == 0 && same_group_names.is_none() {
             let a = lhs.getRecordReadName()?;
             let b = rhs.getRecordReadName()?;
             result = a
@@ -281,18 +316,45 @@ impl MarkQueue {
         let mut track = true;
         let mut duplicate = None;
         if let Some(current) = self.primary.get(&other, order).cloned() {
-            let other_name = SAMUtils::getCanonicalRecordName(&record(&other.borrow())?.borrow())
-                .map_err(utils_exception)?;
-            let current_name =
-                SAMUtils::getCanonicalRecordName(&record(&current.borrow())?.borrow())
-                    .map_err(utils_exception)?;
-            let comparison = self
-                .comparator
-                .compare(&current.borrow(), &other.borrow())?;
-            let name = current_name.as_deref().ok_or_else(|| {
-                npe(r#"Cannot invoke "String.equals(Object)" because "currentName" is null"#)
-            })?;
-            if Some(name) == other_name.as_deref() {
+            let (comparison, same_name) = {
+                let new_handle = record(&other.borrow())?;
+                let new_record = new_handle.borrow();
+                let new_group = new_record
+                    .getStringAttribute(SAMTag::RG)
+                    .map_err(|e| utils_exception(e.into()))?;
+                let new_name = new_record.getReadName();
+                let old_handle = record(&current.borrow())?;
+                let old_record = old_handle.borrow();
+                let old_group = old_record
+                    .getStringAttribute(SAMTag::RG)
+                    .map_err(|e| utils_exception(e.into()))?;
+                let old_name = old_record.getReadName();
+                if let (true, Some(a), Some(b)) = (old_group == new_group, old_name, new_name) {
+                    (
+                        self.comparator.compare_with_names(
+                            &current.borrow(),
+                            &other.borrow(),
+                            Some((a, b)),
+                        )?,
+                        a == b,
+                    )
+                } else {
+                    // Different groups can still yield identical names when
+                    // a colon appears inside an ID. Keep null handling too.
+                    let other_name =
+                        SAMUtils::getCanonicalRecordName(&new_record).map_err(utils_exception)?;
+                    let current_name =
+                        SAMUtils::getCanonicalRecordName(&old_record).map_err(utils_exception)?;
+                    let comparison = self
+                        .comparator
+                        .compare(&current.borrow(), &other.borrow())?;
+                    let name = current_name.as_deref().ok_or_else(|| {
+                        npe(r#"Cannot invoke "String.equals(Object)" because "currentName" is null"#)
+                    })?;
+                    (comparison, Some(name) == other_name.as_deref())
+                }
+            };
+            if same_name {
                 if comparison > 0 {
                     self.primary.remove(&current, order);
                     self.primary.insert(other.clone(), order);

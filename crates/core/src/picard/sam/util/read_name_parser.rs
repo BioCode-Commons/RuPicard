@@ -165,11 +165,23 @@ impl ReadNameParser {
     /// Picard walks from the last character toward the start. It updates
     /// the output as each field parses, retaining the suffix on exceptions.
     pub fn getLastThreeFields(name: &str, delim: u16, tokens: &mut [i32]) -> JResult<i32> {
-        let units: Vec<_> = name.encode_utf16().collect();
+        if name.is_ascii() {
+            return Self::last_fields(name.as_bytes(), delim, tokens);
+        }
+        Self::last_fields(&name.encode_utf16().collect::<Vec<_>>(), delim, tokens)
+    }
+
+    // An ASCII byte is already a complete Java char. Share the reverse
+    // scan so a failing field leaves exactly the same suffix in tokens.
+    fn last_fields<T: Copy + Into<u16>>(
+        units: &[T],
+        delim: u16,
+        tokens: &mut [i32],
+    ) -> JResult<i32> {
         let mut end = units.len();
         let mut count = 0i32;
         for i in (0..end).rev() {
-            if i == 0 || units[i] == delim {
+            if i == 0 || units[i].into() == delim {
                 if count < 3 {
                     let start = if i == 0 { 0 } else { i + 1 };
                     let n = Self::parse_units(&units[start..end])?;
@@ -189,15 +201,22 @@ impl ReadNameParser {
     }
 
     pub fn rapidParseInt(input: &str) -> JResult<i32> {
-        Self::parse_units(&input.encode_utf16().collect::<Vec<_>>())
+        if input.is_ascii() {
+            Self::parse_units(input.as_bytes())
+        } else {
+            Self::parse_units(&input.encode_utf16().collect::<Vec<_>>())
+        }
     }
 
-    fn parse_units(units: &[u16]) -> JResult<i32> {
-        let negative = units.first() == Some(&(b'-' as u16));
+    fn parse_units<T: Copy + Into<u16>>(units: &[T]) -> JResult<i32> {
+        let negative = units
+            .first()
+            .is_some_and(|c| (*c).into() == u16::from(b'-'));
         let mut digits = false;
         let mut n = 0_i32;
         for &ch in &units[usize::from(negative)..] {
-            if !character::isDigit(ch) {
+            let ch = ch.into();
+            if ch.wrapping_sub(48) > 9 && (ch < 128 || !character::isDigit(ch)) {
                 break;
             }
             // Java uses Character.isDigit but subtracts ASCII '0' even
@@ -207,7 +226,9 @@ impl ReadNameParser {
         }
         if !digits {
             let mut message = JStr::from("String '");
-            message.push_jstr(&JStr::from_slice(units));
+            message.push_jstr(&JStr::from_slice(
+                &units.iter().copied().map(Into::into).collect::<Vec<_>>(),
+            ));
             message.push_str("' did not start with a parsable number.");
             return Err(JavaException {
                 class: "java.lang.NumberFormatException",
@@ -236,6 +257,34 @@ mod tests {
             5
         );
         assert_eq!(a, [8, 9, 10]);
+    }
+
+    #[test]
+    fn ascii_scan_matches_utf16_including_partial_writes() {
+        for name in [
+            "",
+            ":",
+            "1:2",
+            ":3:2:1",
+            "a:b:-1:20:33#1",
+            "a:b:+1:2:3",
+            "x:1::2",
+            "1:2:4294967295",
+            "a:4:-:2",
+        ] {
+            for len in 0..=3 {
+                let mut a = [99; 3];
+                let mut b = a;
+                let units: Vec<_> = name.encode_utf16().collect();
+                let ascii = Parser::getLastThreeFields(name, 58, &mut a[..len]);
+                let wide = Parser::last_fields(&units, 58, &mut b[..len]);
+                assert_eq!(
+                    ascii.map_err(|e| (e.class, e.message)),
+                    wide.map_err(|e| (e.class, e.message))
+                );
+                assert_eq!(a, b);
+            }
+        }
     }
 
     #[test]

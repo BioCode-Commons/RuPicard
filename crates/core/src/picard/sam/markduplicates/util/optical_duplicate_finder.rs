@@ -1,7 +1,10 @@
 //! Port of `picard/sam/markduplicates/util/OpticalDuplicateFinder.java` (owner: T15).
 
 use super::read_ends_for_mark_duplicates::End;
-use crate::picard::{sam::util::physical_location::PhysicalLocation, util::graph_utils::Graph};
+use crate::picard::{
+    sam::util::physical_location::PhysicalLocation,
+    util::graph_utils::{find_rep_node, join_nodes, map_order},
+};
 use rupicard_jdk::java::lang::throwable::JResult;
 use std::collections::BTreeMap;
 
@@ -132,7 +135,7 @@ impl OpticalDuplicateFinder {
         flags: &mut [bool],
         log_progress: bool,
     ) -> JResult<()> {
-        let mut graph = Graph::<i32>::new();
+        let mut components: Vec<usize> = (0..list.len()).collect();
         let mut groups = BTreeMap::<i32, Vec<usize>>::new();
         let mut keeper_index = None;
         for (i, &loc) in list.iter().enumerate() {
@@ -145,7 +148,6 @@ impl OpticalDuplicateFinder {
                     (i32::from(loc.getReadGroup()?) << 16).wrapping_add(i32::from(loc.getTile()));
                 groups.entry(key).or_default().push(i);
             }
-            graph.add_node(i as i32);
         }
         // Groups are disjoint. The order of the indices inside each group is
         // significant for the subsequent union operations.
@@ -155,26 +157,25 @@ impl OpticalDuplicateFinder {
                 group,
                 log_progress,
                 self.optical_duplicate_pixel_distance,
-                &mut graph,
+                &mut components,
             )?;
         }
-        let clusters = graph.cluster();
+        // Keep Java's component-map traversal for ties and repeated
+        // identities, even though the component labels are now indexed.
         let mut representative = vec![None; list.len()];
         let keeper_cluster = keeper_index.map(|k| {
-            let &(_, component) = clusters
-                .iter()
-                .find(|entry| *entry.0 as usize == k)
-                .expect("each input has a graph node");
-            representative[component as usize] = Some(k);
+            let component = find_rep_node(&mut components, k);
+            representative[component] = Some(k);
             component
         });
-        for (&index, component) in clusters {
-            let i = index as usize;
+        let indices: Vec<_> = (0..list.len()).collect();
+        for i in map_order(&indices) {
+            let component = find_rep_node(&mut components, i);
             let current = list[i];
             if log_progress {
                 progress(current)?;
             }
-            let chosen = &mut representative[component as usize];
+            let chosen = &mut representative[component];
             if let Some(previous) = *chosen
                 && Some(i) != keeper_index
             {
@@ -200,7 +201,7 @@ impl OpticalDuplicateFinder {
         group: &[usize],
         log_progress: bool,
         distance: i32,
-        graph: &mut Graph<i32>,
+        components: &mut [usize],
     ) -> JResult<()> {
         for (position, &i) in group.iter().enumerate() {
             if log_progress {
@@ -208,7 +209,10 @@ impl OpticalDuplicateFinder {
             }
             for &j in &group[position + 1..] {
                 if Self::closeEnoughShort(list[i], list[j], distance) {
-                    graph.add_edge(i as i32, j as i32);
+                    // Indices in a tile are increasing. This is the first
+                    // visit of edge (i, j) in Graph::cluster_of_each_node.
+                    // Its reverse visit can never merge two components.
+                    join_nodes(components, j, i);
                 }
             }
         }

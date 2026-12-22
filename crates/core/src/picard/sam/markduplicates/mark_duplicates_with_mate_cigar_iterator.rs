@@ -151,17 +151,22 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
         }
         Ok(current)
     }
-    fn ignoreDueToMissingMateCigar(&mut self, rec: &SAMRecord) -> NativeResult<bool> {
-        if !rec.getReadPairedFlag()
-            || rec.getMateUnmappedFlag()?
-            || SAMUtils::getMateCigar(rec)
-                .map_err(|e| failure(e.className(), &e.getMessage()))?
-                .is_some()
+    fn ignoreDueToMissingMateCigar(
+        &mut self,
+        rec: SAMRecord,
+    ) -> NativeResult<Option<(SAMRecord, Option<Cigar>)>> {
+        if !rec.getReadPairedFlag() || rec.getMateUnmappedFlag()? {
+            return Ok(Some((rec, None)));
+        }
+        // Keep the checked MC for this record only. Bad tags must still fail
+        // before queue updates, even on reads that would be skipped later.
+        if let Some(cigar) =
+            SAMUtils::getMateCigar(&rec).map_err(|e| failure(e.className(), &e.getMessage()))?
         {
-            return Ok(false);
+            return Ok(Some((rec, Some(cigar))));
         }
         {
-            let mut m = Self::getMetrics(&self.header, &mut self.libraries, rec)?;
+            let mut m = Self::getMetrics(&self.header, &mut self.libraries, &rec)?;
             let count = if rec.isSecondaryOrSupplementary() {
                 &mut m.secondary_or_supplementary_rds
             } else if rec.getReadUnmappedFlag() {
@@ -181,14 +186,14 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
             .into());
         }
         let index = self.ordinal;
-        self.addRecordToTheOutputBuffer(rec.clone())?;
+        self.addRecordToTheOutputBuffer(rec)?;
         self.ordinal = self.ordinal.wrapping_add(1);
         self.output
             .setResultStateByOrdinal(index, false)
             .map_err(sam_buffer)?;
         self.missing = self.missing.wrapping_add(1);
         self.pending = self.backing.next().transpose()?;
-        Ok(true)
+        Ok(None)
     }
     fn nextIfRecordIsUnmappedAtEOF(&mut self, rec: SAMRecord) -> NativeResult<Option<SAMRecord>> {
         if self.unmapped_tail {
@@ -267,11 +272,12 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
             while let Some(mut rec) = self.pending.take() {
                 let index = self.ordinal;
                 rec.setDuplicateReadFlag(false);
-                if self.ignoreDueToMissingMateCigar(&rec)? {
+                let Some((rec, mate_cigar)) = self.ignoreDueToMissingMateCigar(rec)? else {
                     continue;
-                }
+                };
                 let mut changed = false;
                 let mut end = None;
+                let mut queued_record = None;
                 if rec.getReadUnmappedFlag() {
                     if rec.getReferenceIndex()? == -1 {
                         return self.nextIfRecordIsUnmappedAtEOF(rec);
@@ -287,25 +293,37 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
                         );
                     }
                     let id = self.libraries.getLibraryId(&rec)?;
+                    queued_record = Some(Rc::new(RefCell::new(rec.clone())));
                     let so = Rc::new(RefCell::new(Ordinal::with_record(
-                        Some(Rc::new(RefCell::new(rec.clone()))),
+                        queued_record.clone(),
                         index,
                     )));
-                    let item = Rc::new(RefCell::new(ReadEndsForMateCigar::new(
+                    let item = Rc::new(RefCell::new(ReadEndsForMateCigar::with_mate_cigar(
                         self.header.as_ref(),
                         so,
                         &mut self.finder,
                         id,
+                        mate_cigar.as_ref(),
                     )?));
                     self.checkForMinimumDistanceFailure(&item)?;
                     changed = self.tryPollingTheToMarkQueue(false, Some(&item))?;
                     end = Some(item);
                 }
                 self.pending = self.backing.next().transpose()?;
-                self.addRecordToTheOutputBuffer(rec.clone())?;
+                // A mapped record is already retained by the queue. Use that copy for
+                // metrics after handing the original to the output buffer.
+                let queued_view;
+                let rec = if let Some(handle) = &queued_record {
+                    self.addRecordToTheOutputBuffer(rec)?;
+                    queued_view = handle.borrow();
+                    &*queued_view
+                } else {
+                    self.addRecordToTheOutputBuffer(rec.clone())?;
+                    &rec
+                };
                 self.ordinal = self.ordinal.wrapping_add(1);
                 {
-                    let mut m = Self::getMetrics(&self.header, &mut self.libraries, &rec)?;
+                    let mut m = Self::getMetrics(&self.header, &mut self.libraries, rec)?;
                     if rec.isSecondaryOrSupplementary() || rec.getReadUnmappedFlag() {
                         self.output
                             .setResultStateByOrdinal(index, false)

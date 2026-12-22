@@ -99,7 +99,7 @@ impl<Node: PartialEq> Graph<Node> {
 }
 
 /// Union-find: makes the root of `node_id2` the root of `node_id1`'s cluster.
-fn join_nodes(grouping: &mut [usize], node_id1: usize, node_id2: usize) {
+pub(crate) fn join_nodes(grouping: &mut [usize], node_id1: usize, node_id2: usize) {
     let rep_node1 = find_rep_node(grouping, node_id1);
     let rep_node2 = find_rep_node(grouping, node_id2);
     if rep_node1 != rep_node2 {
@@ -108,7 +108,7 @@ fn join_nodes(grouping: &mut [usize], node_id1: usize, node_id2: usize) {
 }
 
 /// Union-find with path compression: the root of `node_id`.
-fn find_rep_node(grouping: &mut [usize], mut node_id: usize) -> usize {
+pub(crate) fn find_rep_node(grouping: &mut [usize], mut node_id: usize) -> usize {
     let mut representative = node_id;
     while representative != grouping[representative] {
         representative = grouping[representative];

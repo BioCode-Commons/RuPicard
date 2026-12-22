@@ -30,6 +30,43 @@ The large five-filter script case in FilterVcf took 22.98 seconds in Rust
 and 6.47 seconds in Java, with median peak memory of 27.7 and 714.8 MiB
 respectively. This performance regression remains open.
 
+## Duplicate marking performance
+
+Both commands ran against Picard 3.5.0 and the Rust build at `33c9ff6`.
+The tests used the same inputs, compression, index and checksum settings
+for all three executables. Execution order rotated over three rounds on
+each of eight hosts. The sample includes every host, including w3.
+Timings include process startup. Memory is peak RSS in MiB. Each column
+reports the median of 24 runs for that executable.
+
+| Workload | Java s | Prior Rust s | Rust s | Java MiB | Prior Rust MiB | Rust MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MarkDuplicates, 1M records | 12.266 | 11.021 | 10.153 | 795.4 | 168.0 | 168.5 |
+| Mate CIGAR, 1M records | 9.492 | 11.858 | 9.627 | 751.7 | 28.7 | 28.9 |
+| MarkDuplicates, SNVQ | 4.438 | 1.317 | 1.305 | 629.1 | 25.0 | 23.7 |
+| Mate CIGAR, HG008 | 3.553 | 1.525 | 1.398 | 350.5 | 21.1 | 21.2 |
+| MarkDuplicates, dense optical group | 3.716 | 0.253 | 0.033 | 498.9 | 23.8 | 19.8 |
+
+The million-record input is an expansion of a shared test fixture.
+The dense optical case puts 768 read pairs into one group. Its timing
+should not be extrapolated to whole genomes. The two real inputs above
+contain 26,577 and 100,000 records respectively.
+
+All 24 million-record pairs were faster than the prior Rust build for
+each command. Mate CIGAR remained 1.4% slower than Java by median
+paired ratio. On w3 the million-record medians were 22.37 s versus
+15.40 s for MarkDuplicates and 19.65 s versus 11.72 s for Mate CIGAR
+(Rust versus Java). Among 294 successful workloads, 95 showed a higher
+paired time ratio than the prior Rust build. All 95 had median elapsed
+times below 22 ms in both Rust builds. Process startup is included.
+
+All 5,496 MarkDuplicates and 5,352 MarkDuplicatesWithMateCigar comparisons
+matched for both Rust versions, including equivalent errors. The comparison
+covered decompressed output, ordered records, tags, metrics, index counts
+and 4,800 region queries per executable. The native launcher separately
+passed all 452 cases on w0. Additional checks covered optical flags, queue
+events and read name parsing. Order-sensitive cases are described below.
+
 ## Order-sensitive results
 
 When Java varies across runs, we check two things. The implementations
@@ -110,9 +147,9 @@ on separate CPU sets. The cause of this slowdown remains open.
 | [sam/SamErrorMetric/ErrorType.java](./crates/core/src/picard/sam/sam_error_metric/error_type.rs) | Under review | The choice among multiple eligible mates can change overlap error counts. |
 | [sam/SamErrorMetric/OverlappingReadsErrorCalculator.java](./crates/core/src/picard/sam/sam_error_metric/overlapping_reads_error_calculator.rs) | Under review | The choice among multiple eligible mates can change overlap error counts. |
 | [sam/ValidateSamFile.java](./crates/core/src/picard/sam/validate_sam_file.rs) | Under review | Malformed compressed input can lead to partial reports or a different exit status. Verbose array identifiers also differ. |
-| [sam/markduplicates/MarkDuplicatesWithMateCigar.java](./crates/core/src/picard/sam/markduplicates/mark_duplicates_with_mate_cigar.rs) | Passed separately | Repeat the checks in the integrated build. |
-| [sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java](./crates/core/src/picard/sam/markduplicates/mark_duplicates_with_mate_cigar_iterator.rs) | Passed separately | Repeat the checks in the integrated build. |
-| [sam/markduplicates/util/MarkQueue.java](./crates/core/src/picard/sam/markduplicates/util/mark_queue.rs) | Passed separately | Repeat the checks in the integrated build. |
+| [sam/markduplicates/MarkDuplicatesWithMateCigar.java](./crates/core/src/picard/sam/markduplicates/mark_duplicates_with_mate_cigar.rs) | Passed | Integrated eight-host Mate CIGAR checks passed. |
+| [sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java](./crates/core/src/picard/sam/markduplicates/mark_duplicates_with_mate_cigar_iterator.rs) | Passed | Integrated eight-host Mate CIGAR checks passed. |
+| [sam/markduplicates/util/MarkQueue.java](./crates/core/src/picard/sam/markduplicates/util/mark_queue.rs) | Passed | Integrated eight-host Mate CIGAR checks passed. |
 | [sam/markduplicates/util/PhysicalLocationForMateCigarSet.java](./crates/core/src/picard/sam/markduplicates/util/physical_location_for_mate_cigar_set.rs) | Passed with order checks | Membership in optical duplicate groups can differ even with matching aggregate counts. |
 | [sam/markduplicates/util/ReadEndsForMateCigar.java](./crates/core/src/picard/sam/markduplicates/util/read_ends_for_mate_cigar.rs) | Passed with order checks | Membership in optical duplicate groups can differ even with matching aggregate counts. |
 | [sam/util/PrimaryAlignmentKey.java](./crates/core/src/picard/sam/util/primary_alignment_key.rs) | Under review | The enum identity hash is specific to a JVM instance. |

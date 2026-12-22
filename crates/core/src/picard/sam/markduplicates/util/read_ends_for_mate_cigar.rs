@@ -1,7 +1,7 @@
 //! Port of `picard/sam/markduplicates/util/ReadEndsForMateCigar.java` (owner: T17).
 
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMRecord, SAMRecordError, SAMUtils, SAMUtilsError,
+    Cigar, SAMFileHeader, SAMRecord, SAMRecordError, SAMUtils, SAMUtilsError, util::CoordMath,
 };
 
 use super::{
@@ -81,6 +81,22 @@ impl ReadEndsForMateCigar {
         optical_duplicate_finder: impl Into<Option<&'f mut OpticalDuplicateFinder>>,
         library_id: i16,
     ) -> JResult<Self> {
+        Self::with_mate_cigar(
+            header,
+            sam_record_with_ordinal,
+            optical_duplicate_finder,
+            library_id,
+            None,
+        )
+    }
+
+    pub(crate) fn with_mate_cigar<'h, 'f>(
+        header: impl Into<Option<&'h SAMFileHeader>>,
+        sam_record_with_ordinal: impl Into<Option<MateOrdinal>>,
+        optical_duplicate_finder: impl Into<Option<&'f mut OpticalDuplicateFinder>>,
+        library_id: i16,
+        mate_cigar: Option<&Cigar>,
+    ) -> JResult<Self> {
         let mut result = Self {
             ends: ReadEnds::default(),
             has_unmapped: 0,
@@ -103,12 +119,18 @@ impl ReadEndsForMateCigar {
         if r.getReadPairedFlag() && !r.getMateUnmappedFlag().map_err(from_record)? {
             result.read2_reference_index = r.getMateReferenceIndex().map_err(from_record)?;
             let mate_reverse = r.getMateNegativeStrandFlag().map_err(from_record)?;
-            result.read2_coordinate = if mate_reverse {
-                SAMUtils::getMateUnclippedEnd(&r)
-            } else {
-                SAMUtils::getMateUnclippedStart(&r)
-            }
-            .map_err(from_utils)?;
+            result.read2_coordinate = match (mate_cigar, mate_reverse) {
+                (Some(cigar), true) => {
+                    let end =
+                        CoordMath::getEnd(r.getMateAlignmentStart(), cigar.getReferenceLength());
+                    SAMUtils::getUnclippedEnd(end, cigar)
+                }
+                (Some(cigar), false) => {
+                    SAMUtils::getUnclippedStart(r.getMateAlignmentStart(), cigar)
+                }
+                (None, true) => SAMUtils::getMateUnclippedEnd(&r).map_err(from_utils)?,
+                (None, false) => SAMUtils::getMateUnclippedStart(&r).map_err(from_utils)?,
+            };
             result.orientation = ReadEnds::getOrientationByte(reverse, mate_reverse);
             result.orientation_for_optical_duplicates =
                 if r.getFirstOfPairFlag().map_err(from_record)? {

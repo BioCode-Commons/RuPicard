@@ -52,8 +52,8 @@ use crate::{
     },
 };
 use ruhtsjdk::htsjdk::samtools::{
-    DuplicateScoringStrategy, GroupOrder, SAMFileHeader, SAMRecord, SAMRecordError, SAMTagValue,
-    SortOrder,
+    DuplicateScoringStrategy, GroupOrder, SAMFileHeader, SAMRecord, SAMRecordError, SAMTag,
+    SAMTagValue, SortOrder,
     metrics::MetricsFile,
     util::{
         IOUtil, SortingCollection, SortingCollectionCodec, SortingError, SortingLongCollection,
@@ -316,7 +316,7 @@ impl MarkDuplicates {
         })?;
         if parser.addLocationInformation(name, &mut end)? {
             let rg = rec
-                .getStringAttribute("RG")
+                .getStringAttribute(SAMTag::RG)
                 .map_err(|e| record_error(e.into()))?;
             let groups=header.ok_or_else(||missing(r#"Cannot invoke "htsjdk.samtools.SAMFileHeader.getReadGroups()" because "header" is null"#))?.getReadGroups();
             end.read_group = rg.map_or(0, |id| {
@@ -934,10 +934,11 @@ impl MarkDuplicates {
         let input = self.shared.openInputs(true, &mut owners)?;
         let header = input.header;
         let order = header.getSortOrder();
-        let mut tmp: Box<dyn EndMap<Record>> = if order == SortOrder::queryname {
-            Box::new(MemoryMap::default())
+        let mut memory = MemoryMap::default();
+        let mut disk = if order == SortOrder::queryname {
+            None
         } else {
-            Box::new(DiskMap::new(self.max_file_handles, codec().codec())?)
+            Some(DiskMap::new(self.max_file_handles, codec().codec())?)
         };
         let flow = self.flow_arguments.FLOW_MODE;
         self.library_id_generator
@@ -947,11 +948,12 @@ impl MarkDuplicates {
         let mut duplicate_index = i64::MAX;
         let mut previous = None;
         let mut programs = HashSet::new();
+        let mut pair_key = String::new();
         while records.hasNext() {
             let Some(row) = records.next() else { break };
             let rec = row?;
             if self.shared.program_record_id.is_some() {
-                let pg = rec.getStringAttribute("PG")?;
+                let pg = rec.getStringAttribute(SAMTag::PG)?;
                 if self
                     .shared
                     .pg_ids_seen
@@ -965,7 +967,7 @@ impl MarkDuplicates {
             if order == SortOrder::queryname {
                 let name = read_name(&rec)?;
                 if Some(name) != previous.as_deref() {
-                    previous = Some(name.to_owned());
+                    name.clone_into(previous.get_or_insert_with(String::new));
                     duplicate_index = index
                 }
             }
@@ -1001,14 +1003,28 @@ impl MarkDuplicates {
                     fragments.add(fragment)?;
                     if let Some(single) = pending {
                         let group=rec.getReadGroup()?.ok_or_else(||missing(r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getReadGroupId()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#))?;
-                        let mut key = String::from(group.getReadGroupId().unwrap_or("null"));
-                        key.push_str(rec.getReadName().unwrap_or("null"));
+                        // Picard concatenates these without a separator. Retain the buffer
+                        // on hits and transfer it to the map only for an unmatched mate.
+                        let id = group.getReadGroupId().unwrap_or("null");
+                        let name = rec.getReadName().unwrap_or("null");
+                        pair_key.clear();
+                        pair_key.reserve_exact(id.len() + name.len());
+                        pair_key.push_str(id);
+                        pair_key.push_str(name);
                         let reference = rec.getReferenceIndex()?;
-                        if let Some(mut ends) = tmp.remove(reference, &key)? {
+                        let mate = match &mut disk {
+                            Some(map) => map.remove_prepared(reference, &pair_key)?,
+                            None => memory.remove(reference, &pair_key)?,
+                        };
+                        if let Some(mut ends) = mate {
                             self.join_pair(&mut ends, &rec, idx, reference, mate_pos)?;
                             pairs.add(ends)?;
                         } else {
-                            tmp.put(mate_ref, key, single)?;
+                            let key = std::mem::take(&mut pair_key);
+                            match &mut disk {
+                                Some(map) => map.put(mate_ref, key, single)?,
+                                None => memory.put(mate_ref, key, single)?,
+                            }
                         }
                     }
                 }
@@ -1195,6 +1211,7 @@ impl MarkDuplicates {
         self.reportMemoryStats("Start of doWork");
         self.buildSortedReadEndLists(barcodes)?;
         self.reportMemoryStats("After buildSortedReadEndLists");
+        const DT: i16 = i16::from_le_bytes(*b"DT");
         let tag = self.tagging_policy.as_deref() != Some("DontTag");
         let optical = self.remove_sequencing_duplicates || tag;
         if flow {
@@ -1285,7 +1302,7 @@ impl MarkDuplicates {
                 }
                 let is_optical = at_index(order, index, opt, &rec, last_dup.as_deref())?;
                 if self.clear_dt {
-                    rec.setAttribute("DT", None)?;
+                    rec.setAttribute(DT, None)?;
                 }
                 if tag
                     && is_duplicate
@@ -1296,7 +1313,7 @@ impl MarkDuplicates {
                     } else {
                         DuplicateType::LIBRARY
                     };
-                    rec.setAttribute("DT", SAMTagValue::String(kind.code().into()))?;
+                    rec.setAttribute(DT, SAMTagValue::String(kind.code().into()))?;
                 }
                 if let Some(iter) = &mut members {
                     if index > i64::from(member.read_index_in_file)
@@ -1320,7 +1337,9 @@ impl MarkDuplicates {
                             SAMTagValue::Integer(member.representative_read_index_in_file),
                         )?;
                         rec.setAttribute("DS", SAMTagValue::Integer(member.set_size))?;
-                        last_member = rec.getReadName().map(str::to_owned);
+                        if order != SortOrder::coordinate {
+                            last_member = rec.getReadName().map(str::to_owned);
+                        }
                     }
                 }
                 if self.barcode_tag.is_some() {
@@ -1332,7 +1351,9 @@ impl MarkDuplicates {
                     )
                     .map_err(|e| e.as_exception())?;
                 }
-                if is_duplicate {
+                // Coordinate-sorted inputs advance solely by index. Keep name
+                // tracking for every other sort order, including assumed orders.
+                if is_duplicate && order != SortOrder::coordinate {
                     last_dup = rec.getReadName().map(str::to_owned)
                 }
                 index = index.wrapping_add(1);
@@ -1344,8 +1365,8 @@ impl MarkDuplicates {
                 if self.add_pg_tag_to_reads
                     && let Some(pg) = &programs
                 {
-                    let prior = rec.getStringAttribute("PG")?.map(str::to_owned);
-                    rec.setAttribute("PG", pg.get(&prior).cloned().map(SAMTagValue::String))?;
+                    let prior = rec.getStringAttribute(SAMTag::PG)?.map(str::to_owned);
+                    rec.setAttribute(SAMTag::PG, pg.get(&prior).cloned().map(SAMTagValue::String))?;
                 }
                 writer.addAlignment(rec)?;
             }

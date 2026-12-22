@@ -3,7 +3,7 @@ use crate::picard::sam::duplication_metrics_factory::{
     DuplicationMetricsFactory as Factory, Metrics,
 };
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMReadGroupRecord, SAMRecord, SAMRecordError, util::Histogram,
+    SAMFileHeader, SAMReadGroupRecord, SAMRecord, SAMRecordError, SAMTag, util::Histogram,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::{
@@ -92,7 +92,7 @@ impl LibraryIdGenerator {
         rec: &SAMRecord,
     ) -> Result<&'a str, SAMRecordError> {
         Ok(rec
-            .getStringAttribute("RG")?
+            .getStringAttribute(SAMTag::RG)?
             .and_then(|id| header.getReadGroup(id))
             .map_or(UNKNOWN, Self::getReadGroupLibraryName))
     }
@@ -119,6 +119,17 @@ impl LibraryIdGenerator {
         self.optical.getSumOfValues() as i64
     }
     pub(crate) fn row(&mut self, name: &str, flow: bool) -> RefMut<'_, Metrics> {
+        // Avoid allocating a lookup key and comparing UTF-16 units for each
+        // record in the single-library case. The map is externally mutable,
+        // so resolve the current entry rather than caching its handle.
+        if self.metrics.len() == 1
+            && self
+                .metrics
+                .first_key_value()
+                .is_some_and(|(k, _)| k.0 == name)
+        {
+            return self.metrics.first_key_value().unwrap().1.borrow_mut();
+        }
         self.metrics
             .entry(LibraryName(name.to_owned()))
             .or_insert_with(|| {

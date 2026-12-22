@@ -47,9 +47,14 @@ impl DiskBasedReadEndsForMarkDuplicatesMap {
     }
 }
 
-#[allow(non_snake_case)]
-impl ReadEndsForMarkDuplicatesMap<Record> for DiskBasedReadEndsForMarkDuplicatesMap {
-    fn remove(&mut self, mate_sequence_index: i32, key: &str) -> JResult<Option<Record>> {
+impl DiskBasedReadEndsForMarkDuplicatesMap {
+    // CoordinateSortedPairInfoMap::remove needs &K, here &String. Reuse
+    // the existing key instead of allocating another one on every lookup.
+    pub(crate) fn remove_prepared(
+        &mut self,
+        mate_sequence_index: i32,
+        key: &String,
+    ) -> JResult<Option<Record>> {
         // Java compares the initial sentinel before allocating its resident map.
         // After the first load, -2 behaves like an ordinary sequence index.
         if !self.initialized && mate_sequence_index == -2 {
@@ -58,9 +63,7 @@ impl ReadEndsForMarkDuplicatesMap<Record> for DiskBasedReadEndsForMarkDuplicates
             ));
         }
         self.initialized = true;
-        let result = self
-            .pair_info_map
-            .remove(mate_sequence_index, &key.to_owned());
+        let result = self.pair_info_map.remove(mate_sequence_index, key);
         if let Err(error) = &result
             && no_stream(error)
         {
@@ -72,6 +75,13 @@ impl ReadEndsForMarkDuplicatesMap<Record> for DiskBasedReadEndsForMarkDuplicates
             write_utf(&mut io::sink(), &first).map_err(spilling_error)?;
         }
         result.map(Option::flatten).map_err(map_error)
+    }
+}
+
+#[allow(non_snake_case)]
+impl ReadEndsForMarkDuplicatesMap<Record> for DiskBasedReadEndsForMarkDuplicatesMap {
+    fn remove(&mut self, mate_sequence_index: i32, key: &str) -> JResult<Option<Record>> {
+        self.remove_prepared(mate_sequence_index, &key.to_owned())
     }
 
     fn put(&mut self, mate_sequence_index: i32, key: String, read_ends: Record) -> JResult<()> {
