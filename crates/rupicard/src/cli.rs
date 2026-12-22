@@ -718,6 +718,7 @@ impl Options {
                 | "CollectAlignmentSummaryMetrics"
                 | "CollectGcBiasMetrics"
                 | "CollectRrbsMetrics"
+                | "CollectRnaSeqMetrics"
                 | "CollectHsMetrics"
                 | "CollectTargetedPcrMetrics"
         ) {
@@ -1434,6 +1435,7 @@ impl Options {
                 | "CollectAlignmentSummaryMetrics"
                 | "CollectGcBiasMetrics"
                 | "CollectRrbsMetrics"
+                | "CollectRnaSeqMetrics"
                 | "CollectHsMetrics"
                 | "CollectTargetedPcrMetrics"
         ) && parsed.supplied.contains_key("METRIC_ACCUMULATION_LEVEL")
@@ -1813,6 +1815,7 @@ impl Options {
                         "CollectInsertSizeMetrics"
                             | "CollectGcBiasMetrics"
                             | "CollectRrbsMetrics"
+                            | "CollectRnaSeqMetrics"
                             | "CollectHsMetrics"
                             | "CollectTargetedPcrMetrics"
                     ) && key == "METRIC_ACCUMULATION_LEVEL")
@@ -1851,6 +1854,10 @@ impl Options {
                     "COVERAGE_CAP" if panel_command(tool) => "200",
                     "SAMPLE_SIZE" if panel_command(tool) => "10000",
                     "ASSUME_SORTED" if tool == "CollectMultipleMetrics" => "true",
+                    "ASSUME_SORTED" if tool == "CollectRnaSeqMetrics" => "true",
+                    "MINIMUM_LENGTH" if tool == "CollectRnaSeqMetrics" => "500",
+                    "RRNA_FRAGMENT_PERCENTAGE" if tool == "CollectRnaSeqMetrics" => "0.8",
+                    "END_BIAS_BASES" if tool == "CollectRnaSeqMetrics" => "100",
                     "ASSUME_SORTED" if tool == "CollectGcBiasMetrics" => "true",
                     "SCAN_WINDOW_SIZE" if tool == "CollectGcBiasMetrics" => "100",
                     "MINIMUM_GENOME_FRACTION" if tool == "CollectGcBiasMetrics" => "1.0E-5",
@@ -2524,6 +2531,7 @@ fn run_tool(
             | "CollectAlignmentSummaryMetrics"
             | "CollectGcBiasMetrics"
             | "CollectRrbsMetrics"
+            | "CollectRnaSeqMetrics"
             | "CollectInsertSizeMetrics"
     )
     .then(|| {

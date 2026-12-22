@@ -4,11 +4,10 @@ This snapshot targets the production sources of Picard 3.5.0 at
 `a53d7ebd`. Of 497 source files, 496 have Rust mappings covering 3,768
 declarations. BaitDesigner accounts for the remaining 22 declarations.
 
-Of the 496 mapped files, 464 have passed individual differential checks.
-The tally includes 450 earlier ports, 11 tested separately and three
-verified with RuHTSJDK at the revision below. The remaining 32 mapped
-files are under review. Individual results do not cover every combination
-of commands in the integrated binary.
+Of the 496 mapped files, 472 have passed individual differential checks.
+The remaining 24 are under review. We reopened CheckIlluminaDirectory
+after testing how changes to shared default values affect later callers.
+Individual results do not cover every combination of commands.
 
 The two basecalls export commands and BaitDesigner have no standalone
 entry point. Some other commands are available with known limitations.
@@ -31,36 +30,68 @@ The large five-filter script case in FilterVcf took 22.98 seconds in Rust
 and 6.47 seconds in Java, with median peak memory of 27.7 and 714.8 MiB
 respectively. This performance regression remains open.
 
+## Order-sensitive results
+
+When Java varies across runs, we check two things. The implementations
+must agree when given the same traversal, and ordinary Rust output must
+occur in unmodified Java runs on the same input. A match can require
+repeated Java calls in one JVM. Each direct collection test covers a
+complete independent collection. It does not establish a match for a
+batch of unrelated collections.
+
+- **Fingerprints.** Both crosscheck commands preserved all 19 fields and
+  keyed matrix values. Use labels to identify rows and columns.
+- **RNA.** CollectRnaSeqMetrics matched directly in 1,251 of 1,440 cases.
+  Another 144 involved header order. In 45 cases with colliding transcript
+  keys, traversal can change the two end-bias medians and 32 of 101
+  coverage values, or cause an index error. All 384 same-order controls
+  agreed, including 96 equivalent errors. Each observed Rust outcome had
+  a complete Java counterpart. The CLI now applies Picard's defaults
+  when the caller omits them.
+- **Mate CIGAR.** Each of 9,216 independent sets had a complete Java
+  counterpart. The selected duplicate IDs can change while histogram
+  totals stay the same.
+- **Merging.** MergeSamFiles passed 576 paired comparisons with 2,592
+  index queries per launcher. All 72 extra tie cases differed from a
+  fresh JVM in record order. Repeated unmodified Picard calls produced
+  the same complete SAM as Rust in every case. A downstream step that
+  keeps the first tied record can retain a different sequence.
+
+In the large indexed merge, the median elapsed times for the main launcher
+were 4.81 seconds in Rust and 3.84 in Java. For the native launcher they
+were 9.12 and 3.91 seconds respectively. Both launchers ran concurrently
+on separate CPU sets. The cause of this slowdown remains open.
+
 ## New files
 
 | Picard source | Status | Verification notes |
 | --- | --- | --- |
 | [analysis/CollectMultipleMetrics.java](./crates/core/src/picard/analysis/collect_multiple_metrics.rs) | Under review | Header option order, error details and RNA dependencies remain under review. |
-| [analysis/CollectRnaSeqMetrics.java](./crates/core/src/picard/analysis/collect_rna_seq_metrics.rs) | Under review | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
-| [analysis/directed/RnaSeqMetricsCollector.java](./crates/core/src/picard/analysis/directed/rna_seq_metrics_collector.rs) | Under review | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
+| [analysis/CollectRnaSeqMetrics.java](./crates/core/src/picard/analysis/collect_rna_seq_metrics.rs) | Passed with order checks | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
+| [analysis/directed/RnaSeqMetricsCollector.java](./crates/core/src/picard/analysis/directed/rna_seq_metrics_collector.rs) | Passed with order checks | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
 | [analysis/replicates/CollectIndependentReplicateMetrics.java](./crates/core/src/picard/analysis/replicates/collect_independent_replicate_metrics.rs) | Passed separately | Repeat the checks in the integrated build. |
-| [annotation/GeneAnnotationReader.java](./crates/core/src/picard/annotation/gene_annotation_reader.rs) | Under review | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
-| [annotation/RefFlatReader.java](./crates/core/src/picard/annotation/ref_flat_reader.rs) | Under review | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
-| [cmdline/CommandLineProgram.java](./crates/core/src/picard/cmdline/command_line_program.rs) | Under review | Temporary directory selection depends on the account name when USER is absent or overridden. |
+| [annotation/GeneAnnotationReader.java](./crates/core/src/picard/annotation/gene_annotation_reader.rs) | Passed with order checks | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
+| [annotation/RefFlatReader.java](./crates/core/src/picard/annotation/ref_flat_reader.rs) | Passed with order checks | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
+| [cmdline/CommandLineProgram.java](./crates/core/src/picard/cmdline/command_line_program.rs) | Under review | The directory mode differs under umask 077. Picard produced 0766 and the Rust program produced 0700. Temporary path selection also needs review. |
 | [fingerprint/CalculateFingerprintMetrics.java](./crates/core/src/picard/fingerprint/calculate_fingerprint_metrics.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [fingerprint/CheckFingerprint.java](./crates/core/src/picard/fingerprint/check_fingerprint.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [fingerprint/ClusterCrosscheckMetrics.java](./crates/core/src/picard/fingerprint/cluster_crosscheck_metrics.rs) | Passed separately | Repeat the checks in the integrated build. |
-| [fingerprint/CrosscheckFingerprints.java](./crates/core/src/picard/fingerprint/crosscheck_fingerprints.rs) | Under review | Concurrent traversal can permute matrix rows and columns. Compare identifiers and all keyed values. |
-| [fingerprint/CrosscheckReadGroupFingerprints.java](./crates/core/src/picard/fingerprint/crosscheck_read_group_fingerprints.rs) | Under review | Concurrent traversal can permute matrix rows and columns. Compare identifiers and all keyed values. |
+| [fingerprint/CrosscheckFingerprints.java](./crates/core/src/picard/fingerprint/crosscheck_fingerprints.rs) | Passed with order checks | Concurrent traversal can permute matrix rows and columns. Compare identifiers and all keyed values. |
+| [fingerprint/CrosscheckReadGroupFingerprints.java](./crates/core/src/picard/fingerprint/crosscheck_read_group_fingerprints.rs) | Passed with order checks | Concurrent traversal can permute matrix rows and columns. Compare identifiers and all keyed values. |
 | [fingerprint/ExtractFingerprint.java](./crates/core/src/picard/fingerprint/extract_fingerprint.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [fingerprint/FingerprintChecker.java](./crates/core/src/picard/fingerprint/fingerprint_checker.rs) | Under review | Check floating-point accumulation beyond the last digit, group ordering and early score reads. |
 | [fingerprint/IdentifyContaminant.java](./crates/core/src/picard/fingerprint/identify_contaminant.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [illumina/BarcodeExtractor.java](./crates/core/src/picard/illumina/barcode_extractor.rs) | Under review | Tied, colliding barcode keys can change assignments with permissive matching settings. |
 | [illumina/BasecallsConverter.java](./crates/core/src/picard/illumina/basecalls_converter.rs) | Under review | Direct comparisons passed. Parser behavior and barcode ties remain open. |
 | [illumina/BasecallsConverterBuilder.java](./crates/core/src/picard/illumina/basecalls_converter_builder.rs) | Under review | Callbacks can run on a different thread than in Java even when record output matches. |
-| [illumina/CheckIlluminaDirectory.java](./crates/core/src/picard/illumina/check_illumina_directory.rs) | Passed separately | Repeat the checks in the integrated build. |
-| [illumina/ClusterDataToSamConverter.java](./crates/core/src/picard/illumina/cluster_data_to_sam_converter.rs) | Under review | The caller and the record do not share mutable arrays as in Java. See [RuHTSJDK #53](https://github.com/BioCode-Commons/RuHTSJDK/issues/53). |
+| [illumina/CheckIlluminaDirectory.java](./crates/core/src/picard/illumina/check_illumina_directory.rs) | Under review | Changes to shared default data types are not visible to all later callers. |
+| [illumina/ClusterDataToSamConverter.java](./crates/core/src/picard/illumina/cluster_data_to_sam_converter.rs) | Under review | The converter still copies the caller’s arrays. [RuHTSJDK #53](https://github.com/BioCode-Commons/RuHTSJDK/issues/53) added a shared buffer API after the pinned revision. |
 | [illumina/CollectIlluminaBasecallingMetrics.java](./crates/core/src/picard/illumina/collect_illumina_basecalling_metrics.rs) | Under review | Malformed tile data can change the first parser error or shift a record between tiles. |
 | [illumina/CollectIlluminaLaneMetrics.java](./crates/core/src/picard/illumina/collect_illumina_lane_metrics.rs) | Passed | CLI and direct tests passed, including mixed metric classes. |
 | [illumina/ExtractBarcodesProgram.java](./crates/core/src/picard/illumina/extract_barcodes_program.rs) | Under review | Tied, colliding barcode keys can change assignments with permissive matching settings. |
 | [illumina/ExtractIlluminaBarcodes.java](./crates/core/src/picard/illumina/extract_illumina_barcodes.rs) | Under review | Check exception types, causes and failure behavior when a lane is missing. |
-| [illumina/IlluminaBasecallsToFastq.java](./crates/core/src/picard/illumina/illumina_basecalls_to_fastq.rs) | Under review | The direct rerun completed after a Java stall. Command-line integration and converter dependencies remain open. |
-| [illumina/IlluminaBasecallsToSam.java](./crates/core/src/picard/illumina/illumina_basecalls_to_sam.rs) | Under review | The direct API was tested. Command-line integration and converter dependencies remain open. |
+| [illumina/IlluminaBasecallsToFastq.java](./crates/core/src/picard/illumina/illumina_basecalls_to_fastq.rs) | Under review | An isolated CLI passed 2,280 comparisons. The ram-4 case and the production entry point remain open. |
+| [illumina/IlluminaBasecallsToSam.java](./crates/core/src/picard/illumina/illumina_basecalls_to_sam.rs) | Under review | An isolated CLI passed 1,032 comparisons. Mutable buffers, callback threads and the production entry point remain open. |
 | [illumina/MarkIlluminaAdapters.java](./crates/core/src/picard/illumina/mark_illumina_adapters.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [illumina/SortedBasecallsConverter.java](./crates/core/src/picard/illumina/sorted_basecalls_converter.rs) | Under review | Callbacks can run on a different thread than in Java even when record output matches. |
 | [illumina/UnsortedBasecallsConverter.java](./crates/core/src/picard/illumina/unsorted_basecalls_converter.rs) | Under review | Callbacks can run on a different thread than in Java even when record output matches. |
@@ -68,16 +99,16 @@ respectively. This performance regression remains open.
 | [illumina/parser/TileMetricsUtil.java](./crates/core/src/picard/illumina/parser/tile_metrics_util.rs) | Under review | The public tile sequence can vary. Compare by tile and check numeric rounding and NaN values separately. |
 | [illumina/quality/CollectHiSeqXPfFailMetrics.java](./crates/core/src/picard/illumina/quality/collect_hi_seq_x_pf_fail_metrics.rs) | Under review | Seeded sampling agrees. Errors on damaged input still need verification. |
 | [sam/FilterSamReads.java](./crates/core/src/picard/sam/filter_sam_reads.rs) | Passed | JavaScript filtering and equivalent failures verified. |
-| [sam/MergeSamFiles.java](./crates/core/src/picard/sam/merge_sam_files.rs) | Under review | Tied records in an unsorted merge can change which sequence survives downstream duplicate removal. |
-| [sam/SamErrorMetric/CollectSamErrorMetrics.java](./crates/core/src/picard/sam/sam_error_metric/collect_sam_error_metrics.rs) | Under review | Direct comparisons passed. Ambiguous overlap pairing remains open. |
+| [sam/MergeSamFiles.java](./crates/core/src/picard/sam/merge_sam_files.rs) | Passed with order checks | Tied records in an unsorted merge can change which sequence survives downstream duplicate removal. |
+| [sam/SamErrorMetric/CollectSamErrorMetrics.java](./crates/core/src/picard/sam/sam_error_metric/collect_sam_error_metrics.rs) | Under review | In 264 of 624 comparisons the complete Rust result was absent from the observed Java outcomes. Pair selection can change counts and quality scores. |
 | [sam/SamErrorMetric/ErrorType.java](./crates/core/src/picard/sam/sam_error_metric/error_type.rs) | Under review | The choice among multiple eligible mates can change overlap error counts. |
 | [sam/SamErrorMetric/OverlappingReadsErrorCalculator.java](./crates/core/src/picard/sam/sam_error_metric/overlapping_reads_error_calculator.rs) | Under review | The choice among multiple eligible mates can change overlap error counts. |
-| [sam/ValidateSamFile.java](./crates/core/src/picard/sam/validate_sam_file.rs) | Under review | Verbose array identifiers differ. Some malformed BAM inputs also produce different partial reports. |
+| [sam/ValidateSamFile.java](./crates/core/src/picard/sam/validate_sam_file.rs) | Under review | Malformed compressed input can lead to partial reports or a different exit status. Verbose array identifiers also differ. |
 | [sam/markduplicates/MarkDuplicatesWithMateCigar.java](./crates/core/src/picard/sam/markduplicates/mark_duplicates_with_mate_cigar.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java](./crates/core/src/picard/sam/markduplicates/mark_duplicates_with_mate_cigar_iterator.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [sam/markduplicates/util/MarkQueue.java](./crates/core/src/picard/sam/markduplicates/util/mark_queue.rs) | Passed separately | Repeat the checks in the integrated build. |
-| [sam/markduplicates/util/PhysicalLocationForMateCigarSet.java](./crates/core/src/picard/sam/markduplicates/util/physical_location_for_mate_cigar_set.rs) | Under review | Membership in optical duplicate groups can differ even with matching aggregate counts. |
-| [sam/markduplicates/util/ReadEndsForMateCigar.java](./crates/core/src/picard/sam/markduplicates/util/read_ends_for_mate_cigar.rs) | Under review | Membership in optical duplicate groups can differ even with matching aggregate counts. |
+| [sam/markduplicates/util/PhysicalLocationForMateCigarSet.java](./crates/core/src/picard/sam/markduplicates/util/physical_location_for_mate_cigar_set.rs) | Passed with order checks | Membership in optical duplicate groups can differ even with matching aggregate counts. |
+| [sam/markduplicates/util/ReadEndsForMateCigar.java](./crates/core/src/picard/sam/markduplicates/util/read_ends_for_mate_cigar.rs) | Passed with order checks | Membership in optical duplicate groups can differ even with matching aggregate counts. |
 | [sam/util/PrimaryAlignmentKey.java](./crates/core/src/picard/sam/util/primary_alignment_key.rs) | Under review | The enum identity hash is specific to a JVM instance. |
 | [util/AdapterMarker.java](./crates/core/src/picard/util/adapter_marker.rs) | Under review | Equal counts and colliding adapter keys can change the XT clipping tag. |
 | [vcf/filter/FilterVcf.java](./crates/core/src/picard/vcf/filter/filter_vcf.rs) | Passed | JavaScript filtering and index lookups verified. See the performance regression above. |

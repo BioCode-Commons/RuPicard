@@ -2,10 +2,11 @@
 use crate::helpers::hts_records::AlignmentIo;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
-    MergingSamRecordIterator, QueryInterval, SAMFileWriter, SAMFileWriterFactory,
-    SamFileHeaderMerger, SamReader, SortOrder,
+    MergingSamRecordIterator, QueryInterval, SAMFileWriter, SAMFileWriterFactory, SAMWriterError,
+    SamFileHeaderMerger, SamMergeError, SamReader, SortOrder,
     util::{IOUtil, IntervalList},
 };
+use rupicard_jdk::java::lang::throwable::JavaException;
 
 pub struct MergeSamFiles<'a> {
     pub sort_order: &'a str,
@@ -34,10 +35,16 @@ impl MergeSamFiles<'_> {
             IOUtil::assertFileIsReadable(path)?;
             let reader = io.reader(path.to_str().ok_or("Invalid input path")?)?;
             if intervals.is_some() && !reader.hasIndex() {
-                return Err(format!(
-                    "Merging with interval but file is not indexed: {}",
-                    path.display()
-                )
+                return Err(JavaException {
+                    class: crate::picard::picard_exception::CLASS,
+                    message: Some(
+                        format!(
+                            "Merging with interval but file is not indexed: {}",
+                            path.display()
+                        )
+                        .into(),
+                    ),
+                }
                 .into());
             }
             matched &= reader
@@ -57,11 +64,22 @@ impl MergeSamFiles<'_> {
         } else {
             SortOrder::unsorted
         };
+        // HTSJDK exposes the exception class separately from its message.
+        // Preserve both for uncaught failures, leaving validation text alone.
+        let merge_error = |e: SamMergeError| JavaException {
+            class: e.className(),
+            message: e.getMessage().map(Into::into),
+        };
+        let write_error = |e: SAMWriterError| JavaException {
+            class: e.className(),
+            message: e.getMessage().map(Into::into),
+        };
         let merger = SamFileHeaderMerger::fromReaders(
             &readers,
             merge_order,
             self.merge_sequence_dictionaries,
-        )?;
+        )
+        .map_err(merge_error)?;
         let mut records = if let Some(list) = intervals {
             // The indexed branch of SamRecordIntervalIteratorFactory calls
             // queryOverlapping directly. Keep the reader's fallible iterator
@@ -82,9 +100,10 @@ impl MergeSamFiles<'_> {
                     .collect::<Result<Vec<_>, _>>()?;
                 streams.push((header, reader.queryOverlapping(&queries)?));
             }
-            MergingSamRecordIterator::new(&merger, streams, true)?
+            MergingSamRecordIterator::new(&merger, streams, true).map_err(merge_error)?
         } else {
-            MergingSamRecordIterator::fromReaders(&merger, &mut readers, self.assume_sorted)?
+            MergingSamRecordIterator::fromReaders(&merger, &mut readers, self.assume_sorted)
+                .map_err(merge_error)?
         };
         let mut header = merger.getMergedHeader().tryClone()?;
         for comment in self.comments {
@@ -106,13 +125,13 @@ impl MergeSamFiles<'_> {
         } else {
             io.writer(header, presorted, output)?
         };
-        while let Some(record) = records.nextRecord()? {
-            writer.addAlignment(record)?;
+        while let Some(record) = records.nextRecord().map_err(merge_error)? {
+            writer.addAlignment(record).map_err(write_error)?;
         }
         records.close();
         drop(records);
         drop(readers);
-        writer.close()?;
+        writer.close().map_err(write_error)?;
         Ok(())
     }
     pub fn customCommandLineValidation(
