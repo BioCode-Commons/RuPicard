@@ -1390,7 +1390,9 @@ impl Options {
                 .supplied
                 .insert("ERROR_METRICS".into(), parsed.all("ERROR_METRICS").to_vec());
         }
-        if tool == "CollectRnaSeqMetrics" && parsed.supplied.contains_key("IGNORE_SEQUENCE") {
+        if matches!(tool, "CollectRnaSeqMetrics" | "CollectMultipleMetrics")
+            && parsed.supplied.contains_key("IGNORE_SEQUENCE")
+        {
             let key = "IGNORE_SEQUENCE".to_owned();
             let order = CollectRnaSeqMetrics::orderedIgnoredSequences(parsed.all(&key))?;
             parsed.values.insert(key.clone(), order.clone());
@@ -1402,15 +1404,11 @@ impl Options {
             parsed.values.insert(key.clone(), order.clone());
             parsed.supplied.insert(key, order);
         }
-        if tool == "CollectMultipleMetrics" {
-            for field in ["PROGRAM", "IGNORE_SEQUENCE"] {
-                if parsed.supplied.contains_key(field) {
-                    let mut seen = HashSet::new();
-                    let list = parsed.values.entry(field.to_owned()).or_default();
-                    list.retain(|x| seen.insert(x.clone()));
-                    parsed.supplied.insert(field.into(), list.clone());
-                }
-            }
+        if tool == "CollectMultipleMetrics" && parsed.supplied.contains_key("PROGRAM") {
+            let mut seen = HashSet::new();
+            let list = parsed.values.entry("PROGRAM".to_owned()).or_default();
+            list.retain(|x| seen.insert(x.clone()));
+            parsed.supplied.insert("PROGRAM".into(), list.clone());
         }
         if tool == "CollectAlignmentSummaryMetrics" {
             for key in ["EXPECTED_PAIR_ORIENTATIONS", "ADAPTER_SEQUENCE"] {
@@ -3082,6 +3080,7 @@ fn run_tool(
                 CollectMultipleMetrics, Program as Multiple,
             };
             let mut job = CollectMultipleMetrics::default();
+            job.use_legacy_parser = opts.legacy;
             job.INPUT = opts.req("INPUT")?.to_owned();
             job.OUTPUT = opts.req("OUTPUT")?.to_owned();
             job.REFERENCE_SEQUENCE = opts.opt("REFERENCE_SEQUENCE").map(str::to_owned);

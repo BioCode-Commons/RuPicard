@@ -4,8 +4,8 @@ This snapshot targets the production sources of Picard 3.5.0 at
 `a53d7ebd`. Of 497 source files, 496 have Rust mappings covering 3,768
 declarations. BaitDesigner accounts for the remaining 22 declarations.
 
-Of the 496 mapped files, 472 have passed individual differential checks.
-The remaining 24 are under review. We reopened CheckIlluminaDirectory
+Of the 496 mapped files, 473 have passed individual differential checks.
+The remaining 23 are under review. We reopened CheckIlluminaDirectory
 after testing how changes to shared default values affect later callers.
 Individual results do not cover every combination of commands.
 
@@ -56,6 +56,12 @@ batch of unrelated collections.
   fresh JVM in record order. Repeated unmodified Picard calls produced
   the same complete SAM as Rust in every case. A downstream step that
   keeps the first tied record can retain a different sequence.
+- **Multiple metrics.** Of 2,952 comparisons, 2,937 matched immediately.
+  In the other 15, only the order of accumulation levels in the header
+  varied. Java also produced both complete reports in Rust's order.
+  All 456 additional RNA results had a Java counterpart on the same
+  host. The 1,440 controlled comparisons included 240 equivalent errors.
+  These suites overlap with the parser tests and are counted separately.
 
 In the large indexed merge, the median elapsed times for the main launcher
 were 4.81 seconds in Rust and 3.84 in Java. For the native launcher they
@@ -66,7 +72,7 @@ on separate CPU sets. The cause of this slowdown remains open.
 
 | Picard source | Status | Verification notes |
 | --- | --- | --- |
-| [analysis/CollectMultipleMetrics.java](./crates/core/src/picard/analysis/collect_multiple_metrics.rs) | Under review | Header option order, error details and RNA dependencies remain under review. |
+| [analysis/CollectMultipleMetrics.java](./crates/core/src/picard/analysis/collect_multiple_metrics.rs) | Passed with order checks | The nested parser now retains the selected mode across successive commands. See the accumulation levels and RNA tests above. |
 | [analysis/CollectRnaSeqMetrics.java](./crates/core/src/picard/analysis/collect_rna_seq_metrics.rs) | Passed with order checks | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
 | [analysis/directed/RnaSeqMetricsCollector.java](./crates/core/src/picard/analysis/directed/rna_seq_metrics_collector.rs) | Passed with order checks | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
 | [analysis/replicates/CollectIndependentReplicateMetrics.java](./crates/core/src/picard/analysis/replicates/collect_independent_replicate_metrics.rs) | Passed separately | Repeat the checks in the integrated build. |

@@ -25,7 +25,13 @@ use crate::{
 };
 use ruhtsjdk::htsjdk::samtools::{metrics::MetricsFile, util::IntervalList};
 use rupicard_jdk::java::lang::{j_str::JStr, throwable::JavaException};
-use std::{cell::OnceCell, collections::BTreeMap, fmt, rc::Rc, sync::atomic::Ordering};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    rc::Rc,
+    sync::atomic::Ordering,
+};
 fn command_error(msg: impl Into<String>) -> JavaException {
     JavaException {
         class: "org.broadinstitute.barclay.argparser.CommandLineException",
@@ -704,9 +710,25 @@ impl Child {
             .map(|v| Level::valueOf(v))
             .collect::<Result<_, _>>()?)
     }
-    fn parse(&mut self, argv: &[String]) -> NativeResult<()> {
-        let legacy =
-            argv.iter().all(|s| !s.starts_with('-')) && argv.iter().any(|s| s.contains('='));
+    fn parse(&mut self, argv: &[String], use_legacy_parser: &mut bool) -> NativeResult<()> {
+        use crate::picard::cmdline::command_line_program::CMM_CHILD_PARSER;
+        use std::sync::atomic::AtomicBool;
+        // Direct CMM calls retain the Java parser choice across objects. A
+        // launch with an explicit session shares only that session's CMM state.
+        static DEFAULT_LEGACY: AtomicBool = AtomicBool::new(false);
+        let requested = *use_legacy_parser
+            || (argv.iter().all(|s| !s.starts_with('-')) && argv.iter().any(|s| s.contains('=')));
+        let legacy = CMM_CHILD_PARSER.with_borrow(|context| {
+            if let Some(mode) = context {
+                let selected = requested || mode.get();
+                mode.set(selected);
+                selected
+            } else {
+                DEFAULT_LEGACY.fetch_or(requested, Ordering::SeqCst) || requested
+            }
+        });
+        *use_legacy_parser = legacy;
+        let mut seen = BTreeSet::new();
         let selected = self.kind;
         let failed = || {
             command_error(format!(
@@ -734,7 +756,12 @@ impl Child {
                 return Err(command_error(format!("{key} is not a recognized option")).into());
             };
             let value = if let Some(raw) = val {
-                raw
+                if legacy && raw.is_empty() && i < argv.len() {
+                    i += 1;
+                    &argv[i - 1]
+                } else {
+                    raw
+                }
             } else if !legacy && boolean && argv.get(i).is_none_or(|a| a.starts_with('-')) {
                 "true"
             } else if !legacy && i < argv.len() {
@@ -743,10 +770,71 @@ impl Child {
             } else {
                 return Err(failed().into());
             };
+            let mut parsed = None;
+            if selected == Program::RnaSeqMetrics {
+                use rupicard_jdk::java::lang::{double, integer};
+                let bad = |message: String| {
+                    if legacy {
+                        failed()
+                    } else {
+                        JavaException {
+                            class: "org.broadinstitute.barclay.argparser.CommandLineException$BadArgumentValue",
+                            message: Some(message.into()),
+                        }
+                    }
+                };
+                if !seen.insert(k.clone()) && !collection {
+                    return Err(bad(format!(
+                        "Illegal argument value: Argument '{k}' cannot be specified more than once."
+                    ))
+                    .into());
+                }
+                let kind = match k.as_str() {
+                    "MINIMUM_LENGTH" | "END_BIAS_BASES" => Some(("int", "Integer")),
+                    "RRNA_FRAGMENT_PERCENTAGE" => Some(("double", "Double")),
+                    _ => None,
+                };
+                if let Some((primitive, boxed)) = kind {
+                    if value == "null" {
+                        if legacy {
+                            return Err(JavaException{
+                                class:"java.lang.IllegalArgumentException",
+                                message:Some(format!("Can not set {primitive} field picard.analysis.CollectRnaSeqMetrics.{k} to null value").into())
+                            }.into());
+                        }
+                        return Err(bad(format!("Illegal argument value: Argument '{k}' is not a nullable argument type.")).into());
+                    }
+                    let text = JStr::from(value);
+                    let normalized = if primitive == "int" {
+                        integer::parseInt(&text).map(|v| v.to_string())
+                    } else {
+                        double::parseDouble(&text).map(|v| v.to_string())
+                    };
+                    parsed=Some(normalized.map_err(|_|bad(format!("Argument {k} has a bad value: {value}. Failure constructing '{boxed}' from the string '{value}'.")))?);
+                } else if value != "null" {
+                    let invalid = match k.as_str() {
+                        "STRAND_SPECIFICITY" if StrandSpecificity::valueOf(value).is_err() => {
+                            Some((
+                                "StrandSpecificity",
+                                "NONE, FIRST_READ_TRANSCRIPTION_STRAND, SECOND_READ_TRANSCRIPTION_STRAND",
+                            ))
+                        }
+                        "METRIC_ACCUMULATION_LEVEL" if Level::valueOf(value).is_err() => Some((
+                            "MetricAccumulationLevel",
+                            "ALL_READS, SAMPLE, LIBRARY, READ_GROUP",
+                        )),
+                        _ => None,
+                    };
+                    if let Some((kind, values)) = invalid {
+                        return Err(bad(format!("Argument {k} has a bad value: {value}. '{value}' is not a valid value for {kind}. Allowed values are Possible values: {{{values}}} ")).into());
+                    }
+                }
+            }
             if value == "null" {
                 self.args.remove(&k);
                 continue;
             }
+            let value = parsed.as_deref().unwrap_or(value);
             match k.as_str() {
                 "OUTPUT" => self.output = value.into(),
                 "INPUT" => self.input = value.into(),
@@ -758,6 +846,10 @@ impl Child {
                 }
                 _ => self.put(&k, value),
             }
+        }
+        if seen.contains("IGNORE_SEQUENCE") {
+            let names = CollectRnaSeqMetrics::orderedIgnoredSequences(self.all("IGNORE_SEQUENCE"))?;
+            self.args.insert("IGNORE_SEQUENCE".to_owned(), names);
         }
         Ok(())
     }
@@ -910,6 +1002,8 @@ pub struct CollectMultipleMetrics {
     pub DO_NOT_CREATE_PLOTS: bool,
     pub headers: MetricsFile<i32>,
     pub io: AlignmentIo,
+    /// Child argument parsers inherit the syntax already selected by the parent.
+    pub use_legacy_parser: bool,
     programsToRun: Option<Vec<Rc<dyn ProgramInterface>>>,
 }
 impl Default for CollectMultipleMetrics {
@@ -932,6 +1026,7 @@ impl Default for CollectMultipleMetrics {
             DO_NOT_CREATE_PLOTS: false,
             headers: MetricsFile::new(),
             io: AlignmentIo::default(),
+            use_legacy_parser: false,
             programsToRun: None,
         }
     }
@@ -1037,7 +1132,7 @@ impl CollectMultipleMetrics {
             {
                 let (_, args) = extra.remove(idx);
                 if let Instance::Builtin(job) = &mut child {
-                    job.parse(&args)?;
+                    job.parse(&args, &mut self.use_legacy_parser)?;
                 }
             }
             if let Instance::Custom(job) = &mut child {
@@ -1084,7 +1179,7 @@ impl CollectMultipleMetrics {
     ) -> NativeResult<Vec<(Program, Vec<String>)>> {
         let mut result: Vec<(Program, Vec<String>)> = Vec::new();
         let arguments = arguments.ok_or_else(|| {
-            missing(r#"Cannot invoke "java.util.List.iterator()" because "<parameter1>" is null"#)
+            missing(r#"Cannot invoke "java.util.List.iterator()" because "arguments" is null"#)
         })?;
         for text in arguments {
             let invalid = || {

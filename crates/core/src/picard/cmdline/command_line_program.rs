@@ -967,12 +967,14 @@ pub enum ParserKind {
 #[derive(Clone, Default)]
 pub struct ParserSession {
     legacy: Rc<Cell<Option<bool>>>,
+    cmm_child_legacy: Rc<Cell<bool>>,
     pub convert: bool,
 }
 impl ParserSession {
     pub fn with_properties(force: Option<&str>, convert: Option<&str>) -> Self {
         Self {
             legacy: Rc::new(Cell::new(force.map(|v| v.eq_ignore_ascii_case("true")))),
+            cmm_child_legacy: Rc::default(),
             convert: convert == Some("true"),
         }
     }
@@ -983,6 +985,19 @@ impl ParserSession {
                 .ok()
                 .as_deref(),
         )
+    }
+}
+
+// Only the CMM call being dispatched owns this binding. Restore a surrounding
+// launch even if a nested program fails or unwinds.
+thread_local! {
+    pub(in crate::picard) static CMM_CHILD_PARSER: std::cell::RefCell<Option<Rc<Cell<bool>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+struct RestoreCmmParser(Option<Rc<Cell<bool>>>);
+impl Drop for RestoreCmmParser {
+    fn drop(&mut self) {
+        CMM_CHILD_PARSER.set(self.0.take());
     }
 }
 
@@ -1135,6 +1150,16 @@ impl CommandLineProgram {
         if self.args.md5 {
             SAMFileWriterFactory::setDefaultCreateMd5File(true);
         }
+        let _cmm_parser = if self.simple_name() == "CollectMultipleMetrics" {
+            if self.getCommandLineParser() == ParserKind::Legacy {
+                self.session.cmm_child_legacy.set(true);
+            }
+            Some(RestoreCmmParser(
+                CMM_CHILD_PARSER.replace(Some(self.session.cmm_child_legacy.clone())),
+            ))
+        } else {
+            None
+        };
         program.doWork(self)
     }
     pub fn parseArgs(
