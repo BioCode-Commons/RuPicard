@@ -11,7 +11,7 @@ Individual results do not cover every combination of commands.
 
 The two basecalls export commands and BaitDesigner have no standalone
 entry point. Some other commands are available with known limitations.
-RuHTSJDK is pinned to `5a61804eb20004820957feff6ef0044841906a0a`.
+RuHTSJDK is pinned to `d3399fdba5fc64267053736bf181cbe15d212391`.
 The RunInfo.xml reader uses roxmltree 0.21.3.
 
 ## Verification with RuHTSJDK 5a61804
@@ -30,7 +30,43 @@ The large five-filter script case in FilterVcf took 22.98 seconds in Rust
 and 6.47 seconds in Java, with median peak memory of 27.7 and 714.8 MiB
 respectively. This performance regression remains open.
 
-## Four-core duplicate marking benchmarks
+## BAM record storage with RuHTSJDK d3399fd
+
+RuHTSJDK shares immutable reference names and stores single-operation
+CIGARs inline. Read names and cached CIGAR text use boxed strings. On the
+tested x86-64 build, a SAMRecord occupies 320 bytes before heap storage,
+down from 336 bytes. These changes require no new dependencies.
+
+The table compares Picard 3.5.0, RuPicard at 372b12d with RuHTSJDK
+5a61804, and the same RuPicard sources with RuHTSJDK d3399fd. The three
+executables rotated through the same four physical cores, with three
+rounds on each of eight hosts. Values are median elapsed seconds and
+median peak RSS in MiB over 24 runs. The million-record inputs are
+expansions of a shared test sample.
+
+| Workload | Java s | Previous Rust s | Rust s | Java MiB | Previous Rust MiB | Rust MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MarkDuplicates, 1M records | 11.299 | 7.909 | 7.333 | 827.6 | 167.6 | 168.4 |
+| Mate CIGAR, 1M records | 8.834 | 6.245 | 5.585 | 766.8 | 28.8 | 27.2 |
+| MarkDuplicates, SNVQ | 3.963 | 1.082 | 0.985 | 660.2 | 26.3 | 26.4 |
+| Mate CIGAR, HG008 | 3.112 | 0.782 | 0.682 | 409.4 | 21.2 | 21.2 |
+
+Adding both million-record times within each host and round gave a
+median paired reduction of 8.68% against the previous Rust build and
+35.96% against Java. On one host MarkDuplicates still took 15.43 s
+versus 14.05 s for Java. Peak RSS for that command increased slightly
+across the eight hosts. Isolating just the boxed strings against 7d94a97
+showed a 0.78% slowdown for MarkDuplicates and a 0.91% improvement for
+the mate CIGAR variant on these inputs.
+
+The full comparison with 7d94a97 and d3399fd matched the reference
+in 10,848 groups, including equivalent errors, 70,219,968 records and
+4,800 index queries. Separate direct comparisons with 372b12d and the
+earlier reference-name optimization passed 96 groups each. These
+checks cover duplicate marking. The historical checks below retain
+their original versions.
+
+## Earlier four-core duplicate marking benchmarks with RuHTSJDK 5a61804
 
 Picard 3.5.0, Rust at `cae379a` and the ordered BAM writer ran on the
 same four physical cores per invocation. Each of eight hosts ran three

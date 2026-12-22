@@ -16,7 +16,7 @@ lists the 46 newly integrated source files, including 23 under review.
 A native entry point indicates availability only. Check the open differences
 before relying on a command for analysis.
 
-The standalone commands use RuHTSJDK at `5a61804`. The pinned Picard jar is
+The standalone commands use RuHTSJDK at `d3399fd`. The pinned Picard jar is
 the reference for differential tests. Some legacy build and diagnostic files
 remain in the repository while the migration is in progress.
 
