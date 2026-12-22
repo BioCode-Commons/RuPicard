@@ -30,7 +30,49 @@ The large five-filter script case in FilterVcf took 22.98 seconds in Rust
 and 6.47 seconds in Java, with median peak memory of 27.7 and 714.8 MiB
 respectively. This performance regression remains open.
 
-## Duplicate marking performance
+## Four-core duplicate marking benchmarks
+
+Picard 3.5.0, Rust at `cae379a` and the ordered BAM writer ran on the
+same four physical cores per invocation. Each of eight hosts ran three
+rounds with rotating execution order. The JVM used four active processors.
+The table shows medians over 24 runs per executable, including startup.
+Elapsed time is in seconds and peak RSS is in MiB.
+
+| Workload | Java s | Previous Rust s | Rust s | Java MiB | Previous Rust MiB | Rust MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MarkDuplicates, 1M records | 11.291 | 10.184 | 7.931 | 828.5 | 168.1 | 168.1 |
+| Mate CIGAR, 1M records | 8.935 | 9.654 | 6.271 | 766.2 | 28.7 | 28.8 |
+| MarkDuplicates, SNVQ | 4.038 | 1.306 | 1.116 | 641.9 | 23.7 | 26.3 |
+| Mate CIGAR, HG008 | 3.172 | 1.395 | 0.786 | 408.5 | 21.1 | 21.2 |
+
+One worker writes BAM records in order while the caller marks the next
+batch. It uses the existing RuHTSJDK encoder, index and checksum settings.
+This path requires one regular input with a `.bam` suffix of at least
+128 KiB, a new `.bam` output path and at least two available processors.
+Other inputs, streams and overwrites keep synchronous output.
+
+Both million-record runs improved over the previous Rust executable in
+all 24 paired comparisons per command. Median paired elapsed time fell
+22.0% for MarkDuplicates and 35.3% for Mate CIGAR. Median CPU time rose
+from 10.17 to 11.74 seconds and from 9.65 to 10.05 seconds respectively.
+Each command beat Java in 21 of the 24 runs. On w3, Rust took 16.85 s
+against 14.52 s for Java and 12.23 s against 10.45 s for Java respectively.
+These million-record fixtures are expansions of a shared test sample.
+
+Of 294 successful workloads, 147 had higher median paired elapsed time
+ratios than the previous Rust build. All 147 had median elapsed times
+below 50 ms in both Rust builds. Only `flow_start` exceeded a 5% increase
+in the paired timing ratio. Its median ratio rose 7.0%.
+
+The comparison covered 5,496 MarkDuplicates cases and 5,352 Mate CIGAR
+cases. Both builds matched the reference across 70,219,968 records and
+4,800 index queries per executable, including checks for equivalent errors,
+partial files, decoded content, record order, tags and metrics. The native
+launcher passed 452 additional cases on w0. Tests on all eight hosts also
+compared serial and threaded output around batch boundaries, including
+failures during input, writing and close.
+
+## Earlier two-core duplicate marking benchmarks
 
 Both commands ran against Picard 3.5.0 and the Rust build at `33c9ff6`.
 The tests used the same inputs, compression, index and checksum settings

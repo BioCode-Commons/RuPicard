@@ -364,6 +364,60 @@ impl AlignmentIo {
     ) -> NativeResult<Box<dyn SAMFileWriter>> {
         self.choose_writer(header, presorted, output, false)
     }
+    fn open_bam(
+        &self,
+        header: std::sync::Arc<SAMFileHeader>,
+        presorted: bool,
+        output: &str,
+    ) -> Result<BAMFileWriter<'static>, Box<dyn std::error::Error + Send + Sync>> {
+        let path = Path::new(output);
+        let file = File::create(path)?;
+        let index = self.index
+            && file.metadata()?.is_file()
+            && header.getSortOrder() == SortOrder::coordinate;
+        let blocks = Blocks::new(file, output, self.md5);
+        let mut w = BAMFileWriter::withCompressionLevel(
+            PendingBam(Some(blocks)),
+            Some(path),
+            self.compression,
+        )?;
+        w.setSortOrder(header.getSortOrder(), presorted)?;
+        if let Some(n) = self.max_records {
+            w.setMaxRecordsInRam(n)?;
+        }
+        if let Some(tmp) = self.tmp.as_deref() {
+            w.setTempDirectory(Some(tmp));
+        }
+        w.setSharedHeader(header)?;
+        if index {
+            w.enableBamIndexConstruction()?;
+        }
+        Ok(w)
+    }
+    /// Scope the pipeline to duplicate marking on a single regular BAM.
+    /// Retain synchronous I/O for streams, small inputs and overwrites.
+    pub(crate) fn marked_output(
+        &self,
+        inputs: &[String],
+        output: &str,
+        header: SAMFileHeader,
+    ) -> MarkedOutput {
+        let threaded = match inputs {
+            [path] if path.ends_with(".bam") && output.ends_with(".bam") => {
+                std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= 128 * 1024)
+                    && std::fs::symlink_metadata(output)
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                    && threads() >= 2
+            }
+            _ => false,
+        };
+        MarkedOutput {
+            io: self.clone(),
+            output: output.to_owned(),
+            header: std::sync::Arc::new(header),
+            threaded,
+        }
+    }
     fn choose_writer(
         &self,
         header: std::sync::Arc<SAMFileHeader>,
@@ -377,28 +431,10 @@ impl AlignmentIo {
             && !(allow_cram && SamReaderType::CRAM_TYPE.hasValidFileExtension(name))
         {
             // The factory selects BAM for unrecognized file names too.
-            let file = File::create(path)?;
-            let index = self.index
-                && file.metadata()?.is_file()
-                && header.getSortOrder() == SortOrder::coordinate;
-            let blocks = Blocks::new(file, output, self.md5);
-            let mut w = BAMFileWriter::withCompressionLevel(
-                PendingBam(Some(blocks)),
-                Some(path),
-                self.compression,
-            )?;
-            w.setSortOrder(header.getSortOrder(), presorted)?;
-            if let Some(n) = self.max_records {
-                w.setMaxRecordsInRam(n)?;
-            }
-            if let Some(tmp) = self.tmp.as_deref() {
-                w.setTempDirectory(Some(tmp));
-            }
-            w.setSharedHeader(header)?;
-            if index {
-                w.enableBamIndexConstruction()?;
-            }
-            return Ok(Box::new(w));
+            return Ok(Box::new(
+                self.open_bam(header, presorted, output)
+                    .map_err(|e| e as Box<dyn std::error::Error>)?,
+            ));
         }
         let mut factory = SAMFileWriterFactory::new();
         factory
@@ -427,6 +463,151 @@ impl AlignmentIo {
             output,
             self.reference.as_deref(),
         )?))
+    }
+}
+
+pub(crate) struct MarkedOutput {
+    io: AlignmentIo,
+    output: String,
+    header: std::sync::Arc<SAMFileHeader>,
+    threaded: bool,
+}
+
+pub(crate) enum OnInputError {
+    Close,
+    Abandon,
+}
+type EmitMarked<'a> = dyn FnMut(SAMRecord) -> NativeResult<()> + 'a;
+
+impl MarkedOutput {
+    fn direct<T>(
+        &self,
+        close_on_error: bool,
+        produce: impl FnOnce(&mut EmitMarked<'_>) -> NativeResult<T>,
+    ) -> NativeResult<T> {
+        let mut writer = self.io.writer(self.header.clone(), true, &self.output)?;
+        let body = produce(&mut |row| Ok(writer.addAlignment(row)?));
+        let close = if close_on_error || body.is_ok() {
+            writer.close()
+        } else {
+            Ok(())
+        };
+        let value = body?;
+        close?;
+        Ok(value)
+    }
+
+    /// One writer owns the codec, index and MD5. Only owned records cross
+    /// threads, in input order. Do not flush BGZF at a batch boundary.
+    pub(crate) fn write<T>(
+        &self,
+        on_error: OnInputError,
+        produce: impl FnOnce(&mut EmitMarked<'_>) -> NativeResult<T>,
+    ) -> NativeResult<T> {
+        use std::{sync::mpsc, thread};
+        const BATCH: usize = 256;
+        const BASES: usize = 256 * 1024;
+        enum Message {
+            Rows(Vec<SAMRecord>),
+            Close,
+        }
+        let close_on_error = matches!(on_error, OnInputError::Close);
+        if !self.threaded {
+            return self.direct(close_on_error, produce);
+        }
+        thread::scope(|scope| {
+            let (send, recv) = mpsc::sync_channel(1);
+            let (recycle, pool) = mpsc::sync_channel(3);
+            let (opened, ready) = mpsc::sync_channel(0);
+            let worker = thread::Builder::new()
+                .name("picard-bam".into())
+                .spawn_scoped(scope, move || {
+                    let mut writer = match self.io.open_bam(self.header.clone(), true, &self.output)
+                    {
+                        Ok(w) => w,
+                        Err(e) => {
+                            let _ = opened.send(Err(e));
+                            return Ok(Ok(()));
+                        }
+                    };
+                    if opened.send(Ok(())).is_err() {
+                        return Ok(Ok(()));
+                    }
+                    while let Ok(message) = recv.recv() {
+                        let Message::Rows(mut rows) = message else {
+                            return Ok(writer.close());
+                        };
+                        for row in &mut rows {
+                            if let Err(e) = writer.addAlignmentMut(row) {
+                                if close_on_error {
+                                    let _ = writer.close();
+                                }
+                                return Err(e);
+                            }
+                            // The index has consumed this span. Free the writer's
+                            // temporary file source here, not on the reader thread.
+                            if self.io.index {
+                                row.setFileSource(None);
+                            }
+                        }
+                        let _ = recycle.try_send(rows);
+                    }
+                    // No Close message means the producer abandoned this output.
+                    Ok(Ok(()))
+                });
+            let Ok(worker) = worker else {
+                return self.direct(close_on_error, produce);
+            };
+            ready.recv()?.map_err(|e| e as Box<dyn std::error::Error>)?;
+            let mut rows = Vec::with_capacity(BATCH);
+            let mut bases = 0usize;
+            let body = produce(&mut |row| {
+                Self::prepare(&row);
+                bases = bases.saturating_add(row.getReadLength() as usize);
+                rows.push(row);
+                if rows.len() == BATCH || bases >= BASES {
+                    send.send(Message::Rows(std::mem::take(&mut rows)))
+                        .map_err(|_| "BAM writer stopped")?;
+                    rows = pool
+                        .try_recv()
+                        .unwrap_or_else(|_| Vec::with_capacity(BATCH));
+                    rows.clear();
+                    bases = 0;
+                }
+                Ok(())
+            });
+            // Drain the prefix even on input failure. A failed write takes
+            // precedence over a later input error, which in turn beats close.
+            if !rows.is_empty() {
+                let _ = send.send(Message::Rows(rows));
+            }
+            if body.is_ok() || close_on_error {
+                let _ = send.send(Message::Close);
+            }
+            drop(send);
+            let close = worker
+                .join()
+                .unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+            let value = body?;
+            close?;
+            Ok(value)
+        })
+    }
+
+    fn prepare(row: &SAMRecord) {
+        // Fill lazy caches on the thread that will release them. Leave
+        // validation, one-shot CG expansion errors (two wire operators)
+        // and all diagnostic construction to the original writer.
+        if row.getValidationStringency() == ValidationStringency::SILENT
+            && matches!(row.getCigarLength(), Ok(1))
+        {
+            let _ = row.getCigar();
+        }
+        if row.getVariableBinaryRepresentation().is_none() {
+            row.getReadName();
+            row.getBaseQualities();
+            row.getReadBases();
+        }
     }
 }
 
@@ -607,5 +788,124 @@ fn failed_sam_gather_keeps_flushed_header_only() -> NativeResult<()> {
     assert_eq!(std::fs::read(&input)?, std::fs::read(&output)?);
     assert_eq!(std::fs::metadata(dir.join("out.sam.md5"))?.len(), 32);
     std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn marked_batches_preserve_errors_and_output_prefixes() -> NativeResult<()> {
+    use ruhtsjdk::htsjdk::samtools::SAMSequenceRecord;
+    use std::{fs, sync::Arc};
+    let root = std::env::temp_dir().join(format!(
+        "rupicard-batches-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    fs::create_dir(&root)?;
+    let out = root.join("out.bam");
+    let mut header = SAMFileHeader::new();
+    header.setSortOrder(SortOrder::coordinate);
+    header.addSequence(SAMSequenceRecord::new("t", 10000)?)?;
+    let header = Arc::new(header);
+    let io = AlignmentIo {
+        index: true,
+        md5: true,
+        ..Default::default()
+    };
+    let output = out.to_str().unwrap();
+    let mut writer = io.marked_output(&[], output, header.tryClone()?);
+    assert!(!writer.threaded);
+    let record = |i: i32| -> NativeResult<SAMRecord> {
+        let mut row = SAMRecord::new(header.clone());
+        row.setReadName(format!("q{i}").as_str());
+        row.setReferenceIndex(0)?;
+        row.setReadString("A");
+        row.setCigarString("1M");
+        row.setAlignmentStart(i + 1);
+        Ok(row)
+    };
+    for close in [true, false] {
+        for (count, bad, fail_input, fail_close) in [
+            (0, None, false, false),
+            (255, None, false, false),
+            (256, None, false, false),
+            (257, None, false, false),
+            (255, None, true, false),
+            (256, None, true, false),
+            (257, None, true, false),
+            (4096, Some(255), true, false),
+            (513, Some(256), true, false),
+            (258, Some(257), false, false),
+            (257, None, false, true),
+            (257, None, true, true),
+            (257, Some(256), true, true),
+        ] {
+            let mut run = |threaded| {
+                writer.threaded = threaded;
+                if fail_close {
+                    fs::create_dir(root.join("out.bam.md5")).unwrap();
+                }
+                let mode = if close {
+                    OnInputError::Close
+                } else {
+                    OnInputError::Abandon
+                };
+                let result = writer.write(mode, |emit| {
+                    for i in 0..count {
+                        emit(record(if bad == Some(i) { 0 } else { i })?)?;
+                    }
+                    if fail_input {
+                        return Err("producer failed".into());
+                    }
+                    Ok(())
+                });
+                assert_eq!(result.is_err(), bad.is_some() || fail_input || fail_close);
+                let error = result.err().map(|e| e.to_string());
+                if fail_input && bad.is_none() {
+                    assert_eq!(error.as_deref(), Some("producer failed"));
+                }
+                if bad.is_some() {
+                    assert!(
+                        error.as_ref().unwrap().contains("out of order"),
+                        "{error:?}"
+                    );
+                }
+                let files = ["out.bam", "out.bai", "out.bam.md5"].map(|name| {
+                    let p = root.join(name);
+                    if p.is_dir() {
+                        fs::remove_dir(p).unwrap();
+                        return None;
+                    }
+                    if !p.exists() {
+                        return None;
+                    }
+                    let bytes = fs::read(&p).unwrap();
+                    fs::remove_file(p).unwrap();
+                    Some(bytes)
+                });
+                (error, files)
+            };
+            let direct = run(false);
+            let threaded = run(true);
+            assert_eq!(direct.0, threaded.0);
+            assert!(
+                direct.1 == threaded.1,
+                "count={count}, bad={bad:?}, close={close}"
+            );
+        }
+    }
+    fs::create_dir(&out)?;
+    writer.threaded = true;
+    assert!(
+        writer
+            .write(OnInputError::Close, |_| -> NativeResult<()> {
+                panic!("producer ran after open failed")
+            })
+            .is_err()
+    );
+    fs::remove_dir(out)?;
+    fs::remove_dir(root)?;
     Ok(())
 }

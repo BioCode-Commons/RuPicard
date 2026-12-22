@@ -45,7 +45,7 @@ use super::{
     },
 };
 use crate::{
-    helpers::hts_records::AlignmentIo,
+    helpers::hts_records::{AlignmentIo, OnInputError},
     picard::{
         cmdline::command_line_program::NativeResult,
         sam::util::representative_read_indexer::RepresentativeReadIndexer as Member,
@@ -1252,8 +1252,10 @@ impl MarkDuplicates {
             output.addComment(comment);
         }
         let programs = self.shared.getChainedPgIds(&mut output)?;
-        let mut writer = self.io.writer(output, true, &self.output)?;
-        let body = (|| -> NativeResult<()> {
+        let writer = self
+            .io
+            .marked_output(&self.shared.inputs, &self.output, output);
+        writer.write(OnInputError::Close, |emit| {
             let mut index = 0i64;
             let mut opt = first_index(self.optical_duplicate_indexes.as_mut())?;
             let mut dup = first_index(self.duplicate_indexes.as_mut())?;
@@ -1368,7 +1370,7 @@ impl MarkDuplicates {
                     let prior = rec.getStringAttribute(SAMTag::PG)?.map(str::to_owned);
                     rec.setAttribute(SAMTag::PG, pg.get(&prior).cloned().map(SAMTagValue::String))?;
                 }
-                writer.addAlignment(rec)?;
+                emit(rec)?;
             }
             records.close();
             indexes.cleanup();
@@ -1378,11 +1380,7 @@ impl MarkDuplicates {
             }
             self.reportMemoryStats("Before output close");
             Ok(())
-        })();
-        // A close failure must not replace the exception from the write loop.
-        let close = writer.close();
-        body?;
-        close?;
+        })?;
         self.reportMemoryStats("After output close");
         let mut file = DuplicationMetricsFile::new();
         for h in self.headers.getHeaders() {

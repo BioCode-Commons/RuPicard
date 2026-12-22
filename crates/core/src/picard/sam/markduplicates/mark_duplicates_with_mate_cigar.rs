@@ -11,7 +11,8 @@ use super::{
     },
 };
 use crate::{
-    helpers::hts_records::AlignmentIo, picard::cmdline::command_line_program::NativeResult,
+    helpers::hts_records::{AlignmentIo, OnInputError},
+    picard::cmdline::command_line_program::NativeResult,
 };
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SAMRecord, SAMTagValue, ScoringStrategy, SortOrder, metrics::MetricsFile,
@@ -90,35 +91,42 @@ impl MarkDuplicatesWithMateCigar {
         }
         self.setPGIdsSeen(&output);
         let chained = self.shared.getChainedPgIds(&mut output)?;
-        let mut writer = self.io.writer(output, true, &self.output)?;
-        let max=self.io.max_records.ok_or(JavaException{class:"java.lang.NullPointerException",message:Some(r#"Cannot invoke "java.lang.Integer.intValue()" because "this.MAX_RECORDS_IN_RAM" is null"#.into())})?;
-        if self.tmp_dirs.is_empty() {
-            self.tmp_dirs.push(std::env::temp_dir())
-        }
-        let mut iter = Iter::new(
-            input.header,
-            input.iterator,
-            self.optical_duplicate_finder.clone(),
-            self.scoring,
-            self.minimum_distance,
-            self.remove_duplicates,
-            self.skip_pairs_with_no_mate_cigar,
-            max,
-            self.block_size,
-            &self.tmp_dirs,
-        )?;
-        let mut seen = 0u64;
-        while iter.hasNext() {
-            let mut rec = iter.next()?;
-            seen = seen.wrapping_add(1);
-            if seen.is_multiple_of(1_000_000) {
-                iter.logMemoryStats()
+        let writer = self
+            .io
+            .marked_output(&self.shared.inputs, &self.output, output);
+        let mut iter = writer.write(OnInputError::Abandon, |emit| {
+            let max = self.io.max_records.ok_or(JavaException {
+                class: "java.lang.NullPointerException",
+                message: Some(r#"Cannot invoke "java.lang.Integer.intValue()" because "this.MAX_RECORDS_IN_RAM" is null"#.into())
+            })?;
+            if self.tmp_dirs.is_empty() {
+                self.tmp_dirs.push(std::env::temp_dir())
             }
-            self.updateProgramRecord(&mut rec, chained.as_ref())?;
-            writer.addAlignment(rec)?;
-        }
-        iter.close();
-        writer.close()?;
+            let mut iter = Iter::new(
+                input.header,
+                input.iterator,
+                self.optical_duplicate_finder.clone(),
+                self.scoring,
+                self.minimum_distance,
+                self.remove_duplicates,
+                self.skip_pairs_with_no_mate_cigar,
+                max,
+                self.block_size,
+                &self.tmp_dirs,
+            )?;
+            let mut seen = 0u64;
+            while iter.hasNext() {
+                let mut rec = iter.next()?;
+                seen = seen.wrapping_add(1);
+                if seen.is_multiple_of(1_000_000) {
+                    iter.logMemoryStats()
+                }
+                self.updateProgramRecord(&mut rec, chained.as_ref())?;
+                emit(rec)?;
+            }
+            iter.close();
+            Ok(iter)
+        })?;
         let _ = iter.getOpticalDupesByLibraryId()?;
         let mut file = DuplicationMetricsFile::new();
         for h in self.headers.getHeaders() {
