@@ -1,364 +1,355 @@
-//! Port of `picard/sam/SamAlignmentMerger.java` (owner: T20).
+//! Merge the supplied SAM/BAM/CRAM streams with their original unmapped records.
+// Copyright (c) 2009 The Broad Institute. See licenses/picard-LICENSE.txt.
+#![allow(non_snake_case)]
 use super::{
-    abstract_alignment_merger::{AbstractAlignmentMerger, CLASS, mates, transfer},
-    merge_bam_alignment::{MERGER, Options, log},
-    multi_hit_aligned_read_iterator::Groups,
+    abstract_alignment_merger::{
+        AbstractAlignmentMerger, AlignmentProvider, UnmappingReadStrategy, argument, picard,
+    },
+    hits_for_insert::{HitsForInsert, failure, state},
+    merge_bam_alignment::MergeBamAlignment,
+    primary_alignment_selection_strategy::PrimaryAlignmentSelectionStrategy,
 };
-use crate::helpers::{
-    hts_records as hts,
-    hts_records2::{record_error, sam_error},
-    hts_records3::Progress,
-    hts_sort::{Sorter, info},
+use crate::{
+    helpers::{
+        hts_records::AlignmentIo,
+        hts_records3::{QuerySorter, RecordStream},
+    },
+    picard::cmdline::command_line_program::NativeResult,
 };
-use ruhtsjdk::htsjdk::samtools::{
-    MergingSamRecordIterator, SAMFileHeader, SAMRecord as Read, SAMRecordQueryNameComparator,
-    SAMSequenceDictionary as Dictionary, SAMSequenceRecord, SAMTagValue, SamFileHeaderMerger,
-    SamPairUtil, SamReader, SortOrder, reference::ReferenceSequenceFileWalker,
+use ruhtsjdk::htsjdk::{
+    samtools::{
+        CigarOperator as Op, MergingSamRecordIterator, SAMFileHeader, SAMProgramRecord,
+        SAMRecord as Read, SAMRecordError, SAMSequenceDictionary as Dictionary,
+        SamFileHeaderMerger, SamMergeError, SamReader, SamReaderError, SortOrder,
+        filter::{OverclippedReadFilter, SamRecordFilter},
+        util::IOUtil,
+    },
+    variant::utils::SAMSequenceDictionaryExtractor,
 };
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::{
-    bytes,
-    functions::{Container, JavaRandom, Key, Order, Step},
-    runtime::Level,
-};
-use std::sync::Arc;
+use rupicard_jdk::java::lang::throwable::JavaException;
+use std::{cell::RefCell, sync::Arc};
 
-fn bad<T: Transport>(ch: &mut Channel<T>, message: String) -> Fault {
-    hts::exception(ch, "java.lang.IllegalArgumentException", Some(message))
+pub struct SamAlignmentMerger {
+    pub base: RefCell<AbstractAlignmentMerger>,
+    alignment: Vec<String>,
+    read1: Vec<String>,
+    read2: Vec<String>,
+    io: AlignmentIo,
+    required: Vec<String>,
+    max_gaps: i32,
+    filter: OverclippedReadFilter,
+    selection: RefCell<Box<dyn PrimaryAlignmentSelectionStrategy>>,
+    forceSort: bool,
 }
-fn picard<T: Transport>(ch: &mut Channel<T>, message: String) -> Fault {
-    hts::exception(ch, "picard.PicardException", Some(message))
-}
-
-// SAMSequenceDictionary.mergeDictionaries visits each union in HashSet order.
-fn dictionary<T: Transport>(
-    ch: &mut Channel<T>,
-    first: &Dictionary,
-    second: &Dictionary,
-) -> Result<Dictionary, Fault> {
-    let caps = hts::order_caps(ch)?;
-    let (a, b) = (first.getSequences(), second.getSequences());
-    if !a
-        .iter()
-        .map(SAMSequenceRecord::getSequenceName)
-        .eq(b.iter().map(SAMSequenceRecord::getSequenceName))
-    {
-        return Dictionary::mergeDictionaries(
-            first,
-            second,
-            Dictionary::DEFAULT_DICTIONARY_EQUAL_TAG,
-        )
-        .map_err(|e| bad(ch, e));
-    }
-    let mut output = Dictionary::new();
-    for (left, right) in a.iter().zip(b) {
-        let name = left.getSequenceName().unwrap_or_default();
-        let (x, y) = (left.getSequenceLength(), right.getSequenceLength());
-        let mut seq = SAMSequenceRecord::new(name, if x == 0 { y } else { x })
-            .map_err(|e| sam_error(ch, &e))?;
-        let tags: Vec<_> = left
-            .getAttributes()
+impl SamAlignmentMerger {
+    pub fn new(mut opts: MergeBamAlignment, pg: Option<SAMProgramRecord>) -> NativeResult<Self> {
+        opts.unmapping = UnmappingReadStrategy::DO_NOT_CHANGE;
+        opts.matching_tags = Dictionary::DEFAULT_DICTIONARY_EQUAL_TAG
             .iter()
-            .chain(right.getAttributes())
-            .map(|(k, _)| k.as_str())
+            .map(|tag| (*tag).to_owned())
             .collect();
-        let steps: Vec<_> = tags
-            .iter()
-            .map(|k| Step::Put(Key::Value(Value::Str(JavaString::of(k)))))
-            .collect();
-        let mut set = Order::new(Container::HashSet(None));
-        let order = set.after(ch, &caps, &steps)?;
-        set.release(ch)?;
-        for i in order {
-            let key = tags[i as usize];
-            let (l, r) = (left.getAttribute(key), right.getAttribute(key));
-            if let (Some(v), Some(w)) = (l, r)
-                && v != w
-            {
-                let msg = format!(
-                    "Found sequence entry for which tags differ: {name} and tag {key} has the two values: {v} and {w}."
-                );
-                let class = "htsjdk.samtools.SAMSequenceDictionary";
-                if Dictionary::DEFAULT_DICTIONARY_EQUAL_TAG.contains(&key) {
-                    let msg = format!("Cannot merge dictionaries. {msg}");
-                    log(ch, class, Level::Error, &msg)?;
-                    return Err(bad(ch, msg));
-                }
-                log(ch, class, Level::Warning, &format!("{msg} Using {v}"))?;
-            }
-            seq.setAttribute(key, l.or(r));
-        }
-        if x != 0 && y != 0 && x != y {
-            return Err(bad(
-                ch,
-                format!(
-                    "Cannot merge the two dictionaries. Found sequence entry for which lengths differ: {name} has lengths {x} and {y}"
-                ),
-            ));
-        }
-        output.addSequence(seq).map_err(|e| bad(ch, e))?;
+        Self::newWithStrategy(opts, pg)
     }
-    Ok(output)
-}
-
-pub(super) fn merge<T: Transport>(
-    ch: &mut Channel<T>,
-    o: &Options,
-    rng: &mut JavaRandom,
-    retry: bool,
-) -> Result<(i32, i32), Fault> {
-    let mut walker =
-        ReferenceSequenceFileWalker::fromFile(&o.reference).map_err(|e| sam_error(ch, &e))?;
-    if !retry {
-        bytes::assert_file_is_readable(ch, &JavaString::of(&o.aligned))?;
-        info(
-            ch,
-            MERGER,
-            &format!("Processing SAM file(s): [{}]", o.aligned),
-        )?;
-    }
-    let mut source = hts::open(ch, &o.unmapped, &o.common.validation_stringency)?;
-    let src = source
-        .getSharedFileHeader()
-        .ok_or_else(|| Fault::Internal("missing unmapped header".into()))?;
-    let mut reads = source.iterator().map_err(|e| hts::read_error(ch, e))?;
-    let mut header = SAMFileHeader::new();
-    header.setSortOrder(SortOrder::coordinate);
-    header.setReadGroups(src.getReadGroups().iter().cloned());
-    let mut aligned = hts::pipeline_reader(ch, &o.aligned, &o.common.validation_stringency)?;
-    let ah = aligned
-        .getSharedFileHeader()
-        .ok_or_else(|| Fault::Internal("missing aligned header".into()))?;
-    let pg = if let [pg] = ah.getProgramRecords() {
-        header
-            .addProgramRecord(pg.clone())
-            .map_err(|e| bad(ch, e))?;
-        pg.getId()
-    } else {
-        None
-    };
-    let merger = SamFileHeaderMerger::new(SortOrder::queryname, [ah.clone()], false)
-        .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
-    let input =
-        MergingSamRecordIterator::fromReaders(&merger, std::slice::from_mut(&mut aligned), true)
-            .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
-    let stream: Box<dyn Iterator<Item = _> + '_> = if retry {
-        let mut records = Vec::new();
-        for item in input {
-            records.push(item.map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?);
-            if records.len() % 1_000_000 == 0 {
-                info(
-                    ch,
-                    MERGER,
-                    &format!("Read {} records from alignment SAM/BAM.", records.len()),
-                )?;
-            }
+    pub fn newWithStrategy(
+        opts: MergeBamAlignment,
+        pg: Option<SAMProgramRecord>,
+    ) -> NativeResult<Self> {
+        let base = AbstractAlignmentMerger::newWithStrategy(opts, pg)?;
+        let cfg = &base.options;
+        if cfg.aligned.is_empty() && (cfg.read1.is_empty() || cfg.read2.is_empty()) {
+            return Err(argument("Either alignedSamFile or BOTH of read1AlignedSamFile and read2AlignedSamFile must be specified.".into()).into());
         }
-        info(
-            ch,
-            MERGER,
-            &format!(
-                "Finished reading {} total records from alignment SAM/BAM.",
-                records.len()
-            ),
-        )?;
-        use ruhtsjdk::htsjdk::samtools::SAMRecordComparator;
-        let mut err = None;
-        records.sort_by(|a, b| {
-            SAMRecordQueryNameComparator
-                .compare(a, b)
-                .unwrap_or_else(|e| {
-                    err = Some(e);
-                    0
-                })
-                .cmp(&0)
-        });
-        if let Some(e) = err {
-            return Err(record_error(ch, e));
+        for file in &cfg.aligned {
+            IOUtil::assertFileIsReadable(file)
+                .map_err(|e| failure(e.className(), Some(e.getMessage())))?;
         }
-        Box::new(records.into_iter().map(Ok))
-    } else {
-        Box::new(input)
-    };
-    let mut groups = Groups {
-        source: stream,
-        look: None,
-        gaps: o.gaps,
-    };
-    let mut hits = groups.next(ch, rng, &o.mode)?;
-    let reference=walker.getSequenceDictionary().ok_or_else(||picard(ch,format!("No sequence dictionary found for {}.  Use Picard's CreateSequenceDictionary to create a sequence dictionary.",o.reference)))?;
-    header.setSequenceDictionary(dictionary(ch, ah.getSequenceDictionary(), reference)?);
-    let mut look = groups.next(ch, rng, &o.mode)?;
-    if pg.is_some() && src.getProgramRecords().iter().any(|r| r.getId() == pg) {
-        return Err(picard(
-            ch,
-            "Program Record ID already in use in unmapped BAM file.".into(),
-        ));
-    }
-    let header = Arc::new(header);
-    let mut sorter = Sorter::new(ch, header.clone(), &o.common)?;
-    let mut progress = hts::Progress::new(ch)?;
-    let (mut mapped, mut unmapped) = (0i32, 0i32);
-    while let Some(item) = reads.next() {
-        let mut a = item.map_err(|e| hts::read_error(ch, e))?;
-        let name = a.getReadName().unwrap_or_default().to_string();
-        let mut b = if a.getReadPairedFlag() {
-            let mate = reads
-                .next()
-                .ok_or_else(|| hts::exception(ch, "java.util.NoSuchElementException", None))?
-                .map_err(|e| hts::read_error(ch, e))?;
-            let other = mate.getReadName().unwrap_or_default();
-            if other != name {
-                return Err(picard(
-                    ch,
-                    format!("Second read from pair not found in unmapped bam: {name}, {other}"),
-                ));
-            }
-            if !a.getFirstOfPairFlag().map_err(|e| record_error(ch, e))? {
-                return Err(picard(
-                    ch,
-                    format!("First record in unmapped bam is not first of pair: {name}"),
-                ));
-            }
-            if !mate.getReadPairedFlag() {
-                return Err(picard(
-                    ch,
-                    format!("Second record in unmapped bam is not marked as paired: {name}"),
-                ));
-            }
-            if !mate
-                .getSecondOfPairFlag()
-                .map_err(|e| record_error(ch, e))?
-            {
-                return Err(picard(
-                    ch,
-                    format!("Second record in unmapped bam is not second of pair: {name}"),
-                ));
-            }
-            Some(mate)
-        } else {
-            None
-        };
-        for r in std::iter::once(&mut a).chain(&mut b) {
-            r.setHeader(header.clone())
-                .map_err(|e| record_error(ch, e))?;
-            if let Some(pg) = pg {
-                r.setAttribute("PG", SAMTagValue::String(pg.into()))
-                    .map_err(|e| record_error(ch, e.into()))?;
-            }
-        }
-        let Some(group) = hits.as_ref().filter(|g| g.name == name) else {
-            if let Some(g) = &hits
-                && SAMRecordQueryNameComparator::compareReadNames(&name, &g.name) > 0
-            {
-                return Err(hts::exception(
-                    ch,
-                    "java.lang.IllegalStateException",
-                    Some(format!(
-                        "Aligned record iterator ({}) is behind the unmapped reads ({name})",
-                        g.name
-                    )),
-                ));
-            }
-            if !o.only {
-                for r in std::iter::once(a).chain(b) {
-                    sorter
-                        .add(r)
-                        .map_err(|e| hts::write_error(ch, e, &o.output))?;
-                    unmapped = unmapped.wrapping_add(1);
-                }
-            }
-            continue;
-        };
-        let mut primary = [None, None];
-        let mut emit =
-            |ch: &mut Channel<T>, r: Read, keep: bool, count: bool| -> Result<(), Fault> {
-                if !r.getReadUnmappedFlag() {
-                    mapped = mapped.wrapping_add(1);
-                } else if keep || count {
-                    unmapped = unmapped.wrapping_add(1);
-                }
-                if (keep || !r.getReadUnmappedFlag()) && (o.secondary || !r.isSecondaryAlignment())
-                {
-                    sorter
-                        .add(r.clone())
-                        .map_err(|e| hts::write_error(ch, e, &o.output))?;
-                    progress.record(ch, CLASS, "Merged", &r)?;
-                }
-                Ok(())
-            };
-        for pair in &group.pairs {
-            let is_primary = pair
-                .iter()
-                .flatten()
-                .any(|r| !r.isSecondaryOrSupplementary());
-            let mut output = [Some(a.clone()), b.clone()];
-            for (rec, hit) in output.iter_mut().zip(pair) {
-                if let (Some(r), Some(h)) = (rec, hit) {
-                    transfer(ch, r, h, o)?;
-                }
-            }
-            if let [Some(first), Some(second)] = &mut output {
-                mates(ch, first, second, o)?;
-            }
-            if is_primary {
-                primary = output.clone();
-            }
-            for r in output.into_iter().flatten() {
-                emit(ch, r, is_primary, b.is_none())?;
-            }
-        }
-        for (end, r) in std::iter::once(a).chain(b).enumerate() {
-            for supp in &group.extra[end] {
-                let mut rec = r.clone();
-                transfer(ch, &mut rec, supp, o)?;
-                if let Some(mate) = &primary[1 - end] {
-                    SamPairUtil::setMateInformationOnSupplementalAlignmentWithCigar(
-                        &mut rec, mate, o.mc,
-                    )
-                    .map_err(|e| hts::exception(ch, e.className(), Some(e.getMessage().into())))?;
-                }
-                emit(ch, rec, false, true)?;
-            }
-        }
-        hits = look.take();
-        look = groups.next(ch, rng, &o.mode)?;
-    }
-    reads.close();
-    drop(reads);
-    if let Some(extra) = look {
-        return Err(hts::exception(
-            ch,
-            "java.lang.IllegalStateException",
-            Some(format!(
-                "Reads remaining on alignment iterator: {}!",
-                extra.name
-            )),
-        ));
-    }
-    drop(groups);
-    let mut writer = hts::writer_with_header(ch, header, &o.output, &o.common)?;
-    let mut progress = Progress::new(ch, CLASS, "Written in coordinate order to output")?;
-    let result = writer.pipeline(ch, &o.output, &o.common, |ch, writer| {
-        sorter.drain(ch, &o.output, |ch, mut rec| {
-            if !rec.getReadUnmappedFlag() {
-                AbstractAlignmentMerger::fixNmMdAndUq(&mut rec, &mut walker, o.bisulfite)
-                    .map_err(|e| Fault::InvalidInput(e.to_string()))?;
-            }
-            writer.add(ch, &mut rec, &o.output)?;
-            progress.sync_before_record(ch, writer, &o.output)?;
-            progress.record(ch, &rec)
+        Ok(Self {
+            alignment: cfg.aligned.clone(),
+            read1: cfg.read1.clone(),
+            read2: cfg.read2.clone(),
+            io: cfg.io.clone(),
+            required: cfg.matching_tags.clone(),
+            max_gaps: cfg.max_gaps,
+            filter: OverclippedReadFilter::new(cfg.min_unclipped, false)
+                .map_err(|e| failure(e.getClassName(), e.getMessage()))?,
+            selection: RefCell::new(cfg.strategy.newInstance()),
+            forceSort: false,
+            base: RefCell::new(base),
         })
-    });
-    if let Err(e) = result {
-        writer.abandon(ch)?;
-        return Err(e);
     }
-    writer.close(ch, &o.output)?;
-    let _ = source.close();
-    Ok((mapped, unmapped))
+    pub fn mergeAlignment(&mut self) -> NativeResult<()> {
+        let run = |this: &Self| {
+            this.base
+                .borrow_mut()
+                .mergeAlignment(this, this.selection.borrow_mut().as_mut())
+        };
+        match run(self) {
+            Err(e) if is_illegal_state(e.as_ref()) && self.base.get_mut().inputIsRegularFile => {
+                self.forceSort = true;
+                self.base.get_mut().resetRefSeqFileWalker()?;
+                run(self)
+            }
+            result => result,
+        }
+    }
+    pub fn getForceSort(&self) -> bool {
+        self.forceSort
+    }
+}
+fn is_illegal_state(e: &(dyn std::error::Error + 'static)) -> bool {
+    const STATE: &str = "java.lang.IllegalStateException";
+    e.downcast_ref::<JavaException>()
+        .is_some_and(|v| v.class == STATE)
+        || e.downcast_ref::<SAMRecordError>()
+            .is_some_and(|v| v.className() == STATE)
+        || e.downcast_ref::<SamMergeError>()
+            .is_some_and(|v| v.className() == STATE)
+        || e.downcast_ref::<SamReaderError>()
+            .is_some_and(|v| v.className() == STATE)
+}
+struct SortedAlignment(QuerySorter);
+impl SortedAlignment {
+    fn close(&mut self) {
+        self.0.cleanup();
+    }
+}
+impl AlignmentProvider for SamAlignmentMerger {
+    fn getDictionaryForMergedBam(&self, aligned: &Dictionary) -> NativeResult<Dictionary> {
+        let path = self.io.reference.as_ref().ok_or("Missing reference")?;
+        let dict=SAMSequenceDictionaryExtractor::extractDictionary(path)?.ok_or_else(||picard(&format!("No sequence dictionary found for {}.  Use Picard's CreateSequenceDictionary to create a sequence dictionary.",std::path::absolute(path).unwrap_or_else(|_|path.clone()).display())))?;
+        let tags: Vec<_> = self.required.iter().map(String::as_str).collect();
+        Ok(Dictionary::mergeDictionaries(aligned, &dict, &tags).map_err(argument)?)
+    }
+    fn getQuerynameSortedAlignedRecords<F>(
+        &self,
+        base: &mut AbstractAlignmentMerger,
+        visit: F,
+    ) -> NativeResult<()>
+    where
+        F: FnOnce(
+            &mut AbstractAlignmentMerger,
+            &mut RecordStream<'_>,
+            &Dictionary,
+        ) -> NativeResult<()>,
+    {
+        let separate = self.alignment.is_empty();
+        let mut readers = vec![];
+        for name in if separate {
+            self.read1.iter().chain(&self.read2)
+        } else {
+            self.alignment.iter().chain([].iter())
+        } {
+            let reader = self.io.reader(name)?;
+            let h = reader.getFileHeader().ok_or("Missing SAM header")?;
+            if !separate
+                && base.getProgramRecord().is_none()
+                && let [pg] = h.getProgramRecords()
+            {
+                base.setProgramRecord(pg.clone())?;
+            }
+            readers.push(reader);
+        }
+        let original = readers
+            .first()
+            .and_then(SamReader::getSharedFileHeader)
+            .ok_or("Missing SAM header")?;
+        if !separate {
+            let dict = original.getSequenceDictionary();
+            for r in &readers {
+                dict.assertSameDictionary(
+                    r.getFileHeader()
+                        .ok_or("Missing SAM header")?
+                        .getSequenceDictionary(),
+                )
+                .map_err(|s| failure("htsjdk.samtools.SAMException", Some(&s)))?;
+            }
+        }
+        let order = if separate {
+            SortOrder::coordinate
+        } else {
+            SortOrder::queryname
+        };
+        let merger = SamFileHeaderMerger::fromReaders(&readers, order, false)?;
+        let header = merger.sharedHeader();
+        let mut stream: Box<RecordStream<'_>> = if separate {
+            let (a, b) = readers.split_at_mut(self.read1.len());
+            let mut iter = SeparateEndAlignmentIterator::new(&merger, a, b)?;
+            if base.getProgramRecord().is_none()
+                && let [pg] = iter.getHeader().getProgramRecords()
+            {
+                base.setProgramRecord(pg.clone())?;
+            }
+            Box::new(std::iter::from_fn(move || {
+                iter.hasNext().then(|| iter.next())
+            }))
+        } else {
+            Box::new(
+                MergingSamRecordIterator::fromReaders(&merger, &mut readers, true)?.map(|r| Ok(r?)),
+            )
+        };
+        let dict = if separate {
+            header.getSequenceDictionary()
+        } else {
+            original.getSequenceDictionary()
+        };
+        if self.forceSort {
+            let mut settings = self.io.clone();
+            // The retry uses AbstractAlignmentMerger.MAX_RECORDS_IN_RAM, not the output spill limit.
+            settings.max_records = Some(500000);
+            let mut sorter = SortedAlignment(QuerySorter::new(header.clone(), &settings)?);
+            for r in stream.by_ref() {
+                sorter.0.add(r?)?;
+            }
+            drop(stream);
+            let result = sorter.0.consume(|sorted| visit(base, sorted, dict));
+            sorter.close();
+            result
+        } else {
+            visit(base, &mut *stream, dict)
+        }
+    }
+    fn ignoreAlignment(&self, r: &Read) -> NativeResult<bool> {
+        if self.max_gaps == -1 {
+            return Ok(false);
+        }
+        let n = r
+            .getCigar()?
+            .getCigarElements()
+            .iter()
+            .filter(|e| matches!(e.getOperator(), Op::I | Op::D))
+            .count();
+        Ok(n as i32 > self.max_gaps)
+    }
+    fn isContaminant(&self, hits: &HitsForInsert) -> NativeResult<bool> {
+        if hits.numHits() <= 0 {
+            return Ok(false);
+        }
+        let index = hits.getIndexOfEarliestPrimary();
+        if index < 0 {
+            return Err(state(Some(
+                "No primary alignment was found, despite having nonzero hits.",
+            ))
+            .into());
+        }
+        let mut filter = self.filter;
+        match (hits.getFirstOfPair(index)?, hits.getSecondOfPair(index)?) {
+            (Some(a), Some(b)) => Ok(filter.filterOutPair(&a.borrow(), &b.borrow())?),
+            (Some(a), None) | (None, Some(a)) => Ok(filter.filterOut(&a.borrow())?),
+            (None, None) => Err(state(Some(
+                "Neither read1 or read2 exist for chosen primary alignment",
+            ))
+            .into()),
+        }
+    }
+}
+
+struct SuffixTrimingSamRecordIterator<'a> {
+    it: MergingSamRecordIterator<'a>,
+    suffix: &'static str,
+}
+impl<'a> SuffixTrimingSamRecordIterator<'a> {
+    fn new(it: MergingSamRecordIterator<'a>, suffix: &'static str) -> Self {
+        Self { it, suffix }
+    }
+    fn close(&mut self) {
+        self.it.close();
+    }
+    fn hasNext(&mut self) -> NativeResult<bool> {
+        Ok(self.it.tryHasNext()?)
+    }
+    fn next(&mut self) -> NativeResult<Option<Read>> {
+        if !self.hasNext()? {
+            return Ok(None);
+        }
+        let mut rec = self.it.nextOrError()?;
+        if let Some(name) = rec
+            .getReadName()
+            .and_then(|s| s.strip_suffix(self.suffix))
+            .map(str::to_owned)
+        {
+            rec.setReadName(name.as_str());
+        }
+        Ok(Some(rec))
+    }
+    #[allow(dead_code)]
+    fn remove(&mut self) -> NativeResult<()> {
+        self.it.remove()?;
+        Ok(())
+    }
+}
+
+struct SeparateEndAlignmentIterator<'a> {
+    it: [SuffixTrimingSamRecordIterator<'a>; 2],
+    ahead: [Option<Read>; 2],
+    header: Arc<SAMFileHeader>,
+}
+impl<'a> SeparateEndAlignmentIterator<'a> {
+    fn new<R: SamReader<'static> + 'a>(
+        m: &'a SamFileHeaderMerger,
+        a: &'a mut [R],
+        b: &'a mut [R],
+    ) -> NativeResult<Self> {
+        let mut r1 = SuffixTrimingSamRecordIterator::new(
+            MergingSamRecordIterator::fromReaders(m, a, true)?,
+            "/1",
+        );
+        let mut r2 = SuffixTrimingSamRecordIterator::new(
+            MergingSamRecordIterator::fromReaders(m, b, true)?,
+            "/2",
+        );
+        let ahead = [r1.next()?, r2.next()?];
+        Ok(Self {
+            it: [r1, r2],
+            ahead,
+            header: m.sharedHeader(),
+        })
+    }
+    fn close(&mut self) {
+        for i in &mut self.it {
+            i.close();
+        }
+    }
+    fn hasNext(&self) -> bool {
+        self.ahead.iter().any(Option::is_some)
+    }
+    fn next(&mut self) -> NativeResult<Read> {
+        let i = match &self.ahead {
+            [Some(a), Some(b)] => usize::from(
+                a.getReadName()
+                    .unwrap_or_default()
+                    .encode_utf16()
+                    .cmp(b.getReadName().unwrap_or_default().encode_utf16())
+                    .is_gt(),
+            ),
+            [Some(_), None] => 0,
+            _ => 1,
+        };
+        let mut r = self.ahead[i]
+            .take()
+            .ok_or_else(|| failure("java.util.NoSuchElementException", None))?;
+        self.ahead[i] = self.it[i].next()?;
+        Self::setPairFlags(&mut r, i == 0);
+        Ok(r)
+    }
+    #[allow(dead_code)]
+    fn remove(&self) -> NativeResult<()> {
+        Err(failure(
+            "java.lang.UnsupportedOperationException",
+            Some("remove() not supported"),
+        )
+        .into())
+    }
+    fn getHeader(&self) -> &SAMFileHeader {
+        &self.header
+    }
+    fn setPairFlags(rec: &mut Read, first: bool) {
+        rec.setReadPairedFlag(true);
+        rec.setFirstOfPairFlag(first);
+        rec.setSecondOfPairFlag(!first);
+    }
+}
+impl Drop for SeparateEndAlignmentIterator<'_> {
+    fn drop(&mut self) {
+        self.close();
+    }
 }

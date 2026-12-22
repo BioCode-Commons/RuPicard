@@ -1,5 +1,7 @@
 //! Port of `picard/analysis/directed/InsertSizeMetricsCollector.java` (owner: T10).
 
+#![allow(non_snake_case)]
+// CollectMultipleMetrics still uses the Settings/Unit adapter for its internal reports.
 use crate::helpers::hts_metrics2::{Groups, Labels, Report};
 use ruhtsjdk::htsjdk::samtools::{
     PairOrientation, SAMRecord, SamPairError, SamPairUtil, util::Histogram,
@@ -190,5 +192,263 @@ impl Stats {
             max: max as i32,
             widths,
         })
+    }
+}
+
+use crate::picard::{
+    analysis::{
+        insert_size_metrics::InsertSizeMetrics, metric_accumulation_level::MetricAccumulationLevel,
+    },
+    metrics::{
+        multi_level_collector::{ChildRef, CollectorFactory, MultiLevelCollector},
+        multilevel_metrics::MetricBean,
+        per_unit_metric_collector::PerUnitMetricCollector,
+        sam_record_and_reference::{RecordRef, ReferenceRef},
+    },
+};
+use ruhtsjdk::htsjdk::samtools::{
+    SAMReadGroupRecord, SAMRecordError, metrics::MetricsFile, reference::ReferenceSequence,
+};
+use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use std::{cell::RefCell, rc::Rc};
+
+fn record_error(e: SAMRecordError) -> JavaException {
+    JavaException {
+        class: e.className(),
+        message: e.getMessageOrNull().map(Into::into),
+    }
+}
+pub(crate) fn histogram_error(message: String) -> JavaException {
+    JavaException {
+        class: if message.starts_with("Cannot ") {
+            "java.lang.NullPointerException"
+        } else {
+            "java.lang.IllegalArgumentException"
+        },
+        message: Some(message.into()),
+    }
+}
+pub struct InsertSizeCollectorArgs {
+    insertSize: i32,
+    po: PairOrientation,
+}
+impl InsertSizeCollectorArgs {
+    pub fn new(insertSize: i32, po: PairOrientation) -> Self {
+        Self { insertSize, po }
+    }
+    pub fn getInsertSize(&self) -> i32 {
+        self.insertSize
+    }
+    pub fn getPairOrientation(&self) -> PairOrientation {
+        self.po
+    }
+}
+#[derive(Clone, Copy)]
+pub struct InsertSizeFactory {
+    minimumPct: f64,
+    histogramWidth: Option<i32>,
+    minHistogramWidth: Option<i32>,
+    deviations: f64,
+}
+pub struct InsertSizeMetricsCollector {
+    pub levels: MultiLevelCollector<InsertSizeFactory>,
+    includeDuplicates: bool,
+}
+impl InsertSizeMetricsCollector {
+    pub fn new(
+        accumulationLevels: &[MetricAccumulationLevel],
+        samRgRecords: &[SAMReadGroupRecord],
+        minimumPct: f64,
+        histogramWidth: Option<i32>,
+        minHistogramWidth: Option<i32>,
+        deviations: f64,
+        includeDuplicates: bool,
+    ) -> JResult<Self> {
+        let mut levels = MultiLevelCollector::new(InsertSizeFactory {
+            minimumPct,
+            histogramWidth,
+            minHistogramWidth,
+            deviations,
+        });
+        let groups = samRgRecords.iter().cloned().map(Some).collect::<Vec<_>>();
+        levels.setup(Some(accumulationLevels), Some(&groups))?;
+        Ok(Self {
+            levels,
+            includeDuplicates,
+        })
+    }
+    pub fn makeArg(
+        samRecord: &SAMRecord,
+        _refSeq: Option<&ReferenceSequence>,
+    ) -> JResult<InsertSizeCollectorArgs> {
+        let insertSize = samRecord.getInferredInsertSize().wrapping_abs();
+        let orientation =
+            SamPairUtil::getPairOrientation(samRecord).map_err(|e| JavaException {
+                class: e.className(),
+                message: Some(e.getMessage().into()),
+            })?;
+        Ok(InsertSizeCollectorArgs::new(insertSize, orientation))
+    }
+    pub fn makeChildCollector(
+        factory: InsertSizeFactory,
+        sample: Option<&str>,
+        library: Option<&str>,
+        readGroup: Option<&str>,
+    ) -> PerUnitInsertSizeMetricsCollector {
+        PerUnitInsertSizeMetricsCollector::new(factory, sample, library, readGroup)
+    }
+    pub fn acceptRecord(
+        &mut self,
+        record: &SAMRecord,
+        _refSeq: Option<&ReferenceSequence>,
+    ) -> JResult<()> {
+        if !record.getReadPairedFlag()
+            || record.getReadUnmappedFlag()
+            || record.getMateUnmappedFlag().map_err(record_error)?
+            || record.getFirstOfPairFlag().map_err(record_error)?
+            || record.isSecondaryOrSupplementary()
+            || (record.getDuplicateReadFlag() && !self.includeDuplicates)
+            || record.getInferredInsertSize() == 0
+            || record.getReferenceName() != record.getMateReferenceName()
+        {
+            return Ok(());
+        }
+        // This collector never consults the reference. MultiLevelCollector keeps
+        // an Rc for callback identity and reads the group for each active level.
+        self.levels
+            .acceptRecord(Some(Rc::new(RefCell::new(record.clone()))), None)
+    }
+}
+impl CollectorFactory for InsertSizeFactory {
+    type Arg = InsertSizeCollectorArgs;
+    type Child = PerUnitInsertSizeMetricsCollector;
+    fn makeArg(
+        &mut self,
+        record: Option<RecordRef>,
+        _reference: Option<ReferenceRef>,
+    ) -> JResult<Self::Arg> {
+        let record=record.ok_or_else(||histogram_error(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getInferredInsertSize()" because "samRecord" is null"#.into()))?;
+        InsertSizeMetricsCollector::makeArg(&record.borrow(), None)
+    }
+    fn makeChildCollector(
+        &mut self,
+        sample: Option<&str>,
+        library: Option<&str>,
+        readGroup: Option<&str>,
+    ) -> JResult<Option<ChildRef<Self::Child>>> {
+        Ok(Some(Rc::new(RefCell::new(
+            InsertSizeMetricsCollector::makeChildCollector(*self, sample, library, readGroup),
+        ))))
+    }
+}
+
+pub struct PerUnitInsertSizeMetricsCollector {
+    factory: InsertSizeFactory,
+    histograms: [Histogram<i32>; 3],
+    sample: Option<String>,
+    library: Option<String>,
+    readGroup: Option<String>,
+    totalInserts: f64,
+}
+impl PerUnitInsertSizeMetricsCollector {
+    pub fn new(
+        factory: InsertSizeFactory,
+        sample: Option<&str>,
+        library: Option<&str>,
+        readGroup: Option<&str>,
+    ) -> Self {
+        let prefix = readGroup.or(library).or(sample).unwrap_or("All_Reads");
+        let histograms = ["fr_count", "rf_count", "tandem_count"]
+            .map(|label| Histogram::withLabels("insert_size", format!("{prefix}.{label}")));
+        Self {
+            factory,
+            histograms,
+            sample: sample.map(str::to_owned),
+            library: library.map(str::to_owned),
+            readGroup: readGroup.map(str::to_owned),
+            totalInserts: 0.0,
+        }
+    }
+    pub fn getTotalInserts(&self) -> f64 {
+        self.totalInserts
+    }
+    fn getWidthToTrimTo(&self, metrics: &InsertSizeMetrics) -> i32 {
+        self.factory.histogramWidth.unwrap_or_else(|| {
+            let calculated = (metrics.MEDIAN_INSERT_SIZE
+                + self.factory.deviations * metrics.MEDIAN_ABSOLUTE_DEVIATION)
+                as i32;
+            self.factory
+                .minHistogramWidth
+                .map_or(calculated, |w| w.max(calculated))
+        })
+    }
+}
+impl PerUnitMetricCollector<InsertSizeCollectorArgs> for PerUnitInsertSizeMetricsCollector {
+    type File = MetricsFile<i32>;
+    fn acceptRecord(&mut self, args: &InsertSizeCollectorArgs) -> JResult<()> {
+        self.histograms[args.getPairOrientation().ordinal() as usize]
+            .increment(args.getInsertSize());
+        Ok(())
+    }
+    fn finish(&mut self) -> JResult<()> {
+        Ok(())
+    }
+    fn addMetricsToFile(&mut self, mut file: Option<&mut Self::File>) -> JResult<()> {
+        for h in &self.histograms {
+            self.totalInserts += h.getCount();
+        }
+        if self.totalInserts == 0.0 {
+            return Ok(());
+        }
+        // EnumMap iteration is FR, RF, TANDEM, independent of insertion order.
+        for &orientation in PairOrientation::values() {
+            let index = orientation.ordinal() as usize;
+            let histogram = &self.histograms[index];
+            let total = histogram.getCount();
+            let cutoff = self.totalInserts * self.factory.minimumPct;
+            if total < cutoff || cutoff.is_nan() {
+                continue;
+            }
+            let mut metrics = InsertSizeMetrics::new();
+            metrics.SAMPLE = self.sample.clone();
+            metrics.LIBRARY = self.library.clone();
+            metrics.READ_GROUP = self.readGroup.clone();
+            metrics.PAIR_ORIENTATION = Some(orientation);
+            if !histogram.isEmpty() {
+                let stats = Stats::measure(histogram, total).map_err(histogram_error)?;
+                metrics.READ_PAIRS = total as i64;
+                metrics.MAX_INSERT_SIZE = stats.max;
+                metrics.MIN_INSERT_SIZE = stats.min;
+                metrics.MEDIAN_INSERT_SIZE = stats.median;
+                metrics.MODE_INSERT_SIZE = stats.mode;
+                metrics.MEDIAN_ABSOLUTE_DEVIATION = stats.mad;
+                [
+                    metrics.WIDTH_OF_10_PERCENT,
+                    metrics.WIDTH_OF_20_PERCENT,
+                    metrics.WIDTH_OF_30_PERCENT,
+                    metrics.WIDTH_OF_40_PERCENT,
+                    metrics.WIDTH_OF_50_PERCENT,
+                    metrics.WIDTH_OF_60_PERCENT,
+                    metrics.WIDTH_OF_70_PERCENT,
+                    metrics.WIDTH_OF_80_PERCENT,
+                    metrics.WIDTH_OF_90_PERCENT,
+                    metrics.WIDTH_OF_95_PERCENT,
+                    metrics.WIDTH_OF_99_PERCENT,
+                ] = stats.widths;
+            }
+            // The upstream method trims its own histogram, after computing widths.
+            let width = self.getWidthToTrimTo(&metrics);
+            let trimmed = &mut self.histograms[index];
+            trimmed.trimByWidth(width).map_err(histogram_error)?;
+            if !trimmed.isEmpty() {
+                metrics.MEAN_INSERT_SIZE = trimmed.getMean().map_err(histogram_error)?;
+                metrics.STANDARD_DEVIATION =
+                    trimmed.getStandardDeviation().map_err(histogram_error)?;
+            }
+            let file=file.as_deref_mut().ok_or_else(||histogram_error(r#"Cannot invoke "htsjdk.samtools.metrics.MetricsFile.addHistogram(htsjdk.samtools.util.Histogram)" because "file" is null"#.into()))?;
+            file.addHistogram(Histogram::copyOf(trimmed));
+            file.addMetric(metrics.to_metric_base());
+        }
+        Ok(())
     }
 }

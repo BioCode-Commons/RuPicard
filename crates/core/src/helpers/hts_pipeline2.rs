@@ -59,12 +59,11 @@ const BINARY: &str =
 /// SortingCollection.spillToDisk wraps RuntimeIOException only. A plain
 /// IOException from flush is handled by the enclosing catch instead.
 #[derive(Clone, Copy)]
-pub enum Codec<'a> {
+pub enum Codec {
     Binary,
     ReadEnds,
     ReadPairs,
     Vcf,
-    Gff(&'a str),
 }
 
 // ea2a041 wraps the original OS error in RuntimeIOException at SpillOutput.
@@ -110,7 +109,7 @@ fn wrap<T: Transport>(
 
 fn failure<T: Transport>(
     ch: &mut Channel<T>,
-    codec: Codec<'_>,
+    codec: Codec,
     path: &str,
     binary: bool,
 ) -> Result<Token, Fault> {
@@ -138,7 +137,6 @@ fn failure<T: Transport>(
             Some("Error write out read pair."),
             io,
         )?,
-        Codec::Gff(message) => wrap(ch, "htsjdk.tribble.TribbleException", Some(message), io)?,
         Codec::Binary | Codec::Vcf => io,
     };
     let close = file_limit(ch)?;
@@ -153,7 +151,7 @@ fn failure<T: Transport>(
             );
             wrap(ch, RUNTIME, Some(&text), inner)
         }
-        Codec::ReadEnds | Codec::ReadPairs | Codec::Gff(_) => Ok(inner),
+        Codec::ReadEnds | Codec::ReadPairs => Ok(inner),
         Codec::Binary | Codec::Vcf => wrap(ch, RUNTIME, None, inner),
     }
 }
@@ -163,7 +161,7 @@ fn failure<T: Transport>(
 pub fn spill<T: Transport>(
     ch: &mut Channel<T>,
     error: &(dyn Error + 'static),
-    codec: Codec<'_>,
+    codec: Codec,
 ) -> Option<Fault> {
     let (path, binary) = context(error)?;
     Some(match failure(ch, codec, path, binary) {

@@ -62,10 +62,54 @@ pub struct RExecutor {
     /// Picard exposes the environment/property key as a mutable static.
     pub env_var: Option<JStr>,
 }
+// CommandLineProgram selects the last TMP_DIR before the R installation
+// check. Direct API calls keep the caller's temporary directory. Scope the
+// override to the current launch without changing process-wide environment.
+thread_local! {
+    static COMMAND_TEMP: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[must_use]
+pub struct ScriptDirectory {
+    previous: Option<PathBuf>,
+    thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl ScriptDirectory {
+    pub fn for_command(directories: &[String]) -> Self {
+        let prepare = |path: PathBuf| {
+            // Picard defers failed directory creation to the actual file write.
+            let _ = std::fs::create_dir_all(&path);
+            std::path::absolute(&path).unwrap_or(path)
+        };
+        let path = if directories.is_empty() {
+            prepare(IOUtil::getDefaultTmpDir())
+        } else {
+            let mut last = PathBuf::new();
+            for value in directories {
+                last = prepare(PathBuf::from(value));
+            }
+            last
+        };
+        Self {
+            previous: COMMAND_TEMP.replace(Some(path)),
+            thread_bound: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for ScriptDirectory {
+    fn drop(&mut self) {
+        COMMAND_TEMP.set(self.previous.take());
+    }
+}
+
 impl Default for RExecutor {
     fn default() -> Self {
         Self {
-            temp_dir: std::env::temp_dir(),
+            temp_dir: COMMAND_TEMP
+                .with_borrow(Clone::clone)
+                .unwrap_or_else(std::env::temp_dir),
             resources: HashMap::new(),
             system_properties: HashMap::new(),
             env_var: Some(JStr::from(GATK_LITE_DOCKER_ENV_VAR)),
@@ -1247,5 +1291,36 @@ mod tests {
             168
         );
         assert!(stock_script("/picard/analysis/checkRInstallation.R").is_none());
+    }
+    #[test]
+    fn last_directory_is_scoped_and_isolated() {
+        let root = std::env::temp_dir().join(format!("rupicard-rdir-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let first = root.join("one");
+        let second = root.join("two");
+        let old = RExecutor::default().temp_dir;
+        {
+            let _outer = ScriptDirectory::for_command(&[
+                first.display().to_string(),
+                second.display().to_string(),
+            ]);
+            assert!(first.is_dir() && second.is_dir());
+            assert_eq!(RExecutor::default().temp_dir, second);
+            assert_eq!(
+                std::thread::spawn(|| RExecutor::default().temp_dir)
+                    .join()
+                    .unwrap(),
+                old
+            );
+            {
+                let _inner = ScriptDirectory::for_command(&[first.display().to_string()]);
+                assert_eq!(RExecutor::default().temp_dir, first);
+            }
+            assert_eq!(RExecutor::default().temp_dir, second);
+        }
+        assert_eq!(RExecutor::default().temp_dir, old);
+        std::fs::remove_dir(first).unwrap();
+        std::fs::remove_dir(second).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 }

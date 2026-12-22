@@ -1,48 +1,161 @@
 //! Port of `picard/sam/markduplicates/EstimateLibraryComplexity.java` (owner: T16).
-
-use super::elc_duplicates_finder::{Groups, bounds, failure, null};
-use super::elc_duplicates_finder_resolver::ElcDuplicatesFinderResolver;
-use super::util::abstract_mark_duplicates_command_line_program::caps;
-use super::util::optical_duplicate_finder::{BASE, OpticalDuplicateFinder, locate};
-use super::util::read_ends_for_mark_duplicates::End;
-use super::util::read_ends_for_mate_cigar::record_error;
-use crate::helpers::hts_pipeline2::{Codec as SpillCodec, spill};
-use crate::helpers::{hts_metrics2::Report, hts_records as hts, hts_sort::info};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
+#![allow(non_snake_case)]
+use super::{
+    elc_duplicates_finder::{Groups, bounds, failure, null},
+    elc_duplicates_finder_resolver::ElcDuplicatesFinderResolver,
+    util::{
+        abstract_mark_duplicates_command_line_program::AbstractMarkDuplicatesCommandLineProgram as Shared,
+        abstract_optical_duplicate_finder_command_line_program::AbstractOpticalDuplicateFinderCommandLineProgram as Optical,
+        read_ends_for_mark_duplicates::End,
+    },
+};
+use crate::{
+    helpers::hts_records::AlignmentIo,
+    picard::{
+        cmdline::command_line_program::NativeResult,
+        sam::duplication_metrics_factory::DuplicationMetricsFactory, util::graph_utils::map_order,
+    },
+};
 use ruhtsjdk::htsjdk::samtools::{
-    SAMReadGroupRecord, SamReader,
-    util::{SequenceUtil, SortingCollection, SortingCollectionCodec},
+    SAMReadGroupRecord, SAMRecord, SamReader,
+    metrics::MetricsFile,
+    util::{
+        Histogram, IOUtil, SequenceUtil, SortingCollection, SortingCollectionCodec, SortingError,
+    },
 };
-use rupicard_boundary::{
-    batch::Caps,
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_jdk::java::lang::throwable::JResult;
-use rupicard_spi::{
-    functions::{self, Function, History, Key},
-    runtime,
-};
+use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{
-    collections::BTreeMap,
+    collections::HashMap,
     io::{self, Read, Write},
+    path::PathBuf,
 };
 
-const CLASS: &str = "picard.sam.markduplicates.EstimateLibraryComplexity";
-
-#[derive(Default)]
-pub struct EstimateLibraryComplexity;
-
-#[derive(Clone)]
-pub(super) struct Pair {
-    pub end: End,
-    pub bases: [Vec<u8>; 2],
+fn exception(class: &'static str, message: impl Into<String>) -> JavaException {
+    JavaException {
+        class,
+        message: Some(message.into().into()),
+    }
+}
+fn picard(message: impl Into<String>) -> JavaException {
+    exception("picard.PicardException", message)
+}
+fn npe(message: &str) -> JavaException {
+    exception("java.lang.NullPointerException", message)
+}
+fn byte_at(a: Option<&[u8]>, i: i32) -> JResult<i8> {
+    let a = a.ok_or_else(null)?;
+    a.get(i as usize).map(|&b| b as i8).ok_or_else(|| {
+        exception(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!("Index {i} out of bounds for length {}", a.len()),
+        )
+    })
 }
 
+pub struct EstimateLibraryComplexity {
+    pub inputs: Vec<String>,
+    pub output: Option<String>,
+    pub headers: MetricsFile<i32>,
+    pub io: AlignmentIo,
+    pub optical: Optical,
+    pub tmp_dirs: Vec<PathBuf>,
+    pub max_records_in_ram: i32,
+    pub min_identical_bases: i32,
+    pub max_diff_rate: f64,
+    pub min_mean_quality: i32,
+    pub max_group_ratio: i32,
+    pub max_read_length: i32,
+    pub min_group_count: i32,
+    pub barcode_tag: Option<String>,
+    pub read_one_barcode_tag: Option<String>,
+    pub read_two_barcode_tag: Option<String>,
+}
+impl Default for EstimateLibraryComplexity {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl EstimateLibraryComplexity {
+    pub fn new() -> Self {
+        // The constructor runs before argument parsing, when the three tags are null.
+        let bytes = PairedReadSequence::getSizeInBytes();
+        Self {
+            inputs: vec![],
+            output: None,
+            headers: MetricsFile::new(),
+            io: AlignmentIo::default(),
+            optical: Optical::default(),
+            tmp_dirs: vec![std::env::temp_dir()],
+            max_records_in_ram: ((1 << 30) / bytes / 2).min(i32::MAX - 32),
+            min_identical_bases: 5,
+            max_diff_rate: 0.03,
+            min_mean_quality: 20,
+            max_group_ratio: 500,
+            max_read_length: 0,
+            min_group_count: 2,
+            barcode_tag: None,
+            read_one_barcode_tag: None,
+            read_two_barcode_tag: None,
+        }
+    }
+    pub fn customCommandLineValidation(&mut self) -> Option<Vec<String>> {
+        let mut errors = Vec::new();
+        if self.max_read_length > 0 && self.max_read_length < self.min_identical_bases {
+            errors.push("MAX_READ_LENGTH must be greater than MIN_IDENTICAL_BASES".into());
+        }
+        if self.min_identical_bases <= 0 {
+            errors.push("MIN_IDENTICAL_BASES must be greater than 0".into());
+        }
+        if errors.is_empty() {
+            self.optical.customCommandLineValidation()
+        } else {
+            Some(errors)
+        }
+    }
+    pub fn getBarcodeValue(&self, record: &SAMRecord) -> JResult<i32> {
+        Self::getReadBarcodeValue(record, self.barcode_tag.as_deref())
+    }
+    fn getReadOneBarcodeValue(&self, record: &SAMRecord) -> JResult<i32> {
+        Self::getReadBarcodeValue(record, self.read_one_barcode_tag.as_deref())
+    }
+    fn getReadTwoBarcodeValue(&self, record: &SAMRecord) -> JResult<i32> {
+        Self::getReadBarcodeValue(record, self.read_two_barcode_tag.as_deref())
+    }
+    pub fn passesQualityCheck(
+        &self,
+        bases: &[u8],
+        quals: Option<&[u8]>,
+        prefix: i32,
+        min_quality: i32,
+    ) -> JResult<bool> {
+        if (bases.len() as i32) < prefix {
+            return Ok(false);
+        }
+        for i in 0..prefix {
+            if SequenceUtil::isNoCall(bases[i as usize]) {
+                return Ok(false);
+            }
+        }
+        let len = if self.max_read_length <= 0 {
+            bases.len()
+        } else {
+            bases.len().min(self.max_read_length as usize)
+        };
+        let mut total = 0i32;
+        for i in 0..len {
+            total = total.wrapping_add(i32::from(byte_at(quals, i as i32)?));
+        }
+        if len == 0 {
+            return Err(exception("java.lang.ArithmeticException", "/ by zero"));
+        }
+        Ok(total / len as i32 >= min_quality)
+    }
+}
 /// The barcode variant has all three fields, even when one or more are zero.
 /// The two hash arrays are absent until initHashes is called.
+#[derive(Clone)]
 pub struct PairedReadSequence {
+    pub quality_ok: bool,
     pub bases: [Option<Vec<u8>>; 2],
     pub hashes: [Option<Vec<i32>>; 2],
     pub barcodes: Option<[i32; 3]>,
@@ -52,6 +165,7 @@ pub struct PairedReadSequence {
 impl PairedReadSequence {
     pub fn new(bases: [Option<Vec<u8>>; 2], barcodes: Option<[i32; 3]>) -> Self {
         Self {
+            quality_ok: true,
             bases,
             hashes: [None, None],
             barcodes,
@@ -121,498 +235,633 @@ fn location() -> End {
     }
 }
 
-impl Pair {
-    fn compare(&self, b: &Self, n: usize) -> i32 {
-        self.bases[0][..n]
-            .cmp(&b.bases[0][..n])
-            .then_with(|| self.bases[1][..n].cmp(&b.bases[1][..n])) as i32
+impl PairedReadSequence {
+    const NUMBER_BASES_IN_READ: i32 = 150;
+    pub const fn getSizeInBytes() -> i32 {
+        16 + 4
+            + (2 * 4)
+            + 1
+            + 2 * (24 + 8 + Self::NUMBER_BASES_IN_READ)
+            + 2
+            + (2 * (24 + 8))
+            + 8
+            + 4
     }
-
-    fn library<'a>(&self, groups: &'a [SAMReadGroupRecord]) -> &'a str {
-        groups
-            .get(self.end.rg as usize)
-            .and_then(|rg| rg.getLibrary())
-            .unwrap_or("Unknown")
+    pub fn getReadGroup(&self) -> i16 {
+        self.end.rg
+    }
+    pub fn setReadGroup(&mut self, id: i16) {
+        self.end.rg = id
+    }
+    pub fn getLibraryId(&self) -> i16 {
+        self.end.library
+    }
+    pub fn setLibraryId(&mut self, id: i16) {
+        self.end.library = id
+    }
+    pub fn getCodec<'a>() -> PairedReadCodec<'a> {
+        PairedReadCodec::default()
     }
 }
 
-// PairedReadWithBarcodesCodec. Only complete pairs passing both quality
-// checks enter the sort, so qualityOk is implicit on decode.
-#[derive(Clone)]
-struct Codec;
-fn read<const N: usize>(input: &mut dyn Read) -> io::Result<[u8; N]> {
-    let mut bytes = [0; N];
-    input.read_exact(&mut bytes)?;
-    Ok(bytes)
+pub struct PairedReadSequenceWithBarcodes(pub PairedReadSequence);
+impl Default for PairedReadSequenceWithBarcodes {
+    fn default() -> Self {
+        Self::new()
+    }
 }
-
-impl SortingCollectionCodec<Pair> for Codec {
-    fn encode(&mut self, pair: &Pair, out: &mut dyn Write) -> io::Result<()> {
-        let e = &pair.end;
-        out.write_all(&e.rg.to_be_bytes())?;
-        out.write_all(&e.tile.to_be_bytes())?;
-        out.write_all(&e.x.to_be_bytes())?;
-        out.write_all(&e.y.to_be_bytes())?;
-        for bases in &pair.bases {
-            out.write_all(&(bases.len() as i32).to_be_bytes())?;
-            out.write_all(bases)?;
+impl PairedReadSequenceWithBarcodes {
+    pub fn new() -> Self {
+        Self(PairedReadSequence::new([None, None], Some([0; 3])))
+    }
+    pub fn from_read(val: Option<&PairedReadSequence>) -> JResult<Self> {
+        let v = val.ok_or_else(|| picard("val was null"))?;
+        let mut copy = Self::new();
+        let p = &mut copy.0;
+        p.set_location(v.getReadGroup(), v.end.tile, v.end.x, v.end.y);
+        p.quality_ok = v.quality_ok;
+        for (i, read) in v.bases.iter().enumerate() {
+            p.bases[i] = Some(
+                read.as_ref()
+                    .ok_or_else(|| {
+                        npe(&format!(
+                            "Cannot invoke \"[B.clone()\" because \"val.read{}\" is null",
+                            i + 1
+                        ))
+                    })?
+                    .clone(),
+            );
         }
-        for n in e.barcode {
-            out.write_all(&n.to_be_bytes())?;
+        p.setLibraryId(v.getLibraryId());
+        Ok(copy)
+    }
+    pub const fn getSizeInBytes() -> i32 {
+        PairedReadSequence::getSizeInBytes() + 12
+    }
+}
+
+pub struct PairedReadComparator {
+    pub bases: i32,
+}
+impl PairedReadComparator {
+    pub fn compare(&self, lhs: &PairedReadSequence, rhs: &PairedReadSequence) -> JResult<i32> {
+        for side in 0..2 {
+            for i in 0..self.bases {
+                let delta = i32::from(byte_at(lhs.bases[side].as_deref(), i)?)
+                    - i32::from(byte_at(rhs.bases[side].as_deref(), i)?);
+                if delta != 0 {
+                    return Ok(delta);
+                }
+            }
+        }
+        Ok(0)
+    }
+}
+// Java byte-array streams return -1 at EOF even for a zero-length read.
+// Rust Read returns 0 for both an empty destination and EOF. Peek once
+// and retain the byte for the next length, barcode or record.
+struct PairInput<'a> {
+    source: &'a mut dyn Read,
+    saved: Option<u8>,
+}
+impl PairInput<'_> {
+    fn at_end(&mut self) -> io::Result<bool> {
+        if self.saved.is_some() {
+            return Ok(false);
+        }
+        let mut next = [0u8];
+        if self.source.read(&mut next)? == 0 {
+            return Ok(true);
+        }
+        self.saved = Some(next[0]);
+        Ok(false)
+    }
+}
+impl Read for PairInput<'_> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
+        if let Some(byte) = self.saved.take() {
+            dst[0] = byte;
+            return Ok(1);
+        }
+        self.source.read(dst)
+    }
+}
+#[derive(Default)]
+pub struct PairedReadCodec<'a> {
+    input: Option<PairInput<'a>>,
+    output: Option<&'a mut dyn Write>,
+}
+impl Clone for PairedReadCodec<'_> {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+fn write_error(_: io::Error) -> JavaException {
+    picard("Error write out read pair.")
+}
+fn read_error(_: io::Error) -> JavaException {
+    picard("Exception reading read pair.")
+}
+fn next_bytes<const N: usize>(input: &mut dyn Read) -> JResult<[u8; N]> {
+    let mut data = [0; N];
+    input.read_exact(&mut data).map_err(read_error)?;
+    Ok(data)
+}
+impl<'a> PairedReadCodec<'a> {
+    pub fn setOutputStream(&mut self, stream: &'a mut dyn Write) {
+        self.output = Some(stream)
+    }
+    pub fn setInputStream(&mut self, stream: &'a mut dyn Read) {
+        self.input = Some(PairInput {
+            source: stream,
+            saved: None,
+        })
+    }
+    pub fn encode(&mut self, val: &PairedReadSequence) -> JResult<()> {
+        let out = self.output.as_mut().ok_or_else(null)?;
+        out.write_all(&val.getReadGroup().to_be_bytes())
+            .map_err(write_error)?;
+        out.write_all(&val.end.tile.to_be_bytes())
+            .map_err(write_error)?;
+        out.write_all(&val.end.x.to_be_bytes())
+            .map_err(write_error)?;
+        out.write_all(&val.end.y.to_be_bytes())
+            .map_err(write_error)?;
+        for (index, read) in val.bases.iter().enumerate() {
+            let bases = read.as_ref().ok_or_else(|| {
+                npe(&format!(
+                    "Cannot read the array length because \"val.read{}\" is null",
+                    index + 1
+                ))
+            })?;
+            out.write_all(&(bases.len() as i32).to_be_bytes())
+                .map_err(write_error)?;
+            out.write_all(bases).map_err(write_error)?;
         }
         Ok(())
     }
-    fn decode(&mut self, input: &mut dyn Read) -> io::Result<Option<Pair>> {
-        let mut rg = [0; 2];
-        if input.read(&mut rg[..1])? == 0 {
+    pub fn decode(&mut self) -> JResult<Option<PairedReadSequence>> {
+        let input = self.input.as_mut().ok_or_else(null)?;
+        let mut group = [0; 2];
+        if let Err(e) = input.read_exact(&mut group) {
+            if e.kind() == io::ErrorKind::UnexpectedEof {
+                return Ok(None);
+            }
+            return Err(read_error(e));
+        }
+        let mut p = PairedReadSequence::new([None, None], None);
+        let tile = i16::from_be_bytes(next_bytes(input)?);
+        let x = i32::from_be_bytes(next_bytes(input)?);
+        let y = i32::from_be_bytes(next_bytes(input)?);
+        p.set_location(i16::from_be_bytes(group), tile, x, y);
+        for read in &mut p.bases {
+            let size = i32::from_be_bytes(next_bytes(input)?);
+            if size < 0 {
+                return Err(exception(
+                    "java.lang.NegativeArraySizeException",
+                    size.to_string(),
+                ));
+            }
+            if size >= i32::MAX - 1 {
+                return Err(failure("java.lang.OutOfMemoryError"));
+            }
+            let mut b = vec![0; size as usize];
+            // DataInputStream.read(byte[]) performs exactly one read, unlike readFully.
+            if size == 0 && input.at_end().map_err(read_error)?
+                || input.read(&mut b).map_err(read_error)? != b.len()
+            {
+                return Err(picard(format!(
+                    "Could not read {size} bytes from temporary file."
+                )));
+            }
+            *read = Some(b)
+        }
+        Ok(Some(p))
+    }
+}
+#[derive(Default)]
+pub struct PairedReadWithBarcodesCodec<'a>(pub PairedReadCodec<'a>);
+impl Clone for PairedReadWithBarcodesCodec<'_> {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+impl PairedReadWithBarcodesCodec<'_> {
+    pub fn encode(&mut self, val: &PairedReadSequence) -> JResult<()> {
+        let bars = val
+            .barcodes
+            .ok_or_else(|| picard("Val was not a PairedReadSequenceWithBarcodes"))?;
+        self.0.encode(val)?;
+        let output = self.0.output.as_mut().ok_or_else(null)?;
+        for barcode in bars {
+            output
+                .write_all(&barcode.to_be_bytes())
+                .map_err(write_error)?;
+        }
+        Ok(())
+    }
+    pub fn decode(&mut self) -> JResult<Option<PairedReadSequence>> {
+        let Some(v) = self.0.decode()? else {
             return Ok(None);
+        };
+        let mut p = PairedReadSequenceWithBarcodes::from_read(Some(&v))?.0;
+        let input = self.0.input.as_mut().ok_or_else(null)?;
+        let mut barcodes = [0; 3];
+        for b in &mut barcodes {
+            *b = i32::from_be_bytes(next_bytes(input)?)
         }
-        input.read_exact(&mut rg[1..])?;
-        let mut end = location();
-        end.rg = i16::from_be_bytes(rg);
-        end.tile = i16::from_be_bytes(read(input)?);
-        end.x = i32::from_be_bytes(read(input)?);
-        end.y = i32::from_be_bytes(read(input)?);
-        let mut bases = [Vec::new(), Vec::new()];
-        for b in &mut bases {
-            b.resize(u32::from_be_bytes(read(input)?) as usize, 0);
-            input.read_exact(b)?;
-        }
-        for n in &mut end.barcode {
-            *n = i32::from_be_bytes(read(input)?);
-        }
-        Ok(Some(Pair { end, bases }))
+        p.barcodes = Some(barcodes);
+        Ok(Some(p))
     }
 }
-
-struct Pending {
-    pair: Pair,
-    first: bool,
-    tag: Option<JavaString>,
-    good: bool,
-}
-
-fn submit<T: Transport>(
-    ch: &mut Channel<T>,
-    batch: &mut Vec<Pending>,
-    sort: &mut SortingCollection<Pair, Codec, impl Fn(&Pair, &Pair) -> i32>,
-) -> Result<(), Fault> {
-    // Same JVM operation as MarkDuplicates' read barcode column. Percent h
-    // requests String.hashCode for every non-null tag in one format call.
-    let values: Vec<_> = batch
-        .iter()
-        .filter_map(|p| p.tag.clone().map(Value::Str))
-        .collect();
-    if !values.is_empty() {
-        let hashes = runtime::format(ch, &"%h\n".repeat(values.len()), &values)?.to_string_lossy();
-        let mut it = hashes.lines();
-        for p in batch.iter_mut().filter(|p| p.tag.is_some()) {
-            p.pair.end.barcode[0] = u32::from_str_radix(it.next().unwrap_or_default(), 16)
-                .map_err(|_| Fault::Internal("bad barcode hash".into()))?
-                as i32;
+#[derive(Clone)]
+struct PairCodec(bool);
+impl SortingCollectionCodec<PairedReadSequence> for PairCodec {
+    fn encode(&mut self, pair: &PairedReadSequence, stream: &mut dyn Write) -> io::Result<()> {
+        let mut codec = PairedReadSequence::getCodec();
+        codec.setOutputStream(stream);
+        if self.0 {
+            PairedReadWithBarcodesCodec(codec).encode(pair)
+        } else {
+            codec.encode(pair)
         }
+        .map_err(io::Error::other)
     }
-    for p in batch.drain(..) {
-        sort.add(p.pair).map_err(|e| {
-            spill(ch, &e, SpillCodec::ReadPairs)
-                .unwrap_or_else(|| hts::exception(ch, e.className(), e.getMessage()))
+    fn decode(&mut self, stream: &mut dyn Read) -> io::Result<Option<PairedReadSequence>> {
+        let mut codec = PairedReadSequence::getCodec();
+        codec.setInputStream(stream);
+        if self.0 {
+            PairedReadWithBarcodesCodec(codec).decode()
+        } else {
+            codec.decode()
+        }
+        .map_err(io::Error::other)
+    }
+}
+#[allow(non_snake_case)]
+impl EstimateLibraryComplexity {
+    pub fn getReadBarcodeValue(
+        record: &ruhtsjdk::htsjdk::samtools::SAMRecord,
+        tag: Option<&str>,
+    ) -> JResult<i32> {
+        let Some(tag) = tag else { return Ok(0) };
+        let value = record.getStringAttribute(tag).map_err(|e| {
+            let error: ruhtsjdk::htsjdk::samtools::SAMRecordError = e.into();
+            rupicard_jdk::java::lang::throwable::JavaException {
+                class: error.className(),
+                message: error.getMessageOrNull().map(Into::into),
+            }
         })?;
+        Ok(value.map_or(0, |s| {
+            rupicard_jdk::java::lang::j_str::JStr::from(s).hashCode()
+        }))
     }
-    Ok(())
 }
-
-fn order<T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    names: &[String],
-) -> Result<Vec<usize>, Fault> {
-    if names.len() <= 1 {
-        return Ok((0..names.len()).collect());
-    }
-    let mut h = History::new();
-    let map = h.map(None);
-    for name in names {
-        let key = h.key(Key::Value(Value::Str(JavaString::of(name))));
-        h.put(map, key);
-    }
-    h.ask(map);
-    Ok(functions::orders(ch, caps, &[h])?[0][0]
-        .iter()
-        .map(|&n| n as usize)
-        .collect())
-}
-
+// Preserve the insertion history for the Java String key iteration order.
+// The lookup table is never itself traversed.
 #[derive(Default)]
 struct Libraries {
     names: Vec<String>,
-    groups: BTreeMap<String, Groups>,
+    data: HashMap<String, Groups>,
 }
-impl Libraries {
-    fn process<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        search: &mut ElcDuplicatesFinderResolver<'_>,
-        reads: Vec<Pair>,
-        groups: &[SAMReadGroupRecord],
-    ) -> Result<(), Fault> {
-        let mut by_library = BTreeMap::new();
+impl EstimateLibraryComplexity {
+    pub fn getNextGroup<I>(
+        &self,
+        iter: &mut std::iter::Peekable<I>,
+    ) -> NativeResult<Vec<PairedReadSequence>>
+    where
+        I: Iterator<Item = Result<PairedReadSequence, SortingError>>,
+    {
+        let first = iter
+            .next()
+            .ok_or_else(|| failure("java.util.NoSuchElementException"))??;
+        let mut group = vec![first];
+        'outer: while let Some(next) = iter.peek() {
+            match next {
+                Err(_) => return Err(Box::new(iter.next().expect("peeked").err().expect("error"))),
+                Ok(next) => {
+                    for i in 0..self.min_identical_bases {
+                        for side in 0..2 {
+                            if byte_at(group[0].bases[side].as_deref(), i)?
+                                != byte_at(next.bases[side].as_deref(), i)?
+                            {
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+            }
+            group.push(iter.next().expect("peeked")?);
+        }
+        Ok(group)
+    }
+    pub fn splitByLibrary(
+        &self,
+        group: &[PairedReadSequence],
+        headers: &[SAMReadGroupRecord],
+    ) -> JResult<Vec<(String, Vec<usize>)>> {
         let mut names = Vec::new();
-        for p in reads {
-            let name = p.library(groups);
-            by_library
-                .entry(name)
+        let mut indices: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, p) in group.iter().enumerate() {
+            let id = p.getReadGroup();
+            let lib = if id == -1 {
+                "Unknown"
+            } else {
+                headers
+                    .get(id as usize)
+                    .ok_or_else(|| {
+                        exception(
+                            "java.lang.IndexOutOfBoundsException",
+                            format!("Index {id} out of bounds for length {}", headers.len()),
+                        )
+                    })?
+                    .getLibrary()
+                    .unwrap_or("Unknown")
+            };
+            indices
+                .entry(lib)
                 .or_insert_with(|| {
-                    names.push(name.to_owned());
+                    names.push(lib);
                     Vec::new()
                 })
-                .push(p);
+                .push(i);
         }
-        for i in order(ch, caps, &names)? {
-            let name = &names[i];
-            let metrics = self.groups.entry(name.clone()).or_insert_with(|| {
-                self.names.push(name.clone());
-                Groups::default()
-            });
-            let mut pool: Vec<_> = by_library
-                .remove(name.as_str())
-                .unwrap()
-                .into_iter()
-                .map(|p| PairedReadSequence {
-                    bases: p.bases.map(Some),
-                    hashes: [None, None],
-                    barcodes: Some(p.end.barcode),
-                    end: p.end,
-                })
-                .collect();
-            let mut slots: Vec<_> = (0..pool.len()).map(Some).collect();
-            search
-                .resolveAndSearch(&mut pool, &mut slots, metrics)
-                .map_err(|e| Fault::Internal(e.to_string()))?;
+        Ok(map_order(&names)
+            .into_iter()
+            .map(|p| {
+                (
+                    names[p].to_owned(),
+                    indices.remove(names[p]).expect("known library"),
+                )
+            })
+            .collect())
+    }
+    pub fn doWork(&mut self) -> NativeResult<i32> {
+        self.execute().map_err(|e| {
+            super::simple_mark_duplicates_with_mate_cigar::with_exception_class(
+                e,
+                self.io.reference.as_deref(),
+            )
+        })
+    }
+    fn execute(&mut self) -> NativeResult<i32> {
+        for input in &self.inputs {
+            IOUtil::assertFileIsReadable(input)?;
         }
-        Ok(())
-    }
-
-    fn write<T: Transport>(
-        mut self,
-        clp: &mut Clp<'_, T>,
-        caps: &Caps,
-        minimum: i32,
-        output: &JavaString,
-    ) -> Result<(), Fault> {
-        let mut report = Report {
-            rows: Vec::new(),
-            histograms: Vec::new(),
-        };
-        for i in order(clp.ch, caps, &self.names)? {
-            let name = &self.names[i];
-            let groups = self
-                .groups
-                .remove(name)
-                .ok_or_else(|| Fault::Internal("missing library".into()))?;
-            let (hist, pairs, dups, optical) = groups.summarize(minimum);
-            let percent = if pairs == 0 {
-                0.
-            } else {
-                dups as f64 / pairs as f64
-            };
-            let size = estimate(clp.ch, caps, pairs - optical, pairs - dups)?;
-            report.rows.push(vec![
-                Value::Str(JavaString::of(name)),
-                Value::Int(0),
-                Value::Long(pairs),
-                Value::Int(0),
-                Value::Int(0),
-                Value::Int(0),
-                Value::Long(dups),
-                Value::Long(optical),
-                Value::double(percent),
-                size.map_or_else(|| Value::Str(JavaString::of("")), Value::Long),
-            ]);
-            report.histograms.push((name.clone(), hist));
-        }
-        report.write(
-            clp,
-            output,
-            "picard.sam.DuplicationMetrics",
-            COLUMNS,
-            "duplication_group_count",
-        )
-    }
-}
-const COLUMNS: &str = "LIBRARY\tUNPAIRED_READS_EXAMINED\tREAD_PAIRS_EXAMINED\tSECONDARY_OR_SUPPLEMENTARY_RDS\tUNMAPPED_READS\tUNPAIRED_READ_DUPLICATES\tREAD_PAIR_DUPLICATES\tREAD_PAIR_OPTICAL_DUPLICATES\tPERCENT_DUPLICATION\tESTIMATED_LIBRARY_SIZE";
-
-// DuplicationMetrics. Same bisection as the private MarkDuplicates helper.
-fn estimate<T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    pairs: i64,
-    unique: i64,
-) -> Result<Option<i64>, Fault> {
-    if pairs <= 0 || pairs <= unique {
-        return Ok(None);
-    }
-    let c = unique as f64;
-    let mut f = |x: f64| -> Result<f64, Fault> {
-        Ok(c / x - 1. + functions::math(ch, caps, Function::Exp, &[-(pairs as f64) / x])?[0])
-    };
-    let (mut lo, mut hi) = (1., 100.);
-    if f(c)? < 0. {
-        let msg = runtime::format(
-            ch,
-            "Invalid values for pairs and unique pairs: %d, %d",
-            &[Value::Long(pairs), Value::Long(unique)],
-        )?;
-        return Err(hts::exception(
-            ch,
-            "java.lang.IllegalStateException",
-            Some(msg.to_string_lossy()),
-        ));
-    }
-    while f(hi * c)? > 0. {
-        hi *= 10.;
-    }
-    for _ in 0..40 {
-        let r = (lo + hi) / 2.;
-        let u = f(r * c)?;
-        if u == 0. {
-            break;
-        }
-        if u > 0. {
-            lo = r
-        } else if u < 0. {
-            hi = r
-        }
-    }
-    Ok(Some((c * (lo + hi) / 2.) as i64))
-}
-
-impl<T: Transport> Program<T> for EstimateLibraryComplexity {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let common = hts::common(clp)?;
-        let dirs: Vec<_> = clp
-            .tmp_dir
-            .iter()
-            .map(JavaString::to_string_lossy)
-            .collect();
-        let output = JavaString::of(&hts::file(clp, CLASS, "OUTPUT")?);
-        let (
-            Value::List(input),
-            Value::Str(tag),
-            Value::Int(prefix),
-            Value::Int(quality),
-            Value::Double(rate),
-            Value::Int(ratio),
-            Value::Int(minimum),
-            Value::Int(distance),
-            Value::Long(max_set),
-        ) = (
-            hts::field(clp, CLASS, "INPUT")?,
-            hts::field(clp, CLASS, "BARCODE_TAG")?,
-            hts::field(clp, CLASS, "MIN_IDENTICAL_BASES")?,
-            hts::field(clp, CLASS, "MIN_MEAN_QUALITY")?,
-            hts::field(clp, CLASS, "MAX_DIFF_RATE")?,
-            hts::field(clp, CLASS, "MAX_GROUP_RATIO")?,
-            hts::field(clp, CLASS, "MIN_GROUP_COUNT")?,
-            hts::field(clp, BASE, "OPTICAL_DUPLICATE_PIXEL_DISTANCE")?,
-            hts::field(clp, BASE, "MAX_OPTICAL_DUPLICATE_SET_SIZE")?,
-        )
-        else {
-            return Err(Fault::Internal("unexpected ELC arguments".into()));
-        };
-        let limit = common
-            .max_records_in_ram
-            .ok_or_else(|| Fault::Internal("missing pair limit".into()))?;
-        let mut finder = OpticalDuplicateFinder::new();
-        finder.optical_duplicate_pixel_distance = distance;
-        finder.setMaxDuplicateSetSize(max_set);
-        let mut search =
-            ElcDuplicatesFinderResolver::new(f64::from_bits(rate), 0, prefix, true, Some(&finder));
-        let prefix_length = prefix as usize;
-        let tag = tag.to_string_lossy();
-        let ch = &mut *clp.ch;
-        let caps = caps(runtime::memory(ch)?.max)?;
-        info(
-            ch,
-            CLASS,
-            &format!("Will store {limit} read pairs in memory before sorting."),
-        )?;
-        let mut sort = SortingCollection::newInstanceFromPaths(
-            Codec,
-            |a: &Pair, b: &Pair| a.compare(b, prefix_length),
-            limit,
-            dirs,
-        )
-        .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
-        let mut progress = hts::Progress::new(ch)?;
         let mut groups = Vec::new();
-        let mut warned = false;
-        for item in input {
-            let Value::File(path) = item else {
-                return Err(Fault::Internal("expected ELC input file".into()));
-            };
-            let mut reader =
-                hts::pipeline_reader(ch, &path.to_string_lossy(), &common.validation_stringency)?;
-            let header = reader
-                .getSharedFileHeader()
-                .ok_or_else(|| Fault::Internal("missing header".into()))?;
+        let use_barcodes = self.barcode_tag.is_some()
+            || self.read_one_barcode_tag.is_some()
+            || self.read_two_barcode_tag.is_some();
+        if self.io.max_records.is_none() {
+            return Err(Box::new(npe(
+                r#"Cannot invoke "java.lang.Integer.intValue()" because "this.MAX_RECORDS_IN_RAM" is null"#,
+            )));
+        }
+        if self.tmp_dirs.is_empty() {
+            self.tmp_dirs.push(std::env::temp_dir());
+        }
+        let comparator = PairedReadComparator {
+            bases: self.min_identical_bases,
+        };
+        let mut sorter = SortingCollection::newInstanceFromPaths(
+            PairCodec(use_barcodes),
+            |a, b| {
+                comparator
+                    .compare(a, b)
+                    .expect("accepted pairs contain both complete seeds")
+            },
+            self.max_records_in_ram,
+            &self.tmp_dirs,
+        )?;
+        let mut count = 0i64;
+        for file in &self.inputs {
+            let mut pending: HashMap<String, PairedReadSequence> = HashMap::new();
+            let mut reader = self.io.reader(file)?;
+            let header = reader.getSharedFileHeader().ok_or_else(null)?;
             groups.extend_from_slice(header.getReadGroups());
-            let mut pending = BTreeMap::new();
-            let mut batch = Vec::new();
-            let mut byte_count = 0;
-            for row in reader.iterator().map_err(|e| hts::read_error(ch, e))? {
-                let r = row.map_err(|e| hts::read_error(ch, e))?;
-                if !r.getReadPairedFlag() {
+            for row in reader.iterator()? {
+                let rec = row?;
+                if !rec.getReadPairedFlag() {
                     continue;
                 }
-                let first = r.getFirstOfPairFlag().map_err(|e| record_error(ch, e))?;
-                if (!first && !r.getSecondOfPairFlag().map_err(|e| record_error(ch, e))?)
-                    || r.isSecondaryOrSupplementary()
-                {
+                let first = rec.getFirstOfPairFlag()?;
+                if (!first && !rec.getSecondOfPairFlag()?) || rec.isSecondaryOrSupplementary() {
                     continue;
                 }
-                let name = r.getReadName().unwrap_or("null");
+                let name = rec.getReadName().ok_or_else(|| {
+                    npe(r#"Cannot invoke "String.equals(Object)" because "readName" is null"#)
+                })?;
                 let old = pending.remove(name);
-                let new = old.is_none();
-                let mut p = if let Some(old) = old {
-                    old
-                } else {
-                    let mut end = location();
-                    locate(ch, &mut end, name, -1, &mut warned)?;
-                    if end.tile != -1
-                        && let Some(rg) = r.getReadGroup().map_err(|e| record_error(ch, e))?
-                    {
-                        end.rg = groups.iter().position(|g| g == rg).map_or(-1, |i| i as i16);
-                    }
-                    Pending {
-                        pair: Pair {
-                            end,
-                            bases: Default::default(),
-                        },
-                        first,
-                        tag: None,
-                        good: true,
+                let fresh = old.is_none();
+                let mut pair = match old {
+                    Some(pair) => pair,
+                    None => {
+                        let mut p =
+                            PairedReadSequence::new([None, None], use_barcodes.then_some([0; 3]));
+                        let finder = self
+                            .optical
+                            .opticalDuplicateFinder
+                            .as_mut()
+                            .ok_or_else(null)?;
+                        if finder.parser.addLocationInformation(name, &mut p.end)?
+                            && let Some(rg) = rec.getReadGroup()?
+                        {
+                            p.setReadGroup(
+                                groups.iter().position(|g| g == rg).map_or(-1, |i| i as i16),
+                            );
+                        }
+                        p
                     }
                 };
-                let mut bases = r.getReadBases().unwrap_or_default().to_vec();
-                let quals = r.getBaseQualities().unwrap_or_default();
-                let passed = if bases.len() < prefix_length
-                    || bases[..prefix_length]
-                        .iter()
-                        .copied()
-                        .any(SequenceUtil::isNoCall)
-                {
-                    false
-                } else {
-                    if quals.len() < bases.len() {
-                        return Err(hts::exception(
-                            ch,
-                            "java.lang.ArrayIndexOutOfBoundsException",
-                            Some(format!(
-                                "Index {} out of bounds for length {}",
-                                quals.len(),
-                                quals.len()
-                            )),
-                        ));
-                    }
-                    let sum = quals[..bases.len()]
-                        .iter()
-                        .fold(0i32, |s, &q| s.wrapping_add(i32::from(q as i8)));
-                    sum / bases.len() as i32 >= quality
-                };
-                p.good &= passed;
-                if r.getReadNegativeStrandFlag() {
+                let mut bases = rec.getReadBases().unwrap_or_default().to_vec();
+                let valid = self.passesQualityCheck(
+                    &bases,
+                    Some(rec.getBaseQualities().unwrap_or_default()),
+                    self.min_identical_bases,
+                    self.min_mean_quality,
+                )?;
+                pair.quality_ok &= valid;
+                if rec.getReadNegativeStrandFlag() {
                     SequenceUtil::reverseComplementInPlace(&mut bases);
                 }
-                p.pair.bases[usize::from(!first)] = bases;
-                if first {
-                    p.tag = r
-                        .getStringAttribute(&tag)
-                        .map_err(|e| record_error(ch, e.into()))?
-                        .map(JavaString::of);
-                }
-                if new {
-                    pending.insert(name.to_owned(), p);
-                } else if p.first != first && p.good {
-                    byte_count += p.pair.bases[0].len()
-                        + p.pair.bases[1].len()
-                        + p.tag.as_ref().map_or(0, |s| 2 * s.0.len())
-                        + 64;
-                    batch.push(p);
-                    if batch.len() >= caps.records.min(4096) as usize
-                        || byte_count >= caps.bytes.min(1024 * 1024) as usize
-                    {
-                        submit(ch, &mut batch, &mut sort)?;
-                        byte_count = 0;
+                pair.bases[usize::from(!first)] = Some(bases);
+                if let Some(bars) = &mut pair.barcodes {
+                    if first {
+                        bars[0] = self.getBarcodeValue(&rec)?;
+                        bars[1] = self.getReadOneBarcodeValue(&rec)?;
+                    } else {
+                        bars[2] = self.getReadTwoBarcodeValue(&rec)?
                     }
                 }
-                progress.record(ch, CLASS, "Read", &r)?;
+                if fresh {
+                    pending.insert(name.to_owned(), pair);
+                } else if pair.bases.iter().all(Option::is_some) && pair.quality_ok {
+                    sorter.add(pair)?
+                }
+                count = count.wrapping_add(1);
             }
-            submit(ch, &mut batch, &mut sort)?;
-            drop(pending);
-            reader.close().map_err(|e| hts::read_error(ch, e))?;
+            reader.close()?;
         }
-        let line = runtime::format(
-            ch,
-            "Finished reading - read %d records - moving on to scanning for duplicates.",
-            &[Value::Long(progress.count)],
-        )?;
-        info(ch, CLASS, &line.to_string_lossy())?;
-        let mut it = sort.iterator().map_err(|e| {
-            spill(ch, &e, SpillCodec::ReadPairs)
-                .unwrap_or_else(|| hts::exception(ch, e.className(), e.getMessage()))
-        })?;
-        let mut next = it
-            .next()
-            .transpose()
-            .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?;
+        let mut it = sorter.iterator()?.peekable();
         let mut libraries = Libraries::default();
-        let mut processed = 0i32;
-        let mut last = runtime::now(ch)?.0;
-        let denominator = functions::pow(ch, &caps, &[(4., f64::from(prefix * 2))])?[0] as i32;
-        let mean = (progress.count / 2 / i64::from(denominator)).max(1) as i32;
-        while let Some(first) = next.take() {
-            let mut group = vec![first];
-            while let Some(pair) = it
-                .next()
-                .transpose()
-                .map_err(|e| hts::exception(ch, e.className(), e.getMessage()))?
-            {
-                if group[0].compare(&pair, prefix_length) != 0 {
-                    next = Some(pair);
-                    break;
-                }
-                group.push(pair);
+        let power = 4f64.powi(self.min_identical_bases.wrapping_mul(2)) as i32;
+        if power == 0 {
+            return Err(Box::new(exception(
+                "java.lang.ArithmeticException",
+                "/ by zero",
+            )));
+        }
+        let mean = ((count / 2) / i64::from(power)).max(1) as i32;
+        let mut resolver = ElcDuplicatesFinderResolver::new(
+            self.max_diff_rate,
+            self.max_read_length,
+            self.min_identical_bases,
+            use_barcodes,
+            self.optical.opticalDuplicateFinder.as_ref(),
+        );
+        while it.peek().is_some() {
+            let mut group = self.getNextGroup(&mut it)?;
+            if group.len() as i32 > mean.wrapping_mul(self.max_group_ratio) {
+                continue;
             }
-            if group.len() as i32 > mean.wrapping_mul(ratio) {
-                let [a, b] = &group[0].bases;
-                let message = format!(
-                    "Omitting group with over {ratio} times the expected mean number of read pairs. Mean={mean}, Actual={}. Prefixes: {} / {}",
-                    group.len(),
-                    String::from_utf8_lossy(&a[..prefix_length]),
-                    String::from_utf8_lossy(&b[..prefix_length])
-                );
-                runtime::log(
-                    ch,
-                    CLASS,
-                    runtime::Level::Warning,
-                    None,
-                    &[Value::Str(JavaString::of(&message))],
-                )?;
-                ch.flush()?;
-            } else {
-                libraries.process(ch, &caps, &mut search, group, &groups)?;
-                processed = processed.wrapping_add(1);
-                if last < runtime::now(ch)?.0 - 60000 {
-                    info(ch, CLASS, &format!("Processed {processed} groups."))?;
-                    last = runtime::now(ch)?.0;
-                }
+            for (name, slots) in self.splitByLibrary(&group, &groups)? {
+                let hist = libraries.data.entry(name.clone()).or_insert_with(|| {
+                    libraries.names.push(name.clone());
+                    Groups {
+                        duplication: Histogram::withLabels("duplication_group_count", &name),
+                        optical: Histogram::withLabels(
+                            "duplication_group_count",
+                            "optical_duplicates",
+                        ),
+                    }
+                });
+                let mut slots: Vec<_> = slots.into_iter().map(Some).collect();
+                resolver.resolveAndSearch(&mut group, &mut slots, hist)?;
             }
         }
-        it.close();
         drop(it);
-        sort.cleanup();
-        libraries.write(clp, &caps, minimum, &output)?;
+        sorter.cleanup();
+        let mut file = MetricsFile::new();
+        for h in self.headers.getHeaders() {
+            file.addHeader(h.clone());
+        }
+        for i in map_order(&libraries.names) {
+            let name = &libraries.names[i];
+            let hist = libraries.data.remove(name).expect("known library");
+            let (histogram, examined, duplicate, optical) = hist.summarize(self.min_group_count);
+            let mut m = DuplicationMetricsFactory::createMetrics();
+            let v = m.base_mut();
+            v.library = Some(name.clone());
+            v.read_pairs_examined = examined;
+            v.read_pair_duplicates = duplicate;
+            v.read_pair_optical_duplicates = optical;
+            m.calculateDerivedFields()?;
+            file.addMetric(Shared::bean(&m));
+            file.addHistogram(histogram);
+        }
+        file.writeFile(self.output.as_deref().ok_or_else(null)?)?;
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_defaults_follow_the_pre_parse_constructor() {
+        let mut cmd = EstimateLibraryComplexity::new();
+        assert_eq!(cmd.max_records_in_ram, 1139853);
+        cmd.barcode_tag = Some("BC".into());
+        assert_eq!(cmd.max_records_in_ram, 1139853);
+        assert_eq!(
+            (
+                PairedReadSequence::getSizeInBytes(),
+                PairedReadSequenceWithBarcodes::getSizeInBytes()
+            ),
+            (471, 483)
+        );
+        cmd.min_identical_bases = 0;
+        assert_eq!(
+            cmd.customCommandLineValidation().unwrap(),
+            ["MIN_IDENTICAL_BASES must be greater than 0"]
+        );
+        assert!(cmd.optical.opticalDuplicateFinder.is_none());
+        cmd.min_identical_bases = 5;
+        assert!(cmd.customCommandLineValidation().is_none());
+        assert!(cmd.optical.opticalDuplicateFinder.is_some());
+    }
+    #[test]
+    fn seed_rejection_precedes_quality_lookup_and_quality_is_signed() {
+        let mut cmd = EstimateLibraryComplexity::new();
+        assert!(!cmd.passesQualityCheck(b"AN", None, 2, 20).unwrap());
+        assert!(!cmd.passesQualityCheck(b"A", None, 2, 20).unwrap());
+        assert!(
+            !cmd.passesQualityCheck(b"AC", Some(&[40, 255]), 1, 20)
+                .unwrap()
+        );
+        cmd.max_read_length = 1;
+        assert!(cmd.passesQualityCheck(b"AC", Some(&[20]), 1, 20).unwrap());
+        assert_eq!(
+            cmd.passesQualityCheck(b"AC", Some(&[]), 1, 20)
+                .unwrap_err()
+                .class,
+            "java.lang.ArrayIndexOutOfBoundsException"
+        );
+    }
+    #[test]
+    fn spill_codec_preserves_only_the_fields_present_in_the_stream() {
+        let mut pair = PairedReadSequence::new(
+            [Some(b"AGTC".to_vec()), Some(vec![255, 3])],
+            Some([1, -8, i32::MIN]),
+        );
+        pair.set_location(-41, 313, i32::MAX, i32::MIN);
+        pair.setLibraryId(8);
+        pair.quality_ok = false;
+        let mut out = Vec::new();
+        let mut codec = PairCodec(true);
+        codec.encode(&pair, &mut out).unwrap();
+        let mut reader = out.as_slice();
+        let copy = codec.decode(&mut reader).unwrap().unwrap();
+        assert_eq!(copy.bases, pair.bases);
+        assert_eq!(copy.barcodes, pair.barcodes);
+        assert_eq!(
+            (copy.getReadGroup(), copy.end.tile, copy.end.x, copy.end.y),
+            (-41, 313, i32::MAX, i32::MIN)
+        );
+        assert_eq!(copy.getLibraryId(), 0);
+        assert!(copy.quality_ok);
+        assert!(codec.decode(&mut reader).unwrap().is_none());
+        assert!(codec.decode(&mut &out[..1]).unwrap().is_none());
+        assert!(codec.decode(&mut &out[..2]).is_err());
+    }
+    #[test]
+    fn signed_comparison_and_early_exit() {
+        let a = PairedReadSequence::new([Some(vec![254]), None], None);
+        let b = PairedReadSequence::new([Some(vec![127]), None], None);
+        assert_eq!(
+            PairedReadComparator { bases: 3 }.compare(&a, &b).unwrap(),
+            -129
+        );
+    }
+
+    #[test]
+    fn zero_length_at_eof_is_an_error_but_a_following_record_remains_readable() {
+        let empty = PairedReadSequence::new([Some(vec![]), Some(vec![])], None);
+        let full = PairedReadSequence::new([Some(vec![3]), Some(vec![4])], None);
+        let mut bytes = Vec::new();
+        let mut codec = PairCodec(false);
+        codec.encode(&empty, &mut bytes).unwrap();
+        assert!(codec.decode(&mut bytes.as_slice()).is_err());
+        codec.encode(&full, &mut bytes).unwrap();
+        let mut stream = bytes.as_slice();
+        let mut input = PairedReadCodec::default();
+        input.setInputStream(&mut stream);
+        assert_eq!(input.decode().unwrap().unwrap().bases, empty.bases);
+        assert_eq!(input.decode().unwrap().unwrap().bases, full.bases);
+        assert!(input.decode().unwrap().is_none());
     }
 }

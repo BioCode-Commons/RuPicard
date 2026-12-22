@@ -1,113 +1,166 @@
-//! Port of `picard/analysis/QualityScoreDistribution.java` (owner: T10).
+/*
+ * The MIT License
+ *
+ * Copyright (c) 2009 The Broad Institute
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
 
-use std::collections::BTreeMap;
-
-use ruhtsjdk::htsjdk::samtools::{SAMRecord, util::SequenceUtil};
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::bytes;
-
-use super::single_pass_sam_program::{
-    Chart, Collector, Filters, Metrics, ReadError, boolean, run, validate_chart,
+#![allow(non_snake_case)]
+use super::single_pass_sam_program::{CycleOutput, SinglePassCollector};
+use crate::picard::cmdline::command_line_program::NativeResult;
+use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, reference::ReferenceSequence};
+use ruhtsjdk::htsjdk::samtools::{
+    metrics::{MetricHistogramKey, MetricsFile},
+    util::{FormatUtil, Histogram, HistogramKey, IOUtil, SequenceUtil},
 };
-use crate::picard::cmdline::command_line_program::{Clp, Program};
+use rupicard_jdk::java::lang::throwable::JavaException;
 
-const CLASS: &str = "picard.analysis.QualityScoreDistribution";
-
-#[derive(Default)]
-pub struct QualityScoreDistribution;
-
-impl<T: Transport> Program<T> for QualityScoreDistribution {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        validate_chart(clp, CLASS)
+// Picard uses java.lang.Byte keys. RuHTSJDK exposes this extension point for
+// numeric histogram keys outside its built-in MetricsFile mappings.
+#[derive(Clone, Copy)]
+struct QualityKey(i8);
+impl HistogramKey for QualityKey {
+    fn histogramCompare(&self, other: &Self) -> i32 {
+        self.0.histogramCompare(&other.0)
     }
-
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        run::<Distribution, _>(clp)
+    fn histogramHashCode(&self) -> i32 {
+        self.0.histogramHashCode()
+    }
+    fn histogramText(&self) -> String {
+        self.0.histogramText()
+    }
+    fn histogramNumber(&self) -> Option<f64> {
+        self.0.histogramNumber()
     }
 }
-
-struct Distribution {
-    filters: Filters,
-    include_no_calls: bool,
-    q: [i64; 128],
-    oq: [i64; 128],
+impl MetricHistogramKey for QualityKey {
+    fn className() -> &'static str {
+        "java.lang.Byte"
+    }
+    fn parseKey(_formatter: &FormatUtil, value: &str) -> Result<Self, String> {
+        value
+            .parse::<i8>()
+            .map(Self)
+            .map_err(|_| format!("For input string: \"{value}\""))
+    }
 }
-
-fn increment(counts: &mut [i64; 128], quality: u8) -> Result<(), ReadError> {
-    let slot = counts
-        .get_mut(usize::from(quality))
-        .ok_or(ReadError::Bounds(i32::from(quality as i8), 128))?;
-    *slot = slot.wrapping_add(1);
+pub struct QualityScoreDistribution<'a> {
+    pub options: CycleOutput<'a>,
+    pub INCLUDE_NO_CALLS: bool,
+    qCounts: [i64; 128],
+    oqCounts: [i64; 128],
+    plotSubtitle: String,
+}
+impl<'a> QualityScoreDistribution<'a> {
+    pub fn new(options: CycleOutput<'a>, include_no_calls: bool) -> Self {
+        Self {
+            options,
+            INCLUDE_NO_CALLS: include_no_calls,
+            qCounts: [0; 128],
+            oqCounts: [0; 128],
+            plotSubtitle: String::new(),
+        }
+    }
+    pub fn customCommandLineValidation(&self) -> NativeResult<Option<Vec<String>>> {
+        self.options.validate()
+    }
+}
+fn bounds(index: i32, length: usize) -> JavaException {
+    JavaException {
+        class: "java.lang.ArrayIndexOutOfBoundsException",
+        message: Some(format!("Index {index} out of bounds for length {length}").into()),
+    }
+}
+fn count(counts: &mut [i64; 128], quality: u8) -> Result<(), JavaException> {
+    let index = quality as i8;
+    let value = counts
+        .get_mut(index as usize)
+        .ok_or_else(|| bounds(i32::from(index), 128))?;
+    *value = value.wrapping_add(1);
     Ok(())
 }
-
-fn bins(counts: &[i64; 128]) -> BTreeMap<i32, f64> {
-    counts
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| **n > 0)
-        .map(|(i, n)| (i as i32, *n as f64))
-        .collect()
-}
-
-impl Collector for Distribution {
-    const CHART: Option<Chart> = Some(Chart {
-        class: CLASS,
-        script: "qualityScoreDistribution.R",
-        failure_name: "qualityScoreDistribution.R",
-        warn_without_chart: false,
-    });
-
-    fn has_plot_data(&self) -> bool {
-        self.q.iter().chain(&self.oq).any(|&count| count > 0)
+impl SinglePassCollector for QualityScoreDistribution<'_> {
+    fn setup(&mut self, header: &SAMFileHeader, _samFile: &str) -> NativeResult<()> {
+        IOUtil::assertFileIsWritable(self.options.output)?;
+        self.plotSubtitle = self.options.subtitle(header)?;
+        Ok(())
     }
-
-    fn setup<T: Transport>(clp: &mut Clp<'_, T>, output: &JavaString) -> Result<Self, Fault> {
-        bytes::assert_file_is_writable(clp.ch, output)?;
-        Ok(Self {
-            filters: Filters::new(clp, CLASS)?,
-            include_no_calls: boolean(clp, CLASS, "INCLUDE_NO_CALLS")?,
-            q: [0; 128],
-            oq: [0; 128],
-        })
-    }
-
-    fn accept(&mut self, rec: &SAMRecord) -> Result<(), ReadError> {
-        if self.filters.skip(rec) {
+    fn acceptRead(
+        &mut self,
+        rec: &SAMRecord,
+        _reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
+        if self.options.skip(rec) {
             return Ok(());
         }
         let bases = rec.getReadBases().unwrap_or_default();
         let quals = rec.getBaseQualities().unwrap_or_default();
-        let original = rec.getOriginalBaseQualities()?;
-        // Stock iterates QUAL, even when a lenient reader returned a
-        // shorter SEQ or OQ. INCLUDE_NO_CALLS short-circuits the SEQ access.
+        let oq = rec.getOriginalBaseQualities()?;
         for (i, &q) in quals.iter().enumerate() {
-            if !self.include_no_calls {
-                let base = bases
-                    .get(i)
-                    .ok_or(ReadError::Bounds(i as i32, bases.len()))?;
-                if SequenceUtil::isNoCall(*base) {
-                    continue;
+            if self.INCLUDE_NO_CALLS
+                || !SequenceUtil::isNoCall(
+                    *bases.get(i).ok_or_else(|| bounds(i as i32, bases.len()))?,
+                )
+            {
+                count(&mut self.qCounts, q)?;
+                if let Some(original) = &oq {
+                    count(
+                        &mut self.oqCounts,
+                        *original
+                            .get(i)
+                            .ok_or_else(|| bounds(i as i32, original.len()))?,
+                    )?;
                 }
-            }
-            increment(&mut self.q, q)?;
-            if let Some(oq) = &original {
-                let quality = oq.get(i).ok_or(ReadError::Bounds(i as i32, oq.len()))?;
-                increment(&mut self.oq, *quality)?;
             }
         }
         Ok(())
     }
-
-    fn finish<T: Transport>(self, clp: &mut Clp<'_, T>, output: &JavaString) -> Result<(), Fault> {
-        let columns = [
-            ("COUNT_OF_Q", bins(&self.q)),
-            ("COUNT_OF_OQ", bins(&self.oq)),
-        ];
-        Metrics::open(clp, output)?.histograms("java.lang.Byte", "QUALITY", &columns)
+    fn finish(&mut self) -> NativeResult<()> {
+        let mut q = Histogram::withLabels("QUALITY", "COUNT_OF_Q");
+        let mut oq = Histogram::withLabels("QUALITY", "COUNT_OF_OQ");
+        for i in 0..128 {
+            let key = QualityKey(i as i8);
+            if self.qCounts[i] > 0 {
+                q.incrementBy(key, self.qCounts[i] as f64);
+            }
+            if self.oqCounts[i] > 0 {
+                oq.incrementBy(key, self.oqCounts[i] as f64);
+            }
+        }
+        let mut metrics = MetricsFile::<QualityKey>::new();
+        for header in self.options.headers.getHeaders() {
+            metrics.addHeader(header.clone());
+        }
+        let plot = !q.isEmpty() || !oq.isEmpty();
+        metrics.addHistogram(q);
+        if !oq.isEmpty() {
+            metrics.addHistogram(oq);
+        }
+        metrics.writeFile(self.options.output)?;
+        if plot {
+            self.options.plot(
+                &self.plotSubtitle,
+                "qualityScoreDistribution.R",
+                "qualityScoreDistribution.R",
+            )?;
+        }
+        Ok(())
     }
 }

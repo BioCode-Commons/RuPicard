@@ -3,231 +3,291 @@
 //! The two simulations have different depth limits and different PRNG
 //! lifetimes. In particular the last draw of every cumulative sample is
 //! discarded but still advances the next sample's wheel.
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
 use rupicard_jdk::java::util::random::Random;
-use rupicard_spi::functions::{self, Binomial, Function, Gaussians};
-use rupicard_spi::runtime::{self, Level};
 
-use crate::picard::picard_exception::picard_exception;
-use crate::picard::util::math_util;
-
-const CLASS: &str = "picard.analysis.TheoreticalSensitivity";
 const SEED: i64 = 51;
 pub(crate) const LOG_ODDS: f64 = 6.2;
 
-/// The target collector materializes zero bins, including the unused
-/// trailing qualities. Their presence affects the random sequence.
-fn normalized(counts: &[i64]) -> Vec<f64> {
-    let total = counts.iter().fold(0., |a, &n| a + n as f64);
-    counts.iter().map(|&n| n as f64 / total).collect()
-}
+// Standalone Picard 3.5.0 methods. Both RNGs are seeded per depth exactly as
+// in the reference and the final discarded draw advances the next iteration.
+use super::theoretical_sensitivity_metrics::TheoreticalSensitivityMetrics;
+use commons_math::{distribution::BinomialDistribution, random::Well19937c};
+use ruhtsjdk::htsjdk::samtools::util::{Histogram, QualityUtil};
+use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 
-struct RouletteWheel {
-    probability: Vec<f64>,
-    random: Random,
+const SAMPLING_MAX: i32 = 600;
+const MAX_CONSIDERED_DEPTH_HET_SENS: usize = 1000;
+const LARGE_NUMBER_OF_DRAWS: i32 = 10;
+const DEPTH_BIN_WIDTH: f64 = 0.01;
+fn exception(class: &'static str, message: impl Into<String>) -> JavaException {
+    JavaException {
+        class,
+        message: Some(message.into().into()),
+    }
 }
-
+fn invalid(message: String) -> JavaException {
+    exception("java.lang.IllegalArgumentException", message)
+}
+pub struct RouletteWheel {
+    probabilities: Vec<f64>,
+    rng: Random,
+}
+#[allow(non_snake_case)]
 impl RouletteWheel {
-    fn new<T: Transport>(ch: &mut Channel<T>, weights: &[f64]) -> Result<Self, Fault> {
-        let max = math_util::max(weights).map_err(|e| Fault::Internal(format!("{e:?}")))?;
-        if max == 0. {
-            return Err(picard_exception(
-                ch,
-                &JavaString::of("Quality score distribution is empty."),
+    pub fn new(weights: &[f64]) -> JResult<Self> {
+        let mut max = *weights.first().ok_or_else(|| {
+            exception(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                "Index 0 out of bounds for length 0",
+            )
+        })?;
+        for &value in &weights[1..] {
+            if value > max {
+                max = value
+            }
+        }
+        if max == 0.0 {
+            return Err(exception(
+                "picard.PicardException",
+                "Quality score distribution is empty.",
             ));
         }
         Ok(Self {
-            probability: weights.iter().map(|w| w / max).collect(),
-            random: Random::new(SEED),
+            rng: Random::new(SEED),
+            probabilities: weights.iter().map(|x| x / max).collect(),
         })
     }
-
-    fn draw(&mut self) -> i32 {
-        for _ in 0..600 {
-            let n = (self.probability.len() as f64 * self.random.nextDouble()) as usize;
-            if self.random.nextDouble() < self.probability[n] {
+    pub fn draw(&mut self) -> i32 {
+        for _ in 0..SAMPLING_MAX {
+            let n = (self.probabilities.len() as f64 * self.rng.nextDouble()) as usize;
+            if self.rng.nextDouble() < self.probabilities[n] {
                 return n as i32;
             }
         }
         0
     }
-}
-
-fn log<T: Transport>(ch: &mut Channel<T>, msg: &str) -> Result<(), Fault> {
-    runtime::log(ch, CLASS, Level::Info, None, &[Value::str(msg)])
-}
-
-pub(crate) fn het_snp_sensitivity<T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    depths: &[i64],
-    qualities: &[i64],
-    sample_size: usize,
-    log_odds: f64,
-) -> Result<f64, Fault> {
-    let distribution = normalized(depths);
-    let n = distribution.len().min(1001);
-    log(ch, "Creating Roulette Wheel")?;
-    let mut wheel = RouletteWheel::new(ch, &normalized(qualities))?;
-    log(ch, "Calculating quality sums from quality sampler")?;
-    let mut sums = vec![Vec::with_capacity(sample_size); n];
-    // All weights are NaN for an empty histogram. Every draw then fails
-    // all 600 comparisons and returns zero. This wheel has no later user.
-    let empty = qualities.iter().all(|&x| x == 0);
-    for iteration in 0..sample_size {
-        let mut sum = 0;
-        for row in &mut sums {
-            row.push(sum);
-            if !empty {
-                sum += wheel.draw();
+    pub fn sampleCumulativeSums(
+        &mut self,
+        maxNumberOfSummands: i32,
+        sampleSize: i32,
+        _withLogging: bool,
+    ) -> Vec<Vec<i32>> {
+        let mut sums: Vec<_> = (0..maxNumberOfSummands).map(|_| Vec::new()).collect();
+        for _ in 0..sampleSize {
+            let mut sum = 0_i32;
+            for m in &mut sums {
+                m.push(sum);
+                sum = sum.wrapping_add(self.draw())
             }
         }
-        if iteration % 1000 == 0 {
-            let msg = runtime::format(
-                ch,
-                "%d sampling iterations completed",
-                &[Value::Int(iteration as i32)],
-            )?;
-            runtime::log(ch, CLASS, Level::Info, None, &[Value::Str(msg)])?;
-        }
+        sums
     }
-    let log_two = functions::math(ch, caps, Function::Log10, &[2.])?[0];
-    log(ch, "Calculating theoretical het sensitivity")?;
-    for row in &mut sums {
-        row.sort_unstable();
-    }
-    let exponents: Vec<_> = (0..n).map(|i| i as f64).collect();
-    let edges = functions::pow_of(ch, caps, 0.5, &exponents)?;
-    // Visit depths and alternate depths in Picard's summation order.
-    // Only the previous binomial row is needed for the next recurrence.
-    let mut alt = vec![0.; n];
-    let mut result = 0.;
-    for depth in 0..n {
-        let threshold = 10. * (depth as f64 * log_two + log_odds);
-        for m in (1..depth).rev() {
-            alt[m] = (depth as f64 * 0.5 / m as f64) * alt[m - 1];
-        }
-        alt[0] = edges[depth];
-        alt[depth] = edges[depth];
-        for m in 0..=depth {
-            let below = sums[m].partition_point(|&x| threshold > f64::from(x));
-            let above = if below == sample_size {
-                0.
-            } else {
-                (sample_size - below) as f64 / sample_size as f64
-            };
-            result += distribution[depth] * alt[m] * above;
-        }
-    }
-    Ok(result)
 }
-
-struct QualityDistribution {
-    weights: Vec<f64>,
-    mean: f64,
-    deviation: f64,
-}
-
-impl QualityDistribution {
-    fn new<T: Transport>(ch: &mut Channel<T>, caps: &Caps, counts: &[i64]) -> Result<Self, Fault> {
-        let mut weights = normalized(counts);
-        while weights.last() == Some(&0.) {
-            weights.pop();
-        }
-        let mut total = 0.;
-        let mut product = 0.;
-        for (i, &count) in counts.iter().enumerate() {
-            total += count as f64;
-            product += i as f64 * count as f64;
-        }
-        let mean = product / total;
-        let deltas: Vec<_> = (0..counts.len()).map(|i| i as f64 - mean).collect();
-        let squares = functions::pow_to(ch, caps, &deltas, 2.)?;
-        let variance = counts
-            .iter()
-            .zip(squares)
-            .fold(0., |s, (&n, d)| s + n as f64 * d)
-            / (total - 1.);
-        Ok(Self {
-            weights,
-            mean,
-            deviation: variance.sqrt(),
-        })
+#[derive(Default)]
+pub struct TheoreticalSensitivity;
+#[allow(non_snake_case)]
+impl TheoreticalSensitivity {
+    pub fn new() -> Self {
+        Self
     }
-
-    fn at_depth<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
+    pub fn hetSNPSensitivity(
+        depth: &[f64],
+        quality: &[f64],
+        sampleSize: i32,
+        threshold: f64,
+    ) -> JResult<f64> {
+        Self::hetSNPSensitivityWithLogging(depth, quality, sampleSize, threshold, true)
+    }
+    pub fn hetSNPSensitivityWithLogging(
+        depth: &[f64],
+        quality: &[f64],
+        sampleSize: i32,
+        threshold: f64,
+        withLogging: bool,
+    ) -> JResult<f64> {
+        let n = depth.len().min(MAX_CONSIDERED_DEPTH_HET_SENS + 1);
+        let mut wheel = RouletteWheel::new(quality)?;
+        let mut sums = wheel.sampleCumulativeSums(n as i32, sampleSize, withLogging);
+        let thresholds: Vec<_> = (0..n)
+            .map(|k| 10.0 * (k as f64 * std::f64::consts::LOG10_2 + threshold))
+            .collect();
+        let probabilities = Self::proportionsAboveThresholds(&mut sums, &thresholds);
+        let alt = Self::hetAltDepthDistribution(n as i32);
+        let mut result = 0.;
+        for i in 0..n {
+            for (j, p) in probabilities.iter().enumerate().take(i + 1) {
+                result += depth[i] * alt[i][j] * p[i];
+            }
+        }
+        Ok(result)
+    }
+    pub fn proportionsAboveThresholds(lists: &mut [Vec<i32>], thresholds: &[f64]) -> Vec<Vec<f64>> {
+        lists
+            .iter_mut()
+            .map(|list| {
+                list.sort_unstable();
+                let mut j = 0;
+                thresholds
+                    .iter()
+                    .map(|&threshold| {
+                        while j < list.len() && threshold > f64::from(list[j]) {
+                            j += 1
+                        }
+                        if j == list.len() {
+                            0.0
+                        } else {
+                            (list.len() - j) as f64 / list.len() as f64
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+    pub fn hetAltDepthDistribution(n: i32) -> Vec<Vec<f64>> {
+        let mut rows: Vec<Vec<f64>> = Vec::new();
+        for i in 0..n {
+            let mut row = vec![0.5f64.powf(f64::from(i))];
+            for j in 1..i {
+                row.push(
+                    (f64::from(i) * 0.5 / f64::from(j)) * rows[(i - 1) as usize][(j - 1) as usize],
+                );
+            }
+            if i > 0 {
+                row.push(row[0])
+            }
+            rows.push(row);
+        }
+        rows
+    }
+    pub fn normalizeHistogram(h: Option<&Histogram<i32>>) -> JResult<Vec<f64>> {
+        let h = h.ok_or_else(|| {
+            exception(
+                "picard.PicardException",
+                "Histogram is null and cannot be normalized",
+            )
+        })?;
+        let sum = h.getSumOfValues();
+        Ok((0..h.size())
+            .map(|i| h.get(&i).map_or(0., |bin| bin.getValue() / sum))
+            .collect())
+    }
+    pub fn isCalled(totalDepth: i32, altDepth: i32, sum: f64, af: f64, threshold: f64) -> bool {
+        let limit = 10.0
+            * (f64::from(altDepth) * -af.log10()
+                + f64::from(totalDepth.wrapping_sub(altDepth)) * -(1.0 - af).log10()
+                + threshold);
+        sum > limit
+    }
+    pub fn sensitivityAtConstantDepthWithSeed(
         depth: i32,
-        samples: usize,
-        fraction: f64,
-        logs: &[f64],
-    ) -> Result<f64, Fault> {
-        let mut wheel = RouletteWheel::new(ch, &self.weights)?;
-        let mut generator = Gaussians::new(SEED);
-        let mut binomial = Binomial::new(SEED, depth, fraction);
+        quality: &Histogram<i32>,
+        threshold: f64,
+        sampleSize: i32,
+        af: f64,
+        seed: i64,
+    ) -> JResult<f64> {
+        if depth == 0 {
+            return Ok(0.0);
+        }
+        let mut wheel = RouletteWheel::new(&Self::trimDistribution(&Self::normalizeHistogram(
+            Some(quality),
+        )?))?;
+        let mut normal = Random::new(seed);
+        let mut generator = Well19937c::from_i64(seed);
+        let distribution =
+            BinomialDistribution::new(depth, af).map_err(|e| invalid(e.to_string()))?;
+        let mean = quality.getMean().map_err(invalid)?;
+        let sd = quality.getStandardDeviation().map_err(invalid)?;
         let mut called = 0;
-        let mut left = samples;
-        while left > 0 {
-            let trials = binomial.sample(ch, caps, left)?;
-            left -= trials.len();
-            let large = trials.iter().filter(|&&m| m >= 10).count();
-            let normals = generator.next(ch, caps, large)?;
-            let mut normal = normals.into_iter();
-            for m in trials {
-                let sum = if m < 10 {
-                    (0..m).map(|_| wheel.draw()).sum::<i32>()
-                } else {
-                    let z = normal
-                        .next()
-                        .ok_or_else(|| Fault::Internal("missing Gaussian draw".into()))?;
-                    (f64::from(m) * self.mean + z * f64::from(m).sqrt() * self.deviation) as i32
-                };
-                let threshold =
-                    10. * (f64::from(m) * -logs[0] + f64::from(depth - m) * -logs[1] + LOG_ODDS);
-                called += usize::from(f64::from(sum) > threshold);
+        for _ in 0..sampleSize {
+            let alt = distribution
+                .sample(&mut generator)
+                .map_err(|e| invalid(e.to_string()))?;
+            let sum = if alt < LARGE_NUMBER_OF_DRAWS {
+                (0..alt).fold(0_i32, |s, _| s.wrapping_add(wheel.draw()))
+            } else {
+                Self::drawSumOfQScores(alt, mean, sd, normal.nextGaussian())
+            };
+            if Self::isCalled(depth, alt, f64::from(sum), af, threshold) {
+                called += 1
             }
         }
-        binomial.release(ch)?;
-        generator.release(ch)?;
-        Ok(called as f64 / samples as f64)
+        Ok(f64::from(called) / f64::from(sampleSize))
     }
-}
-
-pub(crate) fn calculate_sensitivities<T: Transport>(
-    ch: &mut Channel<T>,
-    caps: &Caps,
-    depths: &[i64],
-    qualities: &[i64],
-    samples: usize,
-    fractions: &[f64],
-) -> Result<Vec<(f64, i32)>, Fault> {
-    let quality = QualityDistribution::new(ch, caps, qualities)?;
-    let depth = normalized(depths);
-    let mut results = Vec::new();
-    for &fraction in fractions {
-        let logs = functions::math(ch, caps, Function::Log10, &[fraction, 1. - fraction])?;
+    pub fn drawSumOfQScores(alt: i32, mean: f64, sd: f64, z: f64) -> i32 {
+        (f64::from(alt) * mean + z * f64::from(alt).sqrt() * sd) as i32
+    }
+    pub fn sensitivityAtConstantDepth(
+        depth: i32,
+        quality: &Histogram<i32>,
+        threshold: f64,
+        sampleSize: i32,
+        af: f64,
+    ) -> JResult<f64> {
+        Self::sensitivityAtConstantDepthWithSeed(depth, quality, threshold, sampleSize, af, SEED)
+    }
+    pub fn theoreticalSensitivity(
+        depth: &Histogram<i32>,
+        quality: &Histogram<i32>,
+        sampleSize: i32,
+        threshold: f64,
+        af: f64,
+    ) -> JResult<f64> {
+        if !af.is_nan() && !(0.0..=1.0).contains(&af) {
+            return Err(invalid("Allele fractions must be between 0 and 1.".into()));
+        }
+        let probabilities = Self::normalizeHistogram(Some(depth))?;
+        let mut sensitivity = 0.0;
         let mut current = 0;
-        let mut sensitivity = 0.;
-        let mut right = 0.;
-        while current < depth.len() {
-            let mut delta = 0.;
-            while current < depth.len() && (delta == 0. || (delta < 0.01 && depth[current] < 0.005))
+        let mut right = 0.0;
+        while current < probabilities.len() {
+            let mut delta = 0.0;
+            while current < probabilities.len()
+                && (delta == 0.0
+                    || (delta < DEPTH_BIN_WIDTH && probabilities[current] < DEPTH_BIN_WIDTH / 2.0))
             {
-                delta += depth[current];
+                delta += probabilities[current];
                 current += 1;
             }
             let left = right;
-            right = quality.at_depth(ch, caps, current as i32, samples, fraction, &logs)?;
-            sensitivity += delta * (left + right) / 2.;
+            right = Self::sensitivityAtConstantDepth(
+                current as i32,
+                quality,
+                threshold,
+                sampleSize,
+                af,
+            )?;
+            sensitivity += delta * (left + right) / 2.0;
         }
-        results.push(sensitivity);
+        Ok(sensitivity)
     }
-    let errors: Vec<_> = results.iter().map(|&x| 1. - x).collect();
-    let scores = functions::phred_scores(ch, caps, &errors)?;
-    Ok(results.into_iter().zip(scores).collect())
+    pub fn trimDistribution(distribution: &[f64]) -> Vec<f64> {
+        let n = distribution
+            .iter()
+            .rposition(|x| *x != 0.0)
+            .map_or(0, |i| i + 1);
+        distribution[..n].to_vec()
+    }
+    pub fn calculateSensitivities(
+        sampleSize: i32,
+        depth: &Histogram<i32>,
+        quality: &Histogram<i32>,
+        fractions: &[f64],
+    ) -> JResult<Vec<TheoreticalSensitivityMetrics>> {
+        fractions
+            .iter()
+            .map(|&af| {
+                let s = Self::theoreticalSensitivity(depth, quality, sampleSize, LOG_ODDS, af)?;
+                Ok(TheoreticalSensitivityMetrics {
+                    ALLELE_FRACTION: af,
+                    THEORETICAL_SENSITIVITY: s,
+                    THEORETICAL_SENSITIVITY_Q: QualityUtil::getPhredScoreFromErrorProbability(
+                        1.0 - s,
+                    ),
+                    LOG_ODDS_THRESHOLD: LOG_ODDS,
+                    SAMPLE_SIZE: sampleSize,
+                })
+            })
+            .collect()
+    }
 }

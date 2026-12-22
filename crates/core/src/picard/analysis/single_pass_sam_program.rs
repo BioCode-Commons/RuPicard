@@ -6,22 +6,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
-use ruhtsjdk::htsjdk::samtools::{
-    SAMRecord, SAMRecordError, SamReader, SortOrder, ValidationStringency,
-};
+use ruhtsjdk::htsjdk::samtools::{SAMRecord, SAMRecordError, SamReader, SortOrder};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
-use rupicard_spi::arguments::{self, Handle, Target};
+use rupicard_spi::arguments::{self, Target};
 use rupicard_spi::bytes;
-use rupicard_spi::runtime::{self, Level};
+use rupicard_spi::runtime;
 
 use crate::picard::cmdline::command_line_program::{Clp, check_r_installation};
-use crate::picard::picard_exception::{picard_exception, throwable};
+use crate::picard::picard_exception::throwable;
 use crate::picard::util::r_executor::{self, Process};
-
-const CLASS: &str = "picard.analysis.SinglePassSamProgram";
-const OUTPUT_CLASS: &str = "picard.cmdline.argumentcollections.RequiredOutputArgumentCollection";
 
 fn field<T: Transport>(clp: &mut Clp<'_, T>, class: &str, name: &str) -> Result<Value, Fault> {
     arguments::field_get(clp.ch, Target::Object(clp.carrier), class, name)
@@ -38,43 +33,6 @@ pub(super) fn boolean<T: Transport>(
     }
 }
 
-fn output_file<T: Transport>(clp: &mut Clp<'_, T>) -> Result<JavaString, Fault> {
-    let Value::Object { handle, .. } = field(clp, CLASS, "output")? else {
-        return Err(Fault::Internal("missing output argument collection".into()));
-    };
-    let output = arguments::field_get(
-        clp.ch,
-        Target::Object(Handle(handle)),
-        OUTPUT_CLASS,
-        "OUTPUT",
-    )?;
-    runtime::release(clp.ch, handle)?;
-    match output {
-        Value::File(path) => Ok(path),
-        v => Err(Fault::Internal(format!("OUTPUT is {v:?}"))),
-    }
-}
-
-pub(super) struct Filters {
-    aligned: bool,
-    pf: bool,
-}
-
-impl Filters {
-    pub(super) fn new<T: Transport>(clp: &mut Clp<'_, T>, class: &str) -> Result<Self, Fault> {
-        Ok(Self {
-            aligned: boolean(clp, class, "ALIGNED_READS_ONLY")?,
-            pf: boolean(clp, class, "PF_READS_ONLY")?,
-        })
-    }
-
-    pub(super) fn skip(&self, rec: &SAMRecord) -> bool {
-        (self.pf && rec.getReadFailsVendorQualityCheckFlag())
-            || (self.aligned && rec.getReadUnmappedFlag())
-            || rec.isSecondaryOrSupplementary()
-    }
-}
-
 /// Keep the successful per-record path entirely in Rust.
 pub(super) enum ReadError {
     Record(SAMRecordError),
@@ -87,35 +45,6 @@ impl From<SAMRecordError> for ReadError {
     }
 }
 
-impl ReadError {
-    fn raise<T: Transport>(self, ch: &mut Channel<T>) -> Fault {
-        match self {
-            Self::Record(err) => throwable(
-                ch,
-                err.className(),
-                err.getMessageOrNull().map(JavaString::of).as_ref(),
-                None,
-            ),
-            // Observed on short SEQ and OQ in QualityScoreDistribution.
-            Self::Bounds(index, len) => match runtime::format(
-                ch,
-                "Index %d out of bounds for length %d",
-                &[Value::Int(index), Value::Long(len as i64)],
-            ) {
-                Ok(msg) => throwable(
-                    ch,
-                    "java.lang.ArrayIndexOutOfBoundsException",
-                    Some(&msg),
-                    None,
-                ),
-                Err(fault) => fault,
-            },
-        }
-    }
-}
-
-/// The three chart programs share validation. It runs even for empty input,
-/// before the template installs globals and before the file checks in setup.
 fn chart_path<T: Transport>(
     clp: &mut Clp<'_, T>,
     class: &str,
@@ -142,217 +71,6 @@ pub(super) fn validate_chart<T: Transport>(
         return Ok(None);
     };
     Ok(Some(vec![Some(JavaString::of(error))]))
-}
-
-pub(super) struct Chart {
-    pub class: &'static str,
-    pub script: &'static str,
-    pub failure_name: &'static str,
-    pub warn_without_chart: bool,
-}
-
-impl Chart {
-    fn draw<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        input: &JavaString,
-        output: &JavaString,
-        path: &JavaString,
-        subtitle: &str,
-    ) -> Result<(), Fault> {
-        let metrics = runtime::file_absolute_path(ch, output)?;
-        let path = runtime::file_absolute_path(ch, path)?
-            .to_string_exact()
-            .ok_or_else(|| Fault::Internal("invalid chart path".into()))?;
-        let args = [
-            metrics,
-            JavaString::of(&path.replace('%', "%%")),
-            bytes::file_name(ch, input)?,
-            JavaString::of(subtitle),
-        ];
-        let resource = format!("picard/analysis/{}", self.script);
-        let code = r_executor::execute_from_classpath(ch, &mut Process, &resource, &args)?;
-        if code != 0 {
-            return Err(picard_exception(
-                ch,
-                &JavaString::of(&format!(
-                    "R script {} failed with return code {code}",
-                    self.failure_name
-                )),
-            ));
-        }
-        Ok(())
-    }
-}
-
-pub(super) trait Collector: Sized {
-    const CHART: Option<Chart> = None;
-    fn has_plot_data(&self) -> bool {
-        true
-    }
-    fn setup<T: Transport>(clp: &mut Clp<'_, T>, output: &JavaString) -> Result<Self, Fault>;
-    fn accept(&mut self, rec: &SAMRecord) -> Result<(), ReadError>;
-    fn finish<T: Transport>(self, clp: &mut Clp<'_, T>, output: &JavaString) -> Result<(), Fault>;
-}
-
-pub(super) fn run<C: Collector, T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-    let Value::File(input) = field(clp, CLASS, "INPUT")? else {
-        return Err(Fault::Internal("missing INPUT".into()));
-    };
-    let assume_sorted = boolean(clp, CLASS, "ASSUME_SORTED")?;
-    let Value::Long(stop) = field(clp, CLASS, "STOP_AFTER")? else {
-        return Err(Fault::Internal("missing STOP_AFTER".into()));
-    };
-    let common = clp
-        .common
-        .as_ref()
-        .ok_or_else(|| Fault::Internal("missing globals".into()))?;
-    let validation =
-        ValidationStringency::valueOf(&common.validation_stringency).map_err(Fault::Internal)?;
-
-    // input-cram preflight requires a readable local regular file. Open it
-    // through the File overload, which discovers sibling indexes by name.
-    let mut reader = crate::helpers::hts_pipeline2::factory()
-        .setValidationStringency(validation)
-        .open(input.to_string_lossy())
-        .map_err(|e| crate::helpers::hts_records::factory_error(clp.ch, e))?;
-    let header = reader
-        .getFileHeader()
-        .ok_or_else(|| Fault::Internal("reader without a header".into()))?;
-    let sort = header.getSortOrder();
-    if sort != SortOrder::coordinate {
-        if !assume_sorted {
-            let absolute = runtime::file_absolute_path(clp.ch, &input)?.to_string_lossy();
-            let msg = format!(
-                "File {absolute} should be coordinate sorted but the header says the sort order is {sort}. If you believe the file to be coordinate sorted you may pass ASSUME_SORTED=true"
-            );
-            return Err(picard_exception(clp.ch, &JavaString::of(&msg)));
-        }
-        let msg =
-            format!("File reports sort order '{sort}', assuming it's coordinate sorted anyway.");
-        runtime::log(clp.ch, CLASS, Level::Warning, None, &[Value::str(&msg)])?;
-    }
-    let output = output_file(clp)?;
-    let mut collector = C::setup(clp, &output)?;
-    let path = if let Some(chart) = C::CHART {
-        let path = chart_path(clp, chart.class)?;
-        if let Some(p) = &path {
-            bytes::assert_file_is_writable(clp.ch, p)?;
-        }
-        path
-    } else {
-        None
-    };
-    let subtitle = match header.getReadGroups() {
-        [group] => group.getLibrary().unwrap_or_default().to_owned(),
-        _ => String::new(),
-    };
-    let mut progress = Progress::new(clp.ch)?;
-    let records = reader
-        .iterator()
-        .map_err(|e| crate::helpers::hts_records::read_error(clp.ch, e))?;
-    for result in records {
-        let rec = result.map_err(|e| crate::helpers::hts_records::read_error(clp.ch, e))?;
-        collector.accept(&rec).map_err(|e| e.raise(clp.ch))?;
-        progress.record(clp.ch, &rec)?;
-        if stop > 0 && progress.count >= stop {
-            break;
-        }
-    }
-    // CloserUtil.close discards IOExceptions.
-    let _ = reader.close();
-    let has_data = collector.has_plot_data();
-    collector.finish(clp, &output)?;
-    if let Some(chart) = C::CHART {
-        if !has_data && (path.is_some() || chart.warn_without_chart) {
-            runtime::log(
-                clp.ch,
-                chart.class,
-                Level::Warning,
-                None,
-                &[Value::str(
-                    "No valid bases found in input file. No plot will be produced.",
-                )],
-            )?;
-        } else if let Some(path) = path {
-            chart.draw(clp.ch, &input, &output, &path, &subtitle)?;
-        }
-    }
-    Ok(0)
-}
-
-// AbstractProgressLogger.record. Keep its two clock origins separate and
-// let the JVM format the grouped counts, times and last position.
-#[derive(Default)]
-struct Progress {
-    start: i64,
-    period: i64,
-    count: i64,
-    chrom: String,
-    pos: i32,
-    decreases: i64,
-}
-
-impl Progress {
-    fn new<T: Transport>(ch: &mut Channel<T>) -> Result<Self, Fault> {
-        Ok(Self {
-            start: runtime::now(ch)?.0,
-            ..Self::default()
-        })
-    }
-
-    fn record<T: Transport>(&mut self, ch: &mut Channel<T>, rec: &SAMRecord) -> Result<(), Fault> {
-        let chrom = rec.getReferenceName();
-        let pos = rec.getAlignmentStart();
-        if self.chrom != chrom {
-            self.chrom.clear();
-            self.chrom.push_str(chrom);
-        } else if chrom != "*" && pos < self.pos {
-            self.decreases = self.decreases.wrapping_add(1);
-        }
-        self.pos = pos;
-        if self.count == 0 {
-            self.period = runtime::now(ch)?.0;
-        }
-        self.count = self.count.wrapping_add(1);
-        if self.count % 1_000_000 != 0 {
-            return Ok(());
-        }
-        let now = runtime::now(ch)?.0;
-        let elapsed = now.wrapping_sub(self.start) / 1000;
-        let period = now.wrapping_sub(self.period) / 1000;
-        self.period = now;
-        let location = if chrom == "*" {
-            Value::str("*/*")
-        } else {
-            Value::Str(runtime::format(
-                ch,
-                "%s:%,d",
-                &[Value::str(chrom), Value::Int(pos)],
-            )?)
-        };
-        let mut msg = runtime::format(
-            ch,
-            "Processed %,13d records.  Elapsed time: %02d:%02d:%02ds.  Time for last %,d: %,4ds.  Last read position: %s",
-            &[
-                Value::Long(self.count),
-                Value::Long(elapsed / 3600),
-                Value::Long(elapsed / 60 % 60),
-                Value::Long(elapsed % 60),
-                Value::Int(1_000_000),
-                Value::Long(period),
-                location,
-            ],
-        )?;
-        if self.decreases > 1000
-            && let Some(name) = rec.getReadName()
-        {
-            msg.0.extend(".  Last read name: ".encode_utf16());
-            msg.0.extend(name.encode_utf16());
-        }
-        runtime::log(ch, CLASS, Level::Info, None, &[Value::Str(msg)])?;
-        ch.flush()
-    }
 }
 
 /// MetricsFile.write(File) for the numeric beans and histograms used here.
@@ -530,6 +248,97 @@ impl<'a, T: Transport> Metrics<'a, T> {
     }
 }
 
+use crate::picard::util::r_executor::RExecutor;
+use ruhtsjdk::htsjdk::samtools::metrics::MetricsFile;
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JavaException};
+use std::path::Path;
+
+/// Shared options for the three cycle collectors, including the original chart contract.
+pub struct CycleOutput<'a> {
+    pub input: &'a str,
+    pub output: &'a str,
+    pub chart: Option<&'a str>,
+    pub aligned_only: bool,
+    pub pf_only: bool,
+    pub headers: MetricsFile<i32>,
+}
+impl CycleOutput<'_> {
+    pub(super) fn validate(&self) -> NativeResult<Option<Vec<String>>> {
+        if self.chart.is_none() {
+            return Ok(None);
+        }
+        let executor = RExecutor::default();
+        if executor
+            .runningInGatkLiteDocker()
+            .map_err(|e| e.as_exception())?
+        {
+            return Ok(Some(vec!["The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image.".into()]));
+        }
+        if let Err(e) = executor.executeFromClasspath(
+            Some(&JStr::from("picard/analysis/checkRInstallation.R")),
+            Some(&[]),
+        ) {
+            if e.class() == "htsjdk.samtools.SAMException" {
+                return Ok(Some(vec![
+                    "R is not installed on this machine. It is required for creating the chart."
+                        .into(),
+                ]));
+            }
+            return Err(e.as_exception().into());
+        }
+        Ok(None)
+    }
+    pub(super) fn subtitle(&self, header: &SAMFileHeader) -> NativeResult<String> {
+        if let Some(chart) = self.chart {
+            IOUtil::assertFileIsWritable(chart)?;
+        }
+        Ok(match header.getReadGroups() {
+            [group] => group.getLibrary().unwrap_or_default().to_owned(),
+            _ => String::new(),
+        })
+    }
+    pub(super) fn skip(&self, rec: &SAMRecord) -> bool {
+        (self.pf_only && rec.getReadFailsVendorQualityCheckFlag())
+            || (self.aligned_only && rec.getReadUnmappedFlag())
+            || rec.isSecondaryOrSupplementary()
+    }
+    pub(super) fn plot(
+        &self,
+        subtitle: &str,
+        script: &str,
+        failure_name: &str,
+    ) -> NativeResult<()> {
+        let Some(chart) = self.chart else {
+            return Ok(());
+        };
+        let output = std::path::absolute(self.output)?;
+        let chart = std::path::absolute(chart)?;
+        let name = Path::new(self.input).file_name().unwrap_or_default();
+        let args = [
+            Some(JStr::from(output.to_string_lossy().as_ref())),
+            Some(JStr::from(chart.to_string_lossy().replace('%', "%%"))),
+            Some(JStr::from(name.to_string_lossy().as_ref())),
+            Some(JStr::from(subtitle)),
+        ];
+        let status = RExecutor::default()
+            .executeFromClasspath(
+                Some(&JStr::from(format!("picard/analysis/{script}"))),
+                Some(&args),
+            )
+            .map_err(|e| e.as_exception())?;
+        if status != 0 {
+            return Err(JavaException {
+                class: "picard.PicardException",
+                message: Some(
+                    format!("R script {failure_name} failed with return code {status}").into(),
+                ),
+            }
+            .into());
+        }
+        Ok(())
+    }
+}
+
 use crate::helpers::hts_records::AlignmentIo;
 use crate::picard::cmdline::{
     argumentcollections::required_output_argument_collection::RequiredOutputArgumentCollection,
@@ -596,7 +405,11 @@ impl SinglePassSamProgram<'_> {
         };
         let order = header.getSortOrder();
         if order != SortOrder::coordinate && !self.assume_sorted {
-            return Err(format!("File {} should be coordinate sorted but the header says the sort order is {order:?}. If you believe the file to be coordinate sorted you may pass ASSUME_SORTED=true",self.input).into());
+            let input = std::path::absolute(self.input)?;
+            return Err(JavaException{
+                class:"picard.PicardException",
+                message:Some(format!("File {} should be coordinate sorted but the header says the sort order is {order:?}. If you believe the file to be coordinate sorted you may pass ASSUME_SORTED=true",input.display()).into())
+            }.into());
         }
         let mut all_records = false;
         for collector in collectors.iter_mut() {

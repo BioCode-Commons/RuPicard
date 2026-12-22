@@ -1,166 +1,254 @@
-//! Port of `picard/analysis/CollectRrbsMetrics.java` (owner: T30).
+/*
+ * The MIT License
+ *
+ * Copyright (c) 2013 The Broad Institute
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
 
-use super::rrbs_metrics_collector::{Counts, Settings};
-use super::single_pass_sam_program::boolean;
-use crate::helpers::hts_metrics2::pair_error;
-use crate::helpers::hts_metrics3::integer;
-use crate::helpers::hts_records::{self as hts, Progress, exception, field};
-use crate::picard::cmdline::command_line_program::{Clp, Program, check_r_installation};
-use crate::picard::nio::picard_hts_path::PicardHtsPath;
-use crate::picard::picard_exception::picard_exception;
-use crate::picard::util::r_executor::{self, Process};
-use ruhtsjdk::htsjdk::samtools::{
-    SamReader, SortOrder, ValidationStringency, reference::ReferenceSequenceFileWalker,
+#![allow(non_snake_case)]
+use super::{
+    metric_accumulation_level::MetricAccumulationLevel,
+    rrbs_metrics_collector::RrbsMetricsCollector,
 };
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{bytes, runtime};
+use crate::{
+    helpers::hts_records::AlignmentIo,
+    picard::{
+        cmdline::{
+            argumentcollections::reference_argument_collection::ReferenceArgumentCollection,
+            command_line_program::NativeResult,
+        },
+        metrics::{multilevel_metrics::MetricBean, sam_record_and_reference::ReferenceRef},
+        util::r_executor::RExecutor,
+    },
+};
+use ruhtsjdk::htsjdk::samtools::{
+    SamReader, SortOrder,
+    metrics::MetricsFile,
+    reference::{ReferenceSequence, ReferenceSequenceFileWalker},
+    util::IOUtil,
+};
+use rupicard_jdk::java::{
+    lang::{
+        j_str::JStr,
+        throwable::{JResult, JavaException},
+    },
+    util::hash_set::HashSet,
+};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
-const CLASS: &str = "picard.analysis.CollectRrbsMetrics";
-const SUMMARY: &str = concat!(
-    "READS_ALIGNED\tNON_CPG_BASES\tNON_CPG_CONVERTED_BASES\tPCT_NON_CPG_BASES_CONVERTED\t",
-    "CPG_BASES_SEEN\tCPG_BASES_CONVERTED\tPCT_CPG_BASES_CONVERTED\tMEAN_CPG_COVERAGE\tMEDIAN_CPG_COVERAGE\t",
-    "READS_WITH_NO_CPG\tREADS_IGNORED_SHORT\tREADS_IGNORED_MISMATCHES\tSAMPLE\tLIBRARY\tREAD_GROUP"
-);
-const DETAIL: &str = "SEQUENCE_NAME\tPOSITION\tTOTAL_SITES\tCONVERTED_SITES\tPCT_CONVERTED\tSAMPLE\tLIBRARY\tREAD_GROUP";
-
+const R_SCRIPT: &str = "picard/analysis/rrbsQc.R";
 #[derive(Default)]
-pub struct CollectRrbsMetrics;
-impl<T: Transport> Program<T> for CollectRrbsMetrics {
-    fn reference_hts_path(&mut self, clp: &mut Clp<'_, T>) -> Result<Option<PicardHtsPath>, Fault> {
-        clp.file_reference_hts_path(
-            "picard.analysis.CollectRrbsMetrics$CollectRrbsMetricsReferenceArgumentCollection",
-            "REFERENCE",
-        )
+pub struct CollectRrbsMetricsReferenceArgumentCollection {
+    pub REFERENCE: Option<PathBuf>,
+}
+impl ReferenceArgumentCollection for CollectRrbsMetricsReferenceArgumentCollection {
+    fn getReferenceFile(&self) -> JResult<Option<PathBuf>> {
+        Ok(self.REFERENCE.clone())
     }
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        let plot = !boolean(clp, CLASS, "DO_NOT_CREATE_PLOTS")?;
-        if !check_r_installation(clp.ch, &mut Process, plot)? {
-            return Ok(Some(vec![Some(JavaString::of(
-                "R is not installed on this machine. It is required for creating the chart.",
-            ))]));
-        }
-        Ok(None)
+}
+pub struct CollectRrbsMetrics<'a> {
+    pub INPUT: &'a str,
+    pub METRICS_FILE_PREFIX: String,
+    pub REFERENCE_SEQUENCE: PathBuf,
+    pub MINIMUM_READ_LENGTH: i32,
+    pub C_QUALITY_THRESHOLD: i32,
+    pub NEXT_BASE_QUALITY_THRESHOLD: i32,
+    pub MAX_MISMATCH_RATE: f64,
+    pub SEQUENCE_NAMES: &'a [String],
+    pub ASSUME_SORTED: bool,
+    pub METRIC_ACCUMULATION_LEVEL: Vec<MetricAccumulationLevel>,
+    pub DO_NOT_CREATE_PLOTS: bool,
+    pub policy: &'a str,
+    pub summary: MetricsFile<i32>,
+    pub details: MetricsFile<i32>,
+}
+impl CollectRrbsMetrics<'_> {
+    pub const DETAIL_FILE_EXTENSION: &'static str = "rrbs_detail_metrics";
+    pub const SUMMARY_FILE_EXTENSION: &'static str = "rrbs_summary_metrics";
+    pub const PDF_FILE_EXTENSION: &'static str = "rrbs_qc.pdf";
+    pub fn makeReferenceArgumentCollection() -> CollectRrbsMetricsReferenceArgumentCollection {
+        CollectRrbsMetricsReferenceArgumentCollection::default()
     }
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = JavaString::of(&hts::file(clp, CLASS, "INPUT")?);
-        let reference = clp
-            .reference_sequence
-            .clone()
-            .ok_or_else(|| Fault::Internal("missing reference".into()))?;
-        let Value::Str(prefix) = field(clp, CLASS, "METRICS_FILE_PREFIX")? else {
-            return Err(Fault::Internal("missing prefix".into()));
-        };
-        let mut prefix = prefix.to_string_lossy();
-        if !prefix.ends_with('.') {
-            prefix.push('.');
+    pub fn orderedSequenceNames(names: &[String]) -> NativeResult<Vec<String>> {
+        let mut set = HashSet::<String>::new();
+        for value in names {
+            set.add(value.clone()).map_err(|e| format!("{e:?}"))?;
         }
-        let [summary, detail, chart] =
-            ["rrbs_summary_metrics", "rrbs_detail_metrics", "rrbs_qc.pdf"]
-                .map(|s| JavaString::of(&format!("{prefix}{s}")));
-        let plot = !boolean(clp, CLASS, "DO_NOT_CREATE_PLOTS")?;
-        bytes::assert_file_is_writable(clp.ch, &summary)?;
-        bytes::assert_file_is_writable(clp.ch, &detail)?;
-        if plot {
-            bytes::assert_file_is_writable(clp.ch, &chart)?;
+        Ok(set.iter().map_err(|e| format!("{e:?}"))?.cloned().collect())
+    }
+    pub fn doWork(&mut self) -> NativeResult<i32> {
+        if !self.METRICS_FILE_PREFIX.ends_with('.') {
+            self.METRICS_FILE_PREFIX.push('.')
         }
-        let mut factory = crate::helpers::hts_pipeline2::factory();
-        factory.setValidationStringency(
-            ValidationStringency::valueOf(&hts::common(clp)?.validation_stringency)
-                .map_err(Fault::Internal)?,
-        );
-        factory
-            .referenceSequence(reference.to_string_lossy())
-            .map_err(|e| exception(clp.ch, e.className(), e.getMessage()))?;
-        let mut reader = factory
-            .open(input.to_string_lossy())
-            .map_err(|e| exception(clp.ch, e.className(), e.getMessage()))?;
-        if !boolean(clp, CLASS, "ASSUME_SORTED")?
-            && reader
-                .getFileHeader()
-                .is_some_and(|h| h.getSortOrder() != SortOrder::coordinate)
-        {
-            let path = runtime::file_absolute_path(clp.ch, &input)?;
-            return Err(picard_exception(
-                clp.ch,
-                &JavaString::of(&format!(
-                    "The input file {path} does not appear to be coordinate sorted"
-                )),
-            ));
+        let path = |suffix: &str| format!("{}{suffix}", self.METRICS_FILE_PREFIX);
+        let summary = path(Self::SUMMARY_FILE_EXTENSION);
+        let details = path(Self::DETAIL_FILE_EXTENSION);
+        let plot = path(Self::PDF_FILE_EXTENSION);
+        self.assertIoFiles(&summary, &details, &plot)?;
+        let io = AlignmentIo {
+            reference: Some(self.REFERENCE_SEQUENCE.clone()),
+            policy: self.policy.into(),
+            ..Default::default()
+        };
+        let mut reader = io.reader(self.INPUT)?;
+        let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
+        if !self.ASSUME_SORTED && header.getSortOrder() != SortOrder::coordinate {
+            return Err(JavaException {
+                class: "picard.PicardException",
+                message: Some(
+                    format!(
+                        "The input file {} does not appear to be coordinate sorted",
+                        std::path::absolute(self.INPUT)?.display()
+                    )
+                    .into(),
+                ),
+            }
+            .into());
         }
-        let mut walker = ReferenceSequenceFileWalker::fromFile(reference.to_string_lossy())
-            .map_err(|e| exception(clp.ch, e.getClassName(), e.getMessage().map(str::to_owned)))?;
-        let mut progress = Progress::new(clp.ch)?;
-        let Value::Double(rate) = field(clp, CLASS, "MAX_MISMATCH_RATE")? else {
-            return Err(Fault::Internal("missing rate".into()));
-        };
-        let cfg = Settings {
-            min_length: integer(clp, CLASS, "MINIMUM_READ_LENGTH")?,
-            mismatch: f64::from_bits(rate),
-            c_quality: integer(clp, CLASS, "C_QUALITY_THRESHOLD")?,
-            next_quality: integer(clp, CLASS, "NEXT_BASE_QUALITY_THRESHOLD")?,
-        };
-        let names = match field(clp, CLASS, "SEQUENCE_NAMES")? {
-            Value::List(v) => v,
-            _ => vec![],
-        };
-        let mut counts = Counts::default();
-        for r in reader.iterator().map_err(|e| hts::read_error(clp.ch, e))? {
-            let rec = r.map_err(|e| hts::read_error(clp.ch, e))?;
-            progress.record(clp.ch, CLASS, "Processed", &rec)?;
-            if rec.getReadUnmappedFlag()
-                || (!names.is_empty() && !names.contains(&Value::str(rec.getReferenceName())))
-            {
+        let mut walker = ReferenceSequenceFileWalker::fromPath(&self.REFERENCE_SEQUENCE)?;
+        let mut collector = RrbsMetricsCollector::new(
+            &self.METRIC_ACCUMULATION_LEVEL,
+            header.getReadGroups(),
+            self.C_QUALITY_THRESHOLD,
+            self.NEXT_BASE_QUALITY_THRESHOLD,
+            self.MINIMUM_READ_LENGTH,
+            self.MAX_MISMATCH_RATE,
+        )?;
+        let mut reference: Option<ReferenceRef> = None;
+        for record in reader.iterator()? {
+            let rec = record?;
+            if rec.getReadUnmappedFlag() || self.isSequenceFiltered(rec.getReferenceName()) {
                 continue;
             }
-            let index = rec
-                .getReferenceIndex()
-                .map_err(|e| pair_error(clp.ch, e.into()))?;
-            let bases = walker
-                .get(index)
-                .map_err(|e| {
-                    exception(clp.ch, e.getClassName(), e.getMessage().map(str::to_owned))
-                })?
-                .getBases();
-            counts.accept(clp.ch, &cfg, &rec, bases)?;
+            let index = rec.getReferenceIndex()?;
+            if reference
+                .as_ref()
+                .is_none_or(|r| r.borrow().getContigIndex() != index)
+            {
+                let seq = walker.get(index)?;
+                reference = Some(Rc::new(RefCell::new(ReferenceSequence::new(
+                    seq.getName(),
+                    seq.getContigIndex(),
+                    seq.getBases(),
+                ))));
+            }
+            // Transfer ownership once and share this record across active levels.
+            collector
+                .levels
+                .acceptRecord(Some(Rc::new(RefCell::new(rec))), reference.clone())?;
         }
-        let (s, d) = counts.reports();
-        s.write(
-            clp,
-            &summary,
-            "picard.analysis.RrbsSummaryMetrics",
-            SUMMARY,
-            "",
-        )?;
-        d.write(
-            clp,
-            &detail,
-            "picard.analysis.RrbsCpgDetailMetrics",
-            DETAIL,
-            "",
-        )?;
-        if plot {
+        collector.levels.finish()?;
+        let mut file = Vec::new();
+        collector.levels.addAllLevelsToFile(Some(&mut file))?;
+        for row in file {
+            self.summary.addMetric(
+                row.getSummaryMetrics()
+                    .ok_or("Missing RRBS summary")?
+                    .borrow()
+                    .to_metric_base(),
+            );
+            let list = row.getDetailMetrics().ok_or("Missing RRBS details")?;
+            for metric in list.borrow().iter() {
+                self.details.addMetric(
+                    metric
+                        .as_ref()
+                        .ok_or("Missing RRBS row")?
+                        .borrow()
+                        .to_metric_base(),
+                );
+            }
+        }
+        self.summary.writeFile(&summary)?;
+        self.details.writeFile(&details)?;
+        if !self.DO_NOT_CREATE_PLOTS {
             let args = [
-                runtime::file_absolute_path(clp.ch, &detail)?,
-                runtime::file_absolute_path(clp.ch, &summary)?,
-                JavaString::of(
-                    &runtime::file_absolute_path(clp.ch, &chart)?
+                Some(JStr::from(
+                    std::path::absolute(details)?.to_string_lossy().as_ref(),
+                )),
+                Some(JStr::from(
+                    std::path::absolute(summary)?.to_string_lossy().as_ref(),
+                )),
+                Some(JStr::from(
+                    std::path::absolute(plot)?
                         .to_string_lossy()
                         .replace('%', "%%"),
-                ),
+                )),
             ];
-            r_executor::execute_from_classpath(
-                clp.ch,
-                &mut Process,
-                "picard/analysis/rrbsQc.R",
-                &args,
-            )?;
+            // The stock command does not inspect R's return code.
+            RExecutor::default()
+                .executeFromClasspath(Some(&JStr::from(R_SCRIPT)), Some(&args))
+                .map_err(|e| e.as_exception())?;
         }
-        let _ = reader.close();
+        drop(reader);
         Ok(0)
+    }
+    fn isSequenceFiltered(&self, sequenceName: &str) -> bool {
+        !self.SEQUENCE_NAMES.is_empty() && !self.SEQUENCE_NAMES.iter().any(|s| s == sequenceName)
+    }
+    fn assertIoFiles(
+        &self,
+        summaryFile: &str,
+        detailsFile: &str,
+        plotsFile: &str,
+    ) -> NativeResult<()> {
+        IOUtil::assertFileIsReadable(self.INPUT)?;
+        IOUtil::assertFileIsReadable(&self.REFERENCE_SEQUENCE)?;
+        IOUtil::assertFileIsWritable(summaryFile)?;
+        IOUtil::assertFileIsWritable(detailsFile)?;
+        if !self.DO_NOT_CREATE_PLOTS {
+            IOUtil::assertFileIsWritable(plotsFile)?
+        }
+        Ok(())
+    }
+    pub fn customCommandLineValidation(&self) -> NativeResult<Option<Vec<String>>> {
+        let mut errors = Vec::new();
+        if self.MAX_MISMATCH_RATE < 0.0 || self.MAX_MISMATCH_RATE > 1.0 {
+            errors.push("MAX_MISMATCH_RATE must be in the range of 0-1".into())
+        }
+        if self.C_QUALITY_THRESHOLD < 0 {
+            errors.push("C_QUALITY_THRESHOLD must be >= 0".into())
+        }
+        if self.NEXT_BASE_QUALITY_THRESHOLD < 0 {
+            errors.push("NEXT_BASE_QUALITY_THRESHOLD must be >= 0".into())
+        }
+        if self.MINIMUM_READ_LENGTH <= 0 {
+            errors.push("MINIMUM_READ_LENGTH must be > 0".into())
+        }
+        if !self.DO_NOT_CREATE_PLOTS {
+            let r = RExecutor::default();
+            if r.runningInGatkLiteDocker().map_err(|e| e.as_exception())? {
+                errors.push("The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image.".into());
+            }
+            if let Err(e) = r.executeFromClasspath(
+                Some(&JStr::from("picard/analysis/checkRInstallation.R")),
+                Some(&[]),
+            ) {
+                if e.class() != "htsjdk.samtools.SAMException" {
+                    return Err(e.as_exception().into());
+                }
+                errors.push(
+                    "R is not installed on this machine. It is required for creating the chart."
+                        .into(),
+                );
+            }
+        }
+        Ok((!errors.is_empty()).then_some(errors))
     }
 }

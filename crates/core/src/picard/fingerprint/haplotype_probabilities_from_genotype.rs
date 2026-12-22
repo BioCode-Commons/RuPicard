@@ -65,7 +65,7 @@ impl HaplotypeProbabilitiesFromGenotype {
             ));
         }
         // The two operands can denote the same instance.
-        let values = *other.getLikelihoods().borrow();
+        let values = *other.getLikelihoods()?.borrow();
         let mut current = self.likelihoods.borrow_mut();
         for g in Genotype::values() {
             current[g.v] *= values[g.v];
@@ -79,11 +79,11 @@ impl HaplotypeProbabilities for GenotypeModel {
     fn base(&self) -> &Base {
         &self.inner
     }
-    fn getRepresentativeSnp(&self) -> Option<Rc<NativeSnp>> {
-        Self::getRepresentativeSnp(self)
+    fn getRepresentativeSnp(&self) -> JResult<Option<Rc<NativeSnp>>> {
+        Ok(Self::getRepresentativeSnp(self))
     }
-    fn getLikelihoods(&self) -> SharedTriple {
-        Self::getLikelihoods(self)
+    fn getLikelihoods(&self) -> JResult<SharedTriple> {
+        Ok(Self::getLikelihoods(self))
     }
     fn merge(
         &self,
@@ -91,8 +91,8 @@ impl HaplotypeProbabilities for GenotypeModel {
     ) -> JResult<&dyn HaplotypeProbabilities> {
         Ok(Self::merge(self, other)?)
     }
-    fn deepCopy(&self) -> Box<dyn HaplotypeProbabilities> {
-        Box::new(Self::deepCopy(self))
+    fn deepCopy(&self) -> JResult<Box<dyn HaplotypeProbabilities>> {
+        Ok(Box::new(Self::deepCopy(self)))
     }
 }
 #[cfg(test)]

@@ -137,3 +137,6 @@ module	inline	crates/core/src/picard/sam/compare_sa_ms.rs#tests	T22
 module	inline	crates/core/src/picard/fingerprint/haplotype_block.rs#block_tests	U-FP
 module	inline	crates/core/src/picard/fingerprint/fingerprint_results.rs#native_fingerprint_tests	U-FP
 module	inline	crates/core/src/picard/fingerprint/match_results.rs#native_match_tests	U-FP
+module	jdk	third_party/JDK/src/java/util/comparator_tree.rs	B4J
+module	jdk	third_party/JDK/src/java/util/tim_sort.rs	B4J
+macro	crates/core/src/picard/analysis/abstract_wgs_metrics_collector.rs	impl_collector	T19

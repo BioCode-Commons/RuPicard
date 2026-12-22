@@ -1,563 +1,949 @@
-//! Port of `picard/analysis/directed/TargetMetricsCollector.java` (owner: T18).
+/*
+ * The MIT License
+ *
+ * Copyright (c) 2015 The Broad Institute
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
 
+//! Port of picard/analysis/directed/TargetMetricsCollector.java (owner: T18).
+#![allow(non_snake_case, clippy::too_many_arguments)]
+use super::target_metrics::TargetMetrics;
+use crate::picard::{
+    analysis::{
+        metric_accumulation_level::MetricAccumulationLevel,
+        theoretical_sensitivity::TheoreticalSensitivity,
+    },
+    filter::{
+        counting_adapter_filter::CountingAdapterFilter, counting_filter::CountingFilter,
+        counting_map_q_filter::CountingMapQFilter,
+    },
+    metrics::{
+        multi_level_collector::{ChildRef, CollectorFactory, MultiLevelCollector},
+        multilevel_metrics::MetricBean,
+        per_unit_metric_collector::PerUnitMetricCollector,
+        sam_record_and_reference::{RecordRef, ReferenceRef},
+        sam_record_multi_level_collector::SAMRecordMultiLevelCollector,
+    },
+};
 use ruhtsjdk::htsjdk::samtools::{
-    CigarOperator, SAMRecord, SAMRecordError, SAMUtils,
+    AlignmentBlock, CigarOperator, SAMReadGroupRecord, SAMRecord, SAMRecordError, SAMUtils,
+    metrics::{MetricBase, MetricsFile},
     reference::ReferenceSequenceFile,
-    util::{Histogram, Interval, IntervalList, OverlapDetector, SequenceUtil},
+    util::{
+        FormatUtil, Histogram, IOUtil, Interval, IntervalList, OverlapDetector, QualityUtil,
+        SequenceUtil, StringUtil,
+    },
 };
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{
-    arguments::{self, Target},
-    functions,
-    runtime::{self, Level},
+use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use std::{
+    cell::{Cell, Ref, RefCell},
+    collections::HashSet,
+    fs::File,
+    io::{BufWriter, Write},
+    path::PathBuf,
+    rc::Rc,
 };
-
-use super::collect_targeted_metrics::Settings;
-use super::collect_targeted_metrics::pending_target::{Metrics, Output, THRESHOLDS, Table};
-use crate::helpers::hts_records::exception;
-use crate::picard::analysis::theoretical_sensitivity;
-use crate::picard::picard_exception::picard_exception;
-
-const CLASS: &str = "picard.analysis.directed.TargetMetricsCollector";
-
-struct Coverage {
-    interval: Interval,
-    gc: Option<f64>,
-    high: Vec<i32>,
-    unfiltered: Vec<i32>,
-    reads: i64,
+pub const NEAR_PROBE_DISTANCE_DEFAULT: i32 = 250;
+pub type Convert = fn(&TargetMetrics) -> JResult<MetricBase>;
+fn error(class: &'static str, message: impl Into<String>) -> JavaException {
+    JavaException {
+        class,
+        message: Some(message.into().into()),
+    }
 }
-
+fn picard(message: impl Into<String>) -> JavaException {
+    error("picard.PicardException", message)
+}
+fn io_failure(e: impl std::fmt::Display) -> JavaException {
+    error("htsjdk.samtools.util.RuntimeIOException", e.to_string())
+}
+fn bad_index(i: i32, len: usize) -> JavaException {
+    error(
+        "java.lang.ArrayIndexOutOfBoundsException",
+        format!("Index {i} out of bounds for length {len}"),
+    )
+}
+fn record_error(e: SAMRecordError) -> JavaException {
+    JavaException {
+        class: e.className(),
+        message: e.getMessageOrNull().map(Into::into),
+    }
+}
+fn quality(bases: &[u8], i: i32) -> JResult<i32> {
+    bases
+        .get(i as usize)
+        .map(|&q| i32::from(q as i8))
+        .ok_or_else(|| bad_index(i, bases.len()))
+}
+#[derive(Debug, Clone)]
+pub struct Coverage {
+    pub interval: Interval,
+    depths: Vec<i32>,
+    pub readCount: i64,
+}
 impl Coverage {
-    fn contig(&self) -> &str {
-        self.interval.getContig().unwrap_or_default()
-    }
-    fn name(&self) -> &str {
-        self.interval.getName().unwrap_or("null")
-    }
-
-    fn record(&mut self, offset: usize, quality: usize, high: bool, m: &mut Metrics, cap: usize) {
-        let depth = &mut self.unfiltered[offset];
-        if *depth < i32::MAX - 1 {
-            *depth += 1;
+    pub fn new(i: &Interval, padding: i32) -> JResult<Self> {
+        let len = i.length().wrapping_add(padding.wrapping_mul(2));
+        if len < 0 {
+            return Err(error(
+                "java.lang.NegativeArraySizeException",
+                len.to_string(),
+            ));
         }
-        if *depth as usize <= cap {
-            m.qualities[quality] += 1;
-        }
-        m.uncapped[quality] += 1;
-        if high && self.high[offset] < i32::MAX - 1 {
-            self.high[offset] += 1;
-        }
-    }
-}
-
-// Read the constant list from the pinned carrier. Only a boolean is
-// observable from AdapterUtility, so duplicate kmers need no set ordering.
-struct Adapters(Vec<[u8; 16]>);
-
-impl Adapters {
-    fn load<T: Transport>(ch: &mut Channel<T>) -> Result<Self, Fault> {
-        let Value::List(seqs) = arguments::field_get(
-            ch,
-            Target::Static,
-            "picard.analysis.AdapterUtility",
-            "DEFAULT_ADAPTER_SEQUENCE",
-        )?
-        else {
-            return Err(Fault::Internal("missing default adapters".into()));
-        };
-        let mut kmers = Vec::new();
-        for seq in seqs {
-            let Value::Str(seq) = seq else {
-                return Err(Fault::Internal("non-string adapter".into()));
-            };
-            for kmer in seq.to_string_lossy().as_bytes().windows(16) {
-                if kmer.iter().filter(|&&b| b == b'N').count() <= 1 {
-                    kmers.push(std::array::from_fn(|i| kmer[i]));
-                    kmers.push(std::array::from_fn(|i| {
-                        SequenceUtil::complement(kmer[15 - i])
-                    }));
-                }
-            }
-        }
-        Ok(Self(kmers))
-    }
-
-    fn matches(&self, read: &SAMRecord) -> bool {
-        if read.getMappingQuality() != 0 {
-            return false;
-        }
-        let bases = read.getReadBases().unwrap_or_default();
-        if bases.len() < 16 {
-            return false;
-        }
-        let prefix: [u8; 16] = std::array::from_fn(|i| {
-            if read.getReadNegativeStrandFlag() {
-                SequenceUtil::complement(bases[bases.len() - 1 - i])
-            } else {
-                bases[i]
-            }
-        });
-        self.0.iter().any(|kmer| {
-            kmer.iter()
-                .zip(prefix)
-                .filter(|&(&b, r)| !SequenceUtil::basesEqual(b, r))
-                .take(2)
-                .count()
-                <= 1
+        Ok(Self {
+            interval: i.clone(),
+            depths: vec![0; len as usize],
+            readCount: 0,
         })
     }
+    pub fn addBase(&mut self, offset: i32) {
+        self.addBaseBy(offset, 1)
+    }
+    pub fn addBaseBy(&mut self, offset: i32, depth: i32) {
+        if let Some(v) = self.depths.get_mut(offset as usize)
+            && *v < i32::MAX.wrapping_sub(depth)
+        {
+            *v = v.wrapping_add(depth);
+        }
+    }
+    pub fn incrementReadCount(&mut self) {
+        self.readCount = self.readCount.wrapping_add(1)
+    }
+    pub fn hasCoverage(&self) -> bool {
+        self.depths.iter().any(|v| *v > 0)
+    }
+    pub fn getDepths(&self) -> &[i32] {
+        &self.depths
+    }
+    pub fn getDepthsMut(&mut self) -> &mut [i32] {
+        &mut self.depths
+    }
+    pub fn getTotal(&self) -> i64 {
+        self.depths.iter().fold(0i64, |total, &depth| {
+            if total < i64::MAX.wrapping_sub(depth as i64) {
+                total.wrapping_add(depth as i64)
+            } else {
+                i64::MAX
+            }
+        })
+    }
+    pub fn toString(&self) -> String {
+        format!(
+            "TargetedMetricCollector(interval={}, depths = [{}])",
+            self.interval.toString(),
+            StringUtil::intValuesToString(&self.depths)
+        )
+    }
 }
-
-fn detector(intervals: &[Interval], distance: i32) -> Result<OverlapDetector<usize>, Fault> {
-    let mut index = OverlapDetector::new(-distance, 0);
+fn detector(input: &[Interval], distance: i32) -> JResult<OverlapDetector<usize>> {
+    let mut index = OverlapDetector::new(distance.wrapping_neg(), 0);
     index
-        .addAll(&(0..intervals.len()).collect::<Vec<_>>(), intervals)
-        .map_err(Fault::Internal)?;
+        .addAll(&(0..input.len()).collect::<Vec<_>>(), input)
+        .map_err(picard)?;
     Ok(index)
 }
-
-pub(super) struct Collector {
-    settings: Settings,
-    probes: IntervalList,
-    probe_index: OverlapDetector<usize>,
-    target_index: OverlapDetector<usize>,
-    coverage: Vec<Coverage>,
-    original_count: usize,
-    adapters: Adapters,
-    pub metrics: Metrics,
+// All Java accumulation levels share these four histograms. Preserve their
+// mutations even when a later unit fails its consistency check.
+struct Histograms {
+    high: Histogram<i32>,
+    depth: Histogram<i32>,
+    quality: Histogram<i32>,
+    uncapped: Histogram<i32>,
 }
-
-impl Collector {
-    pub fn new<T: Transport>(
-        ch: &mut Channel<T>,
-        settings: Settings,
-        name: JavaString,
+impl Histograms {
+    fn new() -> Self {
+        Self {
+            high: Histogram::withLabels("coverage_or_base_quality", "high_quality_coverage_count"),
+            depth: Histogram::withLabels("coverage_or_base_quality", "unfiltered_coverage_count"),
+            quality: Histogram::withLabels("baseq", "unfiltered_baseq_count"),
+            uncapped: Histogram::withLabels("baseq", "unfiltered_baseq_count"),
+        }
+    }
+}
+pub struct TargetFactory {
+    shared: Rc<PanelContext>,
+}
+pub struct PanelContext {
+    targets: Vec<Interval>,
+    probes: Vec<Interval>,
+    target_index: OverlapDetector<usize>,
+    probe_index: OverlapDetector<usize>,
+    target_count: usize,
+    genome: i64,
+    probe_territory: i64,
+    target_territory: i64,
+    gc: Option<Vec<f64>>,
+    name: Option<String>,
+    per_target: Option<PathBuf>,
+    per_base: Option<PathBuf>,
+    mapq: i32,
+    baseq: i32,
+    clip: bool,
+    indels: bool,
+    near: Cell<i32>,
+    no_side_effects: Cell<bool>,
+    cap: i32,
+    sample_size: i32,
+    hist: RefCell<Histograms>,
+    convert: Convert,
+}
+pub struct TargetMetricsCollector {
+    pub levels: MultiLevelCollector<TargetFactory>,
+}
+impl TargetMetricsCollector {
+    pub fn getNearProbeDistance(&self) -> i32 {
+        self.levels.factory.shared.near.get()
+    }
+    // As in Java the setter does not rebuild the existing overlap detector.
+    pub fn setNearProbeDistance(&self, distance: i32) {
+        self.levels.factory.shared.near.set(distance)
+    }
+    pub fn setNoSideEffects(&self, value: bool) {
+        self.levels.factory.shared.no_side_effects.set(value)
+    }
+    pub fn convertMetric(&self, target: &TargetMetrics) -> JResult<MetricBase> {
+        (self.levels.factory.shared.convert)(target)
+    }
+    pub fn getNumBasesPassingMinimumBaseQuality(
+        record: &SAMRecord,
+        block: &AlignmentBlock,
+        min: i32,
+    ) -> JResult<i32> {
+        let start = block.getReadStart();
+        let end = start.wrapping_add(block.getLength()).wrapping_sub(1);
+        let qualities = record.getBaseQualities().unwrap_or_default();
+        let mut n = 0;
+        for i in start..=end {
+            if quality(qualities, i.wrapping_sub(1))? >= min {
+                n += 1
+            }
+        }
+        Ok(n)
+    }
+    pub fn reflectiveCopy<M: MetricBean>(
+        target: &TargetMetrics,
+        out: &mut M,
+        target_keys: Option<&[&str]>,
+        output_keys: Option<&[&str]>,
+    ) -> JResult<()> {
+        let (keys, outputs) = match (target_keys, output_keys) {
+            (None, Some(v)) => {
+                return Err(picard(format!(
+                    "Target keys is null but output keys == {}",
+                    v.join(",")
+                )));
+            }
+            (Some(v), None) => {
+                return Err(picard(format!(
+                    "Output keys is null but target keys == {}",
+                    v.join(",")
+                )));
+            }
+            (Some(a), Some(b)) if a.len() != b.len() => {
+                return Err(picard(format!(
+                    "Target keys and output keys do not have the same length: targetKeys == ({}) outputKeys == ({})",
+                    a.join(","),
+                    b.join(",")
+                )));
+            }
+            (Some(a), Some(b)) => (a, b),
+            _ => (&[] as &[&str], &[] as &[&str]),
+        };
+        let row = target.to_metric_base();
+        for field in row.fields() {
+            if M::FIELD_NAMES.contains(&field.name.as_str()) {
+                out.set_field(&field.name, &field.value).map_err(|_| {
+                    picard(format!(
+                        "Exception while copying targetMetrics to {}",
+                        M::CLASS
+                    ))
+                })?;
+            }
+        }
+        for (&src, &dst) in keys.iter().zip(outputs) {
+            let failure = || {
+                picard(format!(
+                    "Exception while copying TargetMetrics.{src} to {}.{dst}",
+                    M::CLASS
+                ))
+            };
+            let f = row
+                .fields()
+                .iter()
+                .find(|f| f.name == src)
+                .ok_or_else(failure)?;
+            out.set_field(dst, &f.value).map_err(|_| failure())?;
+        }
+        Ok(())
+    }
+    pub fn new(
+        accumulation: &[MetricAccumulationLevel],
+        groups: &[SAMReadGroupRecord],
+        reference: Option<&mut dyn ReferenceSequenceFile>,
+        per_target: Option<PathBuf>,
+        per_base: Option<PathBuf>,
         targets: &IntervalList,
         probes: &IntervalList,
-        mut reference: Option<Box<dyn ReferenceSequenceFile>>,
-    ) -> Result<Self, Fault> {
-        let probes = probes.uniqued().map_err(Fault::Internal)?;
-        let probe_index = detector(probes.getIntervals(), settings.near)?;
-        let unique = targets.uniqued().map_err(Fault::Internal)?;
-        let target_index = detector(unique.getIntervals(), 0)?;
-        let metrics = Metrics {
+        name: Option<String>,
+        near: i32,
+        mapq: i32,
+        baseq: i32,
+        clip: bool,
+        cap: i32,
+        sample_size: i32,
+        convert: Convert,
+    ) -> JResult<Self> {
+        Self::newWithOptions(
+            accumulation,
+            groups,
+            reference,
+            per_target,
+            per_base,
+            targets,
+            probes,
             name,
-            probe_size: Interval::countBases(probes.getIntervals()),
-            target_size: Interval::countBases(unique.getIntervals()),
+            near,
+            mapq,
+            baseq,
+            clip,
+            false,
+            false,
+            cap,
+            sample_size,
+            convert,
+        )
+    }
+    pub fn newWithOptions(
+        accumulation: &[MetricAccumulationLevel],
+        groups: &[SAMReadGroupRecord],
+        reference: Option<&mut dyn ReferenceSequenceFile>,
+        per_target: Option<PathBuf>,
+        per_base: Option<PathBuf>,
+        targets: &IntervalList,
+        probes: &IntervalList,
+        name: Option<String>,
+        near: i32,
+        mapq: i32,
+        baseq: i32,
+        clip: bool,
+        no_side_effects: bool,
+        indels: bool,
+        cap: i32,
+        sample_size: i32,
+        convert: Convert,
+    ) -> JResult<Self> {
+        let probe_vec = probes.uniqued().map_err(picard)?.getIntervals().to_vec();
+        let probe_index = detector(&probe_vec, near)?;
+        let target_vec = targets.uniqued().map_err(picard)?.getIntervals().to_vec();
+        let target_index = detector(&target_vec, 0)?;
+        let mut gc = None;
+        if let Some(fasta) = reference {
+            let mut values = Vec::with_capacity(target_vec.len());
+            for target in &target_vec {
+                let seq = fasta
+                    .getSubsequenceAt(
+                        target.getContig().unwrap_or_default(),
+                        target.getStart().into(),
+                        target.getEnd().into(),
+                    )
+                    .map_err(|e| error(e.getClassName(), e.getMessage().unwrap_or_default()))?
+                    .ok_or_else(|| {
+                        error(
+                            "java.lang.NullPointerException",
+                            "Reference subsequence unavailable",
+                        )
+                    })?;
+                values.push(SequenceUtil::calculateGc(seq.getBases()));
+            }
+            gc = Some(values);
+        }
+        let setup = PanelContext {
+            target_territory: Interval::countBases(&target_vec),
+            probe_territory: Interval::countBases(&probe_vec),
+            targets: target_vec,
+            probes: probe_vec,
+            target_index,
+            probe_index,
+            target_count: targets.getIntervals().len(),
             genome: probes
                 .getHeader()
                 .getSequenceDictionary()
-                .getSequences()
-                .iter()
-                .map(|s| i64::from(s.getSequenceLength()))
-                .sum(),
-            qualities: vec![0; 127],
-            uncapped: vec![0; 127],
-            depths: vec![0; settings.cap],
-            ..Metrics::default()
+                .getReferenceLength(),
+            gc,
+            name,
+            per_target,
+            per_base,
+            mapq,
+            baseq,
+            clip,
+            indels,
+            near: Cell::new(near),
+            no_side_effects: Cell::new(no_side_effects),
+            cap,
+            sample_size,
+            hist: RefCell::new(Histograms::new()),
+            convert,
         };
-        let mut coverage = Vec::new();
-        for interval in unique.getIntervals() {
-            let length = usize::try_from(interval.length())
-                .map_err(|_| Fault::Internal("negative interval length".into()))?;
-            let gc = if let Some(fasta) = &mut reference {
-                let sequence = fasta
-                    .getSubsequenceAt(
-                        interval.getContig().unwrap_or_default(),
-                        interval.getStart().into(),
-                        interval.getEnd().into(),
-                    )
-                    .map_err(|e| {
-                        exception(ch, e.getClassName(), e.getMessage().map(str::to_owned))
-                    })?
-                    .ok_or_else(|| Fault::Internal("reference subsequence unavailable".into()))?;
-                Some(SequenceUtil::calculateGc(sequence.getBases()))
-            } else {
-                None
-            };
-            coverage.push(Coverage {
-                interval: interval.clone(),
-                gc,
-                high: vec![0; length],
-                unfiltered: vec![0; length],
-                reads: 0,
-            });
-        }
-        Ok(Self {
-            settings,
-            probes,
-            probe_index,
-            target_index,
-            coverage,
-            original_count: targets.getIntervals().len(),
-            adapters: Adapters::load(ch)?,
-            metrics,
-        })
+        let mut levels = MultiLevelCollector::new(TargetFactory {
+            shared: Rc::new(setup),
+        });
+        let groups = groups.iter().cloned().map(Some).collect::<Vec<_>>();
+        levels.setup(Some(accumulation), Some(&groups))?;
+        Ok(Self { levels })
     }
 
-    pub fn accept<T: Transport>(
+    pub fn makeChildCollector(
+        ctx: &Rc<PanelContext>,
+        sample: Option<&str>,
+        library: Option<&str>,
+        group: Option<&str>,
+    ) -> JResult<PerUnitTargetMetricCollector> {
+        let mut child = PerUnitTargetMetricCollector::new(ctx.clone(), sample, library, group)?;
+        if let Some(name) = &ctx.name {
+            child.setBaitSetName(Some(name.to_owned()))
+        }
+        Ok(child)
+    }
+    pub fn makeAllReadCollector(ctx: &Rc<PanelContext>) -> JResult<PerUnitTargetMetricCollector> {
+        let mut child = Self::makeChildCollector(ctx, None, None, None)?;
+        child.setPerTargetOutput(ctx.per_target.clone());
+        child.setPerBaseOutput(ctx.per_base.clone());
+        Ok(child)
+    }
+    pub fn getBaseQualityHistogram(&self) -> Ref<'_, Histogram<i32>> {
+        Ref::map(self.levels.factory.shared.hist.borrow(), |h| &h.quality)
+    }
+    pub fn getDepthHistogram(&self) -> Ref<'_, Histogram<i32>> {
+        Ref::map(self.levels.factory.shared.hist.borrow(), |h| &h.depth)
+    }
+    pub fn acceptRecord(&mut self, rec: RecordRef) -> JResult<()> {
+        self.levels.acceptRecord(Some(rec), None)
+    }
+    pub fn finish(&mut self) -> JResult<()> {
+        self.levels.finish()
+    }
+    pub fn addAllLevelsToFile(&mut self, out: &mut MetricsFile<i32>) -> JResult<()> {
+        self.levels.addAllLevelsToFile(Some(out))
+    }
+}
+impl CollectorFactory for TargetFactory {
+    type Arg = Option<RecordRef>;
+    type Child = PerUnitTargetMetricCollector;
+    fn makeArg(
         &mut self,
-        ch: &mut Channel<T>,
-        rec: &mut SAMRecord,
-    ) -> Result<(), Fault> {
-        if rec.isSecondaryAlignment() {
+        r: Option<RecordRef>,
+        reference: Option<ReferenceRef>,
+    ) -> JResult<Self::Arg> {
+        Ok(SAMRecordMultiLevelCollector::makeArg(r, reference))
+    }
+    fn makeChildCollector(
+        &mut self,
+        s: Option<&str>,
+        l: Option<&str>,
+        r: Option<&str>,
+    ) -> JResult<Option<ChildRef<Self::Child>>> {
+        Ok(Some(Rc::new(RefCell::new(
+            TargetMetricsCollector::makeChildCollector(&self.shared, s, l, r)?,
+        ))))
+    }
+    fn makeAllReadCollector(&mut self) -> JResult<Option<ChildRef<Self::Child>>> {
+        Ok(Some(Rc::new(RefCell::new(
+            TargetMetricsCollector::makeAllReadCollector(&self.shared)?,
+        ))))
+    }
+}
+pub struct PerUnitTargetMetricCollector {
+    ctx: Rc<PanelContext>,
+    pub metrics: TargetMetrics,
+    per_target: Option<PathBuf>,
+    per_base: Option<PathBuf>,
+    high: Vec<Coverage>,
+    unfiltered: Vec<Coverage>,
+    max_depth: i64,
+    baseq: [i64; 127],
+    uncapped: [i64; 127],
+    adapter: CountingAdapterFilter,
+    mapq: CountingMapQFilter,
+}
+impl PerUnitTargetMetricCollector {
+    pub fn new(
+        ctx: Rc<PanelContext>,
+        sample: Option<&str>,
+        library: Option<&str>,
+        read_group: Option<&str>,
+    ) -> JResult<Self> {
+        let mut metrics = TargetMetrics {
+            PROBE_SET: ctx.name.clone(),
+            PROBE_TERRITORY: ctx.probe_territory,
+            ..TargetMetrics::default()
+        };
+        metrics.TARGET_TERRITORY = ctx.target_territory;
+        metrics.GENOME_SIZE = ctx.genome;
+        metrics.SAMPLE = sample.map(str::to_owned);
+        metrics.LIBRARY = library.map(str::to_owned);
+        metrics.READ_GROUP = read_group.map(str::to_owned);
+        let high = ctx
+            .targets
+            .iter()
+            .map(|i| Coverage::new(i, 0))
+            .collect::<JResult<Vec<_>>>()?;
+        Ok(Self {
+            high: high.clone(),
+            unfiltered: high,
+            metrics,
+            per_target: None,
+            per_base: None,
+            max_depth: 0,
+            baseq: [0; 127],
+            uncapped: [0; 127],
+            adapter: CountingAdapterFilter::new()?,
+            mapq: CountingMapQFilter::new(ctx.mapq),
+            ctx,
+        })
+    }
+    pub fn setPerTargetOutput(&mut self, p: Option<PathBuf>) {
+        self.per_target = p;
+    }
+    pub fn setPerBaseOutput(&mut self, p: Option<PathBuf>) {
+        self.per_base = p;
+    }
+    pub fn setBaitSetName(&mut self, s: Option<String>) {
+        self.metrics.PROBE_SET = s;
+    }
+    pub fn getCoverageByTarget(&self) -> &[Coverage] {
+        &self.high
+    }
+    fn overlapsAny(&self, pos: i32, indices: &HashSet<usize>) -> Option<usize> {
+        indices
+            .iter()
+            .copied()
+            .find(|&i| Self::overlapsInterval(pos, &self.ctx.targets[i]))
+    }
+    fn overlapsInterval(pos: i32, i: &Interval) -> bool {
+        pos >= i.getStart() && pos <= i.getEnd()
+    }
+    fn calculateTargetCoverageMetrics(&mut self) -> JResult<()> {
+        let m = &mut self.metrics;
+        let h = &mut self.ctx.hist.borrow_mut().high;
+        for i in 0..self.max_depth as i32 {
+            h.incrementBy(i, 0.0)
+        }
+        let mut zeros = 0i32;
+        let mut total = 0i64;
+        let mut min_depth = i64::MAX;
+        const COUNTS: [i32; 18] = [
+            0, 1, 2, 10, 20, 30, 40, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000,
+            100000,
+        ];
+        let mut bases = [0i32; 18];
+        for c in &self.high {
+            if !c.hasCoverage() {
+                zeros += 1;
+                h.incrementBy(0, c.interval.length() as f64);
+                bases[0] = bases[0].wrapping_add(c.interval.length());
+                min_depth = 0;
+                continue;
+            }
+            for &d in c.getDepths() {
+                total = total.wrapping_add(d as i64);
+                h.increment(d);
+                min_depth = min_depth.min(d as i64);
+                for (n, threshold) in bases.iter_mut().zip(COUNTS) {
+                    if d < threshold {
+                        break;
+                    }
+                    *n = n.wrapping_add(1);
+                }
+            }
+        }
+        if bases[0]
+            != self
+                .high
+                .iter()
+                .fold(0i32, |a, v| a.wrapping_add(v.interval.length()))
+        {
+            return Err(picard(
+                "the number of target bases with at least 0x coverage does not equal the number of target bases",
+            ));
+        }
+        m.MEAN_TARGET_COVERAGE = total as f64 / m.TARGET_TERRITORY as f64;
+        m.MEDIAN_TARGET_COVERAGE = h.getMedian().map_err(picard)?;
+        m.MAX_TARGET_COVERAGE = self.max_depth;
+        m.MIN_TARGET_COVERAGE = min_depth.min(self.max_depth);
+        m.FOLD_80_BASE_PENALTY = m.MEAN_TARGET_COVERAGE
+            / h.getPercentile(0.2)
+                .map_err(|e| error("java.lang.IllegalStateException", e))?;
+        m.ZERO_CVG_TARGETS_PCT = zeros as f64 / self.ctx.target_count as f64;
+        m.PCT_TARGET_BASES_1X = bases[1] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_2X = bases[2] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_10X = bases[3] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_20X = bases[4] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_30X = bases[5] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_40X = bases[6] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_50X = bases[7] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_100X = bases[8] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_250X = bases[9] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_500X = bases[10] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_1000X = bases[11] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_2500X = bases[12] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_5000X = bases[13] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_10000X = bases[14] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_25000X = bases[15] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_50000X = bases[16] as f64 / bases[0] as f64;
+        m.PCT_TARGET_BASES_100000X = bases[17] as f64 / bases[0] as f64;
+        Ok(())
+    }
+    fn calculateTheoreticalHetSensitivity(&mut self) -> JResult<()> {
+        let mut h = self.ctx.hist.borrow_mut();
+        for i in 0..self.ctx.cap {
+            h.depth.incrementBy(i, 0.0);
+        }
+        for c in &self.unfiltered {
+            if !c.hasCoverage() {
+                h.depth.incrementBy(0, c.interval.length() as f64);
+                continue;
+            }
+            for &d in c.getDepths() {
+                h.depth.increment(d.min(self.ctx.cap))
+            }
+        }
+        if self.baseq.iter().copied().fold(0i64, i64::wrapping_add) as f64
+            != h.depth.getSum().map_err(picard)?
+        {
+            return Err(picard(
+                "numbers of bases in the base quality histogram and the coverage histogram are not equal",
+            ));
+        }
+        for (i, &amount) in self.baseq.iter().enumerate() {
+            h.quality.incrementBy(i as i32, amount as f64)
+        }
+        for (i, &amount) in self.uncapped.iter().enumerate() {
+            h.uncapped.incrementBy(i as i32, amount as f64)
+        }
+        let depth = TheoreticalSensitivity::normalizeHistogram(Some(&h.depth))?;
+        let q = TheoreticalSensitivity::normalizeHistogram(Some(&h.quality))?;
+        let s = TheoreticalSensitivity::hetSNPSensitivity(&depth, &q, self.ctx.sample_size, 3.0)?;
+        self.metrics.HET_SNP_SENSITIVITY = s;
+        self.metrics.HET_SNP_Q = QualityUtil::getPhredScoreFromErrorProbability(1.0 - s) as f64;
+        Ok(())
+    }
+    fn emitPerBaseCoverageIfRequested(&self) -> JResult<()> {
+        let Some(path) = &self.per_base else {
+            return Ok(());
+        };
+        let mut out = IOUtil::openFileForBufferedWriting(path).map_err(io_failure)?;
+        // PrintWriter suppresses write exceptions once opened.
+        let _ = writeln!(out, "chrom\tpos\ttarget\tcoverage");
+        for c in &self.high {
+            let i = &c.interval;
+            for (j, v) in c.getDepths().iter().enumerate() {
+                let _ = writeln!(
+                    out,
+                    "{}\t{}\t{}\t{v}",
+                    i.getContig().unwrap_or("null"),
+                    i.getStart().wrapping_add(j as i32),
+                    i.getName().unwrap_or("null")
+                );
+            }
+        }
+        let _ = out.flush();
+        Ok(())
+    }
+    fn calculateGcMetrics(&mut self) -> JResult<()> {
+        let Some(gc) = self.ctx.gc.as_ref() else {
+            return Ok(());
+        };
+        let mut out = if let Some(path) = &self.per_target {
+            let mut w = BufWriter::new(File::create(path).map_err(io_failure)?);
+            let _ = writeln!(
+                w,
+                "chrom\tstart\tend\tlength\tname\t%gc\tmean_coverage\tnormalized_coverage\tmin_normalized_coverage\tmax_normalized_coverage\tmin_coverage\tmax_coverage\tpct_0x\tread_count"
+            );
+            Some(w)
+        } else {
+            None
+        };
+        let fmt = FormatUtil::new();
+        let mut target = [0i64; 101];
+        let mut aligned = [0i64; 101];
+        for (c, &fraction) in self.high.iter().zip(gc) {
+            let i = &c.interval;
+            if i.length() <= 0 {
+                continue;
+            }
+            let bin = (fraction * 100.).round() as usize;
+            target[bin] += i64::from(i.length());
+            aligned[bin] += c.getTotal();
+            if let Some(w) = out.as_mut() {
+                let mean = self.metrics.MEAN_TARGET_COVERAGE;
+                let coverage = c.getTotal() as f64 / i.length() as f64;
+                let min = c.getDepths().iter().min().copied().unwrap_or_default() as f64;
+                let max = c.getDepths().iter().max().copied().unwrap_or_default() as f64;
+                let pct =
+                    c.getDepths().iter().filter(|&&d| d == 0).count() as f64 / i.length() as f64;
+                let _ = write!(
+                    w,
+                    "{}\t{}\t{}\t{}\t{}",
+                    i.getContig().unwrap_or("null"),
+                    i.getStart(),
+                    i.getEnd(),
+                    i.length(),
+                    i.getName().unwrap_or("null")
+                );
+                for v in [
+                    fraction,
+                    coverage,
+                    coverage / mean,
+                    min / mean,
+                    max / mean,
+                    min,
+                    max,
+                    pct,
+                ] {
+                    let _ = write!(w, "\t{}", fmt.formatDouble(v));
+                }
+                let _ = writeln!(w, "\t{}", fmt.formatLong(c.readCount));
+            }
+        }
+        drop(out);
+        let total_target = target.iter().sum::<i64>() as f64;
+        let total_bases = aligned.iter().sum::<i64>() as f64;
+        for i in 0..=100 {
+            let dropout =
+                (aligned[i] as f64 / total_bases - target[i] as f64 / total_target) * 100.;
+            if dropout < 0.0 {
+                if i <= 50 {
+                    self.metrics.AT_DROPOUT += dropout.abs()
+                }
+                if i >= 50 {
+                    self.metrics.GC_DROPOUT += dropout.abs()
+                }
+            }
+        }
+        Ok(())
+    }
+}
+impl PerUnitMetricCollector<Option<RecordRef>> for PerUnitTargetMetricCollector {
+    type File = MetricsFile<i32>;
+    fn acceptRecord(&mut self, arg: &Option<RecordRef>) -> JResult<()> {
+        let mut inner = arg
+            .as_ref()
+            .ok_or_else(|| error("java.lang.NullPointerException", "record is null"))?
+            .borrow_mut();
+        let r = &mut *inner;
+        if r.isSecondaryAlignment() {
             return Ok(());
         }
-        let record_error = |ch: &mut Channel<T>, e: SAMRecordError| {
-            exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
-        };
-        let primary = !rec.getSupplementaryAlignmentFlag();
-        let mapped = !rec.getReadUnmappedFlag();
-        let paired = rec.getReadPairedFlag()
+        let primary = !r.getSupplementaryAlignmentFlag();
+        let mapped = !r.getReadUnmappedFlag();
+        let paired = r.getReadPairedFlag()
             && mapped
-            && !rec.getMateUnmappedFlag().map_err(|e| record_error(ch, e))?
+            && !r.getMateUnmappedFlag().map_err(record_error)?
             && primary;
         let blocks = if mapped {
-            rec.getAlignmentBlocks().map_err(|e| record_error(ch, e))?
+            r.getAlignmentBlocks().map_err(record_error)?
         } else {
             &[]
         };
-        let aligned = i64::from(
-            blocks
-                .iter()
-                .fold(0i32, |n, b| n.wrapping_add(b.getLength())),
-        );
+        let aligned = blocks
+            .iter()
+            .fold(0i32, |n, b| n.wrapping_add(b.getLength())) as i64;
+        let unique = !r.getDuplicateReadFlag();
         let m = &mut self.metrics;
-        let unique = !rec.getDuplicateReadFlag();
         if primary {
-            m.reads += 1;
+            m.TOTAL_READS += 1
         }
-        if rec.getReadFailsVendorQualityCheckFlag() {
+        if r.getReadFailsVendorQualityCheckFlag() {
             return Ok(());
         }
         if primary {
-            m.pf += 1;
-            m.bases += i64::from(rec.getReadLength());
-            m.unique += i64::from(unique);
-            m.unique_mapped += i64::from(unique && mapped);
+            m.PF_READS += 1;
+            m.PF_BASES += i64::from(r.getReadLength());
+            m.PF_UNIQUE_READS += i64::from(unique);
+            m.PF_UQ_READS_ALIGNED += i64::from(unique && mapped);
         }
         if !mapped {
             return Ok(());
         }
-        m.aligned += aligned;
+        m.PF_BASES_ALIGNED += aligned;
         if unique {
-            m.unique_aligned += aligned;
+            m.PF_UQ_BASES_ALIGNED += aligned;
         }
-        let read = Interval::new(
-            rec.getReferenceName(),
-            rec.getAlignmentStart(),
-            rec.getAlignmentEnd().map_err(|e| record_error(ch, e))?,
+        let interval = Interval::new(
+            r.getReferenceName(),
+            r.getAlignmentStart(),
+            r.getAlignmentEnd().map_err(record_error)?,
         );
-        let targets = self.target_index.getOverlaps(&read);
-        let probes = self.probe_index.getOverlaps(&read);
-        // All probe and target intervals are uniqued. Probe intersections
-        // add independently. At most one target can own a given position.
+        let ctx = &self.ctx;
+        let targets = ctx.target_index.getOverlaps(&interval);
+        let probes = ctx.probe_index.getOverlaps(&interval);
         if probes.is_empty() {
-            m.off += aligned;
+            m.OFF_PROBE_BASES += aligned;
         } else {
-            if paired && rec.getFirstOfPairFlag().map_err(|e| record_error(ch, e))? {
-                m.pairs += 1;
-                m.unique_pairs += i64::from(unique);
+            if paired && r.getFirstOfPairFlag().map_err(record_error)? {
+                m.PF_SELECTED_PAIRS += 1;
+                m.PF_SELECTED_UNIQUE_PAIRS += i64::from(unique);
             }
-            let mut on = 0;
-            for index in probes {
-                let probe = &self.probes.getIntervals()[index];
+            let mut on = 0i64;
+            for n in probes {
+                let bait = &ctx.probes[n];
                 for b in blocks {
-                    let start = b.getReferenceStart().max(probe.getStart());
+                    let start = b.getReferenceStart().max(bait.getStart());
                     let end = b
                         .getReferenceStart()
                         .wrapping_add(b.getLength() - 1)
-                        .min(probe.getEnd());
+                        .min(bait.getEnd());
                     on += (i64::from(end) - i64::from(start) + 1).max(0);
                 }
             }
-            m.on += on;
-            m.near += aligned - on;
+            m.ON_PROBE_BASES += on;
+            m.NEAR_PROBE_BASES += aligned - on;
         }
         if !unique {
-            m.duplicates += aligned;
+            m.PCT_EXC_DUPE += aligned as f64;
             return Ok(());
         }
-        if self.adapters.matches(rec) {
-            m.adapters += aligned;
+        let filter_error = |e: Box<dyn std::error::Error>| {
+            e.downcast::<JavaException>()
+                .map(|e| *e)
+                .unwrap_or_else(|e| picard(e.to_string()))
+        };
+        if self.adapter.filterOut(r).map_err(filter_error)?
+            || self.mapq.filterOut(r).map_err(filter_error)?
+        {
             return Ok(());
         }
-        let s = &self.settings;
-        if rec.getMappingQuality() < s.mapq {
-            m.low_mapq += aligned;
-            return Ok(());
-        }
-
         let clipped;
-        let read = if s.clip {
-            let n = SAMUtils::getNumOverlappingAlignedBasesToClip(rec)
-                .map_err(|e| exception(ch, e.className(), Some(e.getMessage())))?;
-            clipped = SAMUtils::clipOverlappingAlignedBasesBy(rec, n, true)
-                .map_err(|e| exception(ch, e.className(), Some(e.getMessage())))?;
-            m.overlap += f64::from(n);
+        let saved;
+        let rec: &SAMRecord;
+        let bases: &[u8];
+        if ctx.clip {
+            let n = SAMUtils::getNumOverlappingAlignedBasesToClip(r)
+                .map_err(|e| error(e.className(), e.getMessage()))?;
+            // Java captures the original array before clipping, including when clipping mutates the argument.
+            saved = (n > 0).then(|| r.getBaseQualities().unwrap_or_default().to_vec());
+            clipped = SAMUtils::clipOverlappingAlignedBasesBy(r, n, ctx.no_side_effects.get())
+                .map_err(|e| error(e.className(), e.getMessage()))?;
+            m.PCT_EXC_OVERLAP += n as f64;
             if clipped.getReadUnmappedFlag() {
                 return Ok(());
             }
-            clipped.as_ref()
+            rec = clipped.as_ref();
+            bases = saved
+                .as_deref()
+                .unwrap_or_else(|| rec.getBaseQualities().unwrap_or_default());
         } else {
-            &*rec
-        };
-        let qualities = read.getBaseQualities().unwrap_or_default();
-        let mut offset = 0;
-        let mut pos = read.getAlignmentStart();
-        // CIGAR traversal is monotone. Remember only the last target for
-        // which this read has already contributed high-quality coverage.
+            rec = r;
+            bases = r.getBaseQualities().unwrap_or_default();
+        }
         let mut counted = None;
-        for elem in read
-            .getCigar()
-            .map_err(|e| record_error(ch, e))?
-            .getCigarElements()
-        {
-            let op = elem.getOperator();
-            let length = elem.getLength();
-            if !op.isAlignment() && !(s.indels && op.isIndel()) {
+        let mut offset = 0i32;
+        let mut pos = rec.getAlignmentStart();
+        for element in rec.getCigar().map_err(record_error)?.getCigarElements() {
+            let op = element.getOperator();
+            let len = element.getLength();
+            if !(op.isAlignment() || ctx.indels && op.isIndel()) {
                 if op.consumesReadBases() {
-                    offset += length as usize;
+                    offset = offset.wrapping_add(len)
                 }
                 if op.consumesReferenceBases() {
-                    pos = pos.wrapping_add(length);
+                    pos = pos.wrapping_add(len)
                 }
                 continue;
             }
-            for _ in 0..length {
-                let Some(&q) = qualities.get(offset) else {
-                    return Err(bounds(ch, offset, qualities.len()));
-                };
-                let q = i32::from(q as i8);
-                let high = q >= s.baseq;
-                let hit = targets.iter().copied().find(|&idx| {
-                    let i = &self.coverage[idx].interval;
-                    i.getStart() <= pos && pos <= i.getEnd()
-                });
+            for _ in 0..len {
+                let q = quality(bases, offset)?;
+                let high = q >= ctx.baseq;
+                let hit = self.overlapsAny(pos, &targets);
                 if !high {
-                    m.low_baseq += 1.;
+                    self.metrics.PCT_EXC_BASEQ += 1.0;
                 } else if hit.is_none() {
-                    m.off_target += 1.;
+                    self.metrics.PCT_EXC_OFF_TARGET += 1.0;
                 } else {
-                    m.on_target += 1;
-                    m.paired_bases += i64::from(paired);
+                    self.metrics.ON_TARGET_BASES += 1;
+                    self.metrics.ON_TARGET_FROM_PAIR_BASES += i64::from(paired);
                 }
                 if q > 2
                     && op != CigarOperator::I
-                    && let Some(idx) = hit
+                    && let Some(index) = hit
                 {
-                    let c = &mut self.coverage[idx];
+                    let j = pos - ctx.targets[index].getStart();
+                    let uf = &mut self.unfiltered[index];
+                    uf.addBase(j);
                     if q >= 127 {
-                        return Err(bounds(ch, q as usize, 127));
+                        return Err(bad_index(q, 127));
                     }
-                    c.record(
-                        (pos - c.interval.getStart()) as usize,
-                        q as usize,
-                        high,
-                        m,
-                        s.cap,
-                    );
-                    if high && counted != Some(idx) {
-                        c.reads += 1;
-                        counted = Some(idx);
+                    if uf.depths[j as usize] <= ctx.cap {
+                        self.baseq[q as usize] += 1
+                    }
+                    self.uncapped[q as usize] += 1;
+                    if high {
+                        let h = &mut self.high[index];
+                        h.addBase(j);
+                        self.max_depth = self.max_depth.max(i64::from(h.depths[j as usize]));
+                        // The targets are uniqued and reference positions are monotone.
+                        if counted != Some(index) {
+                            h.incrementReadCount();
+                            counted = Some(index);
+                        }
                     }
                 }
-                offset += usize::from(op.consumesReadBases());
+                offset = offset.wrapping_add(i32::from(op.consumesReadBases()));
                 pos = pos.wrapping_add(i32::from(op.consumesReferenceBases()));
             }
         }
         Ok(())
     }
-
-    pub fn finish<T: Transport>(&mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
-        let s = &self.settings;
+    fn finish(&mut self) -> JResult<()> {
         let m = &mut self.metrics;
-        let mut zero = 0;
-        let mut total = 0i64;
-        let mut min = i32::MAX;
-        let mut max = 0;
-        let mut at_least = [0i32; THRESHOLDS.len()];
-        for c in &self.coverage {
-            zero += usize::from(c.high.iter().all(|&x| x == 0));
-            for &d in &c.high {
-                total += i64::from(d);
-                min = min.min(d);
-                max = max.max(d);
-                if d as usize >= m.high.len() {
-                    m.high.resize(d as usize + 1, 0);
-                }
-                m.high[d as usize] += 1;
-                for (threshold, count) in THRESHOLDS.iter().zip(&mut at_least) {
-                    if d < *threshold {
-                        break;
-                    }
-                    *count = count.wrapping_add(1);
-                }
-            }
-            for &d in &c.unfiltered {
-                let bin = (d as usize).min(s.cap);
-                if bin == m.depths.len() {
-                    m.depths.push(0);
-                }
-                m.depths[bin] += 1;
-            }
-        }
-        let mut hist = Histogram::new();
-        for (i, &n) in m.high.iter().enumerate() {
-            hist.incrementBy(i as i32, n as f64);
-        }
-        m.mean = total as f64 / m.target_size as f64;
-        m.median = hist.getMedian().map_err(Fault::Internal)?;
-        m.max = max;
-        m.min = min.min(max);
-        m.fold80 = m.mean
-            / hist
-                .getPercentile(0.2)
-                .map_err(|msg| exception(ch, "java.lang.IllegalStateException", Some(msg)))?;
-        m.zero = zero as f64 / self.original_count as f64;
-        for (fraction, n) in m.fractions.iter_mut().zip(at_least) {
-            *fraction = f64::from(n) / f64::from(m.target_size as i32);
-        }
-        let bases = m
-            .depths
-            .iter()
-            .enumerate()
-            .map(|(d, &n)| d as i64 * n)
-            .sum::<i64>();
-        if bases != m.qualities.iter().sum::<i64>() {
-            return Err(picard_exception(
-                ch,
-                &JavaString::of(
-                    "numbers of bases in the base quality histogram and the coverage histogram are not equal",
-                ),
-            ));
-        }
-        m.het = theoretical_sensitivity::het_snp_sensitivity(
-            ch,
-            &s.caps,
-            &m.depths,
-            &m.qualities,
-            s.sample_size,
-            3.,
-        )?;
-        m.het_q = functions::phred_scores(ch, &s.caps, &[1. - m.het])?[0];
-        if self.coverage.first().is_some_and(|c| c.gc.is_some()) {
-            self.gc_metrics(ch)?;
-        }
-        if let Some(path) = &self.settings.per_base {
-            let mut table = Table::open(ch, path, Output::Base)?;
-            table.line("chrom\tpos\ttarget\tcoverage")?;
-            for c in &self.coverage {
-                for (i, &depth) in c.high.iter().enumerate() {
-                    table.row([
-                        Value::str(c.contig()),
-                        Value::Int(c.interval.getStart().wrapping_add(i as i32)),
-                        Value::str(c.name()),
-                        Value::Int(depth),
-                    ])?;
-                }
-            }
-            table.finish()?;
-        }
-        Ok(())
+        m.PCT_PF_READS = m.PF_READS as f64 / m.TOTAL_READS as f64;
+        m.PCT_PF_UQ_READS = m.PF_UNIQUE_READS as f64 / m.TOTAL_READS as f64;
+        m.PCT_PF_UQ_READS_ALIGNED = m.PF_UQ_READS_ALIGNED as f64 / m.PF_UNIQUE_READS as f64;
+        let denominator = (m.ON_PROBE_BASES + m.NEAR_PROBE_BASES + m.OFF_PROBE_BASES) as f64;
+        m.PCT_SELECTED_BASES = (m.ON_PROBE_BASES + m.NEAR_PROBE_BASES) as f64 / denominator;
+        m.PCT_OFF_PROBE = m.OFF_PROBE_BASES as f64 / denominator;
+        m.ON_PROBE_VS_SELECTED =
+            m.ON_PROBE_BASES as f64 / (m.ON_PROBE_BASES + m.NEAR_PROBE_BASES) as f64;
+        m.MEAN_PROBE_COVERAGE = m.ON_PROBE_BASES as f64 / m.PROBE_TERRITORY as f64;
+        m.FOLD_ENRICHMENT = (m.ON_PROBE_BASES as f64 / denominator)
+            / (m.PROBE_TERRITORY as f64 / m.GENOME_SIZE as f64);
+        let aligned = m.PF_BASES_ALIGNED as f64;
+        m.PCT_EXC_DUPE /= aligned;
+        m.PCT_EXC_ADAPTER = self.adapter.getFilteredBases() as f64 / aligned;
+        m.PCT_EXC_MAPQ = self.mapq.getFilteredBases() as f64 / aligned;
+        m.PCT_EXC_BASEQ /= aligned;
+        m.PCT_EXC_OVERLAP /= aligned;
+        m.PCT_EXC_OFF_TARGET /= aligned;
+        self.calculateTargetCoverageMetrics()?;
+        self.calculateTheoreticalHetSensitivity()?;
+        self.calculateGcMetrics()?;
+        self.emitPerBaseCoverageIfRequested()
     }
-
-    fn gc_metrics<T: Transport>(&mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
-        runtime::log(
-            ch,
-            CLASS,
-            Level::Info,
-            None,
-            &[Value::str("Calculating GC metrics")],
-        )?;
-        let mut out = None;
-        let mut logger = None;
-        if let Some(path) = &self.settings.per_target {
-            let mut table = Table::open(ch, path, Output::Target)?;
-            table.line("chrom\tstart\tend\tlength\tname\t%gc\tmean_coverage\tnormalized_coverage\tmin_normalized_coverage\tmax_normalized_coverage\tmin_coverage\tmax_coverage\tpct_0x\tread_count")?;
-            out = Some(table);
-        } else {
-            logger = Some(ch);
-        }
-        let m = &mut self.metrics;
-        let mut targets = [0i64; 101];
-        let mut aligned = [0i64; 101];
-        for c in &self.coverage {
-            let len = c.interval.length();
-            if len <= 0 {
-                let msg = format!("interval of length zero found: {} skipped.", c.interval);
-                if let Some(table) = &mut out {
-                    table.warning(CLASS, &msg)?;
-                } else {
-                    let log = logger
-                        .as_deref_mut()
-                        .ok_or_else(|| Fault::Internal("no GC logger".into()))?;
-                    runtime::log(log, CLASS, Level::Warning, None, &[Value::str(&msg)])?;
-                }
-                continue;
-            }
-            let gc = c.gc.ok_or_else(|| Fault::Internal("missing GC".into()))?;
-            let bin = (gc * 100.).round() as usize;
-            let total = c.high.iter().map(|&d| i64::from(d)).sum::<i64>();
-            targets[bin] += i64::from(len);
-            aligned[bin] += total;
-            if let Some(table) = &mut out {
-                let mean = total as f64 / f64::from(len);
-                let min = c.high.iter().min().copied().unwrap_or_default();
-                let max = c.high.iter().max().copied().unwrap_or_default();
-                let zero = c.high.iter().filter(|&&x| x == 0).count();
-                table.row([
-                    Value::str(c.contig()),
-                    Value::Int(c.interval.getStart()),
-                    Value::Int(c.interval.getEnd()),
-                    Value::Int(len),
-                    Value::str(c.name()),
-                    Value::double(gc),
-                    Value::double(mean),
-                    Value::double(mean / m.mean),
-                    Value::double(f64::from(min) / m.mean),
-                    Value::double(f64::from(max) / m.mean),
-                    Value::Int(min),
-                    Value::Int(max),
-                    Value::double(zero as f64 / f64::from(len)),
-                    Value::Long(c.reads),
-                ])?;
-            }
-        }
-        if let Some(table) = out {
-            table.finish()?;
-        }
-        let total_target = targets.iter().sum::<i64>() as f64;
-        let total_bases = aligned.iter().sum::<i64>() as f64;
-        for i in 0..=100 {
-            let drop = (aligned[i] as f64 / total_bases - targets[i] as f64 / total_target) * 100.;
-            if drop < 0. {
-                if i <= 50 {
-                    m.at_dropout += drop.abs();
-                }
-                if i >= 50 {
-                    m.gc_dropout += drop.abs();
-                }
-            }
-        }
+    fn addMetricsToFile(&mut self, file: Option<&mut Self::File>) -> JResult<()> {
+        let metric = (self.ctx.convert)(&self.metrics)?;
+        let out =
+            file.ok_or_else(|| error("java.lang.NullPointerException", "MetricsFile is null"))?;
+        out.addMetric(metric);
+        let h = self.ctx.hist.borrow();
+        out.addHistogram(h.high.clone());
+        out.addHistogram(h.uncapped.clone());
         Ok(())
-    }
-}
-
-fn bounds<T: Transport>(ch: &mut Channel<T>, index: usize, length: usize) -> Fault {
-    match runtime::format(
-        ch,
-        "Index %d out of bounds for length %d",
-        &[Value::Long(index as i64), Value::Long(length as i64)],
-    ) {
-        Ok(msg) => exception(
-            ch,
-            "java.lang.ArrayIndexOutOfBoundsException",
-            Some(msg.to_string_lossy()),
-        ),
-        Err(f) => f,
     }
 }

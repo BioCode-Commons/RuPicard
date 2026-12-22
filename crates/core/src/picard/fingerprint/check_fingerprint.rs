@@ -1,8 +1,8 @@
 //! Port of `picard/fingerprint/CheckFingerprint.java` (owner: T25).
 
 use super::{
+    fingerprint_checker::ReaderMap as HaplotypeMap,
     fingerprint_checker::{self as checker, compare_dicts},
-    haplotype_map::HaplotypeMap,
     match_results::{self, Match},
 };
 use crate::{

@@ -6,11 +6,6 @@ use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
 use rupicard_spi::runtime;
 
-/// A missing object, with the helpful message observed on stock.
-pub(crate) fn null<T: Transport>(ch: &mut Channel<T>, message: &str) -> Fault {
-    exception(ch, "java.lang.NullPointerException", Some(message.into()))
-}
-
 /// Preserve the first offending array index, even on a short optional tag.
 pub(crate) fn bounds<T: Transport>(ch: &mut Channel<T>, index: usize, length: usize) -> Fault {
     match runtime::format(

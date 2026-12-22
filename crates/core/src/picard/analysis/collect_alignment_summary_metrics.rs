@@ -1,156 +1,255 @@
-//! Port of `picard/analysis/CollectAlignmentSummaryMetrics.java` (owner: T11).
+/*
+ * The MIT License
+ *
+ * Copyright (c) 2020 The Broad Institute
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
 
-use super::alignment_summary_metrics::COLUMNS;
-use super::alignment_summary_metrics_collector::{Group, Settings};
-use crate::helpers::hts_metrics2::{Groups, Pass, Plot, Report, pair_error, run};
-use crate::picard::cmdline::argumentcollections::reference_argument_collection::default_hts_path;
-use crate::picard::cmdline::command_line_program::{Clp, Program, check_r_installation};
-use crate::picard::nio::picard_hts_path::PicardHtsPath;
-use crate::picard::util::r_executor::{self, Process};
-use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord};
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{
-    arguments::{self, Handle, Target},
-    bytes, runtime,
+#![allow(non_snake_case)]
+use super::{
+    alignment_summary_metrics_collector::{
+        AlignmentSummaryMetricsCollector, IndividualAlignmentSummaryMetricsCollector,
+    },
+    chimera_util::OrientationSet,
+    metric_accumulation_level::MetricAccumulationLevel,
+    single_pass_sam_program::SinglePassCollector,
+};
+use crate::picard::{
+    cmdline::{
+        argumentcollections::reference_argument_collection::ReferenceArgumentCollection,
+        command_line_program::NativeResult,
+    },
+    metrics::sam_record_and_reference::ReferenceRef,
+    util::r_executor::RExecutor,
+};
+pub use ruhtsjdk::htsjdk::samtools::PairOrientation;
+use ruhtsjdk::htsjdk::samtools::{
+    SAMFileHeader, SAMRecord,
+    metrics::MetricsFile,
+    reference::ReferenceSequence,
+    util::{Histogram, IOUtil},
+};
+use rupicard_jdk::java::lang::{
+    j_str::JStr,
+    throwable::{JResult, JavaException},
+};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
 };
 
-const HISTOGRAM: &str = "HISTOGRAM_FILE";
+// Class identifier for the existing CollectMultipleMetrics option adapter.
 pub(super) const CLASS: &str = "picard.analysis.CollectAlignmentSummaryMetrics";
-#[derive(Default)]
-pub struct CollectAlignmentSummaryMetrics;
+const HISTOGRAM_R_SCRIPT: &str = "picard/analysis/readLengthDistribution.R";
 
-impl<T: Transport> Program<T> for CollectAlignmentSummaryMetrics {
-    fn reference_hts_path(&mut self, clp: &mut Clp<'_, T>) -> Result<Option<PicardHtsPath>, Fault> {
-        let Value::Object { handle, .. } = clp.field("referenceSequence")? else {
-            return Err(Fault::Internal("missing reference collection".into()));
-        };
-        let v = arguments::field_get(
-            clp.ch,
-            Target::Object(Handle(handle)),
-            "picard.analysis.CollectAlignmentSummaryMetrics$CollectAlignmentRefArgCollection",
-            "REFERENCE_SEQUENCE",
-        )?;
-        runtime::release(clp.ch, handle)?;
-        match v {
-            Value::File(path) => default_hts_path(clp.ch, Some(&path)),
-            Value::Null => Ok(None),
-            _ => Err(Fault::Internal("non-file reference".into())),
-        }
+#[derive(Default)]
+pub struct CollectAlignmentRefArgCollection {
+    pub REFERENCE_SEQUENCE: Option<PathBuf>,
+}
+impl ReferenceArgumentCollection for CollectAlignmentRefArgCollection {
+    fn getReferenceFile(&self) -> JResult<Option<PathBuf>> {
+        Ok(self.REFERENCE_SEQUENCE.clone())
     }
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        if Plot::path(clp, CLASS, HISTOGRAM)?.is_some() {
-            if r_executor::running_in_gatk_lite_docker(clp.ch)? {
-                return Ok(Some(vec![Some(JavaString::of(
-                    "The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image.",
-                ))]));
+}
+pub struct CollectAlignmentSummaryMetrics<'a> {
+    pub INPUT: &'a str,
+    pub OUTPUT: &'a str,
+    pub HISTOGRAM_FILE: Option<&'a str>,
+    pub MAX_INSERT_SIZE: i32,
+    pub EXPECTED_PAIR_ORIENTATIONS: OrientationSet,
+    pub ADAPTER_SEQUENCE: &'a [String],
+    pub METRIC_ACCUMULATION_LEVEL: Vec<MetricAccumulationLevel>,
+    pub IS_BISULFITE_SEQUENCED: bool,
+    pub COLLECT_ALIGNMENT_INFORMATION: bool,
+    pub collector: Option<AlignmentSummaryMetricsCollector>,
+    pub headers: MetricsFile<i32>,
+    pub reference: Option<ReferenceRef>,
+}
+impl CollectAlignmentSummaryMetrics<'_> {
+    pub fn makeReferenceArgumentCollection() -> CollectAlignmentRefArgCollection {
+        CollectAlignmentRefArgCollection::default()
+    }
+    pub fn customCommandLineValidation(&self) -> NativeResult<Option<Vec<String>>> {
+        if self.HISTOGRAM_FILE.is_some() {
+            let r = RExecutor::default();
+            if r.runningInGatkLiteDocker().map_err(|e| e.as_exception())? {
+                return Ok(Some(vec!["The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image.".into()]));
             }
-            if !check_r_installation(clp.ch, &mut Process, true)? {
-                return Ok(Some(vec![Some(JavaString::of(
-                    "R is not installed on this machine. It is required for creating the chart.",
-                ))]));
+            if let Err(e) = r.executeFromClasspath(
+                Some(&JStr::from("picard/analysis/checkRInstallation.R")),
+                Some(&[]),
+            ) {
+                if e.class() != "htsjdk.samtools.SAMException" {
+                    return Err(e.as_exception().into());
+                }
+                return Ok(Some(vec![
+                    "R is not installed on this machine. It is required for creating the chart."
+                        .into(),
+                ]));
             }
         }
         Ok(None)
     }
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        run::<Collector, _>(clp)
+    fn addAllHistogramToMetrics(
+        file: &mut MetricsFile<i32>,
+        label: &str,
+        metricsCollector: Option<&mut IndividualAlignmentSummaryMetricsCollector>,
+    ) {
+        if let Some(collector) = metricsCollector {
+            Self::addHistogramToMetrics(file, label, collector.getReadHistogram())
+        }
+    }
+    fn addAlignedHistogramToMetrics(
+        file: &mut MetricsFile<i32>,
+        label: &str,
+        metricsCollector: Option<&mut IndividualAlignmentSummaryMetricsCollector>,
+    ) {
+        if let Some(collector) = metricsCollector {
+            Self::addHistogramToMetrics(file, label, collector.getAlignedReadHistogram())
+        }
+    }
+    fn addHistogramToMetrics(
+        file: &mut MetricsFile<i32>,
+        label: &str,
+        readHistogram: &mut Histogram<i32>,
+    ) {
+        readHistogram.setBinLabel("READ_LENGTH");
+        readHistogram.setValueLabel(label);
+        file.addHistogram(Histogram::copyOf(readHistogram));
     }
 }
-struct Collector {
-    plot: Option<Plot>,
-    settings: Settings,
-    groups: Groups<Group>,
-}
-impl Pass for Collector {
-    fn setup<T: Transport>(
-        clp: &mut Clp<'_, T>,
-        header: &SAMFileHeader,
-        input: &JavaString,
-        output: &JavaString,
-    ) -> Result<Self, Fault> {
-        bytes::assert_file_is_writable(clp.ch, output)?;
-        // Routing admits only ALL_READS.
-        let plot = Plot::setup(clp, CLASS, HISTOGRAM, input)?;
-        if header.getSequenceDictionary().isEmpty() {
-            let path = runtime::file_absolute_path(clp.ch, input)?;
-            runtime::log(
-                clp.ch,
-                CLASS,
-                runtime::Level::Warning,
-                None,
-                &[Value::str(&format!(
-                    "{path} has no sequence dictionary. If any reads in the file are aligned, then alignment summary metrics collection will fail."
-                ))],
-            )?;
+impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
+    fn setup(&mut self, header: &SAMFileHeader, _input: &str) -> NativeResult<()> {
+        IOUtil::assertFileIsWritable(self.OUTPUT)?;
+        if let Some(path) = self.HISTOGRAM_FILE {
+            if !self
+                .METRIC_ACCUMULATION_LEVEL
+                .contains(&MetricAccumulationLevel::ALL_READS)
+            {
+                self.HISTOGRAM_FILE = None;
+            } else {
+                IOUtil::assertFileIsWritable(path)?
+            }
         }
-        let settings = Settings::new(clp)?;
-        if clp.reference_sequence.is_none() && settings.align {
-            runtime::log(
-                clp.ch,
-                CLASS,
-                runtime::Level::Warning,
-                None,
-                &[Value::str(
-                    "Without a REFERENCE_SEQUENCE, metrics pertaining to mismatch rates will not be collected!",
-                )],
-            )?;
-        }
-        Ok(Self {
-            plot,
-            settings,
-            groups: Groups::new(clp, CLASS, header)?,
-        })
-    }
-    fn accept<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        r: &SAMRecord,
-        reference: Option<&[u8]>,
-    ) -> Result<(), Fault> {
-        if !r.isSecondaryOrSupplementary() {
-            let data = self.settings.measure(ch, r, reference)?;
-            self.groups
-                .accept(r, |group| group.add(&data))
-                .map_err(|e| pair_error(ch, e))?;
-        }
+        self.collector = Some(AlignmentSummaryMetricsCollector::new(
+            &self.METRIC_ACCUMULATION_LEVEL,
+            header.getReadGroups(),
+            self.COLLECT_ALIGNMENT_INFORMATION,
+            self.ADAPTER_SEQUENCE,
+            self.MAX_INSERT_SIZE,
+            self.EXPECTED_PAIR_ORIENTATIONS.clone(),
+            self.IS_BISULFITE_SEQUENCED,
+        )?);
+        self.reference = None;
         Ok(())
     }
-    fn finish<T: Transport>(self, clp: &mut Clp<'_, T>, output: &JavaString) -> Result<(), Fault> {
-        let mut report = Report::default();
-        for (names, g) in self.groups.units() {
-            g.emit(clp.ch, &mut report, names, self.settings.align)?;
+    fn acceptRead(
+        &mut self,
+        rec: &SAMRecord,
+        reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
+        if rec.isSecondaryOrSupplementary() {
+            return Ok(());
         }
-        if let Some(all) = self.groups.all_reads() {
-            all.histograms(&mut report);
+        // The single-pass walker supplies one immutable sequence per contig. Share it
+        // across the record/reference wrappers for that contig and every active level.
+        let current = reference.map(|seq| {
+            if self.reference.as_ref().is_none_or(|cached| {
+                let item = cached.borrow();
+                item.getContigIndex() != seq.getContigIndex() || item.getName() != seq.getName()
+            }) {
+                self.reference = Some(Rc::new(RefCell::new(ReferenceSequence::new(
+                    seq.getName(),
+                    seq.getContigIndex(),
+                    seq.getBases(),
+                ))));
+            }
+            self.reference.as_ref().unwrap().clone()
+        });
+        self.collector
+            .as_mut()
+            .ok_or("Collector not initialized")?
+            .acceptRecord(Rc::new(RefCell::new(rec.clone())), current)?;
+        Ok(())
+    }
+    fn finish(&mut self) -> NativeResult<()> {
+        let levels = &mut self
+            .collector
+            .as_mut()
+            .ok_or("Collector not initialized")?
+            .levels;
+        levels.finish()?;
+        let file = &mut self.headers;
+        levels.addAllLevelsToFile(Some(file))?;
+        if let Some(group) = levels.getAllReadsCollector() {
+            let mut group = group.borrow_mut();
+            Self::addAllHistogramToMetrics(
+                file,
+                "PAIRED_TOTAL_LENGTH_COUNT",
+                Some(&mut group.pairCollector),
+            );
+            Self::addAlignedHistogramToMetrics(
+                file,
+                "PAIRED_ALIGNED_LENGTH_COUNT",
+                Some(&mut group.pairCollector),
+            );
+            Self::addAllHistogramToMetrics(
+                file,
+                "UNPAIRED_TOTAL_LENGTH_COUNT",
+                Some(&mut group.unpairedCollector),
+            );
+            Self::addAlignedHistogramToMetrics(
+                file,
+                "UNPAIRED_ALIGNED_LENGTH_COUNT",
+                Some(&mut group.unpairedCollector),
+            );
         }
-        report.write(
-            clp,
-            output,
-            "picard.analysis.AlignmentSummaryMetrics",
-            COLUMNS,
-            "READ_LENGTH",
-        )?;
-        if let Some(plot) = self.plot {
-            if report.histograms.iter().all(|(_, h)| h.isEmpty()) {
-                runtime::log(
-                    clp.ch,
-                    CLASS,
-                    runtime::Level::Warning,
-                    None,
-                    &[Value::str("No Read length histograms to plot.")],
-                )?;
-            } else {
-                plot.draw(
-                    clp.ch,
-                    "picard/analysis/readLengthDistribution.R",
-                    output,
-                    None,
-                )?;
+        file.writeFile(self.OUTPUT)?;
+        if let Some(path) = self.HISTOGRAM_FILE
+            && file
+                .getAllHistograms()
+                .iter()
+                .flatten()
+                .any(|h| !h.isEmpty())
+        {
+            let output = std::path::absolute(self.OUTPUT)?;
+            let chart = std::path::absolute(path)?;
+            let name = Path::new(self.INPUT).file_name().unwrap_or_default();
+            let args = [
+                Some(JStr::from(output.to_string_lossy().as_ref())),
+                Some(JStr::from(chart.to_string_lossy().replace('%', "%%"))),
+                Some(JStr::from(name.to_string_lossy().as_ref())),
+            ];
+            let status = RExecutor::default()
+                .executeFromClasspath(Some(&JStr::from(HISTOGRAM_R_SCRIPT)), Some(&args))
+                .map_err(|e| e.as_exception())?;
+            if status != 0 {
+                return Err(JavaException {
+                    class: "picard.PicardException",
+                    message: Some(
+                        format!("R script {HISTOGRAM_R_SCRIPT} failed with return code {status}")
+                            .into(),
+                    ),
+                }
+                .into());
             }
         }
         Ok(())

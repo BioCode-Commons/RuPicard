@@ -3,7 +3,7 @@ use super::haplotype_probabilities_from_sequence::{self as sequence, Observation
 use super::{
     fingerprint::{Call, Fingerprint},
     haplotype_block::Block,
-    haplotype_map::HaplotypeMap,
+    haplotype_map::HaplotypeMap as NativeMap,
     haplotype_probabilities::{Likelihood, set_logs},
     snp::Snp,
 };
@@ -513,6 +513,63 @@ pub fn read_group_order(groups: &[SAMReadGroupRecord], file: Option<Text>) -> (V
         .map(|index| keys[index].first)
         .collect();
     (order, tie.get())
+}
+
+// Adapter for the legacy reader. Parsing and ordering are shared with
+// the native API, including VCF input and deferred text anchors.
+pub(super) struct ReaderMap {
+    pub intervals: IntervalList,
+    pub blocks: Vec<Block>,
+}
+type HaplotypeMap = ReaderMap;
+impl ReaderMap {
+    pub fn read<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<Self, Fault> {
+        let parsed = NativeMap::from_file(Some(std::path::Path::new(&path.to_string_lossy())))
+            .map_err(|e| {
+                let msg = e.to_string();
+                let (kind, detail) = msg
+                    .split_once(": ")
+                    .unwrap_or(("picard.PicardException", &msg));
+                exception(ch, kind, Some(detail.to_owned()))
+            })?;
+        let header = parsed.getHeader().expect("parsed map header");
+        let mut intervals = IntervalList::new(
+            header
+                .borrow()
+                .tryClone()
+                .map_err(|e| Fault::Internal(e.to_string()))?,
+        );
+        let mut blocks = Vec::new();
+        for b in parsed.getHaplotypes().values().into_iter().flatten() {
+            let mut output = Block::new(b.borrow().getMaf());
+            for s in b.borrow().getSnps().values() {
+                let chrom = s.getChrom().unwrap().to_string_lossy();
+                let name = s.getName().unwrap().to_string_lossy();
+                let pos = s.getPos();
+                intervals
+                    .add(
+                        ruhtsjdk::htsjdk::samtools::util::Interval::withStrandAndName(
+                            chrom.as_str(),
+                            pos,
+                            pos,
+                            false,
+                            Some(&name),
+                        ),
+                    )
+                    .map_err(Fault::Internal)?;
+                let mut snp = Snp {
+                    chrom,
+                    pos,
+                    name,
+                    alleles: [s.getAllele1(), s.getAllele2()],
+                };
+                snp.validate(ch)?;
+                output.add(ch, snp)?;
+            }
+            blocks.push(output);
+        }
+        Ok(Self { intervals, blocks })
+    }
 }
 
 #[cfg(test)]

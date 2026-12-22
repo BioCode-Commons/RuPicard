@@ -89,7 +89,7 @@ fn block_order(keys: &[Key]) -> JResult<Vec<usize>> {
     ))
 }
 
-fn spread(h: i32) -> i32 {
+pub(super) fn spread(h: i32) -> i32 {
     let h = h as u32;
     (h ^ (h >> 16)) as i32
 }
@@ -98,7 +98,7 @@ fn spread(h: i32) -> i32 {
 // lookup: computeIfAbsent can still resize the table on that call.
 // groupingBy prepends nodes and tests the load *before* lookup. HashSet
 // and toMap append them and test the load after a successful insertion.
-fn ordered_slots(
+pub(super) fn ordered_slots(
     hashes: &[i32],
     events: impl IntoIterator<Item = Option<usize>>,
     compute: bool,
@@ -404,7 +404,7 @@ impl NativeFingerprint {
                 (None, Some(p)) => {
                     self.calls
                         .borrow_mut()
-                        .put(key.clone(), Rc::from(p.deepCopy()));
+                        .put(key.clone(), Rc::from(p.deepCopy()?));
                 }
                 (Some(p), Some(q)) => {
                     p.merge(Some(q.as_ref()))?;
@@ -626,8 +626,8 @@ mod tests {
         assert!(std::ptr::eq(a.merge(Some(&b)).unwrap(), a.as_ref()));
         assert!(!Rc::ptr_eq(&a.entries()[0].1, &r));
         a.merge(Some(&a)).unwrap();
-        assert_eq!(*r.getLikelihoods().borrow(), [0.5, 0.25, 1.0]);
-        assert_eq!(*q.getLikelihoods().borrow(), [0.25, 0.0625, 1.0]);
+        assert_eq!(*r.getLikelihoods().unwrap().borrow(), [0.5, 0.25, 1.0]);
+        assert_eq!(*q.getLikelihoods().unwrap().borrow(), [0.25, 0.0625, 1.0]);
         assert_eq!(a.getPrintableId().unwrap(), JStr::from("null@"));
     }
 
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(result.len(), 1536);
         for (i, (_, p)) in result.iter().enumerate() {
             let expected = if (512..1024).contains(&i) { 0.25 } else { 0.5 };
-            assert_eq!(p.getLikelihoods().borrow()[0], expected);
+            assert_eq!(p.getLikelihoods().unwrap().borrow()[0], expected);
         }
     }
     #[test]

@@ -588,6 +588,7 @@ third_party/JDK/src/java/lang/math.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/object.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/throwable.rs	module:jdk	B4J
 third_party/JDK/src/java/util/arrays.rs	module:jdk	B4J
+third_party/JDK/src/java/util/comparator_tree.rs	module:jdk	B4J
 third_party/JDK/src/java/util/date.rs	module:jdk	B4J
 third_party/JDK/src/java/util/gaussian.rs	module:jdk-private	B4J
 third_party/JDK/src/java/util/hash_map.rs	module:jdk	B4J
@@ -598,6 +599,7 @@ third_party/JDK/src/java/util/properties.rs	module:jdk	B4J
 third_party/JDK/src/java/util/random.rs	module:jdk	B4J
 third_party/JDK/src/java/util/regex/pattern.rs	module:jdk	B4J
 third_party/JDK/src/java/util/regex/pattern_data.rs	module:jdk-private	B4J
+third_party/JDK/src/java/util/tim_sort.rs	module:jdk	B4J
 third_party/JDK/src/java/util/tree_map.rs	module:jdk	B4J
 third_party/JDK/src/java/util/tree_set.rs	module:jdk	U-FP
 third_party/zlib/src/gzip.rs	module:zlib	T04

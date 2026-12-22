@@ -142,15 +142,6 @@ impl<'a, T: Transport> Metrics<'a, T> {
         Ok(())
     }
 
-    pub(crate) fn histogram(&mut self, labels: &str) -> Result<(), Fault> {
-        self.typed_histogram("java.lang.Integer", labels)
-    }
-
-    pub(crate) fn typed_histogram(&mut self, class: &str, labels: &str) -> Result<(), Fault> {
-        self.flush_rows()?;
-        writeln!(self.out, "\n## HISTOGRAM\t{class}\n{labels}").map_err(write_error)
-    }
-
     pub(crate) fn finish(mut self, histogram: bool) -> Result<(), Fault> {
         self.flush_rows()?;
         self.out

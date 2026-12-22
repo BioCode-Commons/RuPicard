@@ -2,15 +2,11 @@
 //! The iterator consumes a complete query group. Keep only that group in
 //! memory, including when a spilled run ends in the middle of a pair.
 use super::{hts_records as hts, hts_sort::Sorter};
-use crate::picard::cmdline::command_line_program::Clp;
 use crate::picard::cmdline::command_line_program::CommonArguments;
-use ruhtsjdk::htsjdk::samtools::{
-    BAMRecordCodec, PgIdGenerator, SAMProgramRecord, util::SortingCollectionCodec,
-};
+use ruhtsjdk::htsjdk::samtools::{BAMRecordCodec, util::SortingCollectionCodec};
 use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, SetMateInfoIterator, SortOrder};
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
 use rupicard_spi::runtime;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
@@ -190,23 +186,6 @@ pub(crate) fn drain<T: Transport>(
     Ok(())
 }
 
-/// CommandLineProgram.getPGRecord, including the field insertion order.
-pub(crate) fn program<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    header: &SAMFileHeader,
-    name: &str,
-) -> Result<SAMProgramRecord, Fault> {
-    let mut pg = SAMProgramRecord::new(PgIdGenerator::new(header).getNonCollidingId(name));
-    pg.setProgramName(Some(name));
-    pg.setCommandLine(
-        clp.command_line()
-            .map(JavaString::to_string_lossy)
-            .as_deref(),
-    );
-    pg.setProgramVersion(clp.version()?.map(|v| v.to_string_lossy()).as_deref());
-    Ok(pg)
-}
-
 // The downsamplers have a ten-million record reporting interval. Adapt
 // SortSam's progress counter with "records" as the unit for both passes.
 const FREQUENCY: i64 = 10_000_000;
@@ -239,18 +218,6 @@ impl Progress {
             pos: 0,
             name: None,
         })
-    }
-
-    pub(crate) fn sync_before_record<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        writer: &mut hts::Writer,
-        output: &str,
-    ) -> Result<(), Fault> {
-        if self.last.is_none() || self.count % FREQUENCY == FREQUENCY - 1 {
-            writer.sync(ch, output)?;
-        }
-        Ok(())
     }
 
     pub(crate) fn record<T: Transport>(

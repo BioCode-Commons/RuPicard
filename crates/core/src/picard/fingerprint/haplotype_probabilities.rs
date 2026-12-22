@@ -188,6 +188,14 @@ use std::{any::Any, cell::RefCell, rc::Rc};
 pub type SharedBlock = Rc<RefCell<HaplotypeBlock>>;
 pub type SharedTriple = Rc<RefCell<[f64; NUM_GENOTYPES]>>;
 
+// A Java array allocated by a parent implementation is fresh on each call.
+// Log-based overrides instead return their existing, mutable cache arrays.
+pub(super) fn shared_triple(values: Vec<f64>) -> SharedTriple {
+    Rc::new(RefCell::new(
+        values.try_into().expect("one value per genotype"),
+    ))
+}
+
 pub struct Base(Option<SharedBlock>);
 impl Base {
     pub fn new(block: Option<SharedBlock>) -> Self {
@@ -218,6 +226,16 @@ pub(super) fn equal_blocks(left: &SharedBlock, right: Option<&SharedBlock>) -> J
 #[allow(non_snake_case)]
 pub trait HaplotypeProbabilities: Any {
     fn base(&self) -> &Base;
+    fn is_log_model(&self) -> bool {
+        false
+    }
+    /// A sequence subclass contributes counts even when invoked through a base reference.
+    fn sequence_counts(&self) -> Option<[i32; 3]> {
+        None
+    }
+    fn model_class(&self) -> &'static str {
+        std::any::type_name::<Self>().rsplit("::").next().unwrap()
+    }
     fn getHaplotype(&self) -> Option<SharedBlock> {
         self.base().0.clone()
     }
@@ -225,19 +243,22 @@ pub trait HaplotypeProbabilities: Any {
         let h=self.getHaplotype().ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.getHaplotypeFrequencies()" because the return value of "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" is null"#))?;
         Ok(h.borrow().getHaplotypeFrequencies())
     }
-    fn getPosteriorProbabilities(&self) -> JResult<Vec<f64>> {
-        math::p_normalize_vector(self.getPosteriorLikelihoods()?.as_slice())
+    fn getPosteriorProbabilities(&self) -> JResult<SharedTriple> {
+        math::p_normalize_vector(self.getPosteriorLikelihoods()?.as_slice()).map(shared_triple)
     }
     fn getPosteriorLikelihoods(&self) -> JResult<Vec<f64>> {
-        let likelihoods = self.getLikelihoods();
+        let likelihoods = self.getLikelihoods()?;
         let prior = self.getPriorProbablities()?;
         math::multiply(likelihoods.borrow().as_slice(), prior.borrow().as_slice())
     }
-    fn getLikelihoods(&self) -> SharedTriple;
-    fn getLogLikelihoods(&self) -> JResult<Vec<f64>> {
-        math::get_log_from_probability(self.getLikelihoods().borrow().as_slice())
+    fn getLikelihoods(&self) -> JResult<SharedTriple>;
+    fn getLogLikelihoods(&self) -> JResult<SharedTriple> {
+        use super::haplotype_probabilities_using_log_likelihoods::probability_log10;
+        Ok(Rc::new(RefCell::new(
+            self.getLikelihoods()?.borrow().map(probability_log10),
+        )))
     }
-    fn getRepresentativeSnp(&self) -> Option<Rc<NativeSnp>>;
+    fn getRepresentativeSnp(&self) -> JResult<Option<Rc<NativeSnp>>>;
     fn getObsAllele1(&self) -> i32 {
         0
     }
@@ -247,15 +268,15 @@ pub trait HaplotypeProbabilities: Any {
     fn getTotalObs(&self) -> i32 {
         0
     }
-    fn hasEvidence(&self) -> bool {
-        true
+    fn hasEvidence(&self) -> JResult<bool> {
+        Ok(true)
     }
     fn merge(
         &self,
         other: Option<&dyn HaplotypeProbabilities>,
     ) -> JResult<&dyn HaplotypeProbabilities>;
     fn getMostLikelyIndex(&self) -> JResult<usize> {
-        let p = self.getPosteriorProbabilities()?;
+        let p = *self.getPosteriorProbabilities()?.borrow();
         Ok(if p[0] > p[1] && p[0] > p[2] {
             0
         } else if p[1] > p[2] {
@@ -288,7 +309,7 @@ pub trait HaplotypeProbabilities: Any {
         &self,
         freq: Option<&[f64]>,
     ) -> JResult<f64> {
-        let likelihoods = self.getLikelihoods();
+        let likelihoods = self.getLikelihoods()?;
         math::sum(math::multiply(likelihoods.borrow().as_slice(), freq)?.as_slice())
     }
     fn shiftedLogEvidenceProbabilityUsingGenotypeFrequencies(
@@ -322,7 +343,7 @@ pub trait HaplotypeProbabilities: Any {
     fn getLodMostProbableGenotype(&self) -> JResult<f64> {
         let mut best = 0.0;
         let mut second = 0.0;
-        for p in self.getPosteriorProbabilities()? {
+        for p in *self.getPosteriorProbabilities()?.borrow() {
             if p > best {
                 second = best;
                 best = p;
@@ -332,7 +353,7 @@ pub trait HaplotypeProbabilities: Any {
         }
         Ok(Log10::get_log_value(best) - Log10::get_log_value(second))
     }
-    fn deepCopy(&self) -> Box<dyn HaplotypeProbabilities>;
+    fn deepCopy(&self) -> JResult<Box<dyn HaplotypeProbabilities>>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -1,971 +1,1463 @@
 //! Port of `picard/sam/markduplicates/MarkDuplicates.java` (owner: T15).
 
-use super::umi_util::UmiUtil;
-use super::util::abstract_mark_duplicates_command_line_program::{Options, Programs, caps};
-use super::util::library_id_generator::Libraries;
-use super::util::optical_duplicate_finder::{self, Progress};
-use super::util::read_ends_for_mark_duplicates::{End, Ranges, ReadEnd, size_of};
-use super::util::read_ends_for_mark_duplicates_codec::{Codec, Member, MemberCodec};
-use crate::helpers::hts_pipeline2::{Codec as SpillCodec, spill};
-use crate::helpers::hts_records as hts;
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::picard_exception::picard_exception;
-use ruhtsjdk::htsjdk::samtools::util::{SortingCollection, SortingError, SortingLongCollection};
-use ruhtsjdk::htsjdk::samtools::{
-    CoordinateSortedPairInfoMap, FactorySamReader, GroupOrder, MergingSamRecordIterator,
-    PairInfoMapError, SAMFileHeader, SAMRecord, SAMRecordError, SAMTagValue, SamFileHeaderMerger,
-    SamMergeError, SamReadIterator, SamReader, SamReaderFactory, SamReaderFactoryOption, SortOrder,
-    ValidationStringency,
+/*
+ * The MIT License
+ *
+ * Copyright (c) 2009-2016 The Broad Institute
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+#![allow(non_snake_case)]
+use super::{
+    mark_duplicates_for_flow_helper::{FlowHost, MarkDuplicatesForFlowHelper},
+    mark_duplicates_helper::{MarkDuplicatesHelper, SharedReadEnds},
+    umi_util::UmiUtil,
+    util::{
+        abstract_mark_duplicates_command_line_program::{
+            AbstractMarkDuplicatesCommandLineProgram as Shared, DuplicationMetricsFile,
+            InputReaders,
+        },
+        disk_based_read_ends_for_mark_duplicates_map::{
+            DiskBasedReadEndsForMarkDuplicatesMap as DiskMap, EndCodec,
+        },
+        memory_based_read_ends_for_mark_duplicates_map::MemoryBasedReadEndsForMarkDuplicatesMap as MemoryMap,
+        read_ends_for_mark_duplicates_codec::ReadEndsForMarkDuplicatesCodec as PlainCodec,
+        read_ends_for_mark_duplicates_map::ReadEndsForMarkDuplicatesMap as EndMap,
+        read_ends_for_mark_duplicates_with_barcodes_codec::ReadEndsForMarkDuplicatesWithBarcodesCodec as BarcodeCodec,
+        representative_read_indexer_codec::RepresentativeReadIndexerCodec,
+    },
 };
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
+use crate::{
+    helpers::hts_records::AlignmentIo,
+    picard::{
+        cmdline::command_line_program::NativeResult,
+        sam::util::representative_read_indexer::RepresentativeReadIndexer as Member,
+    },
+};
+use ruhtsjdk::htsjdk::samtools::{
+    DuplicateScoringStrategy, GroupOrder, SAMFileHeader, SAMRecord, SAMRecordError, SAMTagValue,
+    SortOrder,
+    metrics::MetricsFile,
+    util::{
+        IOUtil, SortingCollection, SortingCollectionCodec, SortingError, SortingLongCollection,
+    },
+};
+pub use ruhtsjdk::htsjdk::samtools::{ScoringStrategy, ValidationStringency};
 use rupicard_jdk::java::lang::j_str::JStr;
-use rupicard_spi::{bytes, markdup_sort, runtime};
-use std::cell::Cell;
-use std::collections::HashMap;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    io::{self, Read, Write},
+    path::PathBuf,
+    rc::Rc,
+};
 
-pub(crate) const CLASS: &str = "picard.sam.markduplicates.MarkDuplicates";
+use super::mark_duplicates_for_flow_argument_collection::MarkDuplicatesForFlowArgumentCollection;
+use super::util::{
+    disk_based_read_ends_for_mark_duplicates_map::Record, library_id_generator::LibraryIdGenerator,
+    optical_duplicate_finder::OpticalDuplicateFinder, read_ends::ReadEnds,
+    read_ends_for_mark_duplicates::ReadEndsForMarkDuplicates as Plain,
+    read_ends_for_mark_duplicates_with_barcodes::ReadEndsForMarkDuplicatesWithBarcodes as Barcoded,
+};
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MarkDuplicates;
+use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 
-fn s(text: &str) -> Value {
-    Value::Str(JavaString::of(text))
-}
-
-fn info<T: Transport>(ch: &mut Channel<T>, parts: &[Value]) -> Result<(), Fault> {
-    runtime::log(ch, CLASS, runtime::Level::Info, None, parts)?;
-    ch.flush()
-}
-
-fn memory<T: Transport>(ch: &mut Channel<T>, stage: &str) -> Result<i64, Fault> {
-    let m = runtime::memory_after_gc(ch)?;
-    info(
-        ch,
-        &[
-            s(stage),
-            s(" freeMemory: "),
-            Value::Long(m.free),
-            s("; totalMemory: "),
-            Value::Long(m.total),
-            s("; maxMemory: "),
-            Value::Long(m.max),
-        ],
-    )?;
-    Ok(m.max)
-}
-
-fn error<T: Transport>(ch: &mut Channel<T>, e: SAMRecordError) -> Fault {
-    hts::exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
-}
-
-fn sort_error<T: Transport>(ch: &mut Channel<T>, e: SortingError) -> Fault {
-    hts::exception(ch, e.className(), e.getMessage())
-}
-
-impl<T: Transport> Program<T> for MarkDuplicates {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let opts = Options::read(clp)?;
-        // Launcher preflight already validated the single local input.
-        bytes::assert_file_is_writable(clp.ch, &JavaString::of(&opts.output))?;
-        bytes::assert_file_is_writable(clp.ch, &JavaString::of(&opts.metrics))?;
-        let max = memory(clp.ch, "Start of doWork")?;
-        let caps = caps(max)?;
-        info(
-            clp.ch,
-            &[s(
-                "Reading input file and constructing read end information.",
-            )],
-        )?;
-        let (ends, mut libraries, mut pg) = build(clp.ch, &opts, &caps, max)?;
-        let max = memory(clp.ch, "After buildSortedReadEndLists")?;
-        let mut indices = ends.duplicates(clp.ch, &opts, &caps, max, &mut libraries)?;
-        memory(clp.ch, "After generateDuplicateIndexes")?;
-        info(
-            clp.ch,
-            &[
-                s("Marking "),
-                Value::Int(indices.count),
-                s(" records as duplicates."),
-            ],
-        )?;
-        info(
-            clp.ch,
-            &[
-                s("Found "),
-                Value::Long(libraries.optical_count()),
-                s(" optical duplicate clusters."),
-            ],
-        )?;
-        write_bam(clp, &opts, &caps, &mut pg, &mut libraries, &mut indices)?;
-        info(clp.ch, &[s("Closed outputs. Getting more Memory Stats.")])?;
-        memory(clp.ch, "After output close")?;
-        libraries.write(clp, &caps, &opts.metrics)?;
-        Ok(0)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DuplicateType(&'static str);
+impl DuplicateType {
+    pub const LIBRARY: Self = Self::new("LB");
+    pub const SEQUENCING: Self = Self::new("SQ");
+    const fn new(code: &'static str) -> Self {
+        Self(code)
+    }
+    pub const fn code(self) -> &'static str {
+        self.0
     }
 }
 
-type EndOrder = Box<dyn Fn(&End, &End) -> i32>;
-
-struct SortedEnds {
-    native: SortingCollection<End, Codec, EndOrder>,
-    replay: Rc<Cell<bool>>,
-    ranges: Ranges,
-    limit: i32,
-    dirs: Vec<String>,
-    barcodes: bool,
-    caps: Caps,
-    java: Option<markdup_sort::Sort>,
+fn base_end(record: &Record) -> &Plain {
+    match record {
+        Record::Plain(x) => x,
+        Record::Barcoded(x) => x,
+    }
 }
 
-fn end_error<T: Transport>(ch: &mut Channel<T>, e: SortingError) -> Fault {
-    spill(ch, &e, SpillCodec::ReadEnds).unwrap_or_else(|| sort_error(ch, e))
+fn with_barcodes(record: &Record) -> JResult<&Barcoded> {
+    match record {
+ Record::Barcoded(x)=>Ok(x),
+ Record::Plain(_)=>Err(JavaException{class:"java.lang.ClassCastException", message:Some("class picard.sam.markduplicates.util.ReadEndsForMarkDuplicates cannot be cast to class picard.sam.markduplicates.util.ReadEndsForMarkDuplicatesWithBarcodes (picard.sam.markduplicates.util.ReadEndsForMarkDuplicates and picard.sam.markduplicates.util.ReadEndsForMarkDuplicatesWithBarcodes are in unnamed module of loader 'app')".into())}),
+ }
 }
 
-impl SortedEnds {
-    fn new(opts: &Options, caps: Caps, limit: i32) -> Result<Self, SortingError> {
-        let replay = Rc::new(Cell::new(false));
-        let restore = replay.clone();
-        let order: EndOrder = Box::new(move |a, b| if restore.get() { 0 } else { a.compare(b) });
-        Ok(Self {
-            native: SortingCollection::newInstanceFromPaths(Codec, order, limit, &opts.tmp)?,
-            replay,
-            ranges: Ranges::default(),
-            limit,
-            dirs: opts.tmp.clone(),
-            barcodes: opts.use_barcodes(),
-            caps,
-            java: None,
-        })
+fn missing(detail: &str) -> JavaException {
+    JavaException {
+        class: "java.lang.NullPointerException",
+        message: Some(detail.into()),
     }
-
-    fn add<T: Transport>(&mut self, ch: &mut Channel<T>, end: End) -> Result<(), Fault> {
-        if let Some(sort) = &mut self.java {
-            return sort.add(ch, end);
-        }
-        if !self.ranges.overflow(&end) {
-            return self.native.add(end).map_err(|e| end_error(ch, e));
-        }
-
-        // Before the first risky end, every completed run was safely sorted.
-        // With all keys equal RuHTSJDK preserves the unsorted tail and drains
-        // the runs in creation order. A stable re-sort leaves each completed
-        // run unchanged. The JVM sees the tail in insertion order, at exactly
-        // the original limit, and handles even a risk confined to the merge.
-        let mut sort =
-            markdup_sort::Sort::open(ch, &self.caps, self.barcodes, self.limit, &self.dirs)?;
-        self.replay.set(true);
-        for row in self.native.iterator().map_err(|e| end_error(ch, e))? {
-            let row = row.map_err(|e| sort_error(ch, e))?;
-            sort.add(ch, row)?;
-        }
-        self.native.cleanup();
-        sort.add(ch, end)?;
-        self.java = Some(sort);
-        Ok(())
+}
+fn record_error(e: SAMRecordError) -> JavaException {
+    JavaException {
+        class: e.className(),
+        message: e.getMessageOrNull().map(Into::into),
     }
+}
+fn sorting_error(e: SortingError) -> JavaException {
+    JavaException {
+        class: e.className(),
+        message: e.getMessage().map(Into::into),
+    }
+}
 
-    fn done<T: Transport>(&mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
-        if let Some(sort) = &mut self.java {
-            sort.done(ch)
-        } else {
-            self.native.doneAdding().map_err(|e| end_error(ch, e))
+pub struct ReadEndsMDComparator {
+    pub use_barcodes: bool,
+}
+impl ReadEndsMDComparator {
+    pub fn new(use_barcodes: bool) -> Self {
+        Self { use_barcodes }
+    }
+    pub fn compare(&self, lhs: &Record, rhs: &Record) -> JResult<i32> {
+        let (l, r) = (base_end(lhs), base_end(rhs));
+        let mut delta = i32::from(l.library_id) - i32::from(r.library_id);
+        if self.use_barcodes {
+            // Java casts both operands even when library IDs have already decided the result.
+            let (a, b) = (with_barcodes(lhs)?, with_barcodes(rhs)?);
+            if delta == 0 {
+                delta = (a.barcode, a.read_one_barcode, a.read_two_barcode).cmp(&(
+                    b.barcode,
+                    b.read_one_barcode,
+                    b.read_two_barcode,
+                )) as i32;
+            }
+        }
+        // Only the barcode and file-offset fields use Integer/Long.compare.
+        // The coordinate fields use Java int subtraction, which can overflow.
+        if delta == 0 {
+            delta = l
+                .read1_reference_index
+                .wrapping_sub(r.read1_reference_index)
+        }
+        if delta == 0 {
+            delta = l.read1_coordinate.wrapping_sub(r.read1_coordinate)
+        }
+        if delta == 0 {
+            delta = i32::from(l.orientation) - i32::from(r.orientation)
+        }
+        if delta == 0 {
+            delta = l
+                .read2_reference_index
+                .wrapping_sub(r.read2_reference_index)
+        }
+        if delta == 0 {
+            delta = l.read2_coordinate.wrapping_sub(r.read2_coordinate)
+        }
+        if delta == 0 {
+            delta = i32::from(l.tile) - i32::from(r.tile)
+        }
+        if delta == 0 {
+            delta = l.x.wrapping_sub(r.x)
+        }
+        if delta == 0 {
+            delta = l.y.wrapping_sub(r.y)
+        }
+        if delta == 0 {
+            delta = (l.read1_index_in_file, l.read2_index_in_file)
+                .cmp(&(r.read1_index_in_file, r.read2_index_in_file)) as i32;
+        }
+        Ok(delta)
+    }
+}
+
+pub struct MarkDuplicates {
+    pub scoring: Option<ScoringStrategy>,
+    pub shared: Shared,
+    pub io: AlignmentIo,
+    pub headers: MetricsFile<i32>,
+    pub comments: Vec<String>,
+    pub output: String,
+    pub metrics: String,
+    pub molecular_identifier_tag: Option<String>,
+    pub tagging_policy: Option<String>,
+    pub remove_duplicates: bool,
+    pub remove_sequencing_duplicates: bool,
+    pub clear_dt: bool,
+    pub tag_duplicate_set_members: bool,
+    pub add_pg_tag_to_reads: bool,
+    pub max_file_handles: i32,
+    pub max_sequences: i32,
+    pub sorting_collection_size_ratio: f64,
+    pub tmp_dirs: Vec<PathBuf>,
+    pub max_memory: i64,
+    pair_sort: Option<EndSorter>,
+    frag_sort: Option<EndSorter>,
+    representative_read_indices_for_duplicates: Option<MemberSorter>,
+
+    pub library_id_generator: Option<LibraryIdGenerator>,
+    pub optical_duplicate_finder: OpticalDuplicateFinder,
+    pub flow_arguments: MarkDuplicatesForFlowArgumentCollection,
+    pub barcode_tag: Option<String>,
+    pub read_one_barcode_tag: Option<String>,
+    pub read_two_barcode_tag: Option<String>,
+    pub duplex_umi: bool,
+    pub duplicate_indexes: Option<SortingLongCollection>,
+    pub optical_duplicate_indexes: Option<SortingLongCollection>,
+    pub num_duplicate_indices: i32,
+}
+
+impl Default for MarkDuplicates {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+#[allow(non_snake_case)]
+impl MarkDuplicates {
+    pub fn new() -> Self {
+        Self {
+            scoring: Some(ScoringStrategy::SUM_OF_BASE_QUALITIES),
+            shared: Shared::default(),
+            io: AlignmentIo::default(),
+            headers: MetricsFile::new(),
+            comments: Vec::new(),
+            output: String::new(),
+            metrics: String::new(),
+            molecular_identifier_tag: None,
+            tagging_policy: Some("DontTag".into()),
+            remove_duplicates: false,
+            remove_sequencing_duplicates: false,
+            clear_dt: true,
+            tag_duplicate_set_members: false,
+            add_pg_tag_to_reads: true,
+            max_file_handles: 8000,
+            max_sequences: 50000,
+            sorting_collection_size_ratio: 0.25,
+            tmp_dirs: vec![std::env::temp_dir()],
+            max_memory: 1 << 30,
+            pair_sort: None,
+            frag_sort: None,
+            representative_read_indices_for_duplicates: None,
+
+            library_id_generator: None,
+            optical_duplicate_finder: OpticalDuplicateFinder::new(),
+            flow_arguments: Default::default(),
+            barcode_tag: None,
+            read_one_barcode_tag: None,
+            read_two_barcode_tag: None,
+            duplex_umi: false,
+            duplicate_indexes: None,
+            optical_duplicate_indexes: None,
+            num_duplicate_indices: 0,
         }
     }
-
-    fn drain<T: Transport>(
+    pub fn numOpticalDuplicates(&self) -> JResult<i64> {
+        self.library_id_generator.as_ref().map(LibraryIdGenerator::getNumberOfOpticalDuplicateClusters).ok_or_else(||missing(r#"Cannot invoke "picard.sam.markduplicates.util.LibraryIdGenerator.getOpticalDuplicatesByLibraryIdMap()" because "this.libraryIdGenerator" is null"#))
+    }
+    pub fn getReadOneBarcodeValue(&self, r: &SAMRecord) -> JResult<i32> {
+        super::estimate_library_complexity::EstimateLibraryComplexity::getReadBarcodeValue(
+            r,
+            self.read_one_barcode_tag.as_deref(),
+        )
+    }
+    pub fn getReadTwoBarcodeValue(&self, r: &SAMRecord) -> JResult<i32> {
+        super::estimate_library_complexity::EstimateLibraryComplexity::getReadBarcodeValue(
+            r,
+            self.read_two_barcode_tag.as_deref(),
+        )
+    }
+    pub fn getReadDuplicateScore(
+        &self,
+        r: &SAMRecord,
+        _paired_ends: Option<&Record>,
+    ) -> JResult<i16> {
+        let strategy=self.scoring.ok_or_else(||missing(r#"Cannot invoke "htsjdk.samtools.DuplicateScoringStrategy$ScoringStrategy.ordinal()" because "scoringStrategy" is null"#))?;
+        DuplicateScoringStrategy::computeDuplicateScore(r, strategy).map_err(record_error)
+    }
+    pub fn buildReadEnds(
         &mut self,
-        ch: &mut Channel<T>,
-        mut visit: impl FnMut(&mut Channel<T>, End) -> Result<(), Fault>,
-    ) -> Result<(), Fault> {
-        if let Some(sort) = &mut self.java {
-            loop {
-                let batch = sort.next(ch)?;
-                if batch.is_empty() {
-                    break;
-                }
-                for &end in batch {
-                    visit(ch, end)?;
-                }
-            }
+        header: Option<&SAMFileHeader>,
+        index: i64,
+        rec: &SAMRecord,
+        use_barcodes: bool,
+    ) -> JResult<Record> {
+        let mut end = Plain::new();
+        end.read1_reference_index = rec.getReferenceIndex().map_err(record_error)?;
+        let reverse = rec.getReadNegativeStrandFlag();
+        end.read1_coordinate = if reverse {
+            rec.getUnclippedEnd()
         } else {
-            for item in self.native.iterator().map_err(|e| end_error(ch, e))? {
-                let end = item.map_err(|e| sort_error(ch, e))?;
-                visit(ch, end)?;
-            }
+            rec.getUnclippedStart()
         }
-        Ok(())
-    }
-
-    fn cleanup<T: Transport>(&mut self, ch: &mut Channel<T>) -> Result<(), Fault> {
-        if let Some(sort) = self.java.take() {
-            sort.cleanup(ch)
-        } else {
-            self.native.cleanup();
-            Ok(())
+        .map_err(record_error)?;
+        end.orientation = if reverse { ReadEnds::R } else { ReadEnds::F };
+        end.read1_index_in_file = index;
+        end.score = self.getReadDuplicateScore(rec, None)?;
+        if rec.getReadPairedFlag() && !rec.getMateUnmappedFlag().map_err(record_error)? {
+            end.read2_reference_index = rec.getMateReferenceIndex().map_err(record_error)?;
         }
-    }
-}
-
-struct Ends {
-    pairs: SortedEnds,
-    fragments: SortedEnds,
-}
-
-struct Pending {
-    end: End,
-    key: Option<String>,
-    read_one: bool,
-}
-
-// The query-name case uses only keyed lookups. The coordinate case
-// keeps one reference in RAM and spills the rest via RuHTSJDK.
-enum Mates {
-    Query(HashMap<(i32, String), End>),
-    Coordinate(Box<CoordinateSortedPairInfoMap<String, End, Codec>>),
-}
-
-impl Mates {
-    fn pair(&mut self, key: String, end: End) -> Result<Option<End>, PairInfoMapError> {
-        match self {
-            Self::Query(map) => {
-                let mut k = (end.first.0, key);
-                let mate = map.remove(&k);
-                if mate.is_none() {
-                    k.0 = end.second.0;
-                    map.insert(k, end);
-                }
-                Ok(mate)
-            }
-            Self::Coordinate(map) => {
-                let mate = map.remove(end.first.0, &key)?;
-                if mate.is_none() {
-                    map.put(end.second.0, key, end)?;
-                }
-                Ok(mate)
-            }
-        }
-    }
-
-    fn counts(&self) -> (i32, i32) {
-        match self {
-            Self::Query(map) => (map.len() as i32, map.len() as i32),
-            Self::Coordinate(map) => (map.size(), map.sizeInRam()),
-        }
-    }
-}
-
-fn map_error<T: Transport>(ch: &mut Channel<T>, e: PairInfoMapError) -> Fault {
-    hts::exception(ch, e.className(), e.getMessage().map(str::to_owned))
-}
-
-#[derive(Default)]
-struct Batch {
-    pending: Vec<Pending>,
-    bytes: usize,
-}
-
-impl Batch {
-    fn flush<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        ends: &mut Ends,
-        mates: &mut Mates,
-    ) -> Result<(), Fault> {
-        if self.pending.is_empty() {
-            return Ok(());
-        }
-        self.bytes = 0;
-        for record in self.pending.drain(..) {
-            ends.add(ch, mates, record)?;
-        }
-        Ok(())
-    }
-}
-
-impl Ends {
-    fn add<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        mates: &mut Mates,
-        record: Pending,
-    ) -> Result<(), Fault> {
-        let Pending { end, key, read_one } = record;
-        self.fragments.add(ch, end)?;
-        if let Some(key) = key
-            && let Some(mate) = mates.pair(key, end).map_err(|e| map_error(ch, e))?
-        {
-            self.pairs.add(ch, mate.pair(end, read_one))?;
-        }
-        Ok(())
-    }
-}
-
-// openInputs is repeated on both passes. Keep input header identities
-// for RG/PG translations. Never merge a single reader (its PGs, comments
-// and group order must survive unchanged).
-struct Inputs {
-    readers: Vec<FactorySamReader<'static>>,
-    merger: Option<SamFileHeaderMerger>,
-    header: Arc<SAMFileHeader>,
-    assume: bool,
-}
-
-impl Inputs {
-    fn open<T: Transport>(ch: &mut Channel<T>, opts: &Options, eager: bool) -> Result<Self, Fault> {
-        let policy = ValidationStringency::valueOf(&opts.common.validation_stringency)
-            .map_err(Fault::Internal)?;
-        let mut readers = Vec::new();
-        let mut headers = Vec::new();
-        for path in &opts.inputs {
-            let mut factory = SamReaderFactory::makeDefault();
-            factory
-                .setValidationStringency(policy)
-                .setUseAsyncIo(opts.inputs.len() == 1 && hts::threads() > 1);
-            if eager {
-                factory.enable([SamReaderFactoryOption::EAGERLY_DECODE]);
-            }
-            let reader = crate::helpers::hts_pipeline2::open_file(ch, &factory, path)?;
-            headers.push(
-                reader
-                    .getSharedFileHeader()
-                    .ok_or_else(|| Fault::Internal("missing header".into()))?,
-            );
-            readers.push(reader);
-        }
-        let first = headers
-            .first()
-            .ok_or_else(|| Fault::Internal("missing INPUT".into()))?;
-        let (header, merger) = if readers.len() == 1 {
-            (first.clone(), None)
-        } else {
-            let order = opts.assume.unwrap_or_else(|| first.getSortOrder());
-            if !matches!(order, SortOrder::coordinate | SortOrder::queryname) {
-                return Err(Fault::Internal(
-                    "merge order changed after preflight".into(),
-                ));
-            }
-            let merger =
-                SamFileHeaderMerger::new(order, headers, false).map_err(|e| merge_error(ch, e))?;
-            (merger.sharedHeader(), Some(merger))
-        };
-        Ok(Self {
-            readers,
-            merger,
-            header,
-            assume: opts.assume.is_some(),
-        })
-    }
-
-    fn records<T: Transport>(&mut self, ch: &mut Channel<T>) -> Result<Records<'_>, Fault> {
-        match &self.merger {
-            None => self.readers[0]
-                .iterator()
-                .map(|it| Records::Single(Box::new(it)))
-                .map_err(|e| hts::read_error(ch, e)),
-            Some(merger) => {
-                MergingSamRecordIterator::fromReaders(merger, &mut self.readers, self.assume)
-                    .map(|it| Records::Merged(Box::new(it)))
-                    .map_err(|e| merge_error(ch, e))
-            }
-        }
-    }
-}
-
-enum Records<'a> {
-    Single(Box<SamReadIterator<'a>>),
-    Merged(Box<MergingSamRecordIterator<'a>>),
-}
-
-impl Iterator for Records<'_> {
-    type Item = Result<SAMRecord, SamMergeError>;
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Single(it) => it.next().map(|r| r.map_err(Into::into)),
-            Self::Merged(it) => it.next(),
-        }
-    }
-}
-
-impl Records<'_> {
-    fn close(&mut self) {
-        match self {
-            Self::Single(it) => it.close(),
-            Self::Merged(it) => it.close(),
-        }
-    }
-}
-
-fn merge_error<T: Transport>(ch: &mut Channel<T>, e: SamMergeError) -> Fault {
-    match e {
-        SamMergeError::Reader(e) => hts::read_error(ch, *e),
-        _ => hts::exception(ch, e.className(), e.getMessage()),
-    }
-}
-
-fn build<T: Transport>(
-    ch: &mut Channel<T>,
-    opts: &Options,
-    caps: &Caps,
-    max: i64,
-) -> Result<(Ends, Libraries, Programs), Fault> {
-    let barcodes = opts.use_barcodes();
-    let limit =
-        ((max as f64 * opts.ratio / f64::from(size_of(barcodes))) as i32).min(i32::MAX - 32);
-    info(
-        ch,
-        &[
-            s("Will retain up to "),
-            Value::Int(limit),
-            s(" data points before spilling to disk."),
-        ],
-    )?;
-    let mut new_sort = || SortedEnds::new(opts, *caps, limit).map_err(|e| sort_error(ch, e));
-    let mut ends = Ends {
-        pairs: new_sort()?,
-        fragments: new_sort()?,
-    };
-    let mut inputs = Inputs::open(ch, opts, true)?;
-    let header = inputs.header.clone();
-    let order = opts.assume.unwrap_or_else(|| header.getSortOrder());
-    let query = order == SortOrder::queryname;
-    let mut it = inputs.records(ch)?;
-    let mut mates = if query {
-        Mates::Query(HashMap::new())
-    } else {
-        Mates::Coordinate(Box::new(
-            CoordinateSortedPairInfoMap::new(8000, Codec).map_err(|e| map_error(ch, e))?,
-        ))
-    };
-    let mut progress = hts::Progress::new(ch)?;
-    let mut libraries = Libraries::new(&header);
-    let mut pg = Programs::default();
-    let mut batch = Batch::default();
-    let mut warned = false;
-    let mut previous = String::new();
-    let mut first_index = 0;
-    for result in &mut it {
-        let rec = result.map_err(|e| merge_error(ch, e))?;
-        pg.see(
-            rec.getStringAttribute("PG")
-                .map_err(|e| error(ch, e.into()))?,
-        );
-        let name = rec.getReadName().unwrap_or_default();
-        if query && name != previous {
-            previous.clear();
-            previous.push_str(name);
-            first_index = progress.count;
-        }
-        if rec.getReadUnmappedFlag() {
-            if rec.getReferenceIndex().map_err(|e| error(ch, e))? == -1
-                && order == SortOrder::coordinate
-            {
-                break;
-            }
-        } else if !rec.isSecondaryOrSupplementary() {
-            let index = if query { first_index } else { progress.count };
-            let mut end = End::fragment(&rec, index, opts.scoring).map_err(|e| error(ch, e))?;
-            end.library = libraries.id(&rec).map_err(|e| error(ch, e))?;
+        end.library_id=self.library_id_generator.as_mut().ok_or_else(||missing(r#"Cannot invoke "picard.sam.markduplicates.util.LibraryIdGenerator.getLibraryId(htsjdk.samtools.SAMRecord)" because "this.libraryIdGenerator" is null"#))?.getLibraryId(rec).map_err(record_error)?;
+        let parser = &mut self.optical_duplicate_finder.parser;
+        let name = rec.getReadName().ok_or_else(|| {
+            missing(r#"Cannot invoke "String.equals(Object)" because "readName" is null"#)
+        })?;
+        if parser.addLocationInformation(name, &mut end)? {
             let rg = rec
                 .getStringAttribute("RG")
-                .map_err(|e| error(ch, e.into()))?;
-            let groups = header.getReadGroups();
-            let rg_index = rg.map_or(0, |id| {
+                .map_err(|e| record_error(e.into()))?;
+            let groups=header.ok_or_else(||missing(r#"Cannot invoke "htsjdk.samtools.SAMFileHeader.getReadGroups()" because "header" is null"#))?.getReadGroups();
+            end.read_group = rg.map_or(0, |id| {
                 groups
                     .iter()
                     .position(|g| g.getReadGroupId() == Some(id))
-                    .unwrap_or(groups.len())
+                    .unwrap_or(groups.len()) as i16
             });
-            optical_duplicate_finder::locate(ch, &mut end, name, rg_index as i16, &mut warned)?;
-            let read_one =
-                !rec.getReadPairedFlag() || rec.getFirstOfPairFlag().map_err(|e| error(ch, e))?;
-            if barcodes {
-                let normalized = UmiUtil::getTopStrandNormalizedUmi(
-                    Some(&rec),
-                    opts.barcodes[0].as_deref(),
-                    opts.duplex,
-                )
-                .map_err(|e| {
-                    hts::exception(
-                        ch,
-                        e.class(),
-                        e.getMessage()
-                            .map(|s| String::from_utf16_lossy(s.as_units())),
-                    )
-                })?;
-                // MarkDuplicates uses Objects.hash(String) for the template.
-                // The per-read tags use String.hashCode directly.
-                let hash = |s: &str| JStr::from(s).hashCode();
-                end.barcode = [
-                    31_i32.wrapping_add(normalized.as_deref().map_or(0, hash)),
-                    0,
-                    0,
-                ];
-                batch.bytes += 128 + normalized.as_ref().map_or(0, |s| s.len() * 2);
-                let slot = if read_one { 1 } else { 2 };
-                if let Some(tag) = opts.barcodes[slot].as_deref()
-                    && let Some(text) = rec
-                        .getStringAttribute(tag)
-                        .map_err(|e| error(ch, e.into()))?
-                {
-                    end.barcode[slot] = hash(text);
-                    batch.bytes += text.len() * 2 + 16;
-                }
-            }
-            let key = if end.paired() {
-                let group = rec
-                    .getReadGroup()
-                    .map_err(|e| error(ch, e))?
-                    .and_then(|g| g.getReadGroupId())
-                    .ok_or_else(|| {
-                        // Observed in the pair-without-read-group case.
-                        let message = concat!(
-                            "Cannot invoke \"htsjdk.samtools.SAMReadGroupRecord.getReadGroupId()\" ",
-                            "because the return value of \"htsjdk.samtools.SAMRecord.getReadGroup()\" is null"
-                        );
-                        hts::exception(ch, "java.lang.NullPointerException", Some(message.into()))
-                    })?;
-                Some(format!("{group}{name}"))
-            } else {
-                None
-            };
-            let record = Pending { end, key, read_one };
-            if barcodes {
-                batch.pending.push(record);
-                if batch.pending.len() >= caps.records.min(4096) as usize
-                    || batch.bytes >= caps.bytes as usize
-                {
-                    batch.flush(ch, &mut ends, &mut mates)?;
-                }
-            } else {
-                ends.add(ch, &mut mates, record)?;
+        }
+        if !use_barcodes {
+            return Ok(Record::Plain(end));
+        }
+        let umi = UmiUtil::getTopStrandNormalizedUmi(
+            Some(rec),
+            self.barcode_tag.as_deref(),
+            self.duplex_umi,
+        )
+        .map_err(|e| e.as_exception())?;
+        let mut tagged = Barcoded {
+            read: end,
+            barcode: 31_i32.wrapping_add(umi.as_deref().map_or(0, |s| JStr::from(s).hashCode())),
+            read_one_barcode: 0,
+            read_two_barcode: 0,
+        };
+        if !rec.getReadPairedFlag() || rec.getFirstOfPairFlag().map_err(record_error)? {
+            tagged.read_one_barcode = self.getReadOneBarcodeValue(rec)?;
+        } else {
+            tagged.read_two_barcode = self.getReadTwoBarcodeValue(rec)?;
+        }
+        Ok(Record::Barcoded(tagged))
+    }
+    pub fn areComparableForDuplicates(
+        &self,
+        lhs: &Record,
+        rhs: &Record,
+        compare_read2: bool,
+        use_barcodes: bool,
+    ) -> JResult<bool> {
+        let (l, r) = (base_end(lhs), base_end(rhs));
+        if l.library_id != r.library_id {
+            return Ok(false);
+        }
+        if use_barcodes {
+            let (a, b) = (with_barcodes(lhs)?, with_barcodes(rhs)?);
+            if a.barcode != b.barcode
+                || a.read_one_barcode != b.read_one_barcode
+                || a.read_two_barcode != b.read_two_barcode
+            {
+                return Ok(false);
             }
         }
-        if (progress.count + 1) % 1_000_000 == 0 {
-            batch.flush(ch, &mut ends, &mut mates)?;
-        }
-        progress.record(ch, CLASS, "Read", &rec)?;
-        if progress.count % 1_000_000 == 0 {
-            let (size, ram) = mates.counts();
-            info(
-                ch,
-                &[
-                    s("Tracking "),
-                    Value::Int(size),
-                    s(" as yet unmatched pairs. "),
-                    Value::Int(ram),
-                    s(" records in RAM."),
-                ],
-            )?;
+        Ok(l.read1_reference_index == r.read1_reference_index
+            && l.read1_coordinate == r.read1_coordinate
+            && l.orientation == r.orientation
+            && (!compare_read2
+                || (l.read2_reference_index == r.read2_reference_index
+                    && l.read2_coordinate == r.read2_coordinate)))
+    }
+    pub fn addIndexAsDuplicate(&mut self, index: i64) -> JResult<()> {
+        self.duplicate_indexes.as_mut().ok_or_else(||missing(r#"Cannot invoke "htsjdk.samtools.util.SortingLongCollection.add(long)" because "this.duplicateIndexes" is null"#))?.add(index).map_err(sorting_error)?;
+        self.num_duplicate_indices = self.num_duplicate_indices.wrapping_add(1);
+        Ok(())
+    }
+    pub fn nextIndexIfNeeded(
+        order: SortOrder,
+        index: i64,
+        next: i64,
+        last: Option<&str>,
+        rec: &SAMRecord,
+        indexes: &mut SortingLongCollection,
+    ) -> JResult<i64> {
+        if index > next && (order == SortOrder::coordinate || Some(read_name(rec)?) != last) {
+            if indexes.hasNext().map_err(sorting_error)? {
+                indexes.next().map_err(sorting_error)
+            } else {
+                Ok(i64::MAX)
+            }
+        } else {
+            Ok(next)
         }
     }
-    batch.flush(ch, &mut ends, &mut mates)?;
-    info(
-        ch,
-        &[
-            s("Read "),
-            Value::Long(progress.count),
-            s(" records. "),
-            Value::Int(mates.counts().0),
-            s(" pairs never matched."),
-        ],
-    )?;
-    it.close();
-    ends.pairs.done(ch)?;
-    ends.fragments.done(ch)?;
-    Ok((ends, libraries, pg))
 }
 
-type Members = SortingCollection<Member, MemberCodec, fn(&Member, &Member) -> i32>;
+use rupicard_jdk::java::util::{comparator_tree::ComparatorTree, tim_sort};
+use std::cell::Cell;
 
-struct Indices {
-    duplicates: SortingLongCollection,
-    optical: Option<SortingLongCollection>,
-    members: Option<Members>,
-    count: i32,
+type EndStream<'a> = Box<dyn Iterator<Item = Result<Record, SortingError>> + 'a>;
+type Order = Box<dyn Fn(&Record, &Record) -> i32>;
+type StandardSort = SortingCollection<Record, SpillEnds, Order>;
+type DiskRun = SortingCollection<Record, SpillEnds, fn(&Record, &Record) -> i32>;
+
+// Subtraction on coordinates is a total order only while the span fits
+// into a signed int. Keep the ordinary sorter until the first unsafe key.
+struct EndSorter {
+    standard: StandardSort,
+    replay: Rc<Cell<bool>>,
+    bounds: [(i32, i32); 6],
+    overflow: Option<Box<WrappingRuns>>,
+    limit: i32,
+    paths: Vec<PathBuf>,
+    codec: SpillEnds,
+}
+impl SpillEnds {
+    fn for_write(&self) -> Self {
+        Self {
+            barcoded: self.barcoded,
+            force: self.force,
+        }
+    }
+}
+impl EndSorter {
+    fn new(codec: SpillEnds, limit: i32, paths: &[PathBuf]) -> Result<Self, SortingError> {
+        let replay = Rc::new(Cell::new(false));
+        let read_back = replay.clone();
+        let compare: Order = Box::new(move |a, b| {
+            if read_back.get() {
+                0
+            } else {
+                compare_ends(a, b)
+            }
+        });
+        let standard =
+            StandardSort::newInstanceFromPaths(codec.for_write(), compare, limit, paths)?;
+        Ok(Self {
+            standard,
+            replay,
+            bounds: [(i32::MAX, i32::MIN); 6],
+            overflow: None,
+            limit,
+            paths: paths.to_vec(),
+            codec,
+        })
+    }
+    fn add(&mut self, item: Record) -> JResult<()> {
+        if let Some(sort) = &mut self.overflow {
+            return sort.add(item);
+        }
+        let e = base_end(&item);
+        let values = [
+            e.read1_reference_index,
+            e.read1_coordinate,
+            e.read2_reference_index,
+            e.read2_coordinate,
+            e.x,
+            e.y,
+        ];
+        let unsafe_key = self.bounds.iter_mut().zip(values).any(|((lo, hi), v)| {
+            *lo = (*lo).min(v);
+            *hi = (*hi).max(v);
+            hi.checked_sub(*lo).is_none()
+        });
+        if !unsafe_key {
+            return self.standard.add(item).map_err(sorting_error);
+        }
+        // Equal comparisons recover the unsorted tail in insertion order.
+        // Earlier complete runs were safe and remain in creation order.
+        self.replay.set(true);
+        let mut runs = Box::new(WrappingRuns {
+            limit: self.limit,
+            paths: self.paths.clone(),
+            codec: self.codec.for_write(),
+            buffer: Vec::new(),
+            runs: Vec::new(),
+        });
+        for rec in self.standard.iterator().map_err(sorting_error)? {
+            runs.add(rec.map_err(sorting_error)?)?;
+        }
+        self.standard.cleanup();
+        runs.add(item)?;
+        self.overflow = Some(runs);
+        Ok(())
+    }
+    fn doneAdding(&mut self) -> JResult<()> {
+        if let Some(runs) = &mut self.overflow {
+            if !runs.runs.is_empty() && !runs.buffer.is_empty() {
+                runs.spill()?;
+            }
+            Ok(())
+        } else {
+            self.standard.doneAdding().map_err(sorting_error)
+        }
+    }
+    fn iterator(&mut self) -> JResult<EndStream<'_>> {
+        if let Some(runs) = &mut self.overflow {
+            runs.stream()
+        } else {
+            Ok(Box::new(self.standard.iterator().map_err(sorting_error)?))
+        }
+    }
+    fn cleanup(&mut self) {
+        self.standard.cleanup();
+        if let Some(mut runs) = self.overflow.take() {
+            for run in &mut runs.runs {
+                run.cleanup()
+            }
+        }
+    }
 }
 
-impl Ends {
-    fn duplicates<T: Transport>(
-        mut self,
-        ch: &mut Channel<T>,
-        opts: &Options,
-        caps: &Caps,
-        max: i64,
-        libraries: &mut Libraries,
-    ) -> Result<Indices, Fault> {
-        let overhead = if opts.tag_members {
+struct WrappingRuns {
+    limit: i32,
+    paths: Vec<PathBuf>,
+    codec: SpillEnds,
+    buffer: Vec<Record>,
+    runs: Vec<DiskRun>,
+}
+struct Head {
+    run: usize,
+    value: Record,
+}
+fn compare_heads(a: &Head, b: &Head) -> i32 {
+    let cmp = compare_ends(&a.value, &b.value);
+    if cmp != 0 {
+        cmp
+    } else {
+        a.run.cmp(&b.run) as i32
+    }
+}
+impl WrappingRuns {
+    fn add(&mut self, item: Record) -> JResult<()> {
+        if self.buffer.len() == self.limit as usize {
+            self.spill()?
+        }
+        self.buffer.push(item);
+        Ok(())
+    }
+    fn spill(&mut self) -> JResult<()> {
+        tim_sort::sort_by(&mut self.buffer, compare_ends)?;
+        // Write one already ordered run with the original codec. Comparing
+        // every key equal prevents another sort from changing its order.
+        let mut run = DiskRun::newInstanceFromPaths(
+            self.codec.for_write(),
+            |_, _| 0,
+            self.limit,
+            &self.paths,
+        )
+        .map_err(sorting_error)?;
+        for item in std::mem::take(&mut self.buffer) {
+            run.add(item).map_err(sorting_error)?
+        }
+        run.spillToDisk().map_err(sorting_error)?;
+        run.doneAdding().map_err(sorting_error)?;
+        self.runs.push(run);
+        Ok(())
+    }
+    fn stream(&mut self) -> JResult<EndStream<'_>> {
+        if self.runs.is_empty() {
+            tim_sort::sort_by(&mut self.buffer, compare_ends)?;
+            return Ok(Box::new(self.buffer.drain(..).map(Ok)));
+        }
+        let mut streams = Vec::with_capacity(self.runs.len());
+        let mut queue = ComparatorTree::new();
+        for (run, disk) in self.runs.iter_mut().enumerate() {
+            let mut stream = disk.iterator().map_err(sorting_error)?;
+            if let Some(rec) = stream.next() {
+                queue.insert(
+                    Head {
+                        run,
+                        value: rec.map_err(sorting_error)?,
+                    },
+                    compare_heads,
+                );
+            }
+            streams.push(stream);
+        }
+        Ok(Box::new(std::iter::from_fn(move || {
+            let Head { run, value } = queue.poll_first()?;
+            match streams[run].next() {
+                Some(Ok(next)) => {
+                    queue.insert(Head { run, value: next }, compare_heads);
+                }
+                Some(Err(e)) => return Some(Err(e)),
+                None => {}
+            }
+            Some(Ok(value))
+        })))
+    }
+}
+
+type MemberSorter = SortingCollection<Member, SpillMember, fn(&Member, &Member) -> i32>;
+
+struct SpillEnds {
+    barcoded: bool,
+    force: bool,
+}
+impl Clone for SpillEnds {
+    fn clone(&self) -> Self {
+        // The barcode subclass creates a fresh codec when reading spill runs.
+        Self {
+            barcoded: self.barcoded,
+            force: self.force && !self.barcoded,
+        }
+    }
+}
+impl SpillEnds {
+    fn codec(&self) -> EndCodec<'_> {
+        if self.barcoded {
+            let mut c = BarcodeCodec::default();
+            if self.force {
+                c.setForceSerialization();
+            }
+            EndCodec::Barcoded(c)
+        } else {
+            let mut c = PlainCodec::default();
+            if self.force {
+                c.setForceSerialization();
+            }
+            EndCodec::Plain(c)
+        }
+    }
+}
+impl SortingCollectionCodec<Record> for SpillEnds {
+    fn encode(&mut self, value: &Record, stream: &mut dyn Write) -> io::Result<()> {
+        match (self.codec(), value) {
+            (EndCodec::Plain(mut c), record) => {
+                c.setOutputStream(stream);
+                c.encode(base_end(record))
+            }
+            (EndCodec::Barcoded(mut c), Record::Barcoded(record)) => {
+                c.setOutputStream(stream);
+                c.encode(record)
+            }
+            (EndCodec::Barcoded(mut c), Record::Plain(record)) => {
+                c.setOutputStream(stream);
+                c.encode(record)
+            }
+        }
+        .map_err(io::Error::other)
+    }
+    fn decode(&mut self, stream: &mut dyn Read) -> io::Result<Option<Record>> {
+        match self.codec() {
+            EndCodec::Plain(mut c) => {
+                c.setInputStream(stream);
+                c.decode().map(|v| v.map(Record::Plain))
+            }
+            EndCodec::Barcoded(mut c) => {
+                c.setInputStream(stream);
+                c.decode().map(|v| v.map(Record::Barcoded))
+            }
+        }
+        .map_err(io::Error::other)
+    }
+}
+#[derive(Clone)]
+struct SpillMember;
+impl SortingCollectionCodec<Member> for SpillMember {
+    fn encode(&mut self, value: &Member, stream: &mut dyn Write) -> io::Result<()> {
+        let mut c = RepresentativeReadIndexerCodec::default();
+        c.setOutputStream(stream);
+        c.encode(value).map_err(io::Error::other)
+    }
+    fn decode(&mut self, stream: &mut dyn Read) -> io::Result<Option<Member>> {
+        let mut c = RepresentativeReadIndexerCodec::default();
+        c.setInputStream(stream);
+        c.decode().map_err(io::Error::other)
+    }
+}
+fn compare_ends(a: &Record, b: &Record) -> i32 {
+    // A collection and all its runs have one fixed record representation.
+    ReadEndsMDComparator::new(matches!(a, Record::Barcoded(_)))
+        .compare(a, b)
+        .expect("homogeneous read-end sorter")
+}
+fn compare_members(a: &Member, b: &Member) -> i32 {
+    a.read_index_in_file.cmp(&b.read_index_in_file) as i32
+}
+
+fn best_index(chunk: &[Record]) -> Option<usize> {
+    // Keep the first record on a tie, including when every score is negative.
+    let mut best = None;
+    for (i, r) in chunk.iter().enumerate() {
+        if best.is_none_or(|j: usize| base_end(r).score > base_end(&chunk[j]).score) {
+            best = Some(i)
+        }
+    }
+    best
+}
+impl MarkDuplicates {
+    pub fn sortIndicesForDuplicates(&mut self, optical: bool) -> JResult<()> {
+        let width = if self.tag_duplicate_set_members {
             16
         } else {
             SortingLongCollection::SIZEOF
         };
         let mut limit =
-            (max as f64 * 0.25 / f64::from(overhead)).min(f64::from(i32::MAX - 32)) as i32;
-        let optical = if opts.remove_optical || opts.tagging != "DontTag" {
-            limit /= (overhead + SortingLongCollection::SIZEOF) / overhead;
-            Some(SortingLongCollection::new(limit, &opts.tmp).map_err(|e| sort_error(ch, e))?)
-        } else {
-            None
-        };
-        info(
-            ch,
-            &[
-                s("Will retain up to "),
-                Value::Int(limit),
-                s(" duplicate indices before spilling to disk."),
-            ],
-        )?;
-        let duplicates =
-            SortingLongCollection::new(limit, &opts.tmp).map_err(|e| sort_error(ch, e))?;
-        let members = if opts.tag_members {
-            // Comparator.comparing(read -> read.readIndexInFile) orders the
-            // narrowed signed int directly. SortingLongCollection also compares
-            // primitive values directly, including at its spill merge.
-            Some(
-                Members::newInstanceFromPaths(
-                    MemberCodec,
-                    |a, b| a.index.cmp(&b.index) as i32,
+            ((self.max_memory as f64 * 0.25 / f64::from(width)) as i32).min(i32::MAX - 32);
+        if optical {
+            // Picard does the division inside the parentheses with integer arithmetic.
+            limit /= (width + SortingLongCollection::SIZEOF) / width;
+            self.optical_duplicate_indexes =
+                Some(SortingLongCollection::new(limit, &self.tmp_dirs).map_err(sorting_error)?);
+        }
+        self.duplicate_indexes =
+            Some(SortingLongCollection::new(limit, &self.tmp_dirs).map_err(sorting_error)?);
+        if self.tag_duplicate_set_members {
+            self.representative_read_indices_for_duplicates = Some(
+                MemberSorter::newInstanceFromPaths(
+                    SpillMember,
+                    compare_members,
                     limit,
-                    &opts.tmp,
+                    &self.tmp_dirs,
                 )
-                .map_err(|e| sort_error(ch, e))?,
-            )
-        } else {
-            None
-        };
-        let mut indices = Indices {
-            duplicates,
-            optical,
-            members,
-            count: 0,
-        };
-        let mut group = vec![];
-        for (pairs, sort, message) in [
-            (
-                true,
-                &mut self.pairs,
-                "Traversing read pair information and detecting duplicates.",
-            ),
-            (
-                false,
-                &mut self.fragments,
-                "Traversing fragment information and detecting duplicates.",
-            ),
-        ] {
-            info(ch, &[s(message)])?;
-            sort.drain(ch, |ch, end| {
-                if group
-                    .first()
-                    .is_some_and(|first| !end.comparable(first, pairs))
-                {
-                    indices.mark(ch, caps, opts, libraries, &group, pairs)?;
-                    group.clear();
-                }
-                group.push(end);
-                Ok(())
-            })?;
-            if !group.is_empty() {
-                indices.mark(ch, caps, opts, libraries, &group, pairs)?;
-                group.clear();
-            }
-            sort.cleanup(ch)?;
-        }
-        info(ch, &[s("Sorting list of duplicate records.")])?;
-        indices
-            .duplicates
-            .doneAddingStartIteration()
-            .map_err(|e| sort_error(ch, e))?;
-        if let Some(optical) = &mut indices.optical {
-            optical
-                .doneAddingStartIteration()
-                .map_err(|e| sort_error(ch, e))?;
-        }
-        if let Some(members) = &mut indices.members {
-            members.doneAdding().map_err(|e| sort_error(ch, e))?;
-        }
-        Ok(indices)
-    }
-}
-
-impl Indices {
-    fn duplicate(&mut self, index: i64) -> Result<(), SortingError> {
-        self.duplicates.add(index)?;
-        self.count = self.count.wrapping_add(1);
-        Ok(())
-    }
-
-    fn mark<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        caps: &Caps,
-        opts: &Options,
-        libraries: &mut Libraries,
-        group: &[End],
-        pairs: bool,
-    ) -> Result<(), Fault> {
-        // On tied scores the first sorted end wins, even if all are negative.
-        let best = group
-            .iter()
-            .enumerate()
-            .max_by_key(|(i, e)| (e.score, std::cmp::Reverse(*i)))
-            .unwrap()
-            .0;
-        if !pairs {
-            let has_pair = group.iter().any(End::paired);
-            for (i, e) in group.iter().enumerate() {
-                if !e.paired() && (has_pair || i != best) {
-                    self.duplicate(e.index).map_err(|e| sort_error(ch, e))?;
-                }
-            }
-            return Ok(());
-        }
-        if group.len() == 1 {
-            libraries.count_set(group[0].library, 1, 0);
-            return Ok(());
-        }
-        let flags = opts.finder.find(ch, caps, group, best)?;
-        let size = group.len() as i32;
-        libraries.count_set(
-            group[0].library,
-            size,
-            flags.iter().filter(|&&f| f).count() as i32,
-        );
-        for (i, e) in group.iter().enumerate() {
-            let indexes =
-                std::iter::once(e.index).chain((e.index != e.mate_index).then_some(e.mate_index));
-            for index in indexes {
-                if i != best {
-                    self.duplicate(index).map_err(|e| sort_error(ch, e))?;
-                    if flags[i]
-                        && let Some(optical) = &mut self.optical
-                    {
-                        optical.add(index).map_err(|e| sort_error(ch, e))?;
-                    }
-                }
-                if let Some(members) = &mut self.members {
-                    members
-                        .add(Member {
-                            index: index as i32,
-                            representative: group[best].index as i32,
-                            size,
-                        })
-                        .map_err(|e| sort_error(ch, e))?;
-                }
-            }
+                .map_err(sorting_error)?,
+            );
         }
         Ok(())
     }
-}
 
-struct Cursor<'a> {
-    sorted: &'a mut SortingLongCollection,
-    next: i64,
-}
-
-impl<'a> Cursor<'a> {
-    fn new(sorted: &'a mut SortingLongCollection) -> Result<Self, SortingError> {
-        let mut cursor = Self {
-            sorted,
-            next: i64::MAX,
-        };
-        cursor.advance()?;
-        Ok(cursor)
-    }
-    fn advance(&mut self) -> Result<(), SortingError> {
-        self.next = if self.sorted.hasNext()? {
-            self.sorted.next()?
-        } else {
-            i64::MAX
-        };
-        Ok(())
-    }
-    fn marked(&mut self, index: i64, same: bool) -> Result<bool, SortingError> {
-        if index > self.next && !same {
-            self.advance()?;
-        }
-        Ok(index == self.next || index > self.next && same)
-    }
-}
-
-fn write_bam<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    opts: &Options,
-    caps: &Caps,
-    pg: &mut Programs,
-    libraries: &mut Libraries,
-    indices: &mut Indices,
-) -> Result<(), Fault> {
-    let mut inputs = Inputs::open(clp.ch, opts, false)?;
-    let header = inputs.header.clone();
-    let mut it = inputs.records(clp.ch)?;
-    let order = opts.assume.unwrap_or_else(|| header.getSortOrder());
-    let query = order == SortOrder::queryname;
-    let mut output_header = header
-        .tryClone()
-        .map_err(|e| hts::exception(clp.ch, e.className(), Some(e.getMessage())))?;
-    info(
-        clp.ch,
-        &[s("Reads are assumed to be ordered by: "), s(order.name())],
-    )?;
-    if let Some(assume) = opts.assume {
-        output_header.setSortOrder(assume);
-    }
-    if opts.assume == Some(SortOrder::queryname) {
-        output_header.setGroupOrder(GroupOrder::query);
-        output_header.setSortOrder(SortOrder::unknown);
-        info(
-            clp.ch,
-            &[s(
-                "Output will not be re-sorted. Output header will state SO:unknown GO:query",
-            )],
-        )?;
-    }
-    if !query && order != SortOrder::coordinate {
-        let assume = opts.assume.map_or("null", |v| v.name());
-        return Err(picard_exception(
-            clp.ch,
-            &JavaString::of(&format!(
-                "This program requires input that are either coordinate or query sorted (according to the header, or at least ASSUME_SORT_ORDER and the content.) Found ASSUME_SORT_ORDER={assume} and header sortorder={order}"
-            )),
-        ));
-    }
-    pg.chain(clp, caps, &mut output_header)?;
-    let ch = &mut *clp.ch;
-    let mut writer = hts::writer_with_header(ch, output_header.into(), &opts.output, &opts.common)?;
-    let body = writer.pipeline(ch, &opts.output, &opts.common, |ch, writer| {
-        let mut optical = indices
-            .optical
-            .as_mut()
-            .map(Cursor::new)
-            .transpose()
-            .map_err(|e| sort_error(ch, e))?;
-        let mut duplicates = Cursor::new(&mut indices.duplicates).map_err(|e| sort_error(ch, e))?;
-        let mut members = indices
-            .members
-            .as_mut()
-            .map(|m| m.iterator())
-            .transpose()
-            .map_err(|e| sort_error(ch, e))?;
-        let mut member = members
-            .as_mut()
-            .and_then(Iterator::next)
-            .transpose()
-            .map_err(|e| sort_error(ch, e))?;
-        let mut progress = Progress::new(ch, 10_000_000, "Written", "records", true)?;
-        let mut duplicate_name = None;
-        let mut member_name = None;
-        let mut last = (String::new(), 0);
-        let mut backwards = 0;
-        for (index, item) in (0i64..).zip(&mut it) {
-            let mut rec = item.map_err(|e| merge_error(ch, e))?;
-            let name = rec.getReadName();
-            let same = query && name == duplicate_name.as_deref();
-            let duplicate = duplicates
-                .marked(index, same)
-                .map_err(|e| sort_error(ch, e))?;
-            libraries
-                .record(&rec, duplicate)
-                .map_err(|e| error(ch, e))?;
-            let sequencing = optical
-                .as_mut()
-                .map(|c| c.marked(index, same))
-                .transpose()
-                .map_err(|e| sort_error(ch, e))?
-                .unwrap_or(false);
-            let same_member = query && name == member_name.as_deref();
-            if let Some(m) = member
-                && index > i64::from(m.index)
-                && !same_member
-                && let Some(next) = members.as_mut().and_then(Iterator::next)
+    pub fn generateDuplicateIndexes(&mut self, use_barcodes: bool, optical: bool) -> JResult<()> {
+        self.sortIndicesForDuplicates(optical)?;
+        let mut chunk = Vec::with_capacity(200);
+        let mut pairs = self
+            .pair_sort
+            .take()
+            .ok_or_else(|| missing("this.pairSort is null"))?;
+        for next in pairs.iterator()? {
+            let next = next.map_err(sorting_error)?;
+            if let Some(first) = chunk.first()
+                && !self.areComparableForDuplicates(first, &next, true, use_barcodes)?
             {
-                member = Some(next.map_err(|e| sort_error(ch, e))?);
+                self.handleChunk(&mut chunk)?;
+                chunk.clear();
             }
-            let tag = member.filter(|m| {
-                (index == i64::from(m.index) || (same_member && index > i64::from(m.index)))
-                    && !rec.isSecondaryOrSupplementary()
-                    && !rec.getReadUnmappedFlag()
-            });
-            if tag.is_some() && query {
-                member_name = name.map(str::to_owned);
+            chunk.push(next);
+        }
+        self.handleChunk(&mut chunk)?;
+        pairs.cleanup();
+
+        let mut fragments = self
+            .frag_sort
+            .take()
+            .ok_or_else(|| missing("this.fragSort is null"))?;
+        let (mut has_pairs, mut has_frags) = (false, false);
+        let mut first_fragment = true;
+        for next in fragments.iterator()? {
+            let next = next.map_err(sorting_error)?;
+            if first_fragment
+                || !self.areComparableForDuplicates(&chunk[0], &next, false, use_barcodes)?
+            {
+                if chunk.len() > 1 && has_frags {
+                    self.markDuplicateFragments(&chunk, has_pairs)?
+                }
+                first_fragment = false;
+                chunk.clear();
+                has_pairs = false;
+                has_frags = false;
             }
-            if duplicate && query {
-                duplicate_name = name.map(str::to_owned);
+            let paired = base_end(&next).isPaired();
+            has_pairs |= paired;
+            has_frags |= !paired;
+            chunk.push(next);
+        }
+        // The final call is unconditional in the original, including an empty stream.
+        self.markDuplicateFragments(&chunk, has_pairs)?;
+        fragments.cleanup();
+        self.finish_indices()
+    }
+    fn finish_indices(&mut self) -> JResult<()> {
+        self.duplicate_indexes
+            .as_mut()
+            .ok_or_else(|| missing("this.duplicateIndexes is null"))?
+            .doneAddingStartIteration()
+            .map_err(sorting_error)?;
+        if let Some(optical) = &mut self.optical_duplicate_indexes {
+            optical.doneAddingStartIteration().map_err(sorting_error)?
+        }
+        if self.tag_duplicate_set_members {
+            self.representative_read_indices_for_duplicates
+                .as_mut()
+                .ok_or_else(|| missing("this.representativeReadIndicesForDuplicates is null"))?
+                .doneAdding()
+                .map_err(sorting_error)?;
+        }
+        Ok(())
+    }
+    pub fn handleChunk(&mut self, chunk: &mut [Record]) -> JResult<()> {
+        if chunk.len() > 1 {
+            self.markDuplicatePairs(chunk)?;
+            if self.tag_duplicate_set_members {
+                self.addRepresentativeReadIndex(chunk)?
             }
-            rec.setDuplicateReadFlag(duplicate);
-            annotate(&mut rec, opts, duplicate, sequencing, tag).map_err(|e| error(ch, e))?;
-            if duplicate && opts.remove || sequencing && opts.remove_optical {
+        } else if chunk.len() == 1 {
+            Shared::addSingletonToCount(
+                self.library_id_generator
+                    .as_mut()
+                    .ok_or_else(|| missing("this.libraryIdGenerator is null"))?,
+            );
+        }
+        Ok(())
+    }
+    fn addRepresentativeReadOfDuplicateSet(
+        &mut self,
+        representative: i64,
+        size: i32,
+        index: i64,
+    ) -> JResult<()> {
+        let item = Member {
+            read_index_in_file: index as i32,
+            representative_read_index_in_file: representative as i32,
+            set_size: size,
+        };
+        self.representative_read_indices_for_duplicates
+            .as_mut()
+            .ok_or_else(|| missing("this.representativeReadIndicesForDuplicates is null"))?
+            .add(item)
+            .map_err(sorting_error)
+    }
+    fn addRepresentativeReadIndex(&mut self, chunk: &[Record]) -> JResult<()> {
+        let Some(keeper) = best_index(chunk) else {
+            return Ok(());
+        };
+        let best = base_end(&chunk[keeper]).read1_index_in_file;
+        for end in chunk.iter().map(base_end) {
+            self.addRepresentativeReadOfDuplicateSet(
+                best,
+                chunk.len() as i32,
+                end.read1_index_in_file,
+            )?;
+            if end.read1_index_in_file != end.read2_index_in_file {
+                self.addRepresentativeReadOfDuplicateSet(
+                    best,
+                    chunk.len() as i32,
+                    end.read2_index_in_file,
+                )?;
+            }
+        }
+        Ok(())
+    }
+    fn markDuplicatePairs(&mut self, chunk: &mut [Record]) -> JResult<()> {
+        let keeper = best_index(chunk);
+        if self
+            .optical_duplicate_finder
+            .parser
+            .read_name_regex
+            .is_some()
+        {
+            let mut locations: Vec<_> = chunk.iter().map(|r| base_end(r).ends).collect();
+            Shared::trackOpticalDuplicates(
+                &mut locations,
+                keeper,
+                &self.optical_duplicate_finder,
+                self.library_id_generator
+                    .as_mut()
+                    .ok_or_else(|| missing("this.libraryIdGenerator is null"))?,
+            )?;
+            for (r, location) in chunk.iter_mut().zip(locations) {
+                base_end_mut(r).is_optical_duplicate = location.is_optical_duplicate
+            }
+        }
+        for (i, end) in chunk.iter().map(base_end).enumerate() {
+            if Some(i) == keeper {
                 continue;
             }
-            if opts.add_pg {
-                let new = pg.get(
-                    rec.getStringAttribute("PG")
-                        .map_err(|e| error(ch, e.into()))?,
-                );
-                rec.setAttribute("PG", new.map(SAMTagValue::String))
-                    .map_err(|e| error(ch, e.into()))?;
+            let (one, two) = (end.read1_index_in_file, end.read2_index_in_file);
+            self.addIndexAsDuplicate(one)?;
+            if two != one {
+                self.addIndexAsDuplicate(two)?
             }
-            let chrom = rec.getReferenceName();
-            if last.0 != chrom {
-                last.0.clear();
-                last.0.push_str(chrom);
-            } else if chrom != "*" && rec.getAlignmentStart() < last.1 {
-                backwards += 1;
+            if end.is_optical_duplicate
+                && let Some(optical) = &mut self.optical_duplicate_indexes
+            {
+                optical.add(one).map_err(sorting_error)?;
+                if two != one {
+                    optical.add(two).map_err(sorting_error)?
+                }
             }
-            last.1 = rec.getAlignmentStart();
-            let report_name = if backwards > 1000 {
-                rec.getReadName().map(str::to_owned)
+        }
+        Ok(())
+    }
+    pub fn markDuplicateFragments(
+        &mut self,
+        chunk: &[Record],
+        contains_pairs: bool,
+    ) -> JResult<()> {
+        let keeper = if contains_pairs {
+            None
+        } else {
+            best_index(chunk)
+        };
+        for (i, end) in chunk.iter().map(base_end).enumerate() {
+            if Some(i) != keeper && !(contains_pairs && end.isPaired()) {
+                self.addIndexAsDuplicate(end.read1_index_in_file)?;
+            }
+        }
+        Ok(())
+    }
+}
+fn base_end_mut(record: &mut Record) -> &mut Plain {
+    match record {
+        Record::Plain(x) => x,
+        Record::Barcoded(x) => x,
+    }
+}
+
+impl MarkDuplicates {
+    fn buildSortedReadEndLists(&mut self, barcodes: bool) -> NativeResult<()> {
+        let size = if barcodes {
+            Barcoded::getSizeOf()
+        } else {
+            Plain::getSizeOf()
+        };
+        self.io.max_records =
+            Some(((self.max_memory / i64::from(size)) as i32 / 2).min(i32::MAX - 32));
+        let limit =
+            ((self.max_memory as f64 * self.sorting_collection_size_ratio / f64::from(size))
+                as i32)
+                .min(i32::MAX - 32);
+        let codec = || SpillEnds {
+            barcoded: barcodes,
+            force: self.flow_arguments.FLOW_USE_END_IN_UNPAIRED_READS,
+        };
+        let mut pairs = EndSorter::new(codec(), limit, &self.tmp_dirs)?;
+        let mut fragments = EndSorter::new(codec(), limit, &self.tmp_dirs)?;
+        let mut owners = InputReaders::default();
+        let input = self.shared.openInputs(true, &mut owners)?;
+        let header = input.header;
+        let order = header.getSortOrder();
+        let mut tmp: Box<dyn EndMap<Record>> = if order == SortOrder::queryname {
+            Box::new(MemoryMap::default())
+        } else {
+            Box::new(DiskMap::new(self.max_file_handles, codec().codec())?)
+        };
+        let flow = self.flow_arguments.FLOW_MODE;
+        self.library_id_generator
+            .get_or_insert_with(|| LibraryIdGenerator::withFlowMetrics(&header, flow));
+        let mut records = input.iterator;
+        let mut index = 0i64;
+        let mut duplicate_index = i64::MAX;
+        let mut previous = None;
+        let mut programs = HashSet::new();
+        while records.hasNext() {
+            let Some(row) = records.next() else { break };
+            let rec = row?;
+            if self.shared.program_record_id.is_some() {
+                let pg = rec.getStringAttribute("PG")?;
+                if self
+                    .shared
+                    .pg_ids_seen
+                    .last()
+                    .is_none_or(|x| x.as_deref() != pg)
+                    && programs.insert(pg.map(str::to_owned))
+                {
+                    self.shared.pg_ids_seen.push(pg.map(str::to_owned));
+                }
+            }
+            if order == SortOrder::queryname {
+                let name = read_name(&rec)?;
+                if Some(name) != previous.as_deref() {
+                    previous = Some(name.to_owned());
+                    duplicate_index = index
+                }
+            }
+            if rec.getReadUnmappedFlag() {
+                if rec.getReferenceIndex()? == -1 && order == SortOrder::coordinate {
+                    break;
+                }
+            } else if !rec.isSecondaryOrSupplementary() {
+                let idx = if order == SortOrder::queryname {
+                    duplicate_index
+                } else {
+                    index
+                };
+                if flow {
+                    // The flow helper rejects mapped pairs before returning a fragment.
+                    let mut context = FlowContext::new(self);
+                    let mut helper = MarkDuplicatesForFlowHelper::new(&mut context)?;
+                    let end = helper
+                        .buildReadEnds(
+                            Some(&header),
+                            idx,
+                            Some(Rc::new(RefCell::new(rec))),
+                            barcodes,
+                        )?
+                        .ok_or_else(|| missing("fragmentEnd is null"))?;
+                    fragments.add(Rc::unwrap_or_clone(end).into_inner())?;
+                } else {
+                    let fragment = self.buildReadEnds(Some(&header), idx, &rec, barcodes)?;
+                    let mate_ref = base_end(&fragment).read2_reference_index;
+                    let mate_pos = base_end(&fragment).read1_coordinate;
+                    let paired = rec.getReadPairedFlag() && !rec.getMateUnmappedFlag()?;
+                    let pending = paired.then(|| fragment.clone());
+                    fragments.add(fragment)?;
+                    if let Some(single) = pending {
+                        let group=rec.getReadGroup()?.ok_or_else(||missing(r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getReadGroupId()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#))?;
+                        let mut key = String::from(group.getReadGroupId().unwrap_or("null"));
+                        key.push_str(rec.getReadName().unwrap_or("null"));
+                        let reference = rec.getReferenceIndex()?;
+                        if let Some(mut ends) = tmp.remove(reference, &key)? {
+                            self.join_pair(&mut ends, &rec, idx, reference, mate_pos)?;
+                            pairs.add(ends)?;
+                        } else {
+                            tmp.put(mate_ref, key, single)?;
+                        }
+                    }
+                }
+            }
+            index = index.wrapping_add(1);
+        }
+        records.close();
+        pairs.doneAdding()?;
+        fragments.doneAdding()?;
+        self.pair_sort = Some(pairs);
+        self.frag_sort = Some(fragments);
+        Ok(())
+    }
+    fn join_pair(
+        &self,
+        pair: &mut Record,
+        rec: &SAMRecord,
+        index: i64,
+        reference: i32,
+        coordinate: i32,
+    ) -> JResult<()> {
+        let first = rec.getFirstOfPairFlag().map_err(record_error)?;
+        let reverse = rec.getReadNegativeStrandFlag();
+        let negative = base_end(pair).orientation == ReadEnds::R;
+        base_end_mut(pair).orientation_for_optical_duplicates = if first {
+            ReadEnds::getOrientationByte(reverse, negative)
+        } else {
+            ReadEnds::getOrientationByte(negative, reverse)
+        };
+        if let Record::Barcoded(b) = pair {
+            if first {
+                b.read_one_barcode = self.getReadOneBarcodeValue(rec)?
+            } else {
+                b.read_two_barcode = self.getReadTwoBarcodeValue(rec)?
+            }
+        }
+        let e = base_end_mut(pair);
+        let original = (e.read1_reference_index, e.read1_coordinate);
+        if (reference, coordinate) >= original {
+            e.read2_reference_index = reference;
+            e.read2_coordinate = coordinate;
+            e.read2_index_in_file = index;
+            e.orientation = ReadEnds::getOrientationByte(negative, reverse);
+            if (reference, coordinate) == original && e.orientation == ReadEnds::RF {
+                e.orientation = ReadEnds::FR
+            }
+        } else {
+            e.read2_reference_index = e.read1_reference_index;
+            e.read2_coordinate = e.read1_coordinate;
+            e.read2_index_in_file = e.read1_index_in_file;
+            e.read1_reference_index = reference;
+            e.read1_coordinate = coordinate;
+            e.read1_index_in_file = index;
+            e.orientation = ReadEnds::getOrientationByte(reverse, negative);
+        }
+        let score = self.getReadDuplicateScore(rec, Some(pair))?;
+        base_end_mut(pair).score = base_end(pair).score.wrapping_add(score);
+        Ok(())
+    }
+}
+fn read_name(rec: &SAMRecord) -> JResult<&str> {
+    rec.getReadName().ok_or_else(||missing(r#"Cannot invoke "String.equals(Object)" because the return value of "htsjdk.samtools.SAMRecord.getReadName()" is null"#))
+}
+
+struct FlowContext<'a> {
+    md: &'a mut MarkDuplicates,
+    fragments: Option<EndStream<'a>>,
+}
+impl<'a> FlowContext<'a> {
+    fn new(md: &'a mut MarkDuplicates) -> Self {
+        Self {
+            md,
+            fragments: None,
+        }
+    }
+}
+impl MarkDuplicatesHelper for FlowContext<'_> {
+    fn generateDuplicateIndexes(&mut self, barcodes: bool, optical: bool) -> JResult<()> {
+        self.md.generateDuplicateIndexes(barcodes, optical)
+    }
+    fn buildReadEnds(
+        &mut self,
+        h: Option<&SAMFileHeader>,
+        i: i64,
+        r: Option<Rc<RefCell<SAMRecord>>>,
+        b: bool,
+    ) -> JResult<Option<SharedReadEnds>> {
+        let rec=r.ok_or_else(||missing(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReferenceIndex()" because "rec" is null"#))?;
+        let out = self.md.buildReadEnds(h, i, &rec.borrow(), b)?;
+        Ok(Some(Rc::new(RefCell::new(out))))
+    }
+    fn getReadDuplicateScore(
+        &mut self,
+        r: Option<Rc<RefCell<SAMRecord>>>,
+        p: Option<SharedReadEnds>,
+    ) -> JResult<i16> {
+        let rec = r.ok_or_else(|| missing("rec is null"))?;
+        let end = p.as_ref().map(|e| e.borrow());
+        self.md.getReadDuplicateScore(&rec.borrow(), end.as_deref())
+    }
+}
+impl FlowHost for FlowContext<'_> {
+    fn flow_arguments(&self) -> &MarkDuplicatesForFlowArgumentCollection {
+        &self.md.flow_arguments
+    }
+    fn sort_indices_for_duplicates(&mut self, optical: bool) -> JResult<()> {
+        self.md.sortIndicesForDuplicates(optical)
+    }
+    fn pairs_have_next(&mut self) -> JResult<bool> {
+        let s = self
+            .md
+            .pair_sort
+            .as_mut()
+            .ok_or_else(|| missing("this.pairSort is null"))?;
+        Ok(s.iterator()?
+            .next()
+            .transpose()
+            .map_err(sorting_error)?
+            .is_some())
+    }
+    fn cleanup_pairs(&mut self) -> JResult<()> {
+        if let Some(mut s) = self.md.pair_sort.take() {
+            s.cleanup()
+        }
+        Ok(())
+    }
+    fn next_fragment(&mut self) -> JResult<Option<SharedReadEnds>> {
+        let stream = self
+            .fragments
+            .as_mut()
+            .ok_or_else(|| missing("this.fragSort is null"))?;
+        Ok(stream
+            .next()
+            .transpose()
+            .map_err(sorting_error)?
+            .map(|x| Rc::new(RefCell::new(x))))
+    }
+    fn mark_duplicate_fragments(&mut self, chunk: &[SharedReadEnds], pairs: bool) -> JResult<()> {
+        let items: Vec<_> = chunk.iter().map(|x| x.borrow().clone()).collect();
+        self.md.markDuplicateFragments(&items, pairs)
+    }
+    fn cleanup_fragments(&mut self) -> JResult<()> {
+        self.fragments = None;
+        Ok(())
+    }
+    fn finish_indices(&mut self) -> JResult<()> {
+        self.md.finish_indices()
+    }
+}
+
+impl MarkDuplicates {
+    fn reportMemoryStats(&self, stage: &str) {
+        // Native allocations have no JVM heap counters. Only collect the
+        // resident size when memory logging is requested.
+        if std::env::var_os("RUPICARD_LOG_MEMORY").is_some()
+            && let Ok(status) = std::fs::read_to_string("/proc/self/status")
+            && let Some(rss) = status.lines().find(|s| s.starts_with("VmRSS:"))
+        {
+            eprintln!("{stage} {rss} maxMemory: {}", self.max_memory);
+        }
+    }
+    pub fn doWork(&mut self) -> NativeResult<i32> {
+        self.execute().map_err(|error| {
+            super::simple_mark_duplicates_with_mate_cigar::with_exception_class(
+                error,
+                self.io.reference.as_deref(),
+            )
+        })
+    }
+    fn execute(&mut self) -> NativeResult<i32> {
+        IOUtil::assertInputsAreValid(&self.shared.inputs)?;
+        IOUtil::assertFileIsWritable(&self.output)?;
+        IOUtil::assertFileIsWritable(&self.metrics)?;
+        let barcodes = self.barcode_tag.is_some()
+            || self.read_one_barcode_tag.is_some()
+            || self.read_two_barcode_tag.is_some();
+        let flow = self.flow_arguments.FLOW_MODE;
+        if flow {
+            MarkDuplicatesForFlowHelper::new(&mut FlowContext::new(self))?;
+        }
+        if self.tmp_dirs.is_empty() {
+            self.tmp_dirs.push(std::env::temp_dir())
+        }
+        self.reportMemoryStats("Start of doWork");
+        self.buildSortedReadEndLists(barcodes)?;
+        self.reportMemoryStats("After buildSortedReadEndLists");
+        let tag = self.tagging_policy.as_deref() != Some("DontTag");
+        let optical = self.remove_sequencing_duplicates || tag;
+        if flow {
+            let mut fragments = self
+                .frag_sort
+                .take()
+                .ok_or_else(|| missing("this.fragSort is null"))?;
+            {
+                let mut host = FlowContext::new(self);
+                host.fragments = Some(fragments.iterator()?);
+                MarkDuplicatesForFlowHelper::new(&mut host)?
+                    .generateDuplicateIndexes(barcodes, optical)?;
+            }
+            fragments.cleanup();
+        } else {
+            self.generateDuplicateIndexes(barcodes, optical)?;
+        }
+        self.reportMemoryStats("After generateDuplicateIndexes");
+        let mut owners = InputReaders::default();
+        let input = self.shared.openInputs(false, &mut owners)?;
+        let header = input.header;
+        let mut records = input.iterator;
+        let order = header.getSortOrder();
+        let mut output = header.tryClone()?;
+        let assumed = self.shared.assume_sort_order;
+        if assumed == Some(SortOrder::queryname) {
+            output.setGroupOrder(GroupOrder::query);
+            output.setSortOrder(SortOrder::unknown);
+        }
+        if !matches!(
+            assumed.unwrap_or(order),
+            SortOrder::coordinate | SortOrder::queryname
+        ) {
+            let assumed = assumed.map_or("null", |x| x.name());
+            return Err(Box::new(JavaException{class:"picard.PicardException",message:Some(format!("This program requires input that are either coordinate or query sorted (according to the header, or at least ASSUME_SORT_ORDER and the content.) Found ASSUME_SORT_ORDER={assumed} and header sortorder={}",order.name()).into())}));
+        }
+        for comment in &self.comments {
+            output.addComment(comment);
+        }
+        let programs = self.shared.getChainedPgIds(&mut output)?;
+        let mut writer = self.io.writer(output, true, &self.output)?;
+        let body = (|| -> NativeResult<()> {
+            let mut index = 0i64;
+            let mut opt = first_index(self.optical_duplicate_indexes.as_mut())?;
+            let mut dup = first_index(self.duplicate_indexes.as_mut())?;
+            let mut member = Member {
+                read_index_in_file: -1,
+                set_size: -1,
+                representative_read_index_in_file: -1,
+            };
+            let mut members = if self.tag_duplicate_set_members {
+                let mut iter = self
+                    .representative_read_indices_for_duplicates
+                    .as_mut()
+                    .ok_or_else(|| missing("this.representativeReadIndicesForDuplicates is null"))?
+                    .iterator()?;
+                if let Some(m) = iter.next() {
+                    member = m?;
+                }
+                Some(iter)
             } else {
                 None
             };
-            writer.add_owned(ch, rec, &opts.output)?;
-            if progress.tick(ch)? {
-                writer.sync(ch, &opts.output)?;
-                progress.report(ch, CLASS, &last.0, last.1, report_name.as_deref())?;
+            let mut last_dup = None;
+            let mut last_member = None;
+            let libs = self
+                .library_id_generator
+                .as_mut()
+                .ok_or_else(|| missing("this.libraryIdGenerator is null"))?;
+            let indexes = self
+                .duplicate_indexes
+                .as_mut()
+                .ok_or_else(|| missing("this.duplicateIndexes is null"))?;
+            while records.hasNext() {
+                let Some(row) = records.next() else { break };
+                let mut rec = row?;
+                let mut metrics = Shared::addReadToLibraryMetrics(&rec, &header, libs, flow)?;
+                dup =
+                    Self::nextIndexIfNeeded(order, index, dup, last_dup.as_deref(), &rec, indexes)?;
+                let is_duplicate = at_index(order, index, dup, &rec, last_dup.as_deref())?;
+                rec.setDuplicateReadFlag(is_duplicate);
+                if is_duplicate {
+                    metrics.addDuplicateReadToMetrics(&rec)?
+                }
+                if let Some(ids) = &mut self.optical_duplicate_indexes {
+                    opt =
+                        Self::nextIndexIfNeeded(order, index, opt, last_dup.as_deref(), &rec, ids)?;
+                }
+                let is_optical = at_index(order, index, opt, &rec, last_dup.as_deref())?;
+                if self.clear_dt {
+                    rec.setAttribute("DT", None)?;
+                }
+                if tag
+                    && is_duplicate
+                    && (is_optical || self.tagging_policy.as_deref() == Some("All"))
+                {
+                    let kind = if is_optical {
+                        DuplicateType::SEQUENCING
+                    } else {
+                        DuplicateType::LIBRARY
+                    };
+                    rec.setAttribute("DT", SAMTagValue::String(kind.code().into()))?;
+                }
+                if let Some(iter) = &mut members {
+                    if index > i64::from(member.read_index_in_file)
+                        && (order == SortOrder::coordinate
+                            || Some(read_name(&rec)?) != last_member.as_deref())
+                        && let Some(m) = iter.next()
+                    {
+                        member = m?;
+                    }
+                    if at_index(
+                        order,
+                        index,
+                        i64::from(member.read_index_in_file),
+                        &rec,
+                        last_member.as_deref(),
+                    )? && !rec.isSecondaryOrSupplementary()
+                        && !rec.getReadUnmappedFlag()
+                    {
+                        rec.setAttribute(
+                            "DI",
+                            SAMTagValue::Integer(member.representative_read_index_in_file),
+                        )?;
+                        rec.setAttribute("DS", SAMTagValue::Integer(member.set_size))?;
+                        last_member = rec.getReadName().map(str::to_owned);
+                    }
+                }
+                if self.barcode_tag.is_some() {
+                    UmiUtil::setMolecularIdentifier(
+                        Some(&mut rec),
+                        Some(""),
+                        self.molecular_identifier_tag.as_deref(),
+                        self.duplex_umi,
+                    )
+                    .map_err(|e| e.as_exception())?;
+                }
+                if is_duplicate {
+                    last_dup = rec.getReadName().map(str::to_owned)
+                }
+                index = index.wrapping_add(1);
+                if self.remove_duplicates && is_duplicate
+                    || self.remove_sequencing_duplicates && is_optical
+                {
+                    continue;
+                }
+                if self.add_pg_tag_to_reads
+                    && let Some(pg) = &programs
+                {
+                    let prior = rec.getStringAttribute("PG")?.map(str::to_owned);
+                    rec.setAttribute("PG", pg.get(&prior).cloned().map(SAMTagValue::String))?;
+                }
+                writer.addAlignment(rec)?;
             }
+            records.close();
+            indexes.cleanup();
+            drop(members);
+            if let Some(reps) = &mut self.representative_read_indices_for_duplicates {
+                reps.cleanup()
+            }
+            self.reportMemoryStats("Before output close");
+            Ok(())
+        })();
+        // A close failure must not replace the exception from the write loop.
+        let close = writer.close();
+        body?;
+        close?;
+        self.reportMemoryStats("After output close");
+        let mut file = DuplicationMetricsFile::new();
+        for h in self.headers.getHeaders() {
+            file.addHeader(h.clone());
         }
-        writer.sync(ch, &opts.output)?;
-        info(ch, &[s("Writing complete. Closing input iterator.")])?;
-        it.close();
-        info(ch, &[s("Duplicate Index cleanup.")])?;
-        indices.duplicates.cleanup();
-        drop(members);
-        if let Some(collection) = &mut indices.members {
-            info(ch, &[s("Representative read Index cleanup.")])?;
-            collection.cleanup();
-        }
-        info(ch, &[s("Getting Memory Stats.")])?;
-        memory(ch, "Before output close")?;
-        Ok(())
-    });
-    // try-with-resources also finalizes a partial BAM on an iteration error.
-    let close = writer.close(ch, &opts.output);
-    if let (Err(Fault::Thrown(primary)), Err(Fault::Thrown(secondary))) = (&body, &close) {
-        runtime::token_suppress(ch, primary.id, secondary.id)?;
+        Shared::finalizeAndWriteMetrics(
+            self.library_id_generator
+                .as_mut()
+                .ok_or_else(|| missing("this.libraryIdGenerator is null"))?,
+            &mut file,
+            &self.metrics,
+        )?;
+        Ok(0)
     }
-    body.and(close)
+}
+fn first_index(ids: Option<&mut SortingLongCollection>) -> Result<i64, SortingError> {
+    if let Some(ids) = ids
+        && ids.hasNext()?
+    {
+        return ids.next();
+    }
+    Ok(i64::MAX)
+}
+fn at_index(
+    order: SortOrder,
+    index: i64,
+    next: i64,
+    rec: &SAMRecord,
+    last: Option<&str>,
+) -> JResult<bool> {
+    Ok(index == next
+        || (order == SortOrder::queryname && index > next && Some(read_name(rec)?) == last))
 }
 
-fn annotate(
-    rec: &mut SAMRecord,
-    opts: &Options,
-    duplicate: bool,
-    sequencing: bool,
-    member: Option<Member>,
-) -> Result<(), SAMRecordError> {
-    if opts.clear_dt {
-        rec.setAttribute("DT", None)?;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn casts_in_sort_order_precede_the_library_shortcut() {
+        let a = Record::Plain(Plain::new());
+        let mut b = Plain::new();
+        b.library_id = 1;
+        let b = Record::Plain(b);
+        let m = MarkDuplicates::new();
+        assert!(!m.areComparableForDuplicates(&a, &b, true, true).unwrap());
+        assert_eq!(
+            ReadEndsMDComparator::new(true)
+                .compare(&a, &b)
+                .unwrap_err()
+                .class,
+            "java.lang.ClassCastException"
+        );
+        assert_eq!(
+            ReadEndsMDComparator::new(false).compare(&a, &b).unwrap(),
+            -1
+        );
     }
-    if duplicate && opts.tagging != "DontTag" && (sequencing || opts.tagging == "All") {
-        let code = if sequencing { "SQ" } else { "LB" };
-        rec.setAttribute("DT", SAMTagValue::String(code.to_owned()))?;
+
+    #[test]
+    fn barcode_and_file_index_compare_while_coordinates_wrap() {
+        let mut a = Barcoded::new();
+        let mut b = Barcoded::new();
+        a.barcode = i32::MAX;
+        b.barcode = -1;
+        a.read1_coordinate = i32::MAX;
+        b.read1_coordinate = -1;
+        a.read1_index_in_file = i64::MIN;
+        b.read1_index_in_file = i64::MAX;
+        let cmp = |x: &Barcoded, y: &Barcoded| {
+            ReadEndsMDComparator::new(true)
+                .compare(&Record::Barcoded(x.clone()), &Record::Barcoded(y.clone()))
+                .unwrap()
+        };
+        assert_eq!(cmp(&a, &b), 1);
+        a.barcode = b.barcode;
+        assert_eq!(cmp(&a, &b), i32::MIN);
+        a.read1_coordinate = b.read1_coordinate;
+        assert_eq!(cmp(&a, &b), -1);
     }
-    if let Some(m) = member {
-        rec.setAttribute("DI", SAMTagValue::Integer(m.representative))?;
-        rec.setAttribute("DS", SAMTagValue::Integer(m.size))?;
+
+    #[test]
+    fn queryname_advances_at_most_one_index_for_a_new_name() {
+        let mut rec = SAMRecord::new(None);
+        rec.setReadName("same");
+        let mut ids = SortingLongCollection::new(8, [std::env::temp_dir()]).unwrap();
+        for i in [3, 2] {
+            ids.add(i).unwrap()
+        }
+        ids.doneAddingStartIteration().unwrap();
+        let mut check = |order, last| {
+            MarkDuplicates::nextIndexIfNeeded(order, 10, 1, last, &rec, &mut ids).unwrap()
+        };
+        assert_eq!(check(SortOrder::queryname, Some("same")), 1);
+        assert_eq!(check(SortOrder::queryname, Some("other")), 2);
+        assert_eq!(check(SortOrder::coordinate, Some("same")), 3);
+        assert_eq!(check(SortOrder::coordinate, None), i64::MAX);
     }
-    Ok(())
 }

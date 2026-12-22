@@ -330,7 +330,7 @@ impl<I: CloseableIterator<Item = Result<SAMRecord, SortingError>>> CloseableIter
 
 // RuHTSJDK's Display often prints just the message. Keep the exception
 // type and the nullable message at the Picard command boundary.
-fn with_exception_class(
+pub(super) fn with_exception_class(
     error: Box<dyn std::error::Error>,
     reference: Option<&std::path::Path>,
 ) -> Box<dyn std::error::Error> {

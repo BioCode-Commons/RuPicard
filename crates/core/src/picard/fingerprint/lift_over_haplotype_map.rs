@@ -1,89 +1,73 @@
-//! Port of `picard/fingerprint/LiftOverHaplotypeMap.java` (owner: T25).
-
-use super::{haplotype_block::Block, haplotype_map::HaplotypeMap};
-use crate::helpers::{hts_records::exception, hts_vcf::file};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
+//! Port of picard/fingerprint/LiftOverHaplotypeMap.java.
+use super::{haplotype_block::HaplotypeBlock, haplotype_map::HaplotypeMap, snp::NativeSnp};
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::{
-    samtools::{
-        SAMFileHeader,
-        liftover::{ChainError, LiftOver},
-        util::Interval,
-    },
+    samtools::{SAMFileHeader, liftover::LiftOver, util::Interval},
     variant::utils::SAMSequenceDictionaryExtractor,
 };
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::{bytes, runtime};
+use std::{cell::RefCell, path::Path, rc::Rc};
 
-const CLASS: &str = "picard.fingerprint.LiftOverHaplotypeMap";
-#[derive(Default)]
+pub const LIFTOVER_FAILED_FOR_ONE_OR_MORE_SNPS: i32 = 101;
 pub struct LiftOverHaplotypeMap;
-
-fn chain_error<T: Transport>(ch: &mut Channel<T>, e: ChainError) -> Fault {
-    exception(ch, e.className(), Some(e.getMessage().to_owned()))
-}
-
-impl<T: Transport> Program<T> for LiftOverHaplotypeMap {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = file(clp, CLASS, "INPUT")?;
-        let dict = file(clp, CLASS, "SEQUENCE_DICTIONARY")?;
-        let chain = file(clp, CLASS, "CHAIN")?;
-        let output = file(clp, CLASS, "OUTPUT")?;
-        let ch = &mut *clp.ch;
-        for path in [&input, &dict, &chain] {
-            bytes::assert_file_is_readable(ch, path)?;
-        }
-        bytes::assert_file_is_writable(ch, &output)?;
-        let lift = LiftOver::new(chain.to_string_lossy()).map_err(|e| chain_error(ch, e))?;
-        let from = HaplotypeMap::read(ch, &input)?;
-        let dictionary = SAMSequenceDictionaryExtractor::extractDictionary(dict.to_string_lossy())
-            .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?
-            .ok_or_else(|| Fault::Internal("missing dictionary".into()))?;
-        lift.validateToSequences(&dictionary)
-            .map_err(|e| chain_error(ch, e))?;
-        let mut to = HaplotypeMap::new(SAMFileHeader::withSequenceDictionary(dictionary));
-        let mut failed = false;
-        for block in from.blocks {
-            let mut lifted = Block::new(block.maf);
-            for mut snp in block.snps {
-                let locus = Interval::new(snp.chrom.as_str(), snp.pos, snp.pos);
-                if let Some(target) = lift.liftOver(&locus).map_err(|e| chain_error(ch, e))? {
-                    snp.chrom = target
-                        .getContig()
-                        .ok_or_else(|| Fault::Internal("target has no contig".into()))?
-                        .to_owned();
-                    snp.pos = target.getStart();
-                    lifted.add(ch, snp)?;
-                } else {
-                    failed = true;
-                    runtime::log(
-                        ch,
-                        CLASS,
-                        runtime::Level::Warning,
-                        None,
-                        &[
-                            Value::Str(JavaString::of(&format!(
-                                "Liftover failed for {}({}:",
-                                snp.name, snp.chrom
-                            ))),
-                            Value::Int(snp.pos),
-                            Value::Str(JavaString::of(")")),
-                        ],
+#[allow(non_snake_case)]
+impl LiftOverHaplotypeMap {
+    pub fn doWork(
+        &self,
+        input: &str,
+        output: &str,
+        dictionary: &str,
+        chain: &str,
+    ) -> NativeResult<i32> {
+        check_files(&[input, dictionary, chain], Some(output))?;
+        let lift = LiftOver::new(chain)?;
+        let from = HaplotypeMap::from_file(Some(Path::new(input)))?;
+        let dictionary = SAMSequenceDictionaryExtractor::extractDictionary(dictionary)?
+            .ok_or("java.lang.NullPointerException: missing dictionary")?;
+        lift.validateToSequences(&dictionary)?;
+        let header = Rc::new(RefCell::new(SAMFileHeader::withSequenceDictionary(
+            dictionary,
+        )));
+        let mut to = HaplotypeMap::new(header)?;
+        let mut any_failed = false;
+        for item in from.getHaplotypes().values() {
+            let item = item.ok_or("java.lang.NullPointerException: fromHaplotypeBlock is null")?;
+            let source = item.borrow();
+            let mut dest = HaplotypeBlock::new(source.getMaf());
+            for snp in source.getSnps().values() {
+                let chrom = snp
+                    .getChrom()
+                    .ok_or("java.lang.NullPointerException: missing chromosome")?
+                    .to_string_lossy();
+                let interval = Interval::new(chrom.as_str(), snp.getPos(), snp.getPos());
+                if let Some(target) = lift.liftOver(&interval)? {
+                    let s = NativeSnp::new(
+                        snp.getName(),
+                        target.getContig().map(|v| Rc::new(v.into())),
+                        target.getStart(),
+                        snp.getAllele1(),
+                        snp.getAllele2(),
+                        snp.getMaf(),
+                        Some(snp.getFingerprintPanels()),
                     )?;
+                    dest.addSnp(Some(Rc::new(s)))?;
+                } else {
+                    any_failed = true;
+                    eprintln!(
+                        "Liftover failed for {}({}:{})",
+                        snp.getName()
+                            .map_or_else(|| "null".to_owned(), |s| s.to_string_lossy()),
+                        chrom,
+                        snp.getPos()
+                    );
                 }
             }
-            // The output traversal is sorted, but validation sees the new
-            // map's iteration order first.
-            if lifted.snps.len() > 1 {
-                HaplotypeMap::order_snps(ch, std::slice::from_mut(&mut lifted))?;
-            }
-            to.add(ch, lifted)?;
+            to.addHaplotype(Some(Rc::new(RefCell::new(dest))))?;
         }
-        ch.flush()?;
-        to.write(ch, &output)?;
-        Ok(if failed { 101 } else { 0 })
+        to.writeToFile(Path::new(output))?;
+        Ok(if any_failed {
+            LIFTOVER_FAILED_FOR_ONE_OR_MORE_SNPS
+        } else {
+            0
+        })
     }
 }

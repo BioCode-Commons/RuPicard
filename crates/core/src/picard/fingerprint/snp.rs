@@ -9,8 +9,6 @@ pub(super) struct Snp {
     pub pos: i32,
     pub name: String,
     pub alleles: [u8; 2],
-    pub maf: f64,
-    pub panels: String,
 }
 
 impl Snp {

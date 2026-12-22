@@ -1,23 +1,67 @@
-//! Port of `picard/analysis/directed/CollectTargetedPcrMetrics.java` (owner: T18).
-
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::wire::JavaString;
-
-use super::collect_targeted_metrics::{run, validate};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-
+//! Port of picard/analysis/directed/CollectTargetedPcrMetrics.java (owner: T18).
+#![allow(non_snake_case)]
+use super::{
+    collect_targeted_metrics::{CollectTargetedMetrics, PanelOptions},
+    target_metrics_collector::TargetMetricsCollector,
+    targeted_pcr_metrics_collector::TargetedPcrMetricsCollector,
+};
+use crate::picard::{
+    analysis::metric_accumulation_level::MetricAccumulationLevel,
+    cmdline::command_line_program::NativeResult,
+};
+use ruhtsjdk::htsjdk::samtools::{
+    SAMReadGroupRecord, reference::ReferenceSequenceFile, util::IntervalList,
+};
+use std::path::PathBuf;
 #[derive(Default)]
-pub struct CollectTargetedPcrMetrics;
-
-impl<T: Transport> Program<T> for CollectTargetedPcrMetrics {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        validate(clp)
+pub struct CollectTargetedPcrMetrics {
+    pub base: PanelOptions,
+    pub AMPLICON_INTERVALS: PathBuf,
+    pub CUSTOM_AMPLICON_SET_NAME: Option<String>,
+}
+impl CollectTargetedMetrics for CollectTargetedPcrMetrics {
+    fn getProbeIntervals(&self) -> NativeResult<IntervalList> {
+        Ok(IntervalList::fromFile(&self.AMPLICON_INTERVALS)?)
     }
-
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        run::<Self, _>(clp)
+    fn getProbeSetName(&self) -> String {
+        self.CUSTOM_AMPLICON_SET_NAME
+            .clone()
+            .unwrap_or_else(|| Self::renderProbeNameFromFile(&self.AMPLICON_INTERVALS))
+    }
+    fn options(&self) -> &PanelOptions {
+        &self.base
+    }
+    fn makeCollector(
+        &self,
+        accumulation: &[MetricAccumulationLevel],
+        groups: &[SAMReadGroupRecord],
+        reference: Option<&mut dyn ReferenceSequenceFile>,
+        per_target: Option<PathBuf>,
+        per_base: Option<PathBuf>,
+        targets: &IntervalList,
+        probes: &IntervalList,
+        name: Option<String>,
+        near: i32,
+    ) -> NativeResult<TargetMetricsCollector> {
+        let p = &self.base;
+        Ok(TargetedPcrMetricsCollector::newWithOptions(
+            accumulation,
+            groups,
+            reference,
+            per_target,
+            per_base,
+            targets,
+            probes,
+            name,
+            near,
+            p.MINIMUM_MAPPING_QUALITY,
+            p.MINIMUM_BASE_QUALITY,
+            p.CLIP_OVERLAPPING_READS,
+            true,
+            p.INCLUDE_INDELS,
+            p.COVERAGE_CAP,
+            p.SAMPLE_SIZE,
+        )?
+        .inner)
     }
 }

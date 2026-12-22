@@ -1,79 +1,83 @@
-//! Port of `picard/analysis/MeanQualityByCycle.java` (owner: T10).
+/*
+ * The MIT License
+ *
+ * Copyright (c) 2009 The Broad Institute
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
 
-use ruhtsjdk::htsjdk::samtools::SAMRecord;
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::wire::JavaString;
-
+#![allow(non_snake_case)]
 use super::histogram_generator::HistogramGenerator;
-use super::single_pass_sam_program::{
-    Chart, Collector, Filters, Metrics, ReadError, run, validate_chart,
-};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
+use super::single_pass_sam_program::{CycleOutput, SinglePassCollector};
+use crate::picard::cmdline::command_line_program::NativeResult;
+use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, reference::ReferenceSequence};
 
-const CLASS: &str = "picard.analysis.MeanQualityByCycle";
-
-#[derive(Default)]
-pub struct MeanQualityByCycle;
-
-impl<T: Transport> Program<T> for MeanQualityByCycle {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        validate_chart(clp, CLASS)
-    }
-
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        run::<Means, _>(clp)
-    }
-}
-
-struct Means {
-    filters: Filters,
-    seen: bool,
+pub struct MeanQualityByCycle<'a> {
+    pub options: CycleOutput<'a>,
     q: HistogramGenerator,
     oq: HistogramGenerator,
+    plotSubtitle: String,
 }
-
-impl Collector for Means {
-    const CHART: Option<Chart> = Some(Chart {
-        class: CLASS,
-        script: "meanQualityByCycle.R",
-        failure_name: "meanQualityByCycle.R",
-        warn_without_chart: false,
-    });
-
-    fn has_plot_data(&self) -> bool {
-        self.seen
-    }
-
-    fn setup<T: Transport>(clp: &mut Clp<'_, T>, _output: &JavaString) -> Result<Self, Fault> {
-        Ok(Self {
-            filters: Filters::new(clp, CLASS)?,
-            seen: false,
-            q: HistogramGenerator::default(),
-            oq: HistogramGenerator::default(),
-        })
-    }
-
-    fn accept(&mut self, rec: &SAMRecord) -> Result<(), ReadError> {
-        if !self.filters.skip(rec) {
-            // HistogramGenerator grows to length + 1 even for an empty QUAL.
-            self.seen = true;
-            self.q
-                .add(rec, rec.getBaseQualities().unwrap_or_default())?;
-            if let Some(oq) = rec.getOriginalBaseQualities()? {
-                self.oq.add(rec, &oq)?;
-            }
+impl<'a> MeanQualityByCycle<'a> {
+    pub fn new(options: CycleOutput<'a>) -> Self {
+        Self {
+            options,
+            q: HistogramGenerator::new(false),
+            oq: HistogramGenerator::new(true),
+            plotSubtitle: String::new(),
         }
+    }
+    pub fn customCommandLineValidation(&self) -> NativeResult<Option<Vec<String>>> {
+        self.options.validate()
+    }
+}
+impl SinglePassCollector for MeanQualityByCycle<'_> {
+    fn setup(&mut self, header: &SAMFileHeader, _samFile: &str) -> NativeResult<()> {
+        self.plotSubtitle = self.options.subtitle(header)?;
         Ok(())
     }
-
-    fn finish<T: Transport>(self, clp: &mut Clp<'_, T>, output: &JavaString) -> Result<(), Fault> {
-        let columns = [
-            ("MEAN_QUALITY", self.q.means()),
-            ("MEAN_ORIGINAL_QUALITY", self.oq.means()),
-        ];
-        Metrics::open(clp, output)?.histograms("java.lang.Integer", "CYCLE", &columns)
+    fn acceptRead(
+        &mut self,
+        rec: &SAMRecord,
+        _reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
+        if self.options.skip(rec) {
+            return Ok(());
+        }
+        self.q.addRecord(rec)?;
+        self.oq.addRecord(rec)?;
+        Ok(())
+    }
+    fn finish(&mut self) -> NativeResult<()> {
+        let metrics = &mut self.options.headers;
+        metrics.addHistogram(self.q.getMeanQualityHistogram()?);
+        if !self.oq.isEmpty() {
+            metrics.addHistogram(self.oq.getMeanQualityHistogram()?);
+        }
+        metrics.writeFile(self.options.output)?;
+        if !self.q.isEmpty() || !self.oq.isEmpty() {
+            self.options.plot(
+                &self.plotSubtitle,
+                "meanQualityByCycle.R",
+                "meanQualityByCycle.R",
+            )?;
+        }
+        Ok(())
     }
 }
