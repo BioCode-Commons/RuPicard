@@ -12,11 +12,11 @@ commands listed by the upstream help, 118 have a standalone entry point.
 The other three return status 69 without invoking Java.
 
 **This is a development snapshot.** The [verification status](PORT_STATUS.md)
-lists the 46 newly integrated source files, including 35 under review.
+lists the 46 newly integrated source files, including 32 under review.
 A native entry point indicates availability only. Check the open differences
 before relying on a command for analysis.
 
-The standalone commands use RuHTSJDK at `8ff85f6`. The pinned Picard jar is
+The standalone commands use RuHTSJDK at `5a61804`. The pinned Picard jar is
 the reference for differential tests. Some legacy build and diagnostic files
 remain in the repository while the migration is in progress.
 
