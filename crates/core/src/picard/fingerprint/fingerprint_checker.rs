@@ -1,469 +1,19 @@
 //! Port of `picard/fingerprint/FingerprintChecker.java` (owner: U-FP).
-use super::haplotype_probabilities_from_sequence::{self as sequence, Observations};
-use super::{
-    fingerprint::{Call, Fingerprint},
-    haplotype_block::Block,
-    haplotype_map::HaplotypeMap as NativeMap,
-    haplotype_probabilities::{Likelihood, set_logs},
-    snp::Snp,
-};
-use crate::helpers::{
-    hts_records::exception,
-    hts_vcf::{read_error, unmapped},
-    hts_wgs::caps,
-};
-use crate::picard::picard_exception::picard_exception_from;
-use crate::{helpers::hts_records, picard::picard_exception::picard_exception};
-use ruhtsjdk::htsjdk::samtools::{
-    SamReader, SortOrder,
-    util::{IntervalList, SamLocusIterator},
-};
+#![allow(non_snake_case)]
+use super::fingerprint_id_details::{FingerprintIdDetails, Text};
+use super::haplotype_map::HaplotypeMap as NativeMap;
+use crate::picard::util::graph_utils::{GraphKey, map_order};
+use ruhtsjdk::htsjdk::samtools::SAMReadGroupRecord;
 use ruhtsjdk::htsjdk::{
-    samtools::{SAMSequenceDictionary, util::SequenceUtil},
+    samtools::{
+        SAMSequenceDictionary, SamReader, SortOrder,
+        util::{IntervalList, SamLocusIterator, SequenceUtil},
+    },
     variant::{
         variantcontext::{GenotypeLikelihoods, VariantContext},
         vcf::{VCFFileReader, VCFReader},
     },
 };
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::{
-    functions::{self, History, Key},
-    runtime,
-};
-use std::collections::BTreeMap;
-
-pub(super) const CLASS: &str = "picard.fingerprint.FingerprintChecker";
-
-pub(super) fn compare_dicts<T: Transport>(
-    ch: &mut Channel<T>,
-    first: Option<&SAMSequenceDictionary>,
-    second: Option<&SAMSequenceDictionary>,
-    message: &str,
-) -> Result<(), Fault> {
-    SequenceUtil::assertSequenceDictionariesEqualWithPrefix(first, second, true).map_err(|e| {
-        match exception(ch, e.className(), Some(e.getMessage())) {
-            Fault::Thrown(t) => picard_exception_from(ch, &JavaString::of(message), &t),
-            f => f,
-        }
-    })
-}
-
-pub(super) fn check_active<T: Transport>(
-    ch: &mut Channel<T>,
-    map: &HaplotypeMap,
-    dict: &SAMSequenceDictionary,
-) -> Result<(), Fault> {
-    let header = map.intervals.getHeader();
-    let all = header.getSequenceDictionary();
-    let active = map
-        .blocks
-        .iter()
-        .map(|b| header.getSequenceIndex(b.first().chrom.as_str()) + 1)
-        .max()
-        .unwrap_or(all.size());
-    if dict.size() < active {
-        return Err(exception(
-            ch,
-            "htsjdk.samtools.util.SequenceUtil$SequenceListsDifferException",
-            Some(
-                "Dictionary on fingerprinted file smaller than that on Haplotype Database!".into(),
-            ),
-        ));
-    }
-    let active =
-        SAMSequenceDictionary::fromSequences(all.getSequences()[..active as usize].to_vec())
-            .map_err(Fault::Internal)?;
-    compare_dicts(
-        ch,
-        Some(&active),
-        Some(dict),
-        "Dictionary on fingerprinted file does not match dictionary in Haplotype Database.",
-    )
-}
-
-pub(super) fn vcf<T: Transport>(
-    ch: &mut Channel<T>,
-    path: &JavaString,
-) -> Result<VCFFileReader, Fault> {
-    VCFFileReader::withRequirement(path.to_string_lossy(), false)
-        .map_err(|e| read_error(ch, path, e))
-}
-
-// AlleleSubsettingUtils.subsetVCToMatchSnp. Prefer an actual alternate
-// over <NON_REF>. A matching multi-allelic site needs the subset PLs.
-fn selected_alt(vc: &VariantContext, snp: &Snp) -> Option<usize> {
-    if vc.isFiltered() {
-        return None;
-    }
-    let &[reference] = vc.getReference().getBases() else {
-        return None;
-    };
-    let index = snp.alleles.iter().position(|&a| a == reference)?;
-    let alt = snp.alleles[1 - index];
-    vc.getAlternateAlleles()
-        .iter()
-        .position(|a| a.getBases() == [alt])
-        .or_else(|| {
-            vc.getAlternateAlleles()
-                .iter()
-                .position(|a| a.getDisplayString() == "<NON_REF>")
-        })
-        .map(|i| i + 1)
-}
-
-fn add_variant<'a>(
-    fp: &mut Fingerprint<'a>,
-    vc: &VariantContext,
-    sample: &str,
-    block: &'a Block,
-    snp: &'a Snp,
-    alt: usize,
-) -> Result<(), Fault> {
-    let gt = vc
-        .getGenotype(sample)
-        .map_err(unmapped)?
-        .ok_or_else(|| Fault::Internal("missing VCF genotype".into()))?;
-    let (likelihood, representative) = if let Some(pl) = gt.getPL() {
-        let subset;
-        let selected = if vc.isBiallelic() {
-            pl
-        } else {
-            if pl.len() == 3 {
-                return Ok(());
-            }
-            let indices = GenotypeLikelihoods::getPLIndicesOfAlleles(0, alt as i32);
-            if indices.iter().any(|&i| i as usize >= pl.len()) {
-                return Err(Fault::Internal("short multi-allelic PL".into()));
-            }
-            let values = indices.map(|i| pl[i as usize]);
-            let min = values[0].min(values[1]).min(values[2]);
-            subset = values.map(|x| x.wrapping_sub(min));
-            &subset
-        };
-        let gl = GenotypeLikelihoods::fromPLs(selected);
-        let Some(&[a, b, c]) = gl.getAsVector().map_err(unmapped)? else {
-            return Err(Fault::Internal("wrong PL count".into()));
-        };
-        let values = if vc.getReference().getBases() == [snp.alleles[0]] {
-            [a, b, c]
-        } else {
-            [c, b, a]
-        };
-        (Likelihood::Log(values), block.first())
-    } else {
-        if !vc.isBiallelic() || gt.isNoCall() || fp.contains_key(&block.key()) {
-            return Ok(());
-        }
-        let first = gt.getAllele(0).map_err(unmapped)?;
-        let base = if first.isNonRefAllele() {
-            if vc.getReference().getBases() == [snp.alleles[0]] {
-                snp.alleles[1]
-            } else {
-                snp.alleles[0]
-            }
-        } else {
-            *first
-                .getBases()
-                .first()
-                .ok_or_else(|| Fault::Internal("no genotype allele".into()))?
-        };
-        let hom = gt.isHom();
-        let probs = [
-            hom && base == snp.alleles[0],
-            !hom,
-            hom && base == snp.alleles[1],
-        ]
-        .map(|matches| if matches { 1.0 - 0.01 } else { 0.01 / 2.0 });
-        (Likelihood::Genotype(probs), snp)
-    };
-    fp.insert(
-        block.key(),
-        Call {
-            snp: representative,
-            maf: block.maf,
-            likelihood,
-            counts: [0; 2],
-        },
-    );
-    Ok(())
-}
-
-/// loadFingerprints with a specific sample. Stock adds empty fingerprints
-/// for every other header sample even when the caller selected just one.
-pub(super) fn load<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    map: &'a HaplotypeMap,
-    path: &JavaString,
-    sample: &str,
-) -> Result<Vec<(String, Fingerprint<'a>)>, Fault> {
-    let mut reader = vcf(ch, path)?;
-    let header = reader.getFileHeader();
-    let names = header.getGenotypeSamples().to_vec();
-    let dict = header
-        .getSequenceDictionary()
-        .map_err(unmapped)?
-        .ok_or_else(|| Fault::Internal("VCF has no dictionary".into()))?;
-    check_active(ch, map, &dict)?;
-    let loci = map
-        .blocks
-        .iter()
-        .flat_map(|b| {
-            b.snps
-                .iter()
-                .map(move |s| ((s.chrom.as_str(), s.pos), (b, s)))
-        })
-        .collect::<BTreeMap<_, _>>();
-    let mut selected = Fingerprint::new();
-    let mut any = false;
-    if reader.isQueryable().map_err(unmapped)? {
-        let mut sorted = loci.values().collect::<Vec<_>>();
-        sorted.sort_by(|(_, l), (_, r)| {
-            l.chrom
-                .encode_utf16()
-                .cmp(r.chrom.encode_utf16())
-                .then(l.pos.cmp(&r.pos))
-        });
-        for (_, snp) in sorted {
-            let rows = reader
-                .query(&snp.chrom, snp.pos, snp.pos)
-                .map_err(|e| read_error(ch, path, e))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| read_error(ch, path, e))?;
-            if let Some(vc) = rows.iter().find(|v| selected_alt(v, snp).is_some()) {
-                any = true;
-                if let Some(&(b, s)) = loci.get(&(vc.getContig(), vc.getStart()))
-                    && let Some(alt) = selected_alt(vc, s)
-                {
-                    add_variant(&mut selected, vc, sample, b, s, alt)?;
-                }
-            }
-        }
-    } else {
-        runtime::log(
-            ch,
-            CLASS,
-            runtime::Level::Warning,
-            None,
-            &[Value::Str(JavaString::of(&format!(
-                "Couldn't find index for file {} going to read through it all.",
-                path.to_string_lossy()
-            )))],
-        )?;
-        for row in reader.iterator().map_err(|e| read_error(ch, path, e))? {
-            let vc = row.map_err(|e| read_error(ch, path, e))?;
-            any = true;
-            if let Some(&(b, s)) = loci.get(&(vc.getContig(), vc.getStart()))
-                && let Some(alt) = selected_alt(&vc, s)
-            {
-                add_variant(&mut selected, &vc, sample, b, s, alt)?;
-            }
-        }
-    }
-    let caps = caps(ch)?;
-    let mut ll = selected
-        .values_mut()
-        .filter_map(|c| match &mut c.likelihood {
-            Likelihood::Log(v) => Some(v),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let mut rows = ll.iter().map(|v| **v).collect::<Vec<_>>();
-    set_logs(ch, &caps, &mut rows)?;
-    for (p, v) in ll.iter_mut().zip(rows) {
-        **p = v;
-    }
-    let mut history = History::new();
-    let slot = history.map(None);
-    if any {
-        let key = history.key(Key::Value(Value::Str(JavaString::of(sample))));
-        history.put(slot, key);
-    }
-    for name in &names {
-        let key = history.key(Key::Value(Value::Str(JavaString::of(name))));
-        history.compute_if_absent(slot, key);
-    }
-    history.ask(slot);
-    let mut result = Vec::new();
-    for &id in &functions::orders(ch, &caps, &[history])?[0][0] {
-        let name = if any && id == 0 {
-            sample
-        } else {
-            &names[id as usize - usize::from(any)]
-        };
-        let calls = if name == sample {
-            std::mem::take(&mut selected)
-        } else {
-            Fingerprint::new()
-        };
-        result.push((name.to_owned(), calls));
-    }
-    Ok(result)
-}
-
-pub(super) type Observed<'a> = Vec<(Option<String>, Fingerprint<'a>)>;
-
-pub(super) fn read_sample<T: Transport>(
-    ch: &mut Channel<T>,
-    path: &str,
-) -> Result<Option<String>, Fault> {
-    let reader = hts_records::open(ch, path, "STRICT")?;
-    let header = reader
-        .getFileHeader()
-        .ok_or_else(|| Fault::Internal("no SAM header".into()))?;
-    let mut sample = None;
-    for rg in header.getReadGroups() {
-        if sample.is_some() && sample != rg.getSample() {
-            return Err(picard_exception(
-                ch,
-                &JavaString::of(
-                    "inputPath SAM/BAM file must not contain data from multiple samples.",
-                ),
-            ));
-        }
-        sample = rg.getSample();
-    }
-    Ok(sample.map(str::to_owned))
-}
-
-pub(super) fn reads<'a, T: Transport>(
-    ch: &mut Channel<T>,
-    map: &'a HaplotypeMap,
-    path: &JavaString,
-) -> Result<Observed<'a>, Fault> {
-    let mut reader = hts_records::pipeline_reader(ch, &path.to_string_lossy(), "STRICT")?;
-    let uri = runtime::hts_path_uri_string(ch, path)?
-        .ok_or_else(|| Fault::Internal("missing SAM URI".into()))?;
-    let (level, action) = if reader.hasIndex() {
-        (runtime::Level::Info, "Reading an indexed file")
-    } else {
-        (
-            runtime::Level::Warning,
-            "Operating without an index! We could be here for a while.",
-        )
-    };
-    runtime::log(
-        ch,
-        CLASS,
-        level,
-        None,
-        &[Value::str(&format!("{action} ({})", uri.to_string_lossy()))],
-    )?;
-    let header = reader
-        .getFileHeader()
-        .ok_or_else(|| Fault::Internal("no SAM header".into()))?;
-    check_active(ch, map, header.getSequenceDictionary())?;
-    let ordered = map.intervals.sorted().map_err(Fault::Internal)?;
-    let mut intervals = IntervalList::new(header.tryClone().map_err(unmapped)?);
-    intervals
-        .addall(ordered.getIntervals().iter().cloned())
-        .map_err(Fault::Internal)?;
-    let groups = intervals.getHeader().getReadGroups();
-    let sort = intervals.getHeader().getSortOrder();
-    use crate::helpers::hts_pipeline2::locus_error;
-    let log = crate::helpers::hts_fingerprint::LocusLog::new();
-    let result = SamLocusIterator::withIntervals(&mut reader, &intervals);
-    log.replay(ch)?;
-    let mut iter = result.map_err(|e| locus_error(ch, e))?;
-    iter.setEmitUncoveredLoci(true)
-        .map_err(|e| locus_error(ch, e))?;
-    iter.setMappingQualityScoreCutoff(10);
-    iter.setQualityScoreCutoff(20)
-        .map_err(|e| locus_error(ch, e))?;
-    let file = std::sync::Arc::new(rupicard_jdk::java::lang::j_str::JStr::from_slice(
-        uri.units(),
-    ));
-    // Preserve successful input handling even if tree tie order is VM-specific.
-    let (order, _identity_tie) = read_group_order(groups, Some(file));
-    let mut ids = BTreeMap::new();
-    let mut owners = BTreeMap::new();
-    for (index, rg) in groups.iter().enumerate() {
-        let owner = *owners
-            .entry((rg.getPlatformUnit(), rg.getLibrary(), rg.getSample()))
-            .or_insert(index);
-        ids.insert(rg.getId(), owner);
-    }
-    let n = map.blocks.len();
-    let mut cells = (0..n * groups.len())
-        .map(|_| Observations::default())
-        .collect::<Vec<_>>();
-    let loci = map
-        .blocks
-        .iter()
-        .enumerate()
-        .flat_map(|(i, b)| {
-            b.snps
-                .iter()
-                .map(move |s| ((s.chrom.as_str(), s.pos), (i, s)))
-        })
-        .collect::<BTreeMap<_, _>>();
-    let mut used = std::collections::BTreeSet::new();
-    for locus in iter {
-        log.replay(ch)?;
-        let info = locus.map_err(|e| locus_error(ch, e))?;
-        let key = (info.getSequenceName().unwrap_or(""), info.getPosition());
-        let &(block, snp) = loci
-            .get(&key)
-            .ok_or_else(|| Fault::Internal("unknown locus".into()))?;
-        for row in info.getRecordAndOffsets() {
-            let record = row.getRecord();
-            let name = record.getReadName().unwrap_or("null");
-            let Some(group) = record
-                .getReadGroup()
-                .map_err(unmapped)?
-                .and_then(|rg| ids.get(&rg.getId()))
-            else {
-                let msg = JavaString::of(&format!(
-                    "Found read with no readgroup: {name} in file: {}",
-                    path.to_string_lossy()
-                ));
-                runtime::log(
-                    ch,
-                    CLASS,
-                    runtime::Level::Error,
-                    None,
-                    &[Value::Str(msg.clone())],
-                )?;
-                return Err(picard_exception(ch, &msg));
-            };
-            if used.insert(name.to_owned()) {
-                let base = (row.getReadBase().map_err(Fault::Internal)? as u8).to_ascii_uppercase();
-                let qual = row.getBaseQuality().map_err(Fault::Internal)?;
-                let allele = snp.alleles.iter().position(|&b| b == base).unwrap_or(2);
-                cells[*group * n + block]
-                    .bases
-                    .push((allele, i32::from(qual)));
-            }
-        }
-    }
-    log.replay(ch)?;
-    if used.is_empty() && sort != SortOrder::coordinate {
-        return Err(picard_exception(
-            ch,
-            &JavaString::of(&format!(
-                "Couldn't even find one locus with reads to fingerprint in file {}, which in addition isn't coordinate-sorted. Please sort the file and try again.",
-                path.to_string_lossy()
-            )),
-        ));
-    }
-    sequence::accumulate(ch, &mut cells)?;
-    Ok(order
-        .into_iter()
-        .map(|i| {
-            (
-                groups[i].getPlatformUnit().map(str::to_owned),
-                sequence::calls(map, &cells[i * n..(i + 1) * n]),
-            )
-        })
-        .collect())
-}
-
-use super::fingerprint_id_details::{FingerprintIdDetails, Text};
-use crate::picard::util::graph_utils::{GraphKey, map_order};
-use ruhtsjdk::htsjdk::samtools::SAMReadGroupRecord;
 use std::{cell::Cell, cmp::Ordering, collections::HashSet};
 
 /// HashMap.put retains the first equal key. Only tree nodes with equal
@@ -515,63 +65,6 @@ pub fn read_group_order(groups: &[SAMReadGroupRecord], file: Option<Text>) -> (V
     (order, tie.get())
 }
 
-// Adapter for the legacy reader. Parsing and ordering are shared with
-// the native API, including VCF input and deferred text anchors.
-pub(super) struct ReaderMap {
-    pub intervals: IntervalList,
-    pub blocks: Vec<Block>,
-}
-type HaplotypeMap = ReaderMap;
-impl ReaderMap {
-    pub fn read<T: Transport>(ch: &mut Channel<T>, path: &JavaString) -> Result<Self, Fault> {
-        let parsed = NativeMap::from_file(Some(std::path::Path::new(&path.to_string_lossy())))
-            .map_err(|e| {
-                let msg = e.to_string();
-                let (kind, detail) = msg
-                    .split_once(": ")
-                    .unwrap_or(("picard.PicardException", &msg));
-                exception(ch, kind, Some(detail.to_owned()))
-            })?;
-        let header = parsed.getHeader().expect("parsed map header");
-        let mut intervals = IntervalList::new(
-            header
-                .borrow()
-                .tryClone()
-                .map_err(|e| Fault::Internal(e.to_string()))?,
-        );
-        let mut blocks = Vec::new();
-        for b in parsed.getHaplotypes().values().into_iter().flatten() {
-            let mut output = Block::new(b.borrow().getMaf());
-            for s in b.borrow().getSnps().values() {
-                let chrom = s.getChrom().unwrap().to_string_lossy();
-                let name = s.getName().unwrap().to_string_lossy();
-                let pos = s.getPos();
-                intervals
-                    .add(
-                        ruhtsjdk::htsjdk::samtools::util::Interval::withStrandAndName(
-                            chrom.as_str(),
-                            pos,
-                            pos,
-                            false,
-                            Some(&name),
-                        ),
-                    )
-                    .map_err(Fault::Internal)?;
-                let mut snp = Snp {
-                    chrom,
-                    pos,
-                    name,
-                    alleles: [s.getAllele1(), s.getAllele2()],
-                };
-                snp.validate(ch)?;
-                output.add(ch, snp)?;
-            }
-            blocks.push(output);
-        }
-        Ok(Self { intervals, blocks })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,5 +75,1138 @@ mod tests {
         a.setPlatformUnit(Some("unit.1"));
         b.setPlatformUnit(Some("unit.1"));
         assert_eq!(read_group_order(&[a, b], None), (vec![0], false));
+    }
+}
+
+use super::{haplotype_block::HaplotypeBlock, snp::NativeSnp};
+use crate::picard::util::graph_utils::map_order_with_capacity;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+#[derive(Clone, Copy)]
+pub enum TimeUnit {
+    Nanoseconds,
+    Microseconds,
+    Milliseconds,
+    Seconds,
+    Minutes,
+    Hours,
+    Days,
+}
+struct Site {
+    name: Option<JStr>,
+    chrom: Option<JStr>,
+    pos: i32,
+    a: u8,
+    b: u8,
+    maf: f64,
+}
+struct WorkerMap {
+    header: SAMFileHeader,
+    blocks: Vec<(f64, Vec<Site>)>,
+    minimum_base: i32,
+    minimum_map: i32,
+    rate: f64,
+    reference: Option<PathBuf>,
+    stringency: ValidationStringency,
+    duplicates: bool,
+    limit: i32,
+    default_sample: Option<Text>,
+}
+impl WorkerMap {
+    fn snapshot(checker: &FingerprintChecker) -> NativeResult<Self> {
+        let map = checker.haplotypes.borrow();
+        let header = map
+            .getHeader()
+            .ok_or("java.lang.NullPointerException: missing map header")?
+            .borrow()
+            .tryClone()?;
+        let mut blocks = Vec::new();
+        for b in map.getHaplotypes().values() {
+            let b = b.ok_or("java.lang.NullPointerException: missing block")?;
+            let block = b.borrow();
+            let snps = block
+                .getSnps()
+                .values()
+                .into_iter()
+                .map(|s| Site {
+                    name: s.getName().as_deref().cloned(),
+                    chrom: s.getChrom().as_deref().cloned(),
+                    pos: s.getPos(),
+                    a: s.getAllele1(),
+                    b: s.getAllele2(),
+                    maf: s.getMaf(),
+                })
+                .collect();
+            blocks.push((block.getMaf(), snps));
+        }
+        Ok(Self {
+            header,
+            blocks,
+            minimum_base: checker.minimumBaseQuality,
+            minimum_map: checker.minimumMappingQuality,
+            rate: checker.genotypingErrorRate,
+            reference: checker.referenceFasta.clone(),
+            stringency: checker.validationStringency,
+            duplicates: checker.allowDuplicateReads,
+            limit: checker.locusMaxReads,
+            default_sample: checker.defaultSampleID.clone(),
+        })
+    }
+    fn checker(&self) -> NativeResult<FingerprintChecker> {
+        let mut map = NativeMap::new(Rc::new(RefCell::new(self.header.tryClone()?)))?;
+        for (maf, snps) in &self.blocks {
+            let mut b = HaplotypeBlock::new(*maf);
+            for s in snps {
+                b.addSnp(Some(Rc::new(NativeSnp::new(
+                    s.name.clone().map(Rc::new),
+                    s.chrom.clone().map(Rc::new),
+                    s.pos,
+                    s.a,
+                    s.b,
+                    s.maf,
+                    None,
+                )?)))?;
+            }
+            map.addHaplotype(Some(Rc::new(RefCell::new(b))))?;
+        }
+        let mut checker = FingerprintChecker::new(Rc::new(RefCell::new(map)));
+        checker.setMinimumBaseQuality(self.minimum_base);
+        checker.setMinimumMappingQuality(self.minimum_map);
+        checker.setGenotypingErrorRate(self.rate);
+        checker.setReferenceFasta(self.reference.as_deref());
+        checker.setValidationStringency(self.stringency);
+        checker.setAllowDuplicateReads(self.duplicates);
+        checker.setLocusMaxReads(self.limit);
+        checker.setDefaultSampleID(self.default_sample.clone());
+        Ok(checker)
+    }
+}
+enum Evidence {
+    Genotype([f64; 3]),
+    Logs([f64; 3]),
+    Reads([f64; 3], [i32; 3]),
+}
+struct Packet {
+    id: Id,
+    sample: Option<Text>,
+    info: Option<Text>,
+    calls: Vec<(JStr, i32, Evidence)>,
+}
+impl Packet {
+    fn pack(entry: FingerprintEntry) -> NativeResult<Self> {
+        let (id, fp) = entry;
+        let mut calls = Vec::new();
+        for (_, model) in fp.entries() {
+            let snp = model
+                .getRepresentativeSnp()?
+                .ok_or("missing representative SNP")?;
+            let chr = snp.getChrom().ok_or("missing chromosome")?;
+            let any = &*model as &dyn std::any::Any;
+            let data = if let Some(p) = any.downcast_ref::<Seq>() {
+                Evidence::Reads(
+                    *p.getLogLikelihoods()?.borrow(),
+                    [
+                        p.obs_allele1.get(),
+                        p.obs_allele2.get(),
+                        p.obs_allele_other.get(),
+                    ],
+                )
+            } else if let Some(p) = any.downcast_ref::<GL>() {
+                Evidence::Logs(*p.getLogLikelihoods()?.borrow())
+            } else if let Some(p) = any.downcast_ref::<GT>() {
+                Evidence::Genotype(*p.getLikelihoods().borrow())
+            } else {
+                return Err("Unexpected model in fingerprint worker".into());
+            };
+            calls.push(((*chr).clone(), snp.getPos(), data));
+        }
+        Ok(Self {
+            id: id.borrow().clone(),
+            sample: fp.getSample(),
+            info: fp.getInfo(),
+            calls,
+        })
+    }
+    fn restore(self, map: &NativeMap, file: &Path) -> NativeResult<(Id, Rc<FP>)> {
+        let fp = Rc::new(FP::new(self.sample, source(file), self.info));
+        for (chrom, pos, data) in self.calls {
+            let b = map
+                .getHaplotypeByLocus(Some(&chrom), pos)
+                .ok_or("missing original block")?;
+            let hp: SharedProbabilities = match data {
+                Evidence::Genotype([aa, ab, bb]) => {
+                    Rc::new(GT::new(map.getSnp(Some(&chrom), pos), Some(b), aa, ab, bb))
+                }
+                Evidence::Logs(logs) => {
+                    let p = GL::new(Some(b));
+                    // The fresh lazy cache is invalid. Copy the already shifted logs
+                    // verbatim, avoiding a second normalization on the receiving thread.
+                    *p.getLogLikelihoods()?.borrow_mut() = logs;
+                    Rc::new(p)
+                }
+                Evidence::Reads(logs, counts) => {
+                    let p = Seq::new(Some(b));
+                    *p.getLogLikelihoods()?.borrow_mut() = logs;
+                    p.obs_allele1.set(counts[0]);
+                    p.obs_allele2.set(counts[1]);
+                    p.obs_allele_other.set(counts[2]);
+                    Rc::new(p)
+                }
+            };
+            fp.add(Some(hp))?;
+        }
+        Ok((self.id, fp))
+    }
+}
+use super::{
+    crosscheck_metric::DataType,
+    fingerprint::{FingerprintEntry, MergeError, NativeFingerprint as FP, SharedProbabilities},
+    fingerprint_id_details::FingerprintIdDetails as Id,
+    fingerprint_results::FingerprintResults,
+    haplotype_probabilities::{HaplotypeProbabilities, SharedBlock},
+    haplotype_probabilities_from_contaminator_sequence::HaplotypeProbabilitiesFromContaminatorSequence as Contam,
+    haplotype_probabilities_from_genotype::HaplotypeProbabilitiesFromGenotype as GT,
+    haplotype_probabilities_from_genotype_likelihoods::{
+        HaplotypeProbabilitiesFromGenotypeLikelihoods as GL, LogInput,
+    },
+    haplotype_probabilities_from_sequence::HaplotypeProbabilitiesFromSequence as Seq,
+    haplotype_probability_of_normal_given_tumor::HaplotypeProbabilityOfNormalGivenTumor as Tumor,
+    locus_result::LocusResult,
+    match_results::{LocusCollection, MatchResults},
+};
+use crate::picard::{
+    cmdline::command_line_program::NativeResult,
+    nio::picard_hts_path::ResolvedPath,
+    util::{allele_subsetting_utils::AlleleSubsettingUtils, math_util},
+};
+use ruhtsjdk::htsjdk::samtools::{
+    FactorySamReader, SAMFileHeader, SAMRecord, SamFiles, SamInputResource, SamReaderFactory,
+    SamReaderFactoryOption, ValidationStringency, filter::SecondaryAlignmentFilter, util::Interval,
+};
+use rupicard_jdk::java::{
+    io::file::path_uri,
+    lang::j_str::JStr,
+    util::{hash_map::StringValueMap, random::Random},
+};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, LazyLock, Mutex},
+};
+pub type SampleMap = StringValueMap<Rc<FP>>;
+pub type ReadGroupMap = Vec<FingerprintEntry>;
+pub type ProbabilityMapper<'a> = dyn Fn(SharedBlock) -> NativeResult<SharedProbabilities> + 'a;
+type Header = Rc<RefCell<SAMFileHeader>>;
+type FpSource = Option<Rc<ResolvedPath>>;
+fn source(p: &Path) -> FpSource {
+    Some(Rc::new(ResolvedPath::Local(p.to_path_buf())))
+}
+fn text(s: &str) -> Text {
+    Arc::new(s.into())
+}
+fn name(s: Option<Text>) -> Option<Rc<JStr>> {
+    s.map(|s| Rc::new((*s).clone()))
+}
+fn merge_error(e: MergeError) -> Box<dyn std::error::Error> {
+    match e {
+        MergeError::Java(e) => e.into(),
+        MergeError::Unsupported(e) => format!("Unsupported JDK operation: {e:?}").into(),
+    }
+}
+fn seq(block: SharedBlock) -> NativeResult<SharedProbabilities> {
+    Ok(Rc::new(Seq::new(Some(block))))
+}
+static RANDOM: LazyLock<Mutex<Random>> = LazyLock::new(|| Mutex::new(Random::new(42)));
+#[derive(Default)]
+struct IdMap {
+    entries: ReadGroupMap,
+    index: HashMap<Id, usize>,
+}
+impl IdMap {
+    fn put(&mut self, id: Id, fp: Rc<FP>) -> usize {
+        if let Some(&i) = self.index.get(&id) {
+            self.entries[i].1 = fp;
+            return i;
+        }
+        let i = self.entries.len();
+        self.index.insert(id.clone(), i);
+        self.entries.push((Rc::new(RefCell::new(id)), fp));
+        i
+    }
+    fn values(self) -> NativeResult<ReadGroupMap> {
+        let tie = Cell::new(false);
+        let keys: Vec<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(first, (id, _))| GroupKey {
+                first,
+                hash: id.borrow().hashCode(),
+                identity_tie: &tie,
+            })
+            .collect();
+        let order = map_order(&keys);
+        if tie.get() {
+            return Err(
+                "VM-specific identity ordering in a tree bin of distinct fingerprint IDs".into(),
+            );
+        }
+        Ok(order.into_iter().map(|i| self.entries[i].clone()).collect())
+    }
+}
+fn paths(list: &[PathBuf]) -> String {
+    format!(
+        "[{}]",
+        list.iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+pub struct FingerprintChecker {
+    haplotypes: Rc<RefCell<NativeMap>>,
+    minimumBaseQuality: i32,
+    minimumMappingQuality: i32,
+    genotypingErrorRate: f64,
+    referenceFasta: Option<PathBuf>,
+    validationStringency: ValidationStringency,
+    allowDuplicateReads: bool,
+    pLossofHet: f64,
+    locusMaxReads: i32,
+    defaultSampleID: Option<Text>,
+    missingRGFiles: RefCell<HashSet<PathBuf>>,
+}
+impl FingerprintChecker {
+    pub const DEFAULT_GENOTYPING_ERROR_RATE: f64 = 0.01;
+    pub const DEFAULT_MINIMUM_MAPPING_QUALITY: i32 = 10;
+    pub const DEFAULT_MINIMUM_BASE_QUALITY: i32 = 20;
+    pub fn getValidationStringency(&self) -> ValidationStringency {
+        self.validationStringency
+    }
+    pub fn setValidationStringency(&mut self, v: ValidationStringency) {
+        self.validationStringency = v
+    }
+    pub fn getReferenceFasta(&self) -> Option<&Path> {
+        self.referenceFasta.as_deref()
+    }
+    pub fn from_file(file: Option<&Path>) -> NativeResult<Self> {
+        Ok(Self::new(Rc::new(RefCell::new(NativeMap::from_file(
+            file,
+        )?))))
+    }
+    pub fn new(haplotypes: Rc<RefCell<NativeMap>>) -> Self {
+        Self {
+            haplotypes,
+            minimumBaseQuality: Self::DEFAULT_MINIMUM_BASE_QUALITY,
+            minimumMappingQuality: Self::DEFAULT_MINIMUM_MAPPING_QUALITY,
+            genotypingErrorRate: Self::DEFAULT_GENOTYPING_ERROR_RATE,
+            referenceFasta: None,
+            validationStringency: ValidationStringency::DEFAULT_STRINGENCY,
+            allowDuplicateReads: false,
+            pLossofHet: 0.0,
+            locusMaxReads: 0,
+            defaultSampleID: Some(text("<UNKNOWN>")),
+            missingRGFiles: RefCell::new(HashSet::new()),
+        }
+    }
+    pub fn setMinimumBaseQuality(&mut self, v: i32) {
+        self.minimumBaseQuality = v;
+    }
+    pub fn setMinimumMappingQuality(&mut self, v: i32) {
+        self.minimumMappingQuality = v;
+    }
+    pub fn setGenotypingErrorRate(&mut self, v: f64) {
+        self.genotypingErrorRate = v;
+    }
+    pub fn getHeader(&self) -> Option<Header> {
+        self.haplotypes.borrow().getHeader()
+    }
+    pub fn setAllowDuplicateReads(&mut self, v: bool) {
+        self.allowDuplicateReads = v;
+    }
+    pub fn setpLossofHet(&mut self, v: f64) {
+        self.pLossofHet = v;
+    }
+    pub fn setReferenceFasta(&mut self, v: Option<&Path>) {
+        self.referenceFasta = v.map(Path::to_owned);
+    }
+    pub fn getLocusMaxReads(&self) -> i32 {
+        self.locusMaxReads
+    }
+    pub fn setLocusMaxReads(&mut self, v: i32) {
+        self.locusMaxReads = v;
+    }
+    pub fn getDefaultSampleID(&self) -> Option<Text> {
+        self.defaultSampleID.clone()
+    }
+    pub fn setDefaultSampleID(&mut self, v: Option<Text>) {
+        self.defaultSampleID = v;
+    }
+    pub fn getVCFReader(
+        file: &Path,
+        index: Option<&Path>,
+        force: bool,
+    ) -> NativeResult<VCFFileReader> {
+        let mut reader = match index {
+            Some(i) => VCFFileReader::withIndex(file, i)?,
+            None => VCFFileReader::withRequirement(file, force)?,
+        };
+        if force && !reader.isQueryable()? {
+            return Err(format!("picard.PicardException: Input VCF file {} has no index while user required index to proceed.",file.display()).into());
+        }
+        Ok(reader)
+    }
+    pub fn loadFingerprints(
+        &self,
+        file: &Path,
+        index: Option<&Path>,
+        force: bool,
+        sample: Option<&str>,
+    ) -> NativeResult<SampleMap> {
+        let mut reader = Self::getVCFReader(file, index, force)?;
+        self.checkDictionaryGoodForFingerprinting(
+            reader.getFileHeader().getSequenceDictionary()?.as_ref(),
+        )?;
+        let mut fps = if reader.isQueryable()? {
+            self.loadFingerprintsFromQueriableReader(&mut reader, sample, file)?
+        } else {
+            self.loadFingerprintsFromVariantContexts(
+                reader.iterator()?.map(|row| Ok(Some(row?))),
+                sample,
+                Some(file),
+            )?
+        };
+        for id in reader.getFileHeader().getGenotypeSamples() {
+            fps.compute_if_absent(Some(id.as_str().into()), |_| {
+                Rc::new(FP::new(Some(text(id)), source(file), None))
+            });
+        }
+        Ok(fps)
+    }
+    fn checkDictionaryGoodForFingerprinting(
+        &self,
+        check: Option<&SAMSequenceDictionary>,
+    ) -> NativeResult<()> {
+        let active = Self::getActiveDictionary(&self.haplotypes.borrow())?;
+        let check=check.ok_or("java.lang.NullPointerException: Cannot invoke \"htsjdk.samtools.SAMSequenceDictionary.getSequences()\" because \"sequenceDictionaryToCheck\" is null")?;
+        if check.size() < active.size() {
+            return Err("htsjdk.samtools.util.SequenceUtil$SequenceListsDifferException: Dictionary on fingerprinted file smaller than that on Haplotype Database!".into());
+        }
+        SequenceUtil::assertSequenceDictionariesEqualWithPrefix(Some(&active),Some(check),true).map_err(|_|"picard.PicardException: Dictionary on fingerprinted file does not match dictionary in Haplotype Database.")?;
+        Ok(())
+    }
+    fn getActiveDictionary(map: &NativeMap) -> NativeResult<SAMSequenceDictionary> {
+        let header = map
+            .getHeader()
+            .ok_or("java.lang.NullPointerException: missing map header")?;
+        let header = header.borrow();
+        let dict = header.getSequenceDictionary();
+        let count = map
+            .getAllSnps()
+            .values()?
+            .iter()
+            .map(|s| {
+                dict.getSequenceIndex(
+                    s.getChrom()
+                        .as_ref()
+                        .map(|x| x.to_string_lossy())
+                        .as_deref(),
+                ) + 1
+            })
+            .max()
+            .unwrap_or(dict.size());
+        Ok(SAMSequenceDictionary::fromSequences(
+            dict.getSequences()[..count as usize].to_vec(),
+        )?)
+    }
+    pub fn loadFingerprintsFromNonIndexedVcf(
+        &self,
+        file: &Path,
+        sample: Option<&str>,
+    ) -> NativeResult<SampleMap> {
+        let mut reader = VCFFileReader::withRequirement(file, false)?;
+        self.checkDictionaryGoodForFingerprinting(
+            reader.getFileHeader().getSequenceDictionary()?.as_ref(),
+        )?;
+        self.loadFingerprintsFromVariantContexts(
+            reader.iterator()?.map(|row| Ok(Some(row?))),
+            sample,
+            Some(file),
+        )
+    }
+    pub fn loadFingerprintsFromVariantContexts(
+        &self,
+        iterable: impl IntoIterator<Item = NativeResult<Option<VariantContext>>>,
+        specific: Option<&str>,
+        file: Option<&Path>,
+    ) -> NativeResult<SampleMap> {
+        let mut fps = SampleMap::default();
+        let mut started = false;
+        for row in iterable {
+            let Some(vc) = row? else { continue };
+            if !started {
+                started = true;
+                let mut initial = StringValueMap::default();
+                if let Some(s) = specific {
+                    initial.put(Some(s.into()), Some(text(s)));
+                } else {
+                    for g in vc.getGenotypes().iterator()? {
+                        let s = g.getSampleName();
+                        initial.put(s.map(JStr::from), s.map(text));
+                    }
+                }
+                for s in initial.values() {
+                    fps.put(
+                        s.as_deref().cloned(),
+                        Rc::new(FP::new(s.clone(), file.and_then(source), None)),
+                    );
+                }
+            }
+            if let Err(e) = self.getFingerprintFromVc(&fps, &vc)
+                && !e
+                    .to_string()
+                    .starts_with("java.lang.IllegalArgumentException:")
+            {
+                return Err(e);
+            }
+        }
+        Ok(fps)
+    }
+    pub fn loadFingerprintsFromIndexedVcf(
+        &self,
+        file: &Path,
+        sample: Option<&str>,
+    ) -> NativeResult<SampleMap> {
+        let mut reader = VCFFileReader::new(file)?;
+        self.loadFingerprintsFromQueriableReader(&mut reader, sample, file)
+    }
+    pub fn loadFingerprintsFromQueriableReader(
+        &self,
+        reader: &mut VCFFileReader,
+        sample: Option<&str>,
+        file: &Path,
+    ) -> NativeResult<SampleMap> {
+        self.checkDictionaryGoodForFingerprinting(
+            reader.getFileHeader().getSequenceDictionary()?.as_ref(),
+        )?;
+        let mut snps = self.haplotypes.borrow().getAllSnps().values()?;
+        snps.sort_by(|a, b| a.compareTo(Some(b)).expect("validated SNPs").cmp(&0));
+        let rows = snps
+            .into_iter()
+            .map(|s| -> NativeResult<Option<VariantContext>> {
+                let chrom = s.getChrom().unwrap().to_string_lossy();
+                let variants = reader
+                    .query(&chrom, s.getPos(), s.getPos())?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                for vc in variants {
+                    if AlleleSubsettingUtils::subsetVCToMatchSnp(&vc, &s)?.is_some() {
+                        return Ok(Some(vc));
+                    }
+                }
+                Ok(None)
+            });
+        self.loadFingerprintsFromVariantContexts(rows, sample, Some(file))
+    }
+    fn getFingerprintFromVc(&self, fps: &SampleMap, vc: &VariantContext) -> NativeResult<()> {
+        let map = self.haplotypes.borrow();
+        let chrom = JStr::from(vc.getContig());
+        let Some(b) = map.getHaplotypeByLocus(Some(&chrom), vc.getStart()) else {
+            return Ok(());
+        };
+        let snp = map
+            .getSnp(Some(&chrom), vc.getStart())
+            .ok_or("java.lang.NullPointerException: missing SNP")?;
+        let Some(site) = AlleleSubsettingUtils::subsetVCToMatchSnp(vc, &snp)? else {
+            return Ok(());
+        };
+        for a in site.getAlleles() {
+            let bases = a.getBases();
+            if bases.is_empty() {
+                return Err(
+                    "java.lang.ArrayIndexOutOfBoundsException: Index 0 out of bounds for length 0"
+                        .into(),
+                );
+            }
+            if bases.len() > 1 || ![snp.getAllele1(), snp.getAllele2()].contains(&bases[0]) {
+                return Err("java.lang.IllegalArgumentException: Alleles do not match between database and file".into());
+            }
+        }
+        for fp in fps.values() {
+            let sample = fp.getSample().map(|x| x.to_string_lossy());
+            let g = site.getGenotype(sample.as_deref())?.ok_or_else(|| {
+                format!(
+                    "java.lang.IllegalArgumentException: Cannot find sample {} in provided file. ",
+                    sample.as_deref().unwrap_or("null")
+                )
+            })?;
+            if let Some(pl) = g.getPL() {
+                let model = Rc::new(GL::new(Some(b.clone())));
+                let alleles = site.getAlleles().iter().map(Some).collect::<Vec<_>>();
+                let logs = GenotypeLikelihoods::fromPLs(pl);
+                model.addToLogLikelihoods(
+                    Some(&snp),
+                    Some(&alleles),
+                    logs.getAsVector()?.map(LogInput::Values),
+                )?;
+                fp.add(Some(model))?;
+            } else {
+                if g.isNoCall() || fp.lookup(&b).is_some() {
+                    continue;
+                }
+                let hom = g.isHom();
+                let allele = g.getAllele(0)?.getBases()[0].to_ascii_uppercase();
+                let half = self.genotypingErrorRate / 2.;
+                let acc = 1. - self.genotypingErrorRate;
+                let aa = if hom && allele == snp.getAllele1() {
+                    acc
+                } else {
+                    half
+                };
+                let ab = if !hom { acc } else { half };
+                let bb = if hom && allele == snp.getAllele2() {
+                    acc
+                } else {
+                    half
+                };
+                fp.add(Some(Rc::new(GT::new(
+                    Some(snp.clone()),
+                    Some(b.clone()),
+                    aa,
+                    ab,
+                    bb,
+                ))))?;
+            }
+        }
+        Ok(())
+    }
+    pub fn getLociToGenotype(&self, fps: &[Rc<FP>]) -> NativeResult<IntervalList> {
+        let mut list = IntervalList::new(
+            self.getHeader()
+                .ok_or("java.lang.IllegalArgumentException: SAMFileHeader cannot be null.")?
+                .borrow()
+                .tryClone()?,
+        );
+        for fp in fps {
+            for (_, model) in fp.entries() {
+                let block = model
+                    .getHaplotype()
+                    .ok_or("java.lang.NullPointerException: missing block")?;
+                for s in block.borrow().getSnps().values() {
+                    let chrom = s.getChrom().unwrap().to_string_lossy();
+                    let name = s.getName().map(|n| n.to_string_lossy());
+                    list.add(Interval::withStrandAndName(
+                        chrom.as_str(),
+                        s.getPos(),
+                        s.getPos(),
+                        false,
+                        name.as_deref(),
+                    ))?;
+                }
+            }
+        }
+        Ok(list.uniqued()?)
+    }
+    pub fn fingerprintVcf(&self, file: &Path) -> NativeResult<ReadGroupMap> {
+        self.fingerprintVcfWithIndex(file, None, false)
+    }
+    pub fn fingerprintVcfWithIndex(
+        &self,
+        file: &Path,
+        index: Option<&Path>,
+        force: bool,
+    ) -> NativeResult<ReadGroupMap> {
+        let fps = self.loadFingerprints(file, index, force, None)?;
+        let mut output = IdMap::default();
+        for fp in fps.values() {
+            let mut id = Id::new();
+            id.sample = fp.getSample();
+            id.file = Some(text(&path_uri(file)?));
+            output.put(id, fp.clone());
+        }
+        output.values()
+    }
+    pub fn getSamReader(
+        &self,
+        file: &Path,
+        index: Option<&Path>,
+        force: bool,
+    ) -> NativeResult<FactorySamReader<'static>> {
+        let mut input = SamInputResource::ofPath(file);
+        if let Some(p) = index
+            .map(Path::to_owned)
+            .or_else(|| SamFiles::findIndex(file))
+        {
+            input.indexPath(p);
+        }
+        let mut factory = SamReaderFactory::makeDefault();
+        factory
+            .enable([SamReaderFactoryOption::CACHE_FILE_BASED_INDEXES])
+            .referenceSequenceNullable(self.referenceFasta.as_deref())?;
+        let reader = factory.openResource(input)?;
+        if force && !reader.isQueryable() {
+            return Err(format!("picard.PicardException: Input SAM file {} has no index while user required index to proceed.",file.display()).into());
+        }
+        Ok(reader)
+    }
+    pub fn fingerprintSamFileIgnoringLoci(
+        &self,
+        file: &Path,
+        _loci: Option<&IntervalList>,
+    ) -> NativeResult<ReadGroupMap> {
+        self.fingerprintSamFile(file, None, false, &seq)
+    }
+    pub fn fingerprintSamFileWithMapper(
+        &self,
+        file: &Path,
+        mapper: &ProbabilityMapper<'_>,
+    ) -> NativeResult<ReadGroupMap> {
+        self.fingerprintSamFile(file, None, false, mapper)
+    }
+    pub fn fingerprintSamFile(
+        &self,
+        file: &Path,
+        index: Option<&Path>,
+        force: bool,
+        mapper: &ProbabilityMapper<'_>,
+    ) -> NativeResult<ReadGroupMap> {
+        let mut reader = self.getSamReader(file, index, force)?;
+        let header = reader
+            .getFileHeader()
+            .ok_or("java.lang.NullPointerException: missing SAM header")?;
+        self.checkDictionaryGoodForFingerprinting(Some(header.getSequenceDictionary()))?;
+        let sorted = self.haplotypes.borrow_mut().getIntervalList()?;
+        let mut intervals = IntervalList::new(header.tryClone()?);
+        intervals.addall(sorted.borrow().getIntervals().iter().cloned())?;
+        let order = header.getSortOrder();
+        let mut iter = SamLocusIterator::withIntervals(&mut reader, &intervals)?;
+        iter.setEmitUncoveredLoci(true)?;
+        iter.setMappingQualityScoreCutoff(self.minimumMappingQuality);
+        iter.setQualityScoreCutoff(self.minimumBaseQuality)?;
+        if self.allowDuplicateReads {
+            iter.setSamFilters(Some(vec![Box::new(SecondaryAlignmentFilter::new())]));
+        }
+        let mut group_map = HashMap::new();
+        let mut groups = IdMap::default();
+        let create = |id: &Id| -> NativeResult<Rc<FP>> {
+            let fp = Rc::new(FP::new(
+                id.sample.clone(),
+                source(file),
+                id.platformUnit.clone(),
+            ));
+            for b in self.haplotypes.borrow().getHaplotypes().values() {
+                fp.add(Some(mapper(
+                    b.ok_or("java.lang.NullPointerException: missing block")?,
+                )?))?;
+            }
+            Ok(fp)
+        };
+        let uri = text(&path_uri(file)?);
+        for rg in intervals.getHeader().getReadGroups() {
+            let id = Id::from_group(Some(rg), Some(uri.clone()))?;
+            let fp = create(&id)?;
+            let i = groups.put(id, fp);
+            group_map.insert(Some(rg.getId().to_owned()), i);
+        }
+        let mut used = HashSet::with_capacity(10000);
+        let mut found = false;
+        for item in iter {
+            let info = item?;
+            let contig = info.getSequenceName().map(JStr::from);
+            let pos = info.getPosition();
+            let b = self
+                .haplotypes
+                .borrow()
+                .getHaplotypeByLocus(contig.as_ref(), pos);
+            let s = self.haplotypes.borrow().getSnp(contig.as_ref(), pos);
+            let all = info.getRecordAndOffsets();
+            let rows = if self.locusMaxReads == 0 {
+                std::borrow::Cow::Borrowed(all)
+            } else {
+                math_util::random_sublist(
+                    all,
+                    self.locusMaxReads,
+                    Some(&mut RANDOM.lock().unwrap()),
+                )?
+            };
+            for row in rows.iter() {
+                let record = row.getRecord();
+                let rg = record.getReadGroup()?;
+                let key = rg.map(|r| r.getId().to_owned());
+                if rg.is_none() && !group_map.contains_key(&None) {
+                    let id = self.createUnknownFP(file, record)?;
+                    let fp = create(&id)?;
+                    group_map.insert(None, groups.put(id, fp));
+                }
+                let ix = group_map.get(&key).ok_or_else(|| {
+                    format!(
+                        "picard.PicardException: Unknown read group: {} in file: {}",
+                        key.flatten().unwrap_or("null"),
+                        file.display()
+                    )
+                })?;
+                found = true;
+                let read = record.getReadName();
+                if used.contains(&read.map(str::to_owned)) {
+                    continue;
+                }
+                let model = groups.entries[*ix]
+                    .1
+                    .lookup(
+                        b.as_ref()
+                            .ok_or("java.lang.NullPointerException: missing block")?,
+                    )
+                    .ok_or("java.lang.NullPointerException: missing sequence probabilities")?;
+                let any = &*model as &dyn std::any::Any;
+                let base = (row.getReadBase()? as u8).to_ascii_uppercase();
+                let qual = row.getBaseQuality()?;
+                if let Some(p) = any.downcast_ref::<Seq>() {
+                    p.addToProbs(s.as_deref(), base, qual)?;
+                } else if let Some(p) = any.downcast_ref::<Contam>() {
+                    p.addToProbs(s.as_deref(), base, qual)?;
+                } else {
+                    return Err(format!("java.lang.ClassCastException: class {} cannot be cast to class picard.fingerprint.HaplotypeProbabilitiesFromSequence",model.model_class()).into());
+                }
+                used.insert(read.map(str::to_owned));
+            }
+        }
+        if !found && order != SortOrder::coordinate {
+            return Err(format!("picard.PicardException: Couldn't even find one locus with reads to fingerprint in file {}, which in addition isn't coordinate-sorted. Please sort the file and try again.",file.display()).into());
+        }
+        groups.values()
+    }
+    fn createUnknownFP(&self, file: &Path, record: &SAMRecord) -> NativeResult<Id> {
+        let msg = format!(
+            "Found read with no readgroup: {} in file: {}",
+            record.getReadName().unwrap_or("null"),
+            file.display()
+        );
+        if self.validationStringency == ValidationStringency::STRICT {
+            return Err(format!("picard.PicardException: {msg}").into());
+        }
+        let uri = path_uri(file)?;
+        let mut rg = SAMReadGroupRecord::new(format!("<UNKNOWN>:::{uri}"));
+        rg.setLibrary(Some("<UNKNOWN>"));
+        let sample = self.defaultSampleID.as_ref().map(|s| s.to_string_lossy());
+        rg.setSample(sample.as_deref());
+        rg.setPlatformUnit(Some("<UNKNOWN>.0.ZZZ"));
+        if self.validationStringency != ValidationStringency::SILENT
+            && self.missingRGFiles.borrow_mut().insert(file.to_owned())
+        {
+            eprintln!("{msg}\nfurther messages from this file will be suppressed");
+        }
+        Ok(Id::from_group(Some(&rg), Some(text(&uri)))?)
+    }
+    pub fn identifyContaminant(&self, file: &Path, contamination: f64) -> NativeResult<SampleMap> {
+        let groups = self.fingerprintSamFileWithMapper(file, &|b| {
+            Ok(Rc::new(Contam::new(Some(b), contamination)?))
+        })?;
+        let by = FP::getFingerprintIdDetailsStringFunction(Some(DataType::SAMPLE))?;
+        let by_sample = FP::mergeFingerprintsBy(Some(&groups), Some(&by)).map_err(merge_error)?;
+        let mut result = SampleMap::default();
+        for (id, fp) in by_sample {
+            let key = id.borrow().sample.as_deref().cloned();
+            if result.contains(&key) {
+                return Err("java.lang.IllegalStateException: Duplicate key".into());
+            }
+            result.put(key, fp);
+        }
+        Ok(result)
+    }
+    pub fn checkFingerprints(
+        &self,
+        sam_files: &[PathBuf],
+        genotype_files: &[PathBuf],
+        sample: Option<&str>,
+        ignore_groups: bool,
+    ) -> NativeResult<Vec<FingerprintResults>> {
+        let expected = self.expected(genotype_files, sample)?;
+        let mut out = Vec::new();
+        for path in sam_files {
+            let groups = self.fingerprintSamFile(path, None, false, &seq)?;
+            if ignore_groups {
+                let fp = FP::new(sample.map(text), source(path), None);
+                for (_, group) in groups {
+                    fp.merge(Some(&group)).map_err(merge_error)?;
+                }
+                out.push(self.compare(path, None, sample.map(text), &fp, &expected)?);
+            } else {
+                for (id, fp) in groups {
+                    let id = id.borrow();
+                    out.push(self.compare(
+                        path,
+                        id.platformUnit.clone(),
+                        id.sample.clone(),
+                        &fp,
+                        &expected,
+                    )?);
+                }
+            }
+        }
+        Ok(out)
+    }
+    fn expected(&self, files: &[PathBuf], sample: Option<&str>) -> NativeResult<Vec<Rc<FP>>> {
+        let mut out = Vec::new();
+        for p in files {
+            out.extend(
+                self.loadFingerprints(p, None, false, sample)?
+                    .values()
+                    .cloned(),
+            );
+        }
+        if out.is_empty() {
+            return Err(format!(
+                "java.lang.IllegalStateException: Could not find any fingerprints in: {}",
+                paths(files)
+            )
+            .into());
+        }
+        Ok(out)
+    }
+    fn compare(
+        &self,
+        path: &Path,
+        rg: Option<Text>,
+        sample: Option<Text>,
+        fp: &FP,
+        expected: &[Rc<FP>],
+    ) -> NativeResult<FingerprintResults> {
+        let results = FingerprintResults::new(source(path), name(rg), name(sample));
+        for group in expected {
+            results.addResults(Some(Rc::new(Self::calculateMatchResults(
+                fp,
+                group,
+                self.pLossofHet,
+            )?)))?;
+        }
+        Ok(results)
+    }
+    pub fn checkFingerprintsFromPaths(
+        &self,
+        files: &[PathBuf],
+        expected_files: &[PathBuf],
+        sample: Option<&str>,
+        expected_sample: Option<&str>,
+    ) -> NativeResult<Vec<FingerprintResults>> {
+        let expected = self.expected(expected_files, expected_sample)?;
+        let mut out = Vec::new();
+        for path in files {
+            let fps = self.loadFingerprints(path, None, false, sample)?;
+            if fps.is_empty() {
+                return Err(format!("java.lang.IllegalStateException: Found no fingerprints in observed genotypes file: {}",paths(files)).into());
+            }
+            for fp in fps.values() {
+                out.push(self.compare(path, None, fp.getSample(), fp, &expected)?);
+            }
+        }
+        Ok(out)
+    }
+    pub fn calculateMatchResults(
+        observed: &FP,
+        expected: &FP,
+        loh: f64,
+    ) -> NativeResult<MatchResults> {
+        Self::calculateMatchResultsWithOptions(observed, expected, loh, true, true)
+    }
+    pub fn calculateMatchResultsDefault(
+        observed: &FP,
+        expected: &FP,
+    ) -> NativeResult<MatchResults> {
+        Self::calculateMatchResults(observed, expected, 0.)
+    }
+    pub fn calculateMatchResultsWithOptions(
+        observed: &FP,
+        expected: &FP,
+        loh: f64,
+        calculate_loci: bool,
+        tumor: bool,
+    ) -> NativeResult<MatchResults> {
+        let mut rows = calculate_loci.then(Vec::new);
+        let (mut same, mut swap, mut tn, mut nt) = (0., 0., 0., 0.);
+        for (_, second) in expected.entries() {
+            let b = second
+                .getHaplotype()
+                .ok_or("java.lang.NullPointerException: missing haplotype")?;
+            let Some(first) = observed.lookup(&b) else {
+                continue;
+            };
+            let t1 = tumor
+                .then(|| Tumor::new(Some(first.clone()), loh))
+                .transpose()?;
+            let t2 = tumor
+                .then(|| Tumor::new(Some(second.clone()), loh))
+                .transpose()?;
+            let snp = second.getRepresentativeSnp()?;
+            if let Some(loci) = &mut rows {
+                let external = second.getMostLikelyGenotype(snp.as_deref())?;
+                let entry = LocusResult::new(
+                    snp.clone(),
+                    Some(external),
+                    Some(first.getMostLikelyGenotype(snp.as_deref())?),
+                    first.getObsAllele1(),
+                    first.getObsAllele2(),
+                    first.getLodMostProbableGenotype()?,
+                    first.shiftedLogEvidenceProbabilityGivenOtherEvidence(Some(&*second))?,
+                    first.shiftedLogEvidenceProbability()?,
+                    if let Some(t) = &t1 {
+                        t.shiftedLogEvidenceProbabilityGivenOtherEvidence(Some(&*second))?
+                            - t.shiftedLogEvidenceProbability()?
+                    } else {
+                        0.
+                    },
+                    if let Some(t) = &t2 {
+                        first.shiftedLogEvidenceProbabilityGivenOtherEvidence(Some(t))?
+                            - first.shiftedLogEvidenceProbability()?
+                    } else {
+                        0.
+                    },
+                );
+                loci.push(Some(Rc::new(entry)));
+            }
+            if first.hasEvidence()? && second.hasEvidence()? {
+                same += first.shiftedLogEvidenceProbabilityGivenOtherEvidence(Some(&*second))?;
+                swap += first.shiftedLogEvidenceProbability()?
+                    + second.shiftedLogEvidenceProbability()?;
+                if let (Some(t1), Some(t2)) = (&t1, &t2) {
+                    tn += t1.shiftedLogEvidenceProbabilityGivenOtherEvidence(Some(&*second))?
+                        - t1.shiftedLogEvidenceProbability()?
+                        - second.shiftedLogEvidenceProbability()?;
+                    nt += t2.shiftedLogEvidenceProbabilityGivenOtherEvidence(Some(&*first))?
+                        - t2.shiftedLogEvidenceProbability()?
+                        - first.shiftedLogEvidenceProbability()?;
+                }
+            }
+        }
+        Ok(MatchResults::new(
+            expected.getSource(),
+            name(expected.getSample()),
+            same,
+            swap,
+            tn,
+            nt,
+            rows.as_deref().map(LocusCollection::Values),
+        )?)
+    }
+    pub fn fingerprintFilesLegacy(
+        &self,
+        files: &[PathBuf],
+        threads: i32,
+        wait: i32,
+        unit: TimeUnit,
+    ) -> NativeResult<ReadGroupMap> {
+        self.fingerprintFiles(files, None, Some(false), threads, wait, Some(unit))
+    }
+    pub fn fingerprintFiles(
+        &self,
+        files: &[PathBuf],
+        indices: Option<&HashMap<PathBuf, PathBuf>>,
+        force: Option<bool>,
+        threads: i32,
+        _wait: i32,
+        unit: Option<TimeUnit>,
+    ) -> NativeResult<ReadGroupMap> {
+        if threads <= 0 {
+            return Err("java.lang.IllegalArgumentException".into());
+        }
+        if unit.is_none() {
+            return Err("java.lang.NullPointerException: time unit is null".into());
+        }
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Java awaits termination, ignores the timeout result, then takes every
+        // completion. A scoped pool therefore also waits for every completed file.
+        let image = WorkerMap::snapshot(self)?;
+        let next = AtomicUsize::new(0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let workers = files.len().min(threads as usize);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let send = sender.clone();
+                let next = &next;
+                let image = &image;
+                scope.spawn(move || {
+                    let Ok(checker) = image.checker() else { return };
+                    loop {
+                        let ix = next.fetch_add(1, AtomicOrdering::Relaxed);
+                        let Some(path) = files.get(ix) else { break };
+                        let index = indices.and_then(|x| x.get(path)).map(PathBuf::as_path);
+                        let task = (|| -> NativeResult<Vec<Packet>> {
+                            let force = force
+                                .ok_or("java.lang.NullPointerException: forceIndex is null")?;
+                            let rg =
+                                if super::check_fingerprint::CheckFingerprint::fileContainsReads(
+                                    path,
+                                ) {
+                                    checker.fingerprintSamFile(path, index, force, &seq)?
+                                } else {
+                                    checker.fingerprintVcfWithIndex(path, index, force)?
+                                };
+                            rg.into_iter().map(Packet::pack).collect()
+                        })()
+                        .map_err(|e| e.to_string());
+                        if send.send((ix, task)).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        drop(sender);
+        let mut out = IdMap::default();
+        // Java 17 pre-sizes each ConcurrentHashMap.putAll before inserting
+        // the individual entries. A single-file map of 27 read groups
+        // therefore uses 128 slots, even though 64 would fit every entry.
+        const MAXIMUM_CAPACITY: usize = 1 << 30;
+        let requested = |n: usize| {
+            if n >= MAXIMUM_CAPACITY / 2 {
+                MAXIMUM_CAPACITY
+            } else {
+                (n + n / 2 + 1).next_power_of_two()
+            }
+        };
+        let mut capacity = requested(files.len());
+        for _ in files {
+            let (ix, rows) = receiver
+                .recv()
+                .map_err(|_| "picard.PicardException: Failed to fingerprint")?;
+            let rows = rows.map_err(|_| "picard.PicardException: Failed to fingerprint")?;
+            let target = requested(rows.len());
+            // tryPresize compares the requested capacity to sizeCtl (the
+            // resize threshold), not to the current table length.
+            while capacity < MAXIMUM_CAPACITY && target > capacity - (capacity >> 2) {
+                capacity *= 2;
+            }
+            for packet in rows {
+                let (id, fp) = packet.restore(&self.haplotypes.borrow(), &files[ix])?;
+                out.put(id, fp);
+            }
+        }
+        // Ordinary puts resize on reaching the threshold. Hashes discard
+        // the top bit in a ConcurrentHashMap.
+        while capacity < MAXIMUM_CAPACITY && out.entries.len() >= capacity - (capacity >> 2) {
+            capacity *= 2;
+        }
+        let tie = Cell::new(false);
+        let keys: Vec<_> = out
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(first, (id, _))| {
+                let spread = super::fingerprint::spread(id.borrow().hashCode()) & i32::MAX;
+                GroupKey {
+                    first,
+                    hash: super::fingerprint::spread(spread),
+                    identity_tie: &tie,
+                }
+            })
+            .collect();
+        let order = map_order_with_capacity(&keys, capacity);
+        if tie.get() {
+            return Err(
+                "VM-specific identity ordering in a concurrent fingerprint tree bin".into(),
+            );
+        }
+        Ok(order.into_iter().map(|i| out.entries[i].clone()).collect())
     }
 }

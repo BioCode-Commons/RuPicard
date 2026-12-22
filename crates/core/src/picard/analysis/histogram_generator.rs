@@ -7,10 +7,7 @@ use ruhtsjdk::htsjdk::samtools::{
     util::{Histogram, QualityUtil},
 };
 pub use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
-use std::{
-    collections::BTreeMap,
-    ops::{Deref, DerefMut},
-};
+use std::ops::{Deref, DerefMut};
 
 // Keep the two command-level generators compact when held inline by the
 // multiple-metrics collector. Each generator has its own independent arrays.
@@ -393,13 +390,5 @@ impl HistogramGenerator {
             }
         }
         Ok(h)
-    }
-
-    pub(super) fn means(&self) -> BTreeMap<i32, f64> {
-        self.getMeanQualityHistogram()
-            .expect("collectors grow all six arrays together")
-            .values()
-            .map(|bin| (*bin.getId(), bin.getValue()))
-            .collect()
     }
 }

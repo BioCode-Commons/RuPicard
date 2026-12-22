@@ -1,74 +1,7 @@
 //! Port of `picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java` (owner: T15).
 
-use crate::helpers::hts_records as hts;
-use crate::picard::cmdline::command_line_program::Clp;
 use ruhtsjdk::htsjdk::samtools::{PgIdGenerator, SAMFileHeader, SAMProgramRecord, SortOrder};
-use rupicard_boundary::batch::{self, Caps};
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::wire::JavaString;
 use std::collections::BTreeMap;
-
-pub(crate) fn caps(max: i64) -> Result<Caps, Fault> {
-    let var = std::env::var_os(batch::ENV);
-    let requested = batch::requested(&var.as_deref().into_iter().collect::<Vec<_>>())
-        .map_err(Fault::Internal)?;
-    Ok(batch::caps(requested, max as u64))
-}
-
-#[derive(Default)]
-pub(crate) struct Programs {
-    ids: Vec<Option<String>>,
-    by_id: BTreeMap<Option<String>, usize>,
-    chained: Vec<String>,
-}
-
-impl Programs {
-    pub fn see(&mut self, id: Option<&str>) {
-        // PG cardinality is normally tiny. Avoid a per-record allocation.
-        if self.ids.last().is_some_and(|v| v.as_deref() == id) {
-            return;
-        }
-        let key = id.map(str::to_owned);
-        if !self.by_id.contains_key(&key) {
-            self.by_id.insert(key.clone(), self.ids.len());
-            self.ids.push(key);
-        }
-    }
-
-    pub fn chain<T: Transport>(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-        _caps: &Caps,
-        header: &mut SAMFileHeader,
-    ) -> Result<(), Fault> {
-        let mut state = AbstractMarkDuplicatesCommandLineProgram {
-            version: clp.version()?.map(|s| s.to_string_lossy()),
-            command_line: clp.command_line().map(JavaString::to_string_lossy),
-            pg_ids_seen: self.ids.clone(),
-            ..Default::default()
-        };
-        let mapped = state
-            .getChainedPgIds(header)
-            .map_err(|e| {
-                hts::exception(
-                    clp.ch,
-                    e.class,
-                    e.message
-                        .as_ref()
-                        .map(|s| String::from_utf16_lossy(s.as_units())),
-                )
-            })?
-            .expect("enabled program records");
-        self.chained = self.ids.iter().map(|k| mapped[k].clone()).collect();
-        Ok(())
-    }
-
-    pub fn get(&self, id: Option<&str>) -> Option<String> {
-        self.by_id
-            .get(&id.map(str::to_owned))
-            .map(|&i| self.chained[i].clone())
-    }
-}
 
 // Shared native operations for collecting metrics from already marked reads.
 use super::library_id_generator::LibraryIdGenerator;
@@ -77,7 +10,7 @@ use crate::picard::{
 };
 use ruhtsjdk::htsjdk::samtools::{
     SAMRecord,
-    metrics::{MetricBase, MetricField, MetricHeader, MetricsFile, StringHeader},
+    metrics::{MetricBase, MetricField, MetricHeader, MetricsFile},
     util::FormatValue,
 };
 
@@ -573,27 +506,6 @@ impl DuplicationMetricsFile {
             }
             other => other.map_err(io_error),
         }
-    }
-}
-
-impl LibraryIdGenerator {
-    pub(crate) fn write<T: Transport>(
-        mut self,
-        clp: &mut Clp<'_, T>,
-        _caps: &Caps,
-        path: &str,
-    ) -> Result<(), Fault> {
-        let mut file = DuplicationMetricsFile::new();
-        for h in clp.default_headers() {
-            file.addHeader(
-                StringHeader::withValue(&h.to_string_lossy())
-                    .map_err(|e| Fault::Internal(e.to_string()))?,
-            );
-        }
-        AbstractMarkDuplicatesCommandLineProgram::finalizeAndWriteMetrics(
-            &mut self, &mut file, path,
-        )
-        .map_err(|e| Fault::Internal(e.to_string()))
     }
 }
 

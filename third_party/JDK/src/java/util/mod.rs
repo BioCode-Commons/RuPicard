@@ -5,6 +5,7 @@ pub mod date;
 mod gaussian;
 pub mod hash_map;
 pub mod hash_set;
+pub mod insertion_map;
 pub mod linked_hash_map;
 pub mod linked_hash_set;
 pub mod properties;

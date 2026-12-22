@@ -1,107 +1,152 @@
-//! Port of `picard/sam/ValidateSamFile.java` (owner: T22).
-
-use crate::helpers::{
-    hts_fastq::{flag, number},
-    hts_records::{field, order_caps},
-    hts_records3::Progress,
+//! Port of picard/sam/ValidateSamFile.java (owner: T22).
+use crate::picard::{
+    cmdline::command_line_program::NativeResult,
+    util::graph_utils::{map_order, map_order_with_capacity},
 };
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::nio::picard_hts_path::PicardHtsPath;
 use ruhtsjdk::htsjdk::samtools::{
-    PairInfoOrder, SAMFileHeader, SAMRecord, SAMTagValue, SAMValidationErrorType, SamFileValidator,
-    SamReader, SamReaderFactory, SamReaderFactoryOption, SamReaderType, SamValidationHooks,
+    PairInfoOrder, SAMFileHeader, SAMTagValue, SAMValidationErrorType, SamFileValidator, SamReader,
+    SamReaderFactory, SamReaderFactoryOption, SamReaderType, SamValidationHooks,
     ValidationStringency,
     reference::{ReferenceSequenceFile, ReferenceSequenceFileFactory},
     util::IOUtil,
 };
-use rupicard_boundary::{
-    batch::Caps,
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::{
-    bytes,
-    functions::{Container, Key, MapKeys, Order, Step},
-    runtime::{self, Level},
+use rupicard_jdk::java::{
+    lang::{double::floatToString, j_str::JStr},
+    util::hash_map::StringValueMap,
 };
 use std::{
-    cell::RefCell,
     fs::File,
     io::{self, Write},
-    path::Path,
+    path::PathBuf,
 };
 
-const CLASS: &str = "picard.sam.ValidateSamFile";
-
-#[derive(Default)]
-pub struct ValidateSamFile;
-
-fn enum_name(value: Value) -> Result<String, Fault> {
-    match value {
-        Value::Enum { name, .. } => Ok(name.to_string_lossy()),
-        _ => Err(Fault::Internal("expected validation enum".into())),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReturnTypes(i32);
+impl ReturnTypes {
+    pub const FAILED: Self = Self::new(-1);
+    pub const SUCCESSFUL: Self = Self::new(0);
+    pub const WARNINGS: Self = Self::new(1);
+    pub const ERRORS_WARNINGS: Self = Self::new(2);
+    pub const ERRORS: Self = Self::new(3);
+    pub const fn new(value: i32) -> Self {
+        Self(value)
+    }
+    pub const fn value(&self) -> i32 {
+        self.0
     }
 }
 
-fn path<T: Transport>(clp: &mut Clp<'_, T>, key: &str) -> Result<Option<JavaString>, Fault> {
-    match field(clp, CLASS, key)? {
-        Value::HtsPath { raw, .. } => PicardHtsPath::new(raw).to_file(clp.ch).map(Some),
-        Value::Null => Ok(None),
-        _ => Err(Fault::Internal(format!("expected HtsPath {key}"))),
-    }
+pub struct ValidateSamFile {
+    pub input: PathBuf,
+    pub output: Option<PathBuf>,
+    pub reference: Option<PathBuf>,
+    pub summary: bool,
+    pub ignore: Vec<SAMValidationErrorType>,
+    pub max_output: Option<i32>,
+    pub ignore_warnings: bool,
+    pub validate_index: bool,
+    pub index_validation_stringency: String,
+    pub bisulfite: bool,
+    pub max_temp_files: i32,
+    pub skip_mate: bool,
 }
 
-// Picard catches Exception around the entire body and logs only getMessage().
-// Keep a library failure separate from a failure of the transport.
-enum Failed {
-    Message(Option<String>),
-    Boundary(Fault),
-}
-impl From<Fault> for Failed {
-    fn from(f: Fault) -> Self {
-        Self::Boundary(f)
+#[allow(non_snake_case)]
+impl ValidateSamFile {
+    pub fn customCommandLineValidation(&self) -> Option<Vec<String>> {
+        let check = self.validate_index;
+        let policy = &self.index_validation_stringency;
+        (check==(policy=="NONE")).then(||vec![format!("VALIDATE_INDEX and INDEX_VALIDATION_STRINGENCY must be consistent: VALIDATE_INDEX is {check} and INDEX_VALIDATION_STRINGENCY is {policy}")])
     }
-}
-
-impl<T: Transport> Program<T> for ValidateSamFile {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        let check = flag(clp, CLASS, "VALIDATE_INDEX")?;
-        let policy = enum_name(field(clp, CLASS, "INDEX_VALIDATION_STRINGENCY")?)?;
-        if check == (policy == "NONE") {
-            return Ok(Some(vec![Some(JavaString::of(&format!(
-                "VALIDATE_INDEX and INDEX_VALIDATION_STRINGENCY must be consistent: VALIDATE_INDEX is {check} and INDEX_VALIDATION_STRINGENCY is {policy}"
-            )))]));
-        }
-        Ok(None)
+    pub fn ignored(names: &[String]) -> NativeResult<Vec<SAMValidationErrorType>> {
+        names
+            .iter()
+            .map(|name| {
+                SAMValidationErrorType::valueOf(name)
+                    .map_err(|_| format!("ERROR: '{name}' is not a valid value for Type.").into())
+            })
+            .collect()
     }
-
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let message = match validate(clp) {
-            Ok(code) => return Ok(code),
-            Err(Failed::Message(s)) => s.as_deref().map(JavaString::of),
-            Err(Failed::Boundary(Fault::Thrown(t)))
-                if runtime::token_instanceof(clp.ch, t.id, "java.lang.Exception")? =>
-            {
-                runtime::token_release(clp.ch, t.id)?;
-                t.message().cloned()
+    pub fn doWork(&mut self) -> i32 {
+        match self.validate() {
+            Ok(result) => result.value(),
+            Err(e) => {
+                eprintln!("{e}");
+                ReturnTypes::FAILED.value()
             }
-            Err(Failed::Boundary(f)) => return Err(f),
+        }
+    }
+    fn validate(&mut self) -> NativeResult<ReturnTypes> {
+        IOUtil::assertFileIsReadable(&self.input)?;
+        let mut fasta = if let Some(path) = &self.reference {
+            IOUtil::assertFileIsReadable(path)?;
+            Some(ReferenceSequenceFileFactory::getReferenceSequenceFile(
+                path,
+            )?)
+        } else {
+            None
         };
-        runtime::log(
-            clp.ch,
-            CLASS,
-            Level::Error,
-            None,
-            &[message.map_or(Value::Null, Value::Str)],
-        )?;
-        Ok(-1)
+        let mut out = Report(match &self.output {
+            Some(p) => Box::new(File::create(p)?),
+            None => Box::new(io::stdout()),
+        });
+        let mut factory = SamReaderFactory::makeDefault();
+        let mut reader = factory
+            .referenceSequenceNullable(self.reference.as_deref())?
+            .setValidationStringency(ValidationStringency::SILENT)
+            .enable([SamReaderFactoryOption::VALIDATE_CRC_CHECKSUMS])
+            .openPath(&self.input)?;
+        if !matches!(
+            reader.r#type()?,
+            SamReaderType::BAM_TYPE | SamReaderType::BAM_CSI_TYPE
+        ) {
+            self.validate_index = false;
+        }
+        factory
+            .setOption(
+                SamReaderFactoryOption::CACHE_FILE_BASED_INDEXES,
+                self.validate_index,
+            )
+            .reapplyOptions(&mut reader)?;
+        let mut validator = SamFileValidator::newWithHooks(&mut out, self.max_temp_files, Hooks);
+        validator.setErrorsToIgnore(self.ignore.iter().copied());
+        validator.setSkipMateValidation(self.skip_mate);
+        validator.setBisulfiteSequenced(self.bisulfite);
+        validator.setIgnoreWarnings(self.ignore_warnings);
+        let limit = if self.summary {
+            0
+        } else {
+            self.max_output.ok_or("MAX_OUTPUT is null")?
+        };
+        validator.setVerbose(!self.summary, limit);
+        // ValidateSamFile requests EXHAUSTIVE even when LESS_EXHAUSTIVE was specified.
+        if self.validate_index {
+            validator.setValidateIndex(true);
+        }
+        if IOUtil::isRegularPath(&self.input) {
+            validator.validateBamFileTermination(&self.input)?;
+        }
+        let source = fasta
+            .as_mut()
+            .map(|r| r.as_mut() as &mut dyn ReferenceSequenceFile);
+        let result = if self.summary {
+            validator.validateSamFileSummary(&mut reader, source)?
+        } else {
+            validator.validateSamFileVerbose(&mut reader, source)?
+        };
+        let errors = validator.getNumErrors();
+        let warnings = validator.getNumWarnings();
+        drop(validator);
+        out.flush()?;
+        Ok(match (result, errors == 0, warnings > 0) {
+            (true, _, _) => ReturnTypes::SUCCESSFUL,
+            (false, true, true) => ReturnTypes::WARNINGS,
+            (false, false, true) => ReturnTypes::ERRORS_WARNINGS,
+            (false, false, false) => ReturnTypes::ERRORS,
+            (false, true, false) => ReturnTypes::FAILED,
+        })
     }
 }
-
 // PrintWriter suppresses I/O errors after the initial open. Verbose diagnostics
 // are flushed one at a time, including those preceding an exception.
 struct Report(Box<dyn Write>);
@@ -116,289 +161,84 @@ impl Write for Report {
     }
 }
 
-fn validate<T: Transport>(clp: &mut Clp<'_, T>) -> Result<i32, Failed> {
-    let input = path(clp, "INPUT")?
-        .ok_or_else(|| Fault::Internal("missing INPUT".into()))?
-        .to_string_lossy();
-    IOUtil::assertFileIsReadable(&input)
-        .map_err(|e| Failed::Message(Some(e.getMessage().into())))?;
-    let reference = clp
-        .reference_sequence
-        .as_ref()
-        .map(JavaString::to_string_lossy);
-    let mut fasta = if let Some(r) = &reference {
-        bytes::assert_file_is_readable(clp.ch, &JavaString::of(r))?;
-        Some(
-            ReferenceSequenceFileFactory::getReferenceSequenceFile(r)
-                .map_err(|e| Failed::Message(e.getMessage().map(str::to_owned)))?,
-        )
-    } else {
-        runtime::log(
-            clp.ch,
-            CLASS,
-            Level::Warning,
-            None,
-            &[Value::str(
-                "NM validation cannot be performed without the reference. All other validations will still occur.",
-            )],
-        )?;
-        clp.ch.flush()?;
-        None
-    };
-    let mut out = Report(match path(clp, "OUTPUT")? {
-        Some(name) => Box::new(
-            File::create(name.to_string_lossy())
-                .map_err(|_| bytes::nio_output_open_error(clp.ch, &name))?,
-        ),
-        None => Box::new(io::stdout()),
-    });
-
-    let mut factory = SamReaderFactory::makeDefault();
-    let mut reader = factory
-        .referenceSequenceNullable(reference.as_deref().map(Path::new))
-        .and_then(|f| {
-            f.setValidationStringency(ValidationStringency::SILENT)
-                .enable([SamReaderFactoryOption::VALIDATE_CRC_CHECKSUMS])
-                .openPath(&input)
-        })
-        .map_err(|e| Failed::Message(e.getMessage()))?;
-    let kind = reader
-        .r#type()
-        .map_err(|e| Failed::Message(e.getMessage()))?;
-    let index = matches!(kind, SamReaderType::BAM_TYPE | SamReaderType::BAM_CSI_TYPE)
-        && flag(clp, CLASS, "VALIDATE_INDEX")?;
-    factory
-        .setOption(SamReaderFactoryOption::CACHE_FILE_BASED_INDEXES, index)
-        .reapplyOptions(&mut reader)
-        .map_err(|e| Failed::Message(e.getMessage()))?;
-
-    let Value::List(items) = field(clp, CLASS, "IGNORE")? else {
-        return Err(Fault::Internal("expected IGNORE list".into()).into());
-    };
-    let ignored = items
-        .into_iter()
-        .map(|v| SAMValidationErrorType::valueOf(&enum_name(v)?).map_err(Fault::Internal))
-        .collect::<Result<Vec<_>, _>>()?;
-    let skip = flag(clp, CLASS, "SKIP_MATE_VALIDATION")?;
-    let bisulfite = flag(clp, CLASS, "IS_BISULFITE_SEQUENCED")?;
-    let warnings = flag(clp, CLASS, "IGNORE_WARNINGS")?;
-    let summary = enum_name(field(clp, CLASS, "MODE")?)? == "SUMMARY";
-    let max_files = number(clp, CLASS, "MAX_OPEN_TEMP_FILES")?
-        .ok_or_else(|| Fault::Internal("missing MAX_OPEN_TEMP_FILES".into()))?;
-    let limit = if summary {
-        0
-    } else {
-        number(clp, CLASS, "MAX_OUTPUT")?
-            .ok_or_else(|| Fault::Internal("missing MAX_OUTPUT".into()))?
-    };
-
-    let mut buffer = Vec::new();
-    let sink: &mut dyn Write = if summary { &mut buffer } else { &mut out };
-    let services = RefCell::new(Services {
-        caps: order_caps(clp.ch)?,
-        ch: clp.ch,
-        failure: None,
-        progress: None,
-        maps: Vec::new(),
-    });
-    let mut validator = SamFileValidator::newWithHooks(sink, max_files, Hooks(&services));
-    validator.setErrorsToIgnore(ignored);
-    validator.setSkipMateValidation(skip);
-    validator.setBisulfiteSequenced(bisulfite);
-    validator.setIgnoreWarnings(warnings);
-    validator.setVerbose(!summary, limit);
-    // Picard always selects exhaustive when enabled, even for LESS_EXHAUSTIVE.
-    validator.setValidateIndex(index);
-    validator
-        .validateBamFileTermination(&input)
-        .map_err(|e| Failed::Message(e.getMessage()))?;
-    let source = fasta
-        .as_mut()
-        .map(|r| r.as_mut() as &mut dyn ReferenceSequenceFile);
-    let result = if summary {
-        validator.validateSamFileSummary(&mut reader, source)
-    } else {
-        validator.validateSamFileVerbose(&mut reader, source)
-    };
-    let errors = validator.getNumErrors();
-    let warnings = validator.getNumWarnings();
-    drop(validator);
-    services.into_inner().finish()?;
-    if summary {
-        // Only the bounded histogram goes through the JVM. On failure HTSJDK
-        // can instead have flushed a SAMFormatException line.
-        if matches!(result, Ok(false)) {
-            let text = String::from_utf8_lossy(&buffer);
-            let rows = text
-                .lines()
-                .filter(|s| s.starts_with("ERROR:") || s.starts_with("WARNING:"))
-                .map(|s| {
-                    s.split_once('\t')
-                        .and_then(|(k, v)| Some((k, v.parse::<f64>().ok()?)))
-                        .ok_or_else(|| Fault::Internal("invalid validator histogram".into()))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            buffer = runtime::string_histogram(clp.ch, "Error Type", "Count", &rows)?.into_bytes();
+// The validator requests the same iteration order for in-memory pending
+// records and the map used while switching references on disk.
+#[derive(Default)]
+struct MateOrder {
+    names: StringValueMap<String>,
+    references: Vec<i32>,
+    capacity: usize,
+}
+impl PairInfoOrder<String> for MateOrder {
+    fn update(&mut self, key: &String, put: bool) -> io::Result<()> {
+        let name = Some(JStr::from(key));
+        if put {
+            self.names.put(name, key.clone());
+        } else {
+            self.names.remove(&name);
         }
-        let _ = out.write_all(&buffer);
+        Ok(())
     }
-    let _ = out.flush();
-    let success = result.map_err(|e| Failed::Message(e.getMessage()))?;
-    match (success, errors == 0, warnings > 0) {
-        (true, _, _) => Ok(0),
-        (false, true, true) => Ok(1),
-        (false, false, true) => Ok(2),
-        (false, false, false) => Ok(3),
-        (false, true, false) => Err(Failed::Message(Some(
-            "SAM file validation fails without warnings or errors.".into(),
-        ))),
-    }
-}
-
-// Validation owns its record stream. The disk map, pending map and diagnostic
-// sink take turns borrowing this one channel. Stop on the first boundary
-// failure, preserving the actual token across the library's io::Result.
-struct Services<'a, T: Transport> {
-    ch: &'a mut Channel<T>,
-    caps: Caps,
-    failure: Option<Fault>,
-    progress: Option<Progress>,
-    maps: Vec<MapKeys>,
-}
-
-impl<T: Transport> Services<'_, T> {
-    fn call<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, Fault>) -> io::Result<R> {
-        f(self).map_err(|e| {
-            self.failure = Some(e);
-            io::Error::other("validator service failed")
-        })
-    }
-
-    fn finish(self) -> Result<(), Fault> {
-        let mut result = self.failure.map_or(Ok(()), Err);
-        for map in self.maps {
-            result = result.and(map.release(self.ch));
-        }
-        result
-    }
-}
-
-struct Mates<'a, 'b, T: Transport> {
-    shared: &'a RefCell<Services<'b, T>>,
-    names: usize,
-    refs: usize,
-}
-
-impl<T: Transport> PairInfoOrder<String> for Mates<'_, '_, T> {
-    fn update(&mut self, name: &String, put: bool) -> io::Result<()> {
-        self.shared
-            .borrow_mut()
-            .call(|s| s.maps[self.names].update(s.ch, &s.caps, Value::str(name), put))
-    }
-
     fn keys(&mut self, clear: bool) -> io::Result<Option<Vec<String>>> {
-        self.shared.borrow_mut().call(|s| {
-            s.maps[self.names]
-                .keys(s.ch, &s.caps, clear)?
-                .into_iter()
-                .map(|v| match v {
-                    Value::Str(name) => Ok(name.to_string_lossy()),
-                    _ => Err(Fault::Internal("expected mate name".into())),
-                })
-                .collect::<Result<_, _>>()
-                .map(Some)
-        })
+        let names = self.names.values().cloned().collect();
+        if clear {
+            self.names.clear();
+        }
+        Ok(Some(names))
     }
-
     fn updateReference(&mut self, index: i32, put: bool) -> io::Result<()> {
-        self.shared
-            .borrow_mut()
-            .call(|s| s.maps[self.refs].update(s.ch, &s.caps, Value::Int(index), put))
+        if put {
+            if !self.references.contains(&index) {
+                self.references.push(index);
+                self.capacity = self.capacity.max(16);
+                if self.references.len() > self.capacity / 4 * 3 {
+                    self.capacity *= 2;
+                }
+            }
+        } else if let Some(i) = self.references.iter().position(|&k| k == index) {
+            self.references.remove(i);
+        }
+        Ok(())
     }
-
     fn references(&mut self, active: Option<i32>) -> io::Result<Option<Vec<i32>>> {
-        self.shared.borrow_mut().call(|s| {
-            s.maps[self.refs]
-                .copied_set(s.ch, &s.caps, active.map(Value::Int))?
+        // new HashSet<>(references.keySet()), followed by an optional add.
+        let mut refs: Vec<i32> = map_order_with_capacity(&self.references, self.capacity.max(16))
+            .into_iter()
+            .map(|i| self.references[i])
+            .collect();
+        let initial = ((refs.len() as f32 / 0.75) as usize + 1).max(16);
+        if let Some(k) = active
+            && !refs.contains(&k)
+        {
+            refs.push(k);
+        }
+        Ok(Some(
+            map_order_with_capacity(&refs, initial)
                 .into_iter()
-                .map(|v| match v {
-                    Value::Int(index) => Ok(index),
-                    _ => Err(Fault::Internal("expected mate reference".into())),
-                })
-                .collect::<Result<_, _>>()
-                .map(Some)
-        })
+                .map(|i| refs[i])
+                .collect(),
+        ))
     }
 }
-
-struct Hooks<'a, 'b, T: Transport>(&'a RefCell<Services<'b, T>>);
-
-impl<'a, 'b, T: Transport> SamValidationHooks for Hooks<'a, 'b, T> {
-    type Order = Mates<'a, 'b, T>;
-
-    fn pairOrder(&mut self) -> Self::Order {
-        let mut s = self.0.borrow_mut();
-        let names = s.maps.len();
-        s.maps.extend([MapKeys::default(), MapKeys::default()]);
-        Mates {
-            shared: self.0,
-            names,
-            refs: names + 1,
-        }
+struct Hooks;
+impl SamValidationHooks for Hooks {
+    type Order = MateOrder;
+    fn pairOrder(&mut self) -> MateOrder {
+        MateOrder::default()
     }
-
-    fn startRecords(&mut self) -> io::Result<()> {
-        self.0.borrow_mut().call(|s| {
-            s.progress = Some(Progress::new(
-                s.ch,
-                "htsjdk.samtools.SamFileValidator",
-                "Validated Read",
-            )?);
-            Ok(())
-        })
-    }
-
-    fn progress(&mut self, record: &SAMRecord) -> io::Result<()> {
-        self.0.borrow_mut().call(|s| {
-            s.progress
-                .as_mut()
-                .ok_or_else(|| Fault::Internal("missing progress counter".into()))?
-                .record(s.ch, record)
-        })
-    }
-
     fn versionList(&mut self) -> io::Result<String> {
-        // SAMFileHeader.ACCEPTABLE_VERSIONS is CollectionUtil.makeSet of
-        // these strings, in this insertion order.
-        self.0.borrow_mut().call(|s| {
-            let versions = SAMFileHeader::ACCEPTABLE_VERSIONS;
-            let steps = versions
-                .iter()
-                .map(|v| Step::Put(Key::Value(Value::str(v))))
-                .collect::<Vec<_>>();
-            let mut set = Order::new(Container::HashSet(None));
-            let indices = set.after(s.ch, &s.caps, &steps);
-            set.release(s.ch)?;
-            Ok(indices?
-                .into_iter()
-                .map(|i| versions[i as usize])
-                .collect::<Vec<_>>()
-                .join(", "))
-        })
+        let v = SAMFileHeader::ACCEPTABLE_VERSIONS;
+        let strings: Vec<_> = v.iter().map(|s| s.to_string()).collect();
+        Ok(map_order(&strings)
+            .into_iter()
+            .map(|i| v[i])
+            .collect::<Vec<_>>()
+            .join(", "))
     }
-
     fn attributeText(&mut self, value: &SAMTagValue) -> io::Result<Option<String>> {
-        // Only a visible diagnostic reaches this sink. No reader or record
-        // crosses the boundary. Keep the route pending while visible CG arrays
-        // require the identity of a Java object that the native reader never creates.
-        self.0.borrow_mut().call(|s| match value {
-            SAMTagValue::Float(f) => Ok(Some(
-                runtime::to_string(s.ch, &Value::Float(f.to_bits()))?.to_string_lossy(),
-            )),
-            v if v.className().starts_with('[') => Err(Fault::Internal(
-                "CG array diagnostic requires JVM identity".into(),
-            )),
-            _ => Ok(None),
+        Ok(match value {
+            SAMTagValue::Float(v) => Some(floatToString(*v)),
+            _ => None,
         })
     }
 }

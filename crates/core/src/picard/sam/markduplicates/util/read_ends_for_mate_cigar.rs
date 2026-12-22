@@ -1,147 +1,215 @@
 //! Port of `picard/sam/markduplicates/util/ReadEndsForMateCigar.java` (owner: T17).
 
-use super::optical_duplicate_finder::locate;
-use super::read_ends_for_mark_duplicates::{End, FR, RF};
-use crate::helpers::hts_records as hts;
 use ruhtsjdk::htsjdk::samtools::{
-    DuplicateScoringStrategy, SAMFileHeader, SAMRecord, SAMRecordError, SAMUtils, SAMUtilsError,
-    ScoringStrategy,
+    SAMFileHeader, SAMRecord, SAMRecordError, SAMUtils, SAMUtilsError,
 };
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use std::cmp::Reverse;
 
-pub(crate) type Key = (i16, (i32, i32), Reverse<u8>, (i32, i32));
+use super::{
+    optical_duplicate_finder::OpticalDuplicateFinder,
+    physical_location_for_mate_cigar_set::{PhysicalLocationForMateCigarSet, ReadEndSet},
+    read_ends::ReadEnds,
+    sam_record_with_ordinal_and_set_duplicate_read_flag::SamRecordWithOrdinalAndSetDuplicateReadFlag,
+};
+use crate::picard::sam::util::physical_location::DelegatesLocation;
+use ruhtsjdk::htsjdk::samtools::SAMTagValue;
+use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use std::{
+    cell::RefCell,
+    ops::{Deref, DerefMut},
+    rc::Rc,
+};
 
-pub(crate) fn record_error<T: Transport>(ch: &mut Channel<T>, e: SAMRecordError) -> Fault {
-    hts::exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
+/// MarkDuplicatesWithMateCigarIterator supplies this concrete SamRecordWithOrdinal.
+/// Retain the wrapper as well as the record so setRecord is visible to all reads.
+pub type MateOrdinal = Rc<RefCell<SamRecordWithOrdinalAndSetDuplicateReadFlag>>;
+pub type MateLocationSet = Rc<RefCell<PhysicalLocationForMateCigarSet<ReadEndsForMateCigar>>>;
+pub type MateReadSet = Rc<RefCell<ReadEndSet<ReadEndsForMateCigar>>>;
+
+pub struct ReadEndsForMateCigar {
+    pub ends: ReadEnds,
+    pub has_unmapped: i8,
+    pub sam_record_with_ordinal: Option<MateOrdinal>,
+    location_set: Option<MateLocationSet>,
 }
-pub(crate) fn utils_error<T: Transport>(ch: &mut Channel<T>, e: SAMUtilsError) -> Fault {
-    hts::exception(ch, e.className(), Some(e.getMessage()))
-}
 
-fn orientation(a: bool, b: bool) -> u8 {
-    match (a, b) {
-        (false, false) => 2,
-        (false, true) => FR,
-        (true, true) => 4,
-        (true, false) => RF,
+impl Deref for ReadEndsForMateCigar {
+    type Target = ReadEnds;
+    fn deref(&self) -> &ReadEnds {
+        &self.ends
+    }
+}
+impl DerefMut for ReadEndsForMateCigar {
+    fn deref_mut(&mut self) -> &mut ReadEnds {
+        &mut self.ends
+    }
+}
+impl DelegatesLocation for ReadEndsForMateCigar {}
+
+fn npe(message: &str) -> JavaException {
+    JavaException {
+        class: "java.lang.NullPointerException",
+        message: Some(message.into()),
+    }
+}
+fn picard(message: &str) -> JavaException {
+    JavaException {
+        class: "picard.PicardException",
+        message: Some(message.into()),
+    }
+}
+fn from_record(e: SAMRecordError) -> JavaException {
+    JavaException {
+        class: e.className(),
+        message: e.getMessageOrNull().map(Into::into),
+    }
+}
+fn from_utils(e: SAMUtilsError) -> JavaException {
+    match e {
+        SAMUtilsError::Record(e) => from_record(e),
+        e => JavaException {
+            class: e.className(),
+            message: Some(e.getMessage().into()),
+        },
     }
 }
 
-/// Only the live queue representatives need a record for late tie breaking.
-pub(crate) struct Pending {
-    pub end: End,
-    pub record: SAMRecord,
-}
-
-impl Pending {
-    pub fn new<T: Transport>(
-        ch: &mut Channel<T>,
-        header: &SAMFileHeader,
-        record: SAMRecord,
-        index: i64,
-        library: i16,
-        warned: &mut bool,
-    ) -> Result<Self, Fault> {
-        let reverse = record.getReadNegativeStrandFlag();
-        let reference = record
-            .getReferenceIndex()
-            .map_err(|e| record_error(ch, e))?;
-        let position = if reverse {
-            record.getUnclippedEnd()
-        } else {
-            record.getUnclippedStart()
-        }
-        .map_err(|e| record_error(ch, e))?;
-        let mut end = End {
-            library,
-            barcode: [0; 3],
-            first: (reference, position),
-            orientation: u8::from(reverse),
-            second: (-1, -1),
-            tile: -1,
-            x: -1,
-            y: -1,
-            index,
-            mate_index: -1,
-            rg: -1,
-            optical_orientation: 255,
-            score: 0,
+#[allow(non_snake_case)]
+impl ReadEndsForMateCigar {
+    pub fn new<'h, 'f>(
+        header: impl Into<Option<&'h SAMFileHeader>>,
+        sam_record_with_ordinal: impl Into<Option<MateOrdinal>>,
+        optical_duplicate_finder: impl Into<Option<&'f mut OpticalDuplicateFinder>>,
+        library_id: i16,
+    ) -> JResult<Self> {
+        let mut result = Self {
+            ends: ReadEnds::default(),
+            has_unmapped: 0,
+            sam_record_with_ordinal: sam_record_with_ordinal.into(),
+            location_set: None,
         };
-        if record.getReadPairedFlag()
-            && !record
-                .getMateUnmappedFlag()
-                .map_err(|e| record_error(ch, e))?
-        {
-            let mate = record
-                .getMateNegativeStrandFlag()
-                .map_err(|e| record_error(ch, e))?;
-            end.second.0 = record
-                .getMateReferenceIndex()
-                .map_err(|e| record_error(ch, e))?;
-            end.second.1 = if mate {
-                SAMUtils::getMateUnclippedEnd(&record)
+        let handle=result.getRecord()?.ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReferenceIndex()" because "record" is null"#))?;
+        let r = handle.borrow();
+        result.read1_reference_index = r.getReferenceIndex().map_err(from_record)?;
+        let reverse = r.getReadNegativeStrandFlag();
+        result.read1_coordinate = if reverse {
+            r.getUnclippedEnd()
+        } else {
+            r.getUnclippedStart()
+        }
+        .map_err(from_record)?;
+        if r.getReadUnmappedFlag() {
+            return Err(picard("Found an unexpected unmapped read"));
+        }
+        if r.getReadPairedFlag() && !r.getMateUnmappedFlag().map_err(from_record)? {
+            result.read2_reference_index = r.getMateReferenceIndex().map_err(from_record)?;
+            let mate_reverse = r.getMateNegativeStrandFlag().map_err(from_record)?;
+            result.read2_coordinate = if mate_reverse {
+                SAMUtils::getMateUnclippedEnd(&r)
             } else {
-                SAMUtils::getMateUnclippedStart(&record)
+                SAMUtils::getMateUnclippedStart(&r)
             }
-            .map_err(|e| utils_error(ch, e))?;
-            end.orientation = orientation(reverse, mate);
-            end.optical_orientation = if record
-                .getFirstOfPairFlag()
-                .map_err(|e| record_error(ch, e))?
-            {
-                end.orientation
-            } else {
-                orientation(mate, reverse)
-            };
+            .map_err(from_utils)?;
+            result.orientation = ReadEnds::getOrientationByte(reverse, mate_reverse);
+            result.orientation_for_optical_duplicates =
+                if r.getFirstOfPairFlag().map_err(from_record)? {
+                    result.orientation
+                } else {
+                    ReadEnds::getOrientationByte(mate_reverse, reverse)
+                };
+        } else {
+            result.orientation = if reverse { ReadEnds::R } else { ReadEnds::F };
         }
-        let name = record
-            .getReadName()
-            .ok_or_else(|| Fault::Internal("missing read name".into()))?;
-        locate(ch, &mut end, name, 0, warned)?;
-        if end.tile != -1
-            && let Some(id) = record
-                .getStringAttribute("RG")
-                .map_err(|e| record_error(ch, e.into()))?
+        result.library_id = library_id;
+        if r.getReadUnmappedFlag()
+            || (r.getReadPairedFlag() && r.getMateUnmappedFlag().map_err(from_record)?)
         {
-            let groups = header.getReadGroups();
-            end.rg = groups
-                .iter()
-                .position(|rg| rg.getReadGroupId() == Some(id))
-                .unwrap_or(groups.len()) as i16;
+            result.has_unmapped = 1;
         }
-        Ok(Self { end, record })
+        let finder=optical_duplicate_finder.into().ok_or_else(||npe(r#"Cannot invoke "picard.sam.markduplicates.util.OpticalDuplicateFinder.addLocationInformation(String, picard.sam.util.PhysicalLocation)" because "opticalDuplicateFinder" is null"#))?;
+        let name = r.getReadName().ok_or_else(|| {
+            npe(r#"Cannot invoke "String.equals(Object)" because "readName" is null"#)
+        })?;
+        if finder.parser.addLocationInformation(name, &mut result)? {
+            result.read_group = 0;
+            let id = match r.getAttribute("RG").map_err(|e| from_record(e.into()))? {
+                None => None,
+                Some(SAMTagValue::String(s)) => Some(s.as_str()),
+                Some(v) => {
+                    let class = v.className();
+                    return Err(JavaException{class:"java.lang.ClassCastException",message:Some(format!("class {class} cannot be cast to class java.lang.String ({class} and java.lang.String are in module java.base of loader 'bootstrap')").into())});
+                }
+            };
+            let groups=header.into().ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.SAMFileHeader.getReadGroups()" because "header" is null"#))?.getReadGroups();
+            if let Some(id) = id {
+                for group in groups {
+                    let group_id=group.getReadGroupId().ok_or_else(||npe(r#"Cannot invoke "String.equals(Object)" because the return value of "htsjdk.samtools.SAMReadGroupRecord.getReadGroupId()" is null"#))?;
+                    if group_id == id {
+                        break;
+                    }
+                    result.read_group = result.read_group.wrapping_add(1);
+                }
+            }
+        }
+        Ok(result)
     }
 
-    pub fn key(&self) -> Key {
-        let e = self.end;
-        (e.library, e.first, Reverse(e.orientation), e.second)
+    /// The Java copy constructor intentionally leaves the optical orientation,
+    /// duplicate bit and location set at their superclass or field defaults.
+    pub fn copy<'a>(
+        other: impl Into<Option<&'a Self>>,
+        ordinal: impl Into<Option<MateOrdinal>>,
+    ) -> JResult<Self> {
+        let other = other
+            .into()
+            .ok_or_else(|| npe(r#"Cannot read field "readGroup" because "other" is null"#))?;
+        Ok(Self {
+            ends: ReadEnds {
+                location: other.location,
+                read_group: other.read_group,
+                read1_reference_index: other.read1_reference_index,
+                read1_coordinate: other.read1_coordinate,
+                read2_reference_index: other.read2_reference_index,
+                read2_coordinate: other.read2_coordinate,
+                orientation: other.orientation,
+                library_id: other.library_id,
+                ..ReadEnds::default()
+            },
+            has_unmapped: other.has_unmapped,
+            sam_record_with_ordinal: ordinal.into(),
+            location_set: None,
+        })
     }
-
-    pub fn same_name<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        other: &Self,
-    ) -> Result<bool, Fault> {
-        let b = SAMUtils::getCanonicalRecordName(&other.record).map_err(|e| utils_error(ch, e))?;
-        let a = SAMUtils::getCanonicalRecordName(&self.record).map_err(|e| utils_error(ch, e))?;
-        Ok(a == b)
+    pub fn getSamRecordIndex(&self) -> Option<MateOrdinal> {
+        self.sam_record_with_ordinal.clone()
     }
-
-    pub fn loses_to(&self, other: &Self, score: ScoringStrategy) -> Result<bool, SAMRecordError> {
-        // MarkQueue already matched library, both coordinates and orientation.
-        let a = &self.record;
-        let b = &other.record;
-        if a.getReadPairedFlag() != b.getReadPairedFlag() {
-            return Ok(b.getReadPairedFlag());
-        }
-        let cmp = DuplicateScoringStrategy::compareWithMate(a, b, score, true)?;
-        if cmp != 0 {
-            return Ok(cmp > 0);
-        }
-        if a.getReadName() != b.getReadName() {
-            return Ok(a.getReadName() > b.getReadName());
-        }
-        Ok(a.getReadPairedFlag() && !a.getFirstOfPairFlag()?)
+    pub fn getRecord(&self) -> JResult<Option<Rc<RefCell<SAMRecord>>>> {
+        let ordinal=self.sam_record_with_ordinal.as_ref().ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.util.SamRecordWithOrdinal.getRecord()" because "this.samRecordWithOrdinal" is null"#))?;
+        Ok(ordinal.borrow().getRecord())
+    }
+    pub fn getRecordReadName(&self) -> JResult<Option<String>> {
+        let handle=self.getRecord()?.ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadName()" because the return value of "htsjdk.samtools.util.SamRecordWithOrdinal.getRecord()" is null"#))?;
+        Ok(handle.borrow().getReadName().map(str::to_owned))
+    }
+    pub fn isPaired(&self) -> JResult<bool> {
+        let handle=self.getRecord()?.ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadPairedFlag()" because the return value of "picard.sam.markduplicates.util.ReadEndsForMateCigar.getRecord()" is null"#))?;
+        Ok(handle.borrow().getReadPairedFlag())
+    }
+    pub fn getReadEndSetForOpticalDuplicates(&mut self) -> JResult<MateReadSet> {
+        let locations = self
+            .location_set
+            .as_ref()
+            .ok_or_else(|| picard("Already called getReadEndSetForOpticalDuplicates"))?;
+        let members = locations.borrow().getReadEnds();
+        self.location_set = None;
+        Ok(members)
+    }
+    pub fn getLocationSet(&self) -> Option<MateLocationSet> {
+        self.location_set.clone()
+    }
+    pub fn removeLocationSet(&mut self) -> Option<MateLocationSet> {
+        self.location_set.take()
+    }
+    pub fn setLocationSet(&mut self, location_set: impl Into<Option<MateLocationSet>>) {
+        self.location_set = location_set.into();
     }
 }

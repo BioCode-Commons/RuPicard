@@ -1,6 +1,5 @@
 //! Shared argument access for commands not yet ported to the native entry point.
-use ruhtsjdk::htsjdk::samtools::SAMRecordError;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
+use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_boundary::value::Value;
 
 use super::hts_records as hts;
@@ -42,8 +41,4 @@ pub(crate) fn text<T: Transport>(
             .ok_or_else(|| Fault::Internal(format!("invalid UTF-16 {key}"))),
         _ => Err(Fault::Internal(format!("invalid string {key}"))),
     }
-}
-
-pub(crate) fn record_error<T: Transport>(ch: &mut Channel<T>, e: SAMRecordError) -> Fault {
-    hts::exception(ch, e.className(), e.getMessageOrNull().map(str::to_owned))
 }

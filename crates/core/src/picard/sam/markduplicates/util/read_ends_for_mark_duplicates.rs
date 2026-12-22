@@ -6,19 +6,7 @@ use super::read_ends::ReadEnds;
 use crate::picard::sam::util::physical_location::DelegatesLocation;
 use std::ops::{Deref, DerefMut};
 
-pub(crate) const FR: u8 = ReadEnds::FR as u8;
-pub(crate) const RF: u8 = ReadEnds::RF as u8;
-
 pub(crate) use rupicard_spi::markdup_sort::End;
-pub(crate) trait ReadEnd {
-    fn paired(&self) -> bool;
-}
-impl ReadEnd for End {
-    fn paired(&self) -> bool {
-        self.second.0 != -1
-    }
-}
-
 /// Read-end state for duplicate scoring and spill records. The two file
 /// indices are signed 64-bit offsets, even when the coordinates fit in i32.
 #[derive(Debug)]

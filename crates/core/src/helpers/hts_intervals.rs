@@ -43,17 +43,6 @@ pub(crate) fn input_error<T: Transport>(ch: &mut Channel<T>, e: io::Error) -> Fa
     unmapped(e)
 }
 
-/// `sequenceDictionary.method(..)` on the null dictionary of a reference.
-pub(crate) fn no_dictionary<T: Transport>(ch: &mut Channel<T>, call: &str, name: &str) -> Fault {
-    exception(
-        ch,
-        "java.lang.NullPointerException",
-        Some(format!(
-            "Cannot invoke \"htsjdk.samtools.SAMSequenceDictionary.{call}\" because \"{name}\" is null"
-        )),
-    )
-}
-
 pub(crate) fn log<T: Transport>(
     ch: &mut Channel<T>,
     class: &str,

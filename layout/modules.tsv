@@ -66,7 +66,6 @@ module	spi	crates/spi/src/pull.rs	S0P
 module	cli	crates/rupicard/src/provenance.rs	S0A
 module	cli	crates/rupicard/src/platform.rs	S0A
 module	helpers	crates/core/src/helpers/hts_records.rs	T01
-module	helpers	crates/core/src/helpers/hts_svc.rs	T01
 module	helpers	crates/core/src/helpers/hts_bamtime.rs	T01
 module	helpers	crates/core/src/helpers/hts_pipeline2.rs	T01
 module	helpers	crates/core/src/helpers/hts_vcf.rs	T05
@@ -74,13 +73,9 @@ module	helpers	crates/core/src/helpers/hts_vcf2.rs	T05
 module	helpers	crates/core/src/helpers/hts_fastq.rs	T04
 module	helpers	crates/core/src/helpers/hts_metrics2.rs	T10
 module	helpers	crates/core/src/helpers/hts_records2.rs	T01
-module	helpers	crates/core/src/helpers/hts_sort.rs	T01
-module	helpers	crates/core/src/helpers/hts_wgs.rs	T19
 module	helpers	crates/core/src/helpers/hts_intervals.rs	T06
 module	helpers	crates/core/src/helpers/hts_records3.rs	T03
-module	helpers	crates/core/src/helpers/hts_metrics3.rs	T30
 module	helpers	crates/core/src/helpers/hts_fingerprint.rs	T25
-module	helpers	crates/core/src/helpers/hts_dupmisc.rs	T30
 module	cli	crates/rupicard/src/bin/rupicard_precheck.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/precheck.rs	P0-LAUNCH
 module	helpers	crates/core/src/helpers/hts_precheck.rs	T02
@@ -140,3 +135,4 @@ module	inline	crates/core/src/picard/fingerprint/match_results.rs#native_match_t
 module	jdk	third_party/JDK/src/java/util/comparator_tree.rs	B4J
 module	jdk	third_party/JDK/src/java/util/tim_sort.rs	B4J
 macro	crates/core/src/picard/analysis/abstract_wgs_metrics_collector.rs	impl_collector	T19
+module	jdk	third_party/JDK/src/java/util/insertion_map.rs	B4J

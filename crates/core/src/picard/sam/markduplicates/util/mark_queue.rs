@@ -1,143 +1,366 @@
 //! Port of `picard/sam/markduplicates/util/MarkQueue.java` (owner: T17).
-
-use super::library_id_generator::Libraries;
-use super::optical_duplicate_finder::Finder;
-use super::read_ends_for_mark_duplicates::{End, FR, ReadEnd};
-use super::read_ends_for_mate_cigar::{Key, Pending, record_error};
 use ruhtsjdk::htsjdk::samtools::{SAMRecord, ScoringStrategy, util::SamRecordTrackingBuffer};
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use std::cmp::Reverse;
-use std::collections::BTreeMap;
+pub type Buffer = SamRecordTrackingBuffer<fn(Option<&mut SAMRecord>, i64, bool)>;
+use super::{
+    library_id_generator::LibraryIdGenerator,
+    optical_duplicate_finder::OpticalDuplicateFinder,
+    physical_location_for_mate_cigar_set::PhysicalLocationForMateCigarSet,
+    read_ends::ReadEnds,
+    read_ends_for_mate_cigar::{MateReadSet, ReadEndsForMateCigar},
+};
+use crate::picard::sam::duplication_metrics::DuplicationMetrics;
+use ruhtsjdk::htsjdk::samtools::{
+    DuplicateScoringStrategy, SAMFileHeader, SAMRecordError, SAMUtils, SAMUtilsError,
+    util::JavaComparable,
+};
+use rupicard_jdk::java::{
+    lang::throwable::{JResult, JavaException},
+    util::comparator_tree::ComparatorTree,
+};
+use std::{cell::RefCell, rc::Rc};
 
-pub(crate) type Buffer = SamRecordTrackingBuffer<fn(Option<&mut SAMRecord>, i64, bool)>;
+pub type QueueEnd = Rc<RefCell<ReadEndsForMateCigar>>;
 
-pub(crate) fn mark(buffer: &mut Buffer, index: i64, duplicate: bool) -> Result<(), Fault> {
-    buffer
-        .setResultStateByOrdinal(index, duplicate)
-        .map_err(Fault::Internal)
-}
-
-// PhysicalLocationForMateCigarSet retains one end per physical location.
-// With no keeper only the count of flags flows to the library histograms.
-type Location = (i16, i16, i16, i32, i32);
-fn location(e: End) -> Location {
-    (e.library, e.rg, e.tile, e.y, e.x)
-}
-
-struct Group {
-    best: Pending,
-    locations: BTreeMap<Location, End>,
-}
-
-#[derive(Default)]
-pub(crate) struct Queue {
-    groups: BTreeMap<Key, Group>,
-    other: BTreeMap<Key, i64>,
-    fragment_library: Option<i16>,
-    pub duplicates: i32,
-}
-
-impl Queue {
-    pub fn peek(&self) -> Option<&Pending> {
-        self.groups.first_key_value().map(|(_, g)| &g.best)
+fn fault(class: &'static str, text: &str) -> JavaException {
+    JavaException {
+        class,
+        message: Some(text.into()),
     }
-    pub fn len(&self) -> usize {
-        self.groups.len() + self.other.len()
+}
+fn picard(text: &str) -> JavaException {
+    fault("picard.PicardException", text)
+}
+fn npe(text: &str) -> JavaException {
+    fault("java.lang.NullPointerException", text)
+}
+fn record_exception(e: SAMRecordError) -> JavaException {
+    JavaException {
+        class: e.className(),
+        message: e.getMessageOrNull().map(Into::into),
     }
-
-    pub fn add<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        buffer: &mut Buffer,
-        mut item: Pending,
-        score: ScoringStrategy,
-    ) -> Result<(), Fault> {
-        let key = item.key();
-        let incoming = item.end;
-        if let Some(g) = self.groups.get_mut(&key) {
-            let same = g.best.same_name(ch, &item)?;
-            if g.best
-                .loses_to(&item, score)
-                .map_err(|e| record_error(ch, e))?
-            {
-                std::mem::swap(&mut g.best, &mut item);
-                if same && incoming.paired() {
-                    g.locations.remove(&location(item.end));
-                    g.locations.insert(location(incoming), incoming);
-                }
-                if !same && let Some(index) = self.other.remove(&key) {
-                    mark(buffer, index, true)?;
-                    self.duplicates = self.duplicates.wrapping_add(1);
-                }
-            }
-            if same {
-                self.other.entry(key).or_insert(item.end.index);
-                return Ok(());
-            }
-            if incoming.paired() {
-                g.locations.entry(location(incoming)).or_insert(incoming);
-            }
-            mark(buffer, item.end.index, true)?;
-            self.duplicates = self.duplicates.wrapping_add(1);
+}
+fn utils_exception(e: SAMUtilsError) -> JavaException {
+    match e {
+        SAMUtilsError::Record(e) => record_exception(e),
+        _ => fault(e.className(), &e.getMessage()),
+    }
+}
+fn record(end: &ReadEndsForMateCigar) -> JResult<Rc<RefCell<SAMRecord>>> {
+    end.getRecord()?
+        .ok_or_else(|| npe("ReadEndsForMateCigar.getRecord() returned null"))
+}
+fn set_result(output: &mut Buffer, end: &QueueEnd, duplicate: bool) -> JResult<()> {
+    let key = end
+        .borrow()
+        .getSamRecordIndex()
+        .ok_or_else(|| npe("Missing record ordinal"))?;
+    output
+        .setResultStateByOrdinal(key.borrow().getRecordOrdinal(), duplicate)
+        .map_err(|msg| fault("htsjdk.samtools.SAMException", &msg))
+}
+fn first_key(lhs: &ReadEndsForMateCigar, rhs: &ReadEndsForMateCigar) -> i32 {
+    let mut result = i32::from(lhs.library_id) - i32::from(rhs.library_id);
+    if result == 0 {
+        result = lhs
+            .read1_reference_index
+            .wrapping_sub(rhs.read1_reference_index);
+    }
+    if result == 0 {
+        result = lhs.read1_coordinate.wrapping_sub(rhs.read1_coordinate);
+    }
+    if result == 0 {
+        result = i32::from(rhs.orientation) - i32::from(lhs.orientation);
+    }
+    result
+}
+fn second_key(lhs: &ReadEndsForMateCigar, rhs: &ReadEndsForMateCigar) -> i32 {
+    let result = lhs
+        .read2_reference_index
+        .wrapping_sub(rhs.read2_reference_index);
+    if result == 0 {
+        lhs.read2_coordinate.wrapping_sub(rhs.read2_coordinate)
+    } else {
+        result
+    }
+}
+pub struct MarkQueueComparator;
+impl MarkQueueComparator {
+    pub fn compare(lhs: &ReadEndsForMateCigar, rhs: &ReadEndsForMateCigar) -> i32 {
+        let result = first_key(lhs, rhs);
+        if result == 0 {
+            second_key(lhs, rhs)
         } else {
-            let mut locations = BTreeMap::new();
-            if incoming.paired() {
-                locations.insert(location(incoming), incoming);
-            }
-            self.groups.insert(
-                key,
-                Group {
-                    best: item,
-                    locations,
-                },
-            );
+            result
         }
+    }
+}
+fn order(a: &QueueEnd, b: &QueueEnd) -> i32 {
+    MarkQueueComparator::compare(&a.borrow(), &b.borrow())
+}
+pub struct ReadEndsMCComparator {
+    strategy: Option<ScoringStrategy>,
+}
+impl ReadEndsMCComparator {
+    pub fn new(strategy: impl Into<Option<ScoringStrategy>>) -> Self {
+        Self {
+            strategy: strategy.into(),
+        }
+    }
+    pub fn compare(&self, lhs: &ReadEndsForMateCigar, rhs: &ReadEndsForMateCigar) -> JResult<i32> {
+        let mut result = first_key(lhs, rhs);
+        if result != 0 {
+            return Ok(result);
+        }
+        if lhs.isPaired()? != rhs.isPaired()? {
+            return Ok(if lhs.isPaired()? { -1 } else { 1 });
+        }
+        result = i32::from(lhs.has_unmapped) - i32::from(rhs.has_unmapped);
+        if result == 0 {
+            result = second_key(lhs, rhs);
+        }
+        if result == 0 {
+            result = DuplicateScoringStrategy::compareWithMate(
+                &record(lhs)?.borrow(),
+                &record(rhs)?.borrow(),
+                self.strategy.ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.DuplicateScoringStrategy$ScoringStrategy.ordinal()" because "scoringStrategy" is null"#))?,
+                true,
+            )
+            .map_err(record_exception)?;
+        }
+        if result == 0 {
+            let a = lhs.getRecordReadName()?;
+            let b = rhs.getRecordReadName()?;
+            result = a
+                .as_deref()
+                .ok_or_else(|| npe("Read name is null"))?
+                .javaCompareTo(b.as_deref().ok_or_else(|| npe("Read name is null"))?);
+        }
+        // The original returns a nonzero value even for the same paired end.
+        if result == 0 && lhs.isPaired()? && rhs.isPaired()? && lhs.getSamRecordIndex().is_some() {
+            result = if record(lhs)?
+                .borrow()
+                .getFirstOfPairFlag()
+                .map_err(record_exception)?
+            {
+                -1
+            } else {
+                1
+            };
+        }
+        Ok(result)
+    }
+}
+
+pub struct MarkQueue {
+    minimum_distance: i32,
+    duplicates: i32,
+    primary: ComparatorTree<QueueEnd>,
+    mates: ComparatorTree<QueueEnd>,
+    comparator: ReadEndsMCComparator,
+    scratch: Option<QueueEnd>,
+}
+#[allow(non_snake_case)]
+impl MarkQueue {
+    pub fn new(strategy: impl Into<Option<ScoringStrategy>>) -> Self {
+        Self {
+            minimum_distance: -1,
+            duplicates: 0,
+            primary: ComparatorTree::new(),
+            mates: ComparatorTree::new(),
+            comparator: ReadEndsMCComparator::new(strategy),
+            scratch: None,
+        }
+    }
+    pub fn getNumDuplicates(&self) -> i32 {
+        self.duplicates
+    }
+    pub fn size(&self) -> i32 {
+        (self.primary.len() as i32).wrapping_add(self.mates.len() as i32)
+    }
+    pub fn isEmpty(&self) -> bool {
+        self.primary.is_empty()
+    }
+    pub fn setToMarkQueueMinimumDistance(&mut self, distance: i32) {
+        self.minimum_distance = distance;
+    }
+    pub fn getToMarkQueueMinimumDistance(&self) -> i32 {
+        self.minimum_distance
+    }
+    pub fn shouldBeInLocations(&self, current: &QueueEnd) -> JResult<bool> {
+        let end = current.borrow();
+        Ok(end.isPaired()? && end.has_unmapped == 0)
+    }
+    pub fn getLocations(&self, current: &QueueEnd) -> JResult<MateReadSet> {
+        if !self.shouldBeInLocations(current)? {
+            return Err(picard("Not implemented"));
+        }
+        current.borrow_mut().getReadEndSetForOpticalDuplicates()
+    }
+    pub fn peek(&self) -> JResult<QueueEnd> {
+        self.primary.first().cloned().ok_or(JavaException {
+            class: "java.util.NoSuchElementException",
+            message: None,
+        })
+    }
+    fn updateDuplicationMetrics(
+        &mut self,
+        duplicate: &QueueEnd,
+        metrics: Option<&mut DuplicationMetrics>,
+    ) -> JResult<()> {
+        let r = record(&duplicate.borrow())?;
+        let r = r.borrow();
+        let single = !r.getReadPairedFlag() || r.getMateUnmappedFlag().map_err(record_exception)?;
+        let m = metrics.ok_or_else(|| npe("Duplication metrics are null"))?;
+        let count = if single {
+            &mut m.unpaired_read_duplicates
+        } else {
+            &mut m.read_pair_duplicates
+        };
+        *count = count.wrapping_add(1);
+        self.duplicates = self.duplicates.wrapping_add(1);
         Ok(())
     }
-
-    pub fn poll<T: Transport>(
+    pub fn poll(
         &mut self,
-        ch: &mut Channel<T>,
-        buffer: &mut Buffer,
-        libraries: &mut Libraries,
-        finder: &Finder,
-        caps: &Caps,
-    ) -> Result<(), Fault> {
-        let (key, g) = self
-            .groups
-            .pop_first()
-            .ok_or_else(|| Fault::Internal("empty mark queue".into()))?;
-        let current = g.best.end;
-        if g.best.record.getReadPairedFlag() {
-            if let Some(index) = self.other.remove(&key) {
-                mark(buffer, index, false)?;
+        output: &mut Buffer,
+        header: &SAMFileHeader,
+        finder: &mut OpticalDuplicateFinder,
+        libraries: &mut LibraryIdGenerator,
+    ) -> JResult<QueueEnd> {
+        let current=self.primary.poll_first().ok_or_else(||npe(r#"Cannot invoke "picard.sam.markduplicates.util.ReadEndsForMateCigar.isPaired()" because "current" is null"#))?;
+        if current.borrow().isPaired()? {
+            if let Some(pair) = self.mates.get(&current, order).cloned() {
+                set_result(output, &pair, false)?;
+                self.mates.remove(&current, order);
             }
-            // The reusable fragment probe keeps the first pair's library.
-            let library = *self.fragment_library.get_or_insert(current.library);
-            let strand = u8::from(!matches!(current.orientation, 0 | 2 | FR));
-            if let Some(duplicate) =
-                self.groups
-                    .remove(&(library, current.first, Reverse(strand), (-1, -1)))
             {
-                mark(buffer, duplicate.best.end.index, true)?;
-                self.duplicates = self.duplicates.wrapping_add(1);
+                let c = current.borrow();
+                if let Some(scratch) = &self.scratch {
+                    // Keep the library of the first pair, just as the Java scratch object does.
+                    let mut s = scratch.borrow_mut();
+                    s.read1_reference_index = c.read1_reference_index;
+                    s.read1_coordinate = c.read1_coordinate;
+                } else {
+                    let mut s = ReadEndsForMateCigar::new(
+                        header,
+                        c.getSamRecordIndex(),
+                        finder,
+                        c.library_id,
+                    )?;
+                    s.read2_reference_index = -1;
+                    s.read2_coordinate = -1;
+                    s.sam_record_with_ordinal = None;
+                    self.scratch = Some(Rc::new(RefCell::new(s)));
+                }
+                self.scratch.as_ref().unwrap().borrow_mut().orientation = match c.orientation {
+                    ReadEnds::FF | ReadEnds::FR | ReadEnds::F => ReadEnds::F,
+                    _ => ReadEnds::R,
+                };
+            }
+            let key = self.scratch.as_ref().unwrap();
+            if let Some(fragment) = self.primary.get(key, order).cloned() {
+                set_result(output, &fragment, true)?;
+                self.primary.remove(key, order);
+                let rec = record(&fragment.borrow())?;
+                let name = LibraryIdGenerator::getLibraryName(header, &rec.borrow())
+                    .map_err(record_exception)?;
+                let mut m = libraries.getMetricsByLibrary(name);
+                self.updateDuplicationMetrics(&fragment, m.as_mut().map(|v| v.base_mut()))?;
             }
         }
-        mark(buffer, current.index, false)?;
-        if current.paired()
-            && g.best
-                .record
-                .getFirstOfPairFlag()
-                .map_err(|e| record_error(ch, e))?
-            && !g.locations.is_empty()
+        set_result(output, &current, false)?;
+        Ok(current)
+    }
+    pub fn add(
+        &mut self,
+        other: QueueEnd,
+        output: &mut Buffer,
+        mut metrics: Option<&mut DuplicationMetrics>,
+    ) -> JResult<()> {
+        let mut locations = None;
+        let mut track = true;
+        let mut duplicate = None;
+        if let Some(current) = self.primary.get(&other, order).cloned() {
+            let other_name = SAMUtils::getCanonicalRecordName(&record(&other.borrow())?.borrow())
+                .map_err(utils_exception)?;
+            let current_name =
+                SAMUtils::getCanonicalRecordName(&record(&current.borrow())?.borrow())
+                    .map_err(utils_exception)?;
+            let comparison = self
+                .comparator
+                .compare(&current.borrow(), &other.borrow())?;
+            let name = current_name.as_deref().ok_or_else(|| {
+                npe(r#"Cannot invoke "String.equals(Object)" because "currentName" is null"#)
+            })?;
+            if Some(name) == other_name.as_deref() {
+                if comparison > 0 {
+                    self.primary.remove(&current, order);
+                    self.primary.insert(other.clone(), order);
+                    self.mates.insert(current.clone(), order);
+                    if self.shouldBeInLocations(&other)? {
+                        let set = current
+                            .borrow_mut()
+                            .removeLocationSet()
+                            .ok_or_else(|| npe("Location set is null"))?;
+                        set.borrow_mut().replace(&current, &other)?;
+                        other.borrow_mut().setLocationSet(set);
+                        track = false;
+                    }
+                } else {
+                    self.mates.insert(other.clone(), order);
+                    if self.shouldBeInLocations(&current)? {
+                        track = false;
+                    }
+                }
+            } else if comparison > 0 {
+                locations = if self.shouldBeInLocations(&current)? {
+                    current.borrow_mut().removeLocationSet()
+                } else {
+                    Some(Rc::new(
+                        RefCell::new(PhysicalLocationForMateCigarSet::new()),
+                    ))
+                };
+                other.borrow_mut().setLocationSet(locations.clone());
+                self.primary.remove(&current, order);
+                self.primary.insert(other.clone(), order);
+                if let Some(pair) = self.mates.remove(&current, order) {
+                    set_result(output, &pair, true)?;
+                    self.updateDuplicationMetrics(&pair, metrics.as_deref_mut())?;
+                }
+                duplicate = Some(current);
+            } else {
+                if self.shouldBeInLocations(&current)? {
+                    locations = current.borrow().getLocationSet();
+                }
+                duplicate = Some(other.clone());
+            }
+        } else {
+            if self.shouldBeInLocations(&other)? {
+                locations = Some(Rc::new(
+                    RefCell::new(PhysicalLocationForMateCigarSet::new()),
+                ));
+                other.borrow_mut().setLocationSet(locations.clone());
+            }
+            self.primary.insert(other.clone(), order);
+        }
+        let handle = record(&other.borrow())?;
+        let rec = handle.borrow();
+        if rec.getReadPairedFlag()
+            && !rec.getReadUnmappedFlag()
+            && !rec.getMateUnmappedFlag().map_err(record_exception)?
+            && track
         {
-            let ends: Vec<_> = g.locations.into_values().collect();
-            // An out-of-range keeper denotes the null keeper used by this
-            // iterator. The finder counts optical duplicates by orientation.
-            let flags = finder.find(ch, caps, &ends, ends.len())?;
-            let optical = flags.iter().filter(|&&d| d).count() as i32;
-            libraries.count_set(current.library, ends.len() as i32, optical);
+            let Some(set) = locations else {
+                return Err(picard(&format!(
+                    "location nonDuplicateReadEndsSet was null: {}",
+                    rec.getSAMString().map_err(record_exception)?
+                )));
+            };
+            set.borrow_mut().add(&other)?;
+        }
+        if let Some(loser) = duplicate {
+            set_result(output, &loser, true)?;
+            self.updateDuplicationMetrics(&loser, metrics)?;
         }
         Ok(())
     }

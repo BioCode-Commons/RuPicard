@@ -887,6 +887,34 @@ RU_CRATES = {
 }
 
 
+def xml_overlap(pkgs, nodes, members, core, private, overlap):
+    """Permit only core -> roxmltree -> the already pinned memchr leaf."""
+    xml = [i for i, p in pkgs.items() if p["name"] == "roxmltree"]
+    if len(xml) != 1 or len(overlap) != 1:
+        return False
+    x, m = xml[0], next(iter(overlap))
+    if ((pkgs[x]["version"], pkgs[x]["source"]) != ("0.21.3", CRATES_IO)
+            or (pkgs[m]["name"], pkgs[m]["version"]) != ("memchr", "2.8.4")
+            or x in private or nodes[m]["deps"]
+            or set(nodes[x].get("features", [])) != {"default", "positions", "std"}
+            or set(nodes[m].get("features", [])) != {"alloc", "default", "std"}):
+        return False
+    decl = [(i, d) for i in members for d in pkgs[i]["dependencies"] if d["name"] == "roxmltree"]
+    if len(decl) != 1 or decl[0][0] != core:
+        return False
+    d = decl[0][1]
+    if (d["source"] != CRATES_IO or d["req"] != "=0.21.3" or d["kind"] is not None
+            or d.get("rename") or d.get("target") or d["optional"] or d["features"]
+            or not d["uses_default_features"]):
+        return False
+    normal = [{"kind": None, "target": None}]
+    incoming = [(i, e) for i, n in nodes.items() for e in n["deps"] if e["pkg"] == x]
+    shared = [(i, e) for i, n in nodes.items() if i not in private for e in n["deps"] if e["pkg"] == m]
+    edge = {"name": "memchr", "pkg": m, "dep_kinds": normal}
+    return (incoming == [(core, {"name": "roxmltree", "pkg": x, "dep_kinds": normal})]
+            and nodes[x]["deps"] == [edge] and shared == [(x, edge)])
+
+
 def ruhtsjdk_closure(root, pkgs, nodes, members, lock):
     """Only core's unaliased, unconditional normal edge may introduce this graph."""
     git = [i for i, p in pkgs.items() if (p.get("source") or "").startswith("git+")]
@@ -932,7 +960,10 @@ def ruhtsjdk_closure(root, pkgs, nodes, members, lock):
 
     private = reachable([rid], None)
     overlap = private & reachable(members, rid)
-    if overlap:
+    if any(p["name"] == "roxmltree" for p in pkgs.values()):
+        if not xml_overlap(pkgs, nodes, members, core, private, overlap):
+            return set(), ["unexpected core -> roxmltree -> memchr dependency graph"]
+    elif overlap:
         return set(), ["RuHTSJDK-only package reached independently: " + pkgs[i]["name"]
                        for i in sorted(overlap)]
     seen = set()

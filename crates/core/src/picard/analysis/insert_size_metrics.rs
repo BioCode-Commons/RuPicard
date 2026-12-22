@@ -1,14 +1,5 @@
 //! Port of `picard/analysis/InsertSizeMetrics.java` (owner: T10).
 
-pub(super) const COLUMNS: &str = concat!(
-    "MEDIAN_INSERT_SIZE\tMODE_INSERT_SIZE\tMEDIAN_ABSOLUTE_DEVIATION\tMIN_INSERT_SIZE",
-    "\tMAX_INSERT_SIZE\tMEAN_INSERT_SIZE\tSTANDARD_DEVIATION\tREAD_PAIRS",
-    "\tPAIR_ORIENTATION\tWIDTH_OF_10_PERCENT\tWIDTH_OF_20_PERCENT\tWIDTH_OF_30_PERCENT",
-    "\tWIDTH_OF_40_PERCENT\tWIDTH_OF_50_PERCENT\tWIDTH_OF_60_PERCENT\tWIDTH_OF_70_PERCENT",
-    "\tWIDTH_OF_80_PERCENT\tWIDTH_OF_90_PERCENT\tWIDTH_OF_95_PERCENT\tWIDTH_OF_99_PERCENT",
-    "\tSAMPLE\tLIBRARY\tREAD_GROUP",
-);
-
 use crate::picard::metrics::multilevel_metrics::{MetricBean, MultilevelMetrics, metric_fields};
 
 pub use ruhtsjdk::htsjdk::samtools::PairOrientation;

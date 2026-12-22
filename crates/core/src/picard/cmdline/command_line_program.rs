@@ -840,17 +840,17 @@ pub fn configure_native(policy: &str, compression: i32) -> NativeResult<()> {
         SamReaderFactory, ValidationStringency,
         util::{BlockCompressedOutputStream, IOUtil},
     };
-    SamReaderFactory::setDefaultValidationStringency(ValidationStringency::valueOf(policy)?);
-    BlockCompressedOutputStream::setDefaultCompressionLevel(compression)?;
+    BlockCompressedOutputStream::setDefaultCompressionLevel(compression)
+        .map_err(|err| format!("java.lang.IllegalArgumentException: {err}"))?;
     IOUtil::setCompressionLevel(compression)?;
     use ruhtsjdk::htsjdk::variant::variantcontext::writer::{Options, VariantContextWriterBuilder};
     // The command-line entry point configures the process defaults before
     // individual tools decide whether to retain or clear writer options.
     if policy != "STRICT" {
         VariantContextWriterBuilder::setDefaultOption(Options::ALLOW_MISSING_FIELDS_IN_HEADER);
-    } else {
-        VariantContextWriterBuilder::unsetDefaultOption(Options::ALLOW_MISSING_FIELDS_IN_HEADER);
     }
+    // Picard leaves the VCF option set on subsequent invocations.
+    SamReaderFactory::setDefaultValidationStringency(ValidationStringency::valueOf(policy)?);
     Ok(())
 }
 
@@ -939,5 +939,363 @@ pub fn native_double_text(v: f64) -> String {
         s
     } else {
         format!("{n}.0E{e}")
+    }
+}
+
+// Standalone lifecycle shared by the Rust dispatcher and embedded tools.
+use super::argumentcollections::{
+    optional_reference_argument_collection::OptionalReferenceArgumentCollection,
+    reference_argument_collection::{ReferenceArgumentCollection, new_path},
+    required_reference_argument_collection::RequiredReferenceArgumentCollection,
+};
+use ruhtsjdk::htsjdk::samtools::{
+    SAMFileHeader, SAMFileWriterFactory, SAMFileWriterImpl, SAMProgramRecord,
+    metrics::{MetricHeader, MetricHistogramKey, MetricsFile},
+    util::{IOUtil, Log, LogLevel},
+};
+use std::{cell::Cell, path::PathBuf, rc::Rc, time::SystemTime};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParserKind {
+    Legacy,
+    Modern,
+}
+
+/// The original caches the choice of parser for the lifetime of the calling
+/// application. Embedded programs can share a session without a process-wide
+/// mutable parser or a Java system-property service.
+#[derive(Clone, Default)]
+pub struct ParserSession {
+    legacy: Rc<Cell<Option<bool>>>,
+    pub convert: bool,
+}
+impl ParserSession {
+    pub fn with_properties(force: Option<&str>, convert: Option<&str>) -> Self {
+        Self {
+            legacy: Rc::new(Cell::new(force.map(|v| v.eq_ignore_ascii_case("true")))),
+            convert: convert == Some("true"),
+        }
+    }
+    pub fn environment() -> Self {
+        Self::with_properties(
+            std::env::var(PROPERTY_USE_LEGACY_PARSER).ok().as_deref(),
+            std::env::var(PROPERTY_CONVERT_LEGACY_COMMAND_LINE)
+                .ok()
+                .as_deref(),
+        )
+    }
+}
+
+pub struct ParsedLaunch {
+    pub command: String,
+    pub run: bool,
+    pub reference: Option<String>,
+    pub tmp: Vec<PathBuf>,
+    pub level: String,
+    pub policy: String,
+    pub compression: i32,
+    pub max_records: Option<i32>,
+    pub index: bool,
+    pub md5: bool,
+}
+impl Default for ParsedLaunch {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            run: true,
+            reference: None,
+            tmp: Vec::new(),
+            level: "INFO".into(),
+            policy: "STRICT".into(),
+            compression: 5,
+            max_records: Some(SAMFileWriterImpl::getDefaultMaxRecordsInRam()),
+            index: false,
+            md5: false,
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub trait NativeProgram {
+    fn doWork(&mut self, state: &CommandLineProgram) -> NativeResult<i32>;
+    fn requiresReference(&self) -> bool {
+        false
+    }
+    fn parse_options(&mut self, parser: ParserKind, argv: &[String]) -> NativeResult<ParsedLaunch>;
+    fn customCommandLineValidation(
+        &mut self,
+        _state: &CommandLineProgram,
+    ) -> NativeResult<Option<Vec<String>>> {
+        Ok(None)
+    }
+    fn usage(&self) -> NativeResult<String> {
+        Ok(String::new())
+    }
+}
+
+pub enum ReferenceArguments {
+    Required(RequiredReferenceArgumentCollection),
+    Optional(OptionalReferenceArgumentCollection),
+}
+
+pub struct CommandLineProgram {
+    pub name: String,
+    pub session: ParserSession,
+    parser: Cell<Option<ParserKind>>,
+    pub args: ParsedLaunch,
+    pub reference: ReferenceArguments,
+    pub reference_file: Option<PathBuf>,
+    pub temp_dir: Option<PathBuf>,
+    pub started: Option<SystemTime>,
+    command: Option<String>,
+    headers: Vec<MetricHeader>,
+}
+struct WriterDefaults(bool, bool);
+impl Drop for WriterDefaults {
+    fn drop(&mut self) {
+        SAMFileWriterFactory::setDefaultCreateIndexWhileWriting(self.0);
+        SAMFileWriterFactory::setDefaultCreateMd5File(self.1);
+    }
+}
+#[allow(non_snake_case)]
+impl CommandLineProgram {
+    pub fn new(
+        name: impl Into<String>,
+        program: &impl NativeProgram,
+        session: ParserSession,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            session,
+            parser: Cell::new(None),
+            args: ParsedLaunch::default(),
+            reference: Self::makeReferenceArgumentCollection(program),
+            reference_file: None,
+            temp_dir: None,
+            started: None,
+            command: None,
+            headers: Vec::new(),
+        }
+    }
+    pub fn makeReferenceArgumentCollection(program: &impl NativeProgram) -> ReferenceArguments {
+        if program.requiresReference() {
+            ReferenceArguments::Required(RequiredReferenceArgumentCollection::default())
+        } else {
+            ReferenceArguments::Optional(OptionalReferenceArgumentCollection::default())
+        }
+    }
+    pub fn instanceMainWithExit(&mut self, program: &mut impl NativeProgram, argv: &[String]) -> ! {
+        match self.instanceMain(program, argv) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1)
+            }
+        }
+    }
+    pub fn instanceMain(
+        &mut self,
+        program: &mut impl NativeProgram,
+        argv: &[String],
+    ) -> NativeResult<i32> {
+        let converted;
+        let actual = if self.session.convert {
+            let raw: Vec<_> = argv.iter().map(|s| JavaString::of(s)).collect();
+            converted = CommandLineSyntaxTranslater::convertPicardStyleToPosixStyle(&raw)
+                .iter()
+                .map(|s| String::from_utf16(s.units()))
+                .collect::<Result<Vec<_>, _>>()?;
+            converted.as_slice()
+        } else {
+            super::command_line_syntax_translater::report_syntax(&self.name, argv);
+            argv
+        };
+        if !self.parseArgs(program, actual)? {
+            return Ok(1);
+        }
+        let started = SystemTime::now();
+        self.started = Some(started);
+        let headers = crate::picard::analysis::collect_quality_yield_metrics::metrics_file(
+            &self.args.command,
+            started,
+        )?;
+        self.headers.extend_from_slice(headers.getHeaders());
+        Log::setGlobalLogLevel(LogLevel::valueOf(&self.args.level)?);
+        configure_native(&self.args.policy, self.args.compression)?;
+        if let Some(n) = self.args.max_records {
+            SAMFileWriterImpl::setDefaultMaxRecordsInRam(n)
+        }
+        let _restore = WriterDefaults(
+            SAMFileWriterFactory::getDefaultCreateIndexWhileWriting(),
+            SAMFileWriterFactory::getDefaultCreateMd5File(),
+        );
+        if self.args.index {
+            SAMFileWriterFactory::setDefaultCreateIndexWhileWriting(true);
+        }
+        if self.args.md5 {
+            SAMFileWriterFactory::setDefaultCreateMd5File(true);
+        }
+        program.doWork(self)
+    }
+    pub fn parseArgs(
+        &mut self,
+        program: &mut impl NativeProgram,
+        argv: &[String],
+    ) -> NativeResult<bool> {
+        let kind = self.getCommandLineParserForArgs(argv);
+        self.args = program.parse_options(kind, argv)?;
+        self.command = Some(self.args.command.clone());
+        if !self.args.run {
+            return Ok(false);
+        }
+        let path = self
+            .args
+            .reference
+            .as_deref()
+            .map(|s| new_path(Some(s)))
+            .transpose()
+            .map_err(|e| e.class)?;
+        self.reference_file = match &mut self.reference {
+            ReferenceArguments::Required(r) => {
+                r.REFERENCE_SEQUENCE = path;
+                r.getReferenceFile()
+            }
+            ReferenceArguments::Optional(r) => {
+                r.REFERENCE_SEQUENCE = path;
+                r.getReferenceFile()
+            }
+        }
+        .map_err(|e| e.class)?;
+        if self.args.tmp.is_empty() {
+            self.args.tmp.push(IOUtil::getDefaultTmpDir());
+        }
+        for p in &self.args.tmp {
+            if !p.exists() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            self.temp_dir = Some(std::path::absolute(p)?);
+        }
+        if let Some(errors) = program.customCommandLineValidation(self)? {
+            eprint!("{}", program.usage()?);
+            for error in errors {
+                eprintln!("{error}");
+            }
+            return Ok(false);
+        }
+        Ok(true)
+    }
+    pub fn getMetricsFile<K: MetricHistogramKey>(&self) -> MetricsFile<K> {
+        let mut file = MetricsFile::new();
+        for h in &self.headers {
+            file.addHeader(h.clone());
+        }
+        file
+    }
+    pub fn getStandardUsagePreamble(&self) -> String {
+        match self.getCommandLineParser() {
+            ParserKind::Legacy => {
+                // Barclay includes the fragment separator. Picard's static
+                // class overload builds its documentation URL without it.
+                let short = self.simple_name();
+                let mut text = format!("USAGE: {short} [options]\n\n");
+                if Self::hasWebDocumentation(&self.name) {
+                    text.push_str(&format!("Documentation: http://broadinstitute.github.io/picard/command-line-overview.html#{short}\n\n"));
+                }
+                text
+            }
+            ParserKind::Modern => format!("USAGE: {} [arguments]\n\n", self.simple_name()),
+        }
+    }
+    pub fn getCommandLineParserForArgs(&mut self, argv: &[String]) -> ParserKind {
+        let args: Vec<_> = argv.iter().map(|v| JavaString::of(v)).collect();
+        if CommandLineSyntaxTranslater::isLegacyPicardStyle(&args) {
+            self.session.legacy.set(Some(true));
+            self.parser.set(Some(ParserKind::Legacy));
+        }
+        self.getCommandLineParser()
+    }
+    pub fn getCommandLineParser(&self) -> ParserKind {
+        if let Some(p) = self.parser.get() {
+            return p;
+        }
+        let p = if self.useLegacyParser() {
+            ParserKind::Legacy
+        } else {
+            ParserKind::Modern
+        };
+        self.parser.set(Some(p));
+        p
+    }
+    pub fn useLegacyParser(&self) -> bool {
+        let use_legacy = self.session.legacy.get().unwrap_or(false);
+        self.session.legacy.set(Some(use_legacy));
+        use_legacy
+    }
+    fn simple_name(&self) -> &str {
+        self.name.rsplit(['.', '$']).next().unwrap_or(&self.name)
+    }
+    pub fn getVersion(&self) -> &'static str {
+        let legacy = self.getCommandLineParser() == ParserKind::Legacy;
+        NativeCommandLine {
+            name: self.simple_name(),
+            command: self.getCommandLine().unwrap_or(""),
+            legacy,
+        }
+        .getVersion()
+    }
+    pub fn getCommandLine(&self) -> Option<&str> {
+        self.command.as_deref()
+    }
+    pub fn setDefaultHeaders(&mut self, headers: &[MetricHeader]) {
+        self.headers.clear();
+        self.headers.extend_from_slice(headers);
+    }
+    pub fn getPGRecord(&self, header: &SAMFileHeader) -> SAMProgramRecord {
+        let legacy = self.getCommandLineParser() == ParserKind::Legacy;
+        let mut record = NativeCommandLine {
+            name: self.simple_name(),
+            command: self.getCommandLine().unwrap_or(""),
+            legacy,
+        }
+        .getPGRecord(header);
+        if self.command.is_none() {
+            record.setCommandLine(None)
+        }
+        record
+    }
+    pub fn getDefaultHeaders(&self) -> &[MetricHeader] {
+        &self.headers
+    }
+    pub fn getStandardUsagePreambleForClass(name: &str) -> String {
+        let short = name.rsplit(['.', '$']).next().unwrap_or(name);
+        let mut text = format!("USAGE: {short} [options]\n\n");
+        if Self::hasWebDocumentation(name) {
+            text.push_str(&format!("Documentation: http://broadinstitute.github.io/picard/command-line-overview.html{short}\n\n"));
+        }
+        text
+    }
+    pub fn hasWebDocumentation(name: &str) -> bool {
+        name.rsplit_once('.').is_some_and(|(package, _)| {
+            PACKAGES_WITH_WEB_DOCUMENTATION
+                .iter()
+                .any(|p| package.starts_with(p))
+        })
+    }
+    pub fn getFaqLink() -> String {
+        faq_link()
+    }
+    pub fn checkRInstallation(has_chart_output: bool) -> NativeResult<bool> {
+        use rupicard_jdk::java::lang::j_str::JStr;
+        if !has_chart_output {
+            return Ok(true);
+        }
+        match r_executor::RExecutor::default().executeFromClasspath(
+            Some(&JStr::from("picard/analysis/checkRInstallation.R")),
+            Some(&[]),
+        ) {
+            Ok(_) => Ok(true),
+            Err(e) if e.class() == "htsjdk.samtools.SAMException" => Ok(false),
+            Err(e) => Err(e.class().into()),
+        }
     }
 }

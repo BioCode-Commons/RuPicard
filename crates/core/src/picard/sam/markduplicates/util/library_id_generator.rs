@@ -129,39 +129,3 @@ impl LibraryIdGenerator {
             .borrow_mut()
     }
 }
-
-// The remaining marking commands still call these internal names during migration.
-pub(crate) type Libraries = LibraryIdGenerator;
-impl LibraryIdGenerator {
-    pub(crate) fn id(&mut self, r: &SAMRecord) -> Result<i16, SAMRecordError> {
-        self.getLibraryId(r)
-    }
-    pub(crate) fn optical_count(&self) -> i64 {
-        self.getNumberOfOpticalDuplicateClusters()
-    }
-    pub(crate) fn count_set(&mut self, library: i16, size: i32, optical: i32) {
-        super::abstract_mark_duplicates_command_line_program::AbstractMarkDuplicatesCommandLineProgram::trackDuplicateCounts(size,optical,self);
-        if optical > 0 {
-            self.optical.incrementBy(library, f64::from(optical));
-        }
-    }
-    pub(crate) fn record(&mut self, r: &SAMRecord, duplicate: bool) -> Result<(), SAMRecordError> {
-        let name = Self::getLibraryName(&self.header, r)?.to_owned();
-        let mut row = self.row(&name, false);
-        let m = row.base_mut();
-        if r.getReadUnmappedFlag() {
-            m.unmapped_reads = m.unmapped_reads.wrapping_add(1)
-        } else if r.isSecondaryOrSupplementary() {
-            m.secondary_or_supplementary_rds = m.secondary_or_supplementary_rds.wrapping_add(1)
-        } else if !r.getReadPairedFlag() || r.getMateUnmappedFlag()? {
-            m.unpaired_reads_examined = m.unpaired_reads_examined.wrapping_add(1);
-            m.unpaired_read_duplicates = m
-                .unpaired_read_duplicates
-                .wrapping_add(i64::from(duplicate))
-        } else {
-            m.read_pairs_examined = m.read_pairs_examined.wrapping_add(1);
-            m.read_pair_duplicates = m.read_pair_duplicates.wrapping_add(i64::from(duplicate))
-        }
-        Ok(())
-    }
-}

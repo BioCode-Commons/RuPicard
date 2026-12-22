@@ -73,53 +73,53 @@ analysis/CollectInsertSizeMetrics.java	CollectInsertSizeMetrics	acceptRead	SAMRe
 analysis/CollectInsertSizeMetrics.java	CollectInsertSizeMetrics	finish		void	164	197	true	CollectInsertSizeMetrics::finish
 analysis/CollectJumpingLibraryMetrics.java	CollectJumpingLibraryMetrics	doWork		int	109	224	true	CollectJumpingLibraryMetrics::doWork
 analysis/CollectJumpingLibraryMetrics.java	CollectJumpingLibraryMetrics	getOutieMode		double	230	263	true	CollectJumpingLibraryMetrics::getOutieMode
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$ProgramInterface	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean,boolean	SinglePassSamProgram	117	135	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$ProgramInterface	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	137	146	false	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$ProgramInterface	needsReferenceSequence		boolean	148	150	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$ProgramInterface	needsRefflatFile		boolean	152	154	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$ProgramInterface	supportsMetricAccumulationLevel		boolean	156	158	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous1_L163	supportsMetricAccumulationLevel		boolean	165	168	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous1_L163	getSummary		String	173	176	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous1_L163	getExtensions		List<String>	178	181	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous1_L163	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	183	207	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous2_L210	supportsMetricAccumulationLevel		boolean	211	214	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous2_L210	getSummary		String	219	222	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous2_L210	getExtensions		List<String>	224	227	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous2_L210	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	229	252	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous3_L255	getSummary		String	260	263	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous3_L255	getExtensions		List<String>	265	268	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous3_L255	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	270	290	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous4_L293	getSummary		String	298	301	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous4_L293	getExtensions		List<String>	303	306	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous4_L293	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	308	330	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous5_L333	getSummary		String	338	341	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous5_L333	getExtensions		List<String>	343	346	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous5_L333	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	348	370	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous6_L373	needsReferenceSequence		boolean	374	377	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous6_L373	supportsMetricAccumulationLevel		boolean	379	382	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous6_L373	getSummary		String	388	391	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous6_L373	getExtensions		List<String>	393	396	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous6_L373	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	398	426	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous7_L429	needsRefflatFile		boolean	430	433	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous7_L429	supportsMetricAccumulationLevel		boolean	435	438	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous7_L429	getSummary		String	443	446	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous7_L429	getExtensions		List<String>	448	451	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous7_L429	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	453	479	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous8_L482	needsReferenceSequence		boolean	483	486	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous8_L482	getExtensions		List<String>	488	496	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous8_L482	getSummary		String	498	501	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous8_L482	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	503	524	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous8_L482	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean,boolean	SinglePassSamProgram	526	551	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous9_L554	getSummary		String	558	561	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous9_L554	getExtensions		List<String>	563	566	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous9_L554	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	568	587	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program	getHelpDoc		String	591	595	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program	getSummary		String	597	597	false	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program	getExtensions		List<String>	598	598	false	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics	customCommandLineValidation		String[]	690	706	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics	setProgramsToRun	Collection<ProgramInterface>	void	712	715	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics	doWork		int	717	768	true	-
-analysis/CollectMultipleMetrics.java	CollectMultipleMetrics	processAdditionalArguments	List<String>	Map<ProgramInterface, List<String>>	770	796	true	-
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$ProgramInterface	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean,boolean	SinglePassSamProgram	117	135	true	ProgramInterface::makeInstanceWithUnpaired
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$ProgramInterface	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	137	146	false	ProgramInterface::makeInstance
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$ProgramInterface	needsReferenceSequence		boolean	148	150	true	ProgramInterface::needsReferenceSequence
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$ProgramInterface	needsRefflatFile		boolean	152	154	true	ProgramInterface::needsRefflatFile
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$ProgramInterface	supportsMetricAccumulationLevel		boolean	156	158	true	ProgramInterface::supportsMetricAccumulationLevel
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous1_L163	supportsMetricAccumulationLevel		boolean	165	168	true	CollectAlignmentSummaryMetricsProgram::supportsMetricAccumulationLevel
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous1_L163	getSummary		String	173	176	true	CollectAlignmentSummaryMetricsProgram::getSummary
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous1_L163	getExtensions		List<String>	178	181	true	CollectAlignmentSummaryMetricsProgram::getExtensions
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous1_L163	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	183	207	true	CollectAlignmentSummaryMetricsProgram::makeInstance
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous2_L210	supportsMetricAccumulationLevel		boolean	211	214	true	CollectInsertSizeMetricsProgram::supportsMetricAccumulationLevel
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous2_L210	getSummary		String	219	222	true	CollectInsertSizeMetricsProgram::getSummary
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous2_L210	getExtensions		List<String>	224	227	true	CollectInsertSizeMetricsProgram::getExtensions
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous2_L210	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	229	252	true	CollectInsertSizeMetricsProgram::makeInstance
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous3_L255	getSummary		String	260	263	true	QualityScoreDistributionProgram::getSummary
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous3_L255	getExtensions		List<String>	265	268	true	QualityScoreDistributionProgram::getExtensions
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous3_L255	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	270	290	true	QualityScoreDistributionProgram::makeInstance
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous4_L293	getSummary		String	298	301	true	MeanQualityByCycleProgram::getSummary
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous4_L293	getExtensions		List<String>	303	306	true	MeanQualityByCycleProgram::getExtensions
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous4_L293	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	308	330	true	MeanQualityByCycleProgram::makeInstance
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous5_L333	getSummary		String	338	341	true	CollectBaseDistributionByCycleProgram::getSummary
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous5_L333	getExtensions		List<String>	343	346	true	CollectBaseDistributionByCycleProgram::getExtensions
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous5_L333	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	348	370	true	CollectBaseDistributionByCycleProgram::makeInstance
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous6_L373	needsReferenceSequence		boolean	374	377	true	CollectGcBiasMetricsProgram::needsReferenceSequence
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous6_L373	supportsMetricAccumulationLevel		boolean	379	382	true	CollectGcBiasMetricsProgram::supportsMetricAccumulationLevel
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous6_L373	getSummary		String	388	391	true	CollectGcBiasMetricsProgram::getSummary
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous6_L373	getExtensions		List<String>	393	396	true	CollectGcBiasMetricsProgram::getExtensions
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous6_L373	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	398	426	true	CollectGcBiasMetricsProgram::makeInstance
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous7_L429	needsRefflatFile		boolean	430	433	true	RnaSeqMetricsProgram::needsRefflatFile
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous7_L429	supportsMetricAccumulationLevel		boolean	435	438	true	RnaSeqMetricsProgram::supportsMetricAccumulationLevel
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous7_L429	getSummary		String	443	446	true	RnaSeqMetricsProgram::getSummary
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous7_L429	getExtensions		List<String>	448	451	true	RnaSeqMetricsProgram::getExtensions
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous7_L429	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	453	479	true	RnaSeqMetricsProgram::makeInstance
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous8_L482	needsReferenceSequence		boolean	483	486	true	CollectSequencingArtifactMetricsProgram::needsReferenceSequence
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous8_L482	getExtensions		List<String>	488	496	true	CollectSequencingArtifactMetricsProgram::getExtensions
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous8_L482	getSummary		String	498	501	true	CollectSequencingArtifactMetricsProgram::getSummary
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous8_L482	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	503	524	true	CollectSequencingArtifactMetricsProgram::makeInstance
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous8_L482	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean,boolean	SinglePassSamProgram	526	551	true	CollectSequencingArtifactMetricsProgram::makeInstanceWithUnpaired
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous9_L554	getSummary		String	558	561	true	CollectQualityYieldMetricsProgram::getSummary
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous9_L554	getExtensions		List<String>	563	566	true	CollectQualityYieldMetricsProgram::getExtensions
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program$anonymous9_L554	makeInstance	String,String,File,File,Set<MetricAccumulationLevel>,File,File,File,Set<String>,boolean	SinglePassSamProgram	568	587	true	CollectQualityYieldMetricsProgram::makeInstance
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program	getHelpDoc		String	591	595	true	Program::getHelpDoc
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program	getSummary		String	597	597	false	Program::getSummary
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics$Program	getExtensions		List<String>	598	598	false	Program::getExtensions
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics	customCommandLineValidation		String[]	690	706	true	CollectMultipleMetrics::customCommandLineValidation
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics	setProgramsToRun	Collection<ProgramInterface>	void	712	715	true	CollectMultipleMetrics::setProgramsToRun
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics	doWork		int	717	768	true	CollectMultipleMetrics::doWork
+analysis/CollectMultipleMetrics.java	CollectMultipleMetrics	processAdditionalArguments	List<String>	Map<ProgramInterface, List<String>>	770	796	true	CollectMultipleMetrics::processAdditionalArguments
 analysis/CollectOxoGMetrics.java	CollectOxoGMetrics	requiresReference		boolean	204	207	true	CollectOxoGMetrics::requiresReference
 analysis/CollectOxoGMetrics.java	CollectOxoGMetrics	customCommandLineValidation		String[]	209	229	true	CollectOxoGMetrics::customCommandLineValidation
 analysis/CollectOxoGMetrics.java	CollectOxoGMetrics	doWork		int	231	350	true	CollectOxoGMetrics::doWork
@@ -172,10 +172,10 @@ analysis/CollectRawWgsMetrics.java	CollectRawWgsMetrics	<init>		null	109	115	tru
 analysis/CollectRawWgsMetrics.java	CollectRawWgsMetrics$RawWgsMetrics	<init>		null	120	122	true	RawWgsMetrics::new
 analysis/CollectRawWgsMetrics.java	CollectRawWgsMetrics$RawWgsMetrics	<init>	IntervalList,Histogram<Integer>,Histogram<Integer>,double,double,double,double,double,double,double,double,int,Histogram<Integer>,int	null	124	140	true	RawWgsMetrics::withHistograms
 analysis/CollectRawWgsMetrics.java	CollectRawWgsMetrics	generateWgsMetrics	IntervalList,Histogram<Integer>,Histogram<Integer>,double,double,double,double,double,double,double,double,int,Histogram<Integer>,int	WgsMetrics	143	173	true	CollectRawWgsMetrics::generateWgsMetrics
-analysis/CollectRnaSeqMetrics.java	CollectRnaSeqMetrics	customCommandLineValidation		String[]	145	161	true	-
-analysis/CollectRnaSeqMetrics.java	CollectRnaSeqMetrics	setup	SAMFileHeader,File	void	163	186	true	-
-analysis/CollectRnaSeqMetrics.java	CollectRnaSeqMetrics	acceptRead	SAMRecord,ReferenceSequence	void	188	191	true	-
-analysis/CollectRnaSeqMetrics.java	CollectRnaSeqMetrics	finish		void	193	217	true	-
+analysis/CollectRnaSeqMetrics.java	CollectRnaSeqMetrics	customCommandLineValidation		String[]	145	161	true	CollectRnaSeqMetrics::customCommandLineValidation
+analysis/CollectRnaSeqMetrics.java	CollectRnaSeqMetrics	setup	SAMFileHeader,File	void	163	186	true	CollectRnaSeqMetrics::setup
+analysis/CollectRnaSeqMetrics.java	CollectRnaSeqMetrics	acceptRead	SAMRecord,ReferenceSequence	void	188	191	true	CollectRnaSeqMetrics::acceptRead
+analysis/CollectRnaSeqMetrics.java	CollectRnaSeqMetrics	finish		void	193	217	true	CollectRnaSeqMetrics::finish
 analysis/CollectRrbsMetrics.java	CollectRrbsMetrics	makeReferenceArgumentCollection		ReferenceArgumentCollection	132	135	true	CollectRrbsMetrics::makeReferenceArgumentCollection
 analysis/CollectRrbsMetrics.java	CollectRrbsMetrics$CollectRrbsMetricsReferenceArgumentCollection	getReferenceFile		File	141	144	true	CollectRrbsMetricsReferenceArgumentCollection::getReferenceFile
 analysis/CollectRrbsMetrics.java	CollectRrbsMetrics	doWork		int	147	195	true	CollectRrbsMetrics::doWork
@@ -418,22 +418,22 @@ analysis/directed/InsertSizeMetricsCollector.java	InsertSizeMetricsCollector$Per
 analysis/directed/InsertSizeMetricsCollector.java	InsertSizeCollectorArgs	getInsertSize		int	222	224	true	InsertSizeCollectorArgs::getInsertSize
 analysis/directed/InsertSizeMetricsCollector.java	InsertSizeCollectorArgs	getPairOrientation		SamPairUtil.PairOrientation	226	228	true	InsertSizeCollectorArgs::getPairOrientation
 analysis/directed/InsertSizeMetricsCollector.java	InsertSizeCollectorArgs	<init>	int,SamPairUtil.PairOrientation	null	230	233	true	InsertSizeCollectorArgs::new
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector	<init>	Set<MetricAccumulationLevel>,List<SAMReadGroupRecord>,Long,OverlapDetector<Gene>,OverlapDetector<Interval>,HashSet<Integer>,int,StrandSpecificity,double,boolean,int	null	46	60	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector	<init>	Set<MetricAccumulationLevel>,List<SAMReadGroupRecord>,Long,OverlapDetector<Gene>,OverlapDetector<Interval>,HashSet<Integer>,int,StrandSpecificity,double,boolean	null	62	67	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector	makeChildCollector	String,String,String	PerUnitMetricCollector<RnaSeqMetrics, Integer, SAMRecord>	69	72	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector	makeOverlapDetector	File,SAMFileHeader,File,Log	OverlapDetector<Interval>	74	94	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector	makeIgnoredSequenceIndicesSet	SAMFileHeader,Set<String>	HashSet<Integer>	96	106	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	<init>	RnaSeqMetrics,String,String,String,Long	null	118	129	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	<init>	String,String,String,Long	null	131	136	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	acceptRecord	SAMRecord	void	138	303	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	getNumAlignedBases	SAMRecord	int	305	311	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	finish		void	313	335	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	addMetricsToFile	MetricsFile<RnaSeqMetrics, Integer>	void	337	343	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	computeCoverageMetrics		Histogram<Integer>	349	433	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	copyAndReverse	double[]	double[]	436	440	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	getGenesForPickTranscripts		Set<Gene>	447	449	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	pickTranscripts	Map<Gene.Transcript, int[]>	Map<Gene.Transcript, int[]>	452	496	true	-
-analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	getGenesWithTranscripts	Collection<Gene.Transcript>	Set<Gene>	502	514	true	-
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector	<init>	Set<MetricAccumulationLevel>,List<SAMReadGroupRecord>,Long,OverlapDetector<Gene>,OverlapDetector<Interval>,HashSet<Integer>,int,StrandSpecificity,double,boolean,int	null	46	60	true	RnaSeqMetricsCollector::newWithEndBiasBases
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector	<init>	Set<MetricAccumulationLevel>,List<SAMReadGroupRecord>,Long,OverlapDetector<Gene>,OverlapDetector<Interval>,HashSet<Integer>,int,StrandSpecificity,double,boolean	null	62	67	true	RnaSeqMetricsCollector::new
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector	makeChildCollector	String,String,String	PerUnitMetricCollector<RnaSeqMetrics, Integer, SAMRecord>	69	72	true	RnaSeqMetricsCollector::makeChildCollector
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector	makeOverlapDetector	File,SAMFileHeader,File,Log	OverlapDetector<Interval>	74	94	true	RnaSeqMetricsCollector::makeOverlapDetector
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector	makeIgnoredSequenceIndicesSet	SAMFileHeader,Set<String>	HashSet<Integer>	96	106	true	RnaSeqMetricsCollector::makeIgnoredSequenceIndicesSet
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	<init>	RnaSeqMetrics,String,String,String,Long	null	118	129	true	PerUnitRnaSeqMetricsCollector::newWithMetrics
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	<init>	String,String,String,Long	null	131	136	true	PerUnitRnaSeqMetricsCollector::new
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	acceptRecord	SAMRecord	void	138	303	true	PerUnitRnaSeqMetricsCollector::acceptRecord
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	getNumAlignedBases	SAMRecord	int	305	311	true	PerUnitRnaSeqMetricsCollector::getNumAlignedBases
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	finish		void	313	335	true	PerUnitRnaSeqMetricsCollector::finish
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	addMetricsToFile	MetricsFile<RnaSeqMetrics, Integer>	void	337	343	true	PerUnitRnaSeqMetricsCollector::addMetricsToFile
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	computeCoverageMetrics		Histogram<Integer>	349	433	true	PerUnitRnaSeqMetricsCollector::computeCoverageMetrics
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	copyAndReverse	double[]	double[]	436	440	true	PerUnitRnaSeqMetricsCollector::copyAndReverse
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	getGenesForPickTranscripts		Set<Gene>	447	449	true	PerUnitRnaSeqMetricsCollector::getGenesForPickTranscripts
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	pickTranscripts	Map<Gene.Transcript, int[]>	Map<Gene.Transcript, int[]>	452	496	true	PerUnitRnaSeqMetricsCollector::pickTranscripts
+analysis/directed/RnaSeqMetricsCollector.java	RnaSeqMetricsCollector$PerUnitRnaSeqMetricsCollector	getGenesWithTranscripts	Collection<Gene.Transcript>	Set<Gene>	502	514	true	PerUnitRnaSeqMetricsCollector::getGenesWithTranscripts
 analysis/directed/TargetMetricsCollector.java	TargetMetricsCollector	getNearProbeDistance		int	154	154	true	TargetMetricsCollector::getNearProbeDistance
 analysis/directed/TargetMetricsCollector.java	TargetMetricsCollector	setNearProbeDistance	int	void	157	157	true	TargetMetricsCollector::setNearProbeDistance
 analysis/directed/TargetMetricsCollector.java	TargetMetricsCollector	convertMetric	TargetMetrics	METRIC_TYPE	160	160	false	TargetMetricsCollector::convertMetric
@@ -471,12 +471,12 @@ analysis/directed/TargetMetricsCollector.java	TargetMetricsCollector	getDepthHis
 analysis/directed/TargetedPcrMetricsCollector.java	TargetedPcrMetricsCollector	<init>	Set<MetricAccumulationLevel>,List<SAMReadGroupRecord>,ReferenceSequenceFile,File,File,IntervalList,IntervalList,String,int,int,int,boolean,int,int	null	46	61	true	TargetedPcrMetricsCollector::new
 analysis/directed/TargetedPcrMetricsCollector.java	TargetedPcrMetricsCollector	<init>	Set<MetricAccumulationLevel>,List<SAMReadGroupRecord>,ReferenceSequenceFile,File,File,IntervalList,IntervalList,String,int,int,int,boolean,boolean,boolean,int,int	null	63	80	true	TargetedPcrMetricsCollector::newWithOptions
 analysis/directed/TargetedPcrMetricsCollector.java	TargetedPcrMetricsCollector	convertMetric	TargetMetrics	TargetedPcrMetrics	81	90	true	TargetedPcrMetricsCollector::convertMetric
-analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	doWork		int	187	523	true	-
-analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	isCleanlyBefore	QueryInterval,QueryInterval	boolean	540	542	true	-
-analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	classifySet	int,int,int	SetClassification	544	566	true	-
-analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	queryIntervalFromSamRecord	SAMRecord	QueryInterval	568	570	true	-
-analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	calculateEditDistance	String,String	byte	573	580	true	-
-analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	getQueryIntervalsMap	File	SortedMap<QueryInterval, List<Allele>>	582	612	true	-
+analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	doWork		int	187	523	true	CollectIndependentReplicateMetrics::doWork
+analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	isCleanlyBefore	QueryInterval,QueryInterval	boolean	540	542	true	CollectIndependentReplicateMetrics::isCleanlyBefore
+analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	classifySet	int,int,int	SetClassification	544	566	true	CollectIndependentReplicateMetrics::classifySet
+analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	queryIntervalFromSamRecord	SAMRecord	QueryInterval	568	570	true	CollectIndependentReplicateMetrics::queryIntervalFromSamRecord
+analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	calculateEditDistance	String,String	byte	573	580	true	CollectIndependentReplicateMetrics::calculateEditDistance
+analysis/replicates/CollectIndependentReplicateMetrics.java	CollectIndependentReplicateMetrics	getQueryIntervalsMap	File	SortedMap<QueryInterval, List<Allele>>	582	612	true	CollectIndependentReplicateMetrics::getQueryIntervalsMap
 analysis/replicates/IndependentReplicateMetric.java	IndependentReplicateMetric	calculateDerivedFields		void	255	275	true	IndependentReplicateMetric::calculateDerivedFields
 annotation/AnnotationException.java	AnnotationException	<init>	String	null	33	35	true	AnnotationException::new
 annotation/AnnotationException.java	AnnotationException	<init>	String,Throwable	null	37	39	true	AnnotationException::with_cause
@@ -501,13 +501,13 @@ annotation/Gene.java	Gene$Transcript	inExon	int	boolean	199	206	true	GeneTranscr
 annotation/Gene.java	Gene$Transcript	inRange	int,int,int	boolean	208	210	true	GeneTranscript::inRange
 annotation/Gene.java	Gene$Transcript	equals	Object	boolean	212	226	true	GeneTranscript::equals
 annotation/Gene.java	Gene$Transcript	hashCode		int	228	236	true	GeneTranscript::hashCode
-annotation/GeneAnnotationReader.java	GeneAnnotationReader	loadRefFlat	File,SAMSequenceDictionary	OverlapDetector<Gene>	36	38	true	-
-annotation/RefFlatReader.java	RefFlatReader	<init>	File,SAMSequenceDictionary	null	60	63	true	-
-annotation/RefFlatReader.java	RefFlatReader	load	File,SAMSequenceDictionary	OverlapDetector<Gene>	65	67	true	-
-annotation/RefFlatReader.java	RefFlatReader	load		OverlapDetector<Gene>	69	114	true	-
-annotation/RefFlatReader.java	RefFlatReader	isSequenceRecognized	String	boolean	116	118	true	-
-annotation/RefFlatReader.java	RefFlatReader	makeGeneFromRefFlatLines	List<TabbedTextFileWithHeaderParser.Row>	Gene	121	151	true	-
-annotation/RefFlatReader.java	RefFlatReader	makeTranscriptFromRefFlatLine	Gene,TabbedTextFileWithHeaderParser.Row	Gene.Transcript	156	190	true	-
+annotation/GeneAnnotationReader.java	GeneAnnotationReader	loadRefFlat	File,SAMSequenceDictionary	OverlapDetector<Gene>	36	38	true	GeneAnnotationReader::loadRefFlat
+annotation/RefFlatReader.java	RefFlatReader	<init>	File,SAMSequenceDictionary	null	60	63	true	RefFlatReader::new
+annotation/RefFlatReader.java	RefFlatReader	load	File,SAMSequenceDictionary	OverlapDetector<Gene>	65	67	true	RefFlatReader::load
+annotation/RefFlatReader.java	RefFlatReader	load		OverlapDetector<Gene>	69	114	true	RefFlatReader::load_instance
+annotation/RefFlatReader.java	RefFlatReader	isSequenceRecognized	String	boolean	116	118	true	RefFlatReader::isSequenceRecognized
+annotation/RefFlatReader.java	RefFlatReader	makeGeneFromRefFlatLines	List<TabbedTextFileWithHeaderParser.Row>	Gene	121	151	true	RefFlatReader::makeGeneFromRefFlatLines
+annotation/RefFlatReader.java	RefFlatReader	makeTranscriptFromRefFlatLine	Gene,TabbedTextFileWithHeaderParser.Row	Gene.Transcript	156	190	true	RefFlatReader::makeTranscriptFromRefFlatLine
 annotation/SortGff.java	SortGff$FeatureComparator	<init>	SAMSequenceDictionary	null	105	107	true	FeatureComparator::new
 annotation/SortGff.java	SortGff$FeatureComparator	compare	Gff3Feature,Gff3Feature	int	109	116	true	FeatureComparator::compare
 annotation/SortGff.java	SortGff	doWork		int	119	197	true	SortGff::doWork
@@ -931,27 +931,27 @@ cmdline/CommandLineDefaults.java	CommandLineDefaults	getStringProperty	String,St
 cmdline/CommandLineDefaults.java	CommandLineDefaults	getBooleanProperty	String,boolean	boolean	30	33	true	CommandLineDefaults::getBooleanProperty
 cmdline/CommandLineDefaults.java	CommandLineDefaults	getIntProperty	String,int	int	36	39	true	CommandLineDefaults::getIntProperty
 cmdline/CommandLineDefaults.java	CommandLineDefaults	getFileProperty	String,String	File	42	46	true	CommandLineDefaults::getFileProperty
-cmdline/CommandLineProgram.java	CommandLineProgram	doWork		int	168	168	false	-
-cmdline/CommandLineProgram.java	CommandLineProgram	requiresReference		boolean	170	172	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	makeReferenceArgumentCollection		ReferenceArgumentCollection	174	178	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	instanceMainWithExit	String[]	void	180	182	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	instanceMain	String[]	int	184	302	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	customCommandLineValidation		String[]	311	313	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	parseArgs	String[]	boolean	319	374	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	getMetricsFile		MetricsFile<A, B>	377	384	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	getStandardUsagePreamble		String	386	388	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	getCommandLineParserForArgs	String[]	CommandLineParser	392	402	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	getCommandLineParser		CommandLineParser	407	416	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	useLegacyParser		boolean	427	435	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	getVersion		String	440	442	true	NativeCommandLine::getVersion
-cmdline/CommandLineProgram.java	CommandLineProgram	getCommandLine		String	444	446	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	setDefaultHeaders	List<Header>	void	448	451	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	getPGRecord	SAMFileHeader	SAMProgramRecord	453	463	true	NativeCommandLine::getPGRecord
-cmdline/CommandLineProgram.java	CommandLineProgram	getDefaultHeaders		List<Header>	465	467	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	getStandardUsagePreamble	Class<?>	String	475	481	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	hasWebDocumentation	Class<?>	boolean	489	496	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	getFaqLink		String	501	503	true	-
-cmdline/CommandLineProgram.java	CommandLineProgram	checkRInstallation	boolean	boolean	510	519	true	-
+cmdline/CommandLineProgram.java	CommandLineProgram	doWork		int	168	168	false	NativeProgram::doWork
+cmdline/CommandLineProgram.java	CommandLineProgram	requiresReference		boolean	170	172	true	NativeProgram::requiresReference
+cmdline/CommandLineProgram.java	CommandLineProgram	makeReferenceArgumentCollection		ReferenceArgumentCollection	174	178	true	CommandLineProgram::makeReferenceArgumentCollection
+cmdline/CommandLineProgram.java	CommandLineProgram	instanceMainWithExit	String[]	void	180	182	true	CommandLineProgram::instanceMainWithExit
+cmdline/CommandLineProgram.java	CommandLineProgram	instanceMain	String[]	int	184	302	true	CommandLineProgram::instanceMain
+cmdline/CommandLineProgram.java	CommandLineProgram	customCommandLineValidation		String[]	311	313	true	NativeProgram::customCommandLineValidation
+cmdline/CommandLineProgram.java	CommandLineProgram	parseArgs	String[]	boolean	319	374	true	CommandLineProgram::parseArgs
+cmdline/CommandLineProgram.java	CommandLineProgram	getMetricsFile		MetricsFile<A, B>	377	384	true	CommandLineProgram::getMetricsFile
+cmdline/CommandLineProgram.java	CommandLineProgram	getStandardUsagePreamble		String	386	388	true	CommandLineProgram::getStandardUsagePreamble
+cmdline/CommandLineProgram.java	CommandLineProgram	getCommandLineParserForArgs	String[]	CommandLineParser	392	402	true	CommandLineProgram::getCommandLineParserForArgs
+cmdline/CommandLineProgram.java	CommandLineProgram	getCommandLineParser		CommandLineParser	407	416	true	CommandLineProgram::getCommandLineParser
+cmdline/CommandLineProgram.java	CommandLineProgram	useLegacyParser		boolean	427	435	true	CommandLineProgram::useLegacyParser
+cmdline/CommandLineProgram.java	CommandLineProgram	getVersion		String	440	442	true	CommandLineProgram::getVersion
+cmdline/CommandLineProgram.java	CommandLineProgram	getCommandLine		String	444	446	true	CommandLineProgram::getCommandLine
+cmdline/CommandLineProgram.java	CommandLineProgram	setDefaultHeaders	List<Header>	void	448	451	true	CommandLineProgram::setDefaultHeaders
+cmdline/CommandLineProgram.java	CommandLineProgram	getPGRecord	SAMFileHeader	SAMProgramRecord	453	463	true	CommandLineProgram::getPGRecord
+cmdline/CommandLineProgram.java	CommandLineProgram	getDefaultHeaders		List<Header>	465	467	true	CommandLineProgram::getDefaultHeaders
+cmdline/CommandLineProgram.java	CommandLineProgram	getStandardUsagePreamble	Class<?>	String	475	481	true	CommandLineProgram::getStandardUsagePreambleForClass
+cmdline/CommandLineProgram.java	CommandLineProgram	hasWebDocumentation	Class<?>	boolean	489	496	true	CommandLineProgram::hasWebDocumentation
+cmdline/CommandLineProgram.java	CommandLineProgram	getFaqLink		String	501	503	true	CommandLineProgram::getFaqLink
+cmdline/CommandLineProgram.java	CommandLineProgram	checkRInstallation	boolean	boolean	510	519	true	CommandLineProgram::checkRInstallation
 cmdline/CommandLineSyntaxTranslater.java	CommandLineSyntaxTranslater	isLegacyPicardStyle	String[]	boolean	23	41	true	CommandLineSyntaxTranslater::isLegacyPicardStyle
 cmdline/CommandLineSyntaxTranslater.java	CommandLineSyntaxTranslater	convertPicardStyleToPosixStyle	String[]	String[]	43	66	true	CommandLineSyntaxTranslater::convertPicardStyleToPosixStyle
 cmdline/PicardCommandLine.java	PicardCommandLine	initializeColor	String	String	62	65	true	PicardCommandLine::initializeColor
@@ -1042,42 +1042,42 @@ filter/CountingFilterWrapper.java	CountingFilterWrapper	reallyFilterOut	SAMRecor
 filter/CountingMapQFilter.java	CountingMapQFilter	<init>	int	null	33	33	true	CountingMapQFilter::new
 filter/CountingMapQFilter.java	CountingMapQFilter	reallyFilterOut	SAMRecord	boolean	35	36	true	CountingMapQFilter::reallyFilterOut
 filter/CountingPairedFilter.java	CountingPairedFilter	reallyFilterOut	SAMRecord	boolean	31	32	true	CountingPairedFilter::reallyFilterOut
-fingerprint/CalculateFingerprintMetrics.java	CalculateFingerprintMetrics	doWork		int	124	144	true	-
-fingerprint/CalculateFingerprintMetrics.java	CalculateFingerprintMetrics	getFingerprintMetrics	Fingerprint	FingerprintMetrics	146	219	true	-
-fingerprint/CalculateFingerprintMetrics.java	CalculateFingerprintMetrics	randomizeFingerprint	Fingerprint,RandomGenerator	Fingerprint	224	239	true	-
+fingerprint/CalculateFingerprintMetrics.java	CalculateFingerprintMetrics	doWork		int	124	144	true	CalculateFingerprintMetrics::doWork
+fingerprint/CalculateFingerprintMetrics.java	CalculateFingerprintMetrics	getFingerprintMetrics	Fingerprint	FingerprintMetrics	146	219	true	CalculateFingerprintMetrics::getFingerprintMetrics
+fingerprint/CalculateFingerprintMetrics.java	CalculateFingerprintMetrics	randomizeFingerprint	Fingerprint,RandomGenerator	Fingerprint	224	239	true	CalculateFingerprintMetrics::randomizeFingerprint
 fingerprint/CappedHaplotypeProbabilities.java	CappedHaplotypeProbabilities	<init>	HaplotypeProbabilities,double	null	33	39	true	CappedHaplotypeProbabilities::new
 fingerprint/CappedHaplotypeProbabilities.java	CappedHaplotypeProbabilities	deepCopy		HaplotypeProbabilities	42	45	true	CappedHaplotypeProbabilities::deepCopy
-fingerprint/CheckFingerprint.java	CheckFingerprint	doWork		int	225	361	true	-
-fingerprint/CheckFingerprint.java	CheckFingerprint	customCommandLineValidation		String[]	363	382	true	-
-fingerprint/CheckFingerprint.java	CheckFingerprint	fileContainsReads	Path	boolean	384	388	true	-
-fingerprint/CheckFingerprint.java	CheckFingerprint	containsSample	Path,String	boolean	390	395	true	-
-fingerprint/CheckFingerprint.java	CheckFingerprint	extractObservedSampleName	Path,String	String	397	433	true	-
-fingerprint/ClusterCrosscheckMetrics.java	ClusterCrosscheckMetrics	doWork		int	124	141	true	-
-fingerprint/ClusterCrosscheckMetrics.java	ClusterCrosscheckMetrics	clusterMetrics	List<CrosscheckMetric>	MetricsFile<ClusteredCrosscheckMetric, ?>	143	187	true	-
+fingerprint/CheckFingerprint.java	CheckFingerprint	doWork		int	225	361	true	CheckFingerprint::doWork
+fingerprint/CheckFingerprint.java	CheckFingerprint	customCommandLineValidation		String[]	363	382	true	CheckFingerprint::customCommandLineValidation
+fingerprint/CheckFingerprint.java	CheckFingerprint	fileContainsReads	Path	boolean	384	388	true	CheckFingerprint::fileContainsReads
+fingerprint/CheckFingerprint.java	CheckFingerprint	containsSample	Path,String	boolean	390	395	true	CheckFingerprint::containsSample
+fingerprint/CheckFingerprint.java	CheckFingerprint	extractObservedSampleName	Path,String	String	397	433	true	CheckFingerprint::extractObservedSampleName
+fingerprint/ClusterCrosscheckMetrics.java	ClusterCrosscheckMetrics	doWork		int	124	141	true	ClusterCrosscheckMetrics::doWork
+fingerprint/ClusterCrosscheckMetrics.java	ClusterCrosscheckMetrics	clusterMetrics	List<CrosscheckMetric>	MetricsFile<ClusteredCrosscheckMetric, ?>	143	187	true	ClusterCrosscheckMetrics::clusterMetrics
 fingerprint/ClusteredCrosscheckMetric.java	ClusteredCrosscheckMetric	<init>		null	50	52	true	ClusteredCrosscheckMetric::new
 fingerprint/ClusteredCrosscheckMetric.java	ClusteredCrosscheckMetric	<init>	CrosscheckMetric	null	54	57	true	ClusteredCrosscheckMetric::from_metric
 fingerprint/ConvertHaplotypeDatabaseToVcf.java	ConvertHaplotypeDatabaseToVcf	requiresReference		boolean	34	37	true	ConvertHaplotypeDatabaseToVcf::requiresReference
 fingerprint/ConvertHaplotypeDatabaseToVcf.java	ConvertHaplotypeDatabaseToVcf	doWork		int	39	53	true	ConvertHaplotypeDatabaseToVcf::doWork
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	customCommandLineValidation		String[]	427	449	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	doWork		int	451	605	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	capFingerprints	Map<FingerprintIdDetails, Fingerprint>	Map<FingerprintIdDetails, Fingerprint>	607	618	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	remapFingerprints	Map<FingerprintIdDetails, Fingerprint>,File,String	void	627	675	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	remapFingerprintsFromFiles	Map<FingerprintIdDetails, Fingerprint>,File	void	681	751	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	getStringStringMap	File,String	Map<String, String>	753	772	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	getSamplePathToIndexMap	File,String	Map<Path, Path>	774	797	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	writeMatrix		void	799	828	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	crossCheckGrouped	Map<FingerprintIdDetails, Fingerprint>,Map<FingerprintIdDetails, Fingerprint>,List<CrosscheckMetric>,Function<FingerprintIdDetails, String>,CrosscheckMetric.DataType	int	834	864	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	crossCheckFingerprints	Map<FingerprintIdDetails, Fingerprint>,Map<FingerprintIdDetails, Fingerprint>,CrosscheckMetric.DataType,List<CrosscheckMetric>	int	870	922	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	checkFingerprintsBySample	Map<FingerprintIdDetails, Fingerprint>,Map<FingerprintIdDetails, Fingerprint>,List<CrosscheckMetric>	int	928	978	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	getMatchDetails	FingerprintResult,MatchResults,FingerprintIdDetails,FingerprintIdDetails,CrosscheckMetric.DataType	CrosscheckMetric	989	1020	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	getMatchResults	boolean,MatchResults	FingerprintResult	1022	1040	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	resolveIndividualIfPossible	String	String	1042	1048	true	-
-fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	buildSampleIndividualsMap	File,Set<String>	Map<String, String>	1050	1080	true	-
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	customCommandLineValidation		String[]	427	449	true	CrosscheckFingerprints::customCommandLineValidation
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	doWork		int	451	605	true	CrosscheckFingerprints::doWork
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	capFingerprints	Map<FingerprintIdDetails, Fingerprint>	Map<FingerprintIdDetails, Fingerprint>	607	618	true	CrosscheckFingerprints::capFingerprints
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	remapFingerprints	Map<FingerprintIdDetails, Fingerprint>,File,String	void	627	675	true	CrosscheckFingerprints::remapFingerprints
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	remapFingerprintsFromFiles	Map<FingerprintIdDetails, Fingerprint>,File	void	681	751	true	CrosscheckFingerprints::remapFingerprintsFromFiles
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	getStringStringMap	File,String	Map<String, String>	753	772	true	CrosscheckFingerprints::getStringStringMap
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	getSamplePathToIndexMap	File,String	Map<Path, Path>	774	797	true	CrosscheckFingerprints::getSamplePathToIndexMap
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	writeMatrix		void	799	828	true	CrosscheckFingerprints::writeMatrix
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	crossCheckGrouped	Map<FingerprintIdDetails, Fingerprint>,Map<FingerprintIdDetails, Fingerprint>,List<CrosscheckMetric>,Function<FingerprintIdDetails, String>,CrosscheckMetric.DataType	int	834	864	true	CrosscheckFingerprints::crossCheckGrouped
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	crossCheckFingerprints	Map<FingerprintIdDetails, Fingerprint>,Map<FingerprintIdDetails, Fingerprint>,CrosscheckMetric.DataType,List<CrosscheckMetric>	int	870	922	true	CrosscheckFingerprints::crossCheckFingerprints
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	checkFingerprintsBySample	Map<FingerprintIdDetails, Fingerprint>,Map<FingerprintIdDetails, Fingerprint>,List<CrosscheckMetric>	int	928	978	true	CrosscheckFingerprints::checkFingerprintsBySample
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	getMatchDetails	FingerprintResult,MatchResults,FingerprintIdDetails,FingerprintIdDetails,CrosscheckMetric.DataType	CrosscheckMetric	989	1020	true	CrosscheckFingerprints::getMatchDetails
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	getMatchResults	boolean,MatchResults	FingerprintResult	1022	1040	true	CrosscheckFingerprints::getMatchResults
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	resolveIndividualIfPossible	String	String	1042	1048	true	CrosscheckFingerprints::resolveIndividualIfPossible
+fingerprint/CrosscheckFingerprints.java	CrosscheckFingerprints	buildSampleIndividualsMap	File,Set<String>	Map<String, String>	1050	1080	true	CrosscheckFingerprints::buildSampleIndividualsMap
 fingerprint/CrosscheckMetric.java	CrosscheckMetric$FingerprintResult	<init>	Boolean,Boolean	null	48	51	true	FingerprintResult::new
 fingerprint/CrosscheckMetric.java	CrosscheckMetric$FingerprintResult	isExpected		Boolean	53	55	true	FingerprintResult::isExpected
 fingerprint/CrosscheckMetric.java	CrosscheckMetric$FingerprintResult	isMatch		Boolean	57	59	true	FingerprintResult::isMatch
-fingerprint/CrosscheckReadGroupFingerprints.java	CrosscheckReadGroupFingerprints	customCommandLineValidation		String[]	65	92	true	-
-fingerprint/CrosscheckReadGroupFingerprints.java	CrosscheckReadGroupFingerprints	doWork		int	94	114	true	-
+fingerprint/CrosscheckReadGroupFingerprints.java	CrosscheckReadGroupFingerprints	customCommandLineValidation		String[]	65	92	true	CrosscheckReadGroupFingerprints::customCommandLineValidation
+fingerprint/CrosscheckReadGroupFingerprints.java	CrosscheckReadGroupFingerprints	doWork		int	94	114	true	CrosscheckReadGroupFingerprints::doWork
 fingerprint/DiploidGenotype.java	DiploidGenotype	fromBases	byte[]	DiploidGenotype	62	67	true	DiploidGenotype::fromBases
 fingerprint/DiploidGenotype.java	DiploidGenotype	fromBases	byte,byte	DiploidGenotype	70	80	true	DiploidGenotype::from_pair
 fingerprint/DiploidGenotype.java	DiploidGenotype	isValidBase	byte	boolean	85	95	true	DiploidGenotype::isValidBase
@@ -1086,9 +1086,9 @@ fingerprint/DiploidGenotype.java	DiploidGenotype	getAllele1		byte	105	105	true	D
 fingerprint/DiploidGenotype.java	DiploidGenotype	getAllele2		byte	106	106	true	DiploidGenotype::getAllele2
 fingerprint/DiploidGenotype.java	DiploidGenotype	isHeterozygous		boolean	107	107	true	DiploidGenotype::isHeterozygous
 fingerprint/DiploidGenotype.java	DiploidGenotype	isHomomozygous		boolean	108	108	true	DiploidGenotype::isHomomozygous
-fingerprint/ExtractFingerprint.java	ExtractFingerprint	requiresReference		boolean	91	94	true	-
-fingerprint/ExtractFingerprint.java	ExtractFingerprint	doWork		int	98	148	true	-
-fingerprint/ExtractFingerprint.java	ExtractFingerprint	getSampleToUse	String	String	150	157	true	-
+fingerprint/ExtractFingerprint.java	ExtractFingerprint	requiresReference		boolean	91	94	true	ExtractFingerprint::requiresReference
+fingerprint/ExtractFingerprint.java	ExtractFingerprint	doWork		int	98	148	true	ExtractFingerprint::doWork
+fingerprint/ExtractFingerprint.java	ExtractFingerprint	getSampleToUse	String	String	150	157	true	ExtractFingerprint::getSampleToUse
 fingerprint/Fingerprint.java	Fingerprint	<init>	String,Path,String	null	52	56	true	NativeFingerprint::new
 fingerprint/Fingerprint.java	Fingerprint	getSample		String	58	58	true	NativeFingerprint::getSample
 fingerprint/Fingerprint.java	Fingerprint	getSource		Path	60	60	true	NativeFingerprint::getSource
@@ -1100,47 +1100,47 @@ fingerprint/Fingerprint.java	Fingerprint	getFingerprintIdDetailsStringFunction	C
 fingerprint/Fingerprint.java	Fingerprint	mergeFingerprintsBy	Map<FingerprintIdDetails, Fingerprint>,Function<FingerprintIdDetails, String>	Map<FingerprintIdDetails, Fingerprint>	120	160	true	NativeFingerprint::mergeFingerprintsBy
 fingerprint/Fingerprint.java	Fingerprint$CrosscheckMode$anonymous1_L163	getHelpDoc		String	164	170	true	CheckSameSample::getHelpDoc
 fingerprint/Fingerprint.java	Fingerprint$CrosscheckMode$anonymous2_L172	getHelpDoc		String	173	176	true	CheckAllOthers::getHelpDoc
-fingerprint/FingerprintChecker.java	FingerprintChecker	getValidationStringency		ValidationStringency	102	104	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	setValidationStringency	ValidationStringency	void	106	108	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	getReferenceFasta		File	110	112	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	<init>	File	null	129	131	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	<init>	HaplotypeMap	null	136	138	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	setMinimumBaseQuality	int	void	143	145	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	setMinimumMappingQuality	int	void	150	152	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	setGenotypingErrorRate	double	void	157	159	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	getHeader		SAMFileHeader	161	163	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	setAllowDuplicateReads	boolean	void	172	174	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	setpLossofHet	double	void	177	179	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	getVCFReader	Path,Path,boolean	VCFFileReader	184	193	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	loadFingerprints	Path,Path,boolean,String	Map<String, Fingerprint>	204	219	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	checkDictionaryGoodForFingerprinting	SAMSequenceDictionary	void	221	232	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	getActiveDictionary	HaplotypeMap	SAMSequenceDictionary	234	246	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	loadFingerprintsFromNonIndexedVcf	Path,String	Map<String, Fingerprint>	257	262	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	loadFingerprintsFromVariantContexts	Iterable<VariantContext>,String,Path	Map<String, Fingerprint>	274	307	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	loadFingerprintsFromIndexedVcf	Path,String	Map<String, Fingerprint>	318	321	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	loadFingerprintsFromQueriableReader	VCFFileReader,String,Path	Map<String, Fingerprint>	333	351	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	getFingerprintFromVc	Map<String, Fingerprint>,VariantContext	void	359	434	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	getLociToGenotype	Collection<Fingerprint>	IntervalList	441	454	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintVcf	Path	Map<FingerprintIdDetails, Fingerprint>	457	460	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintVcf	Path,Path,boolean	Map<FingerprintIdDetails, Fingerprint>	462	475	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintSamFile	Path,IntervalList	Map<FingerprintIdDetails, Fingerprint>	491	494	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	getSamReader	Path,Path,boolean	SamReader	496	516	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintSamFile	Path,Function<HaplotypeBlock, HaplotypeProbabilities>	Map<FingerprintIdDetails, Fingerprint>	524	527	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintSamFile	Path,Path,boolean,Function<HaplotypeBlock, HaplotypeProbabilities>	Map<FingerprintIdDetails, Fingerprint>	529	649	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	createUnknownFP	Path,SAMRecord	FingerprintIdDetails	651	669	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	identifyContaminant	Path,double	Map<String, Fingerprint>	675	684	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintFiles	Collection<Path>,int,int,TimeUnit	Map<FingerprintIdDetails, Fingerprint>	692	695	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintFiles	Collection<Path>,Map<Path, Path>,Boolean,int,int,TimeUnit	Map<FingerprintIdDetails, Fingerprint>	697	760	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	checkFingerprints	List<Path>,List<Path>,String,boolean	List<FingerprintResults>	771	817	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	checkFingerprintsFromPaths	List<Path>,List<Path>,String,String	List<FingerprintResults>	828	861	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	calculateMatchResults	Fingerprint,Fingerprint,double	MatchResults	863	866	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	calculateMatchResults	Fingerprint,Fingerprint,double,boolean,boolean	MatchResults	879	946	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	calculateMatchResults	Fingerprint,Fingerprint	MatchResults	956	958	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	setReferenceFasta	File	void	960	962	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	getLocusMaxReads		int	964	966	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	setLocusMaxReads	int	void	968	970	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	getDefaultSampleID		String	972	974	true	-
-fingerprint/FingerprintChecker.java	FingerprintChecker	setDefaultSampleID	String	void	976	978	true	-
+fingerprint/FingerprintChecker.java	FingerprintChecker	getValidationStringency		ValidationStringency	102	104	true	FingerprintChecker::getValidationStringency
+fingerprint/FingerprintChecker.java	FingerprintChecker	setValidationStringency	ValidationStringency	void	106	108	true	FingerprintChecker::setValidationStringency
+fingerprint/FingerprintChecker.java	FingerprintChecker	getReferenceFasta		File	110	112	true	FingerprintChecker::getReferenceFasta
+fingerprint/FingerprintChecker.java	FingerprintChecker	<init>	File	null	129	131	true	FingerprintChecker::from_file
+fingerprint/FingerprintChecker.java	FingerprintChecker	<init>	HaplotypeMap	null	136	138	true	FingerprintChecker::new
+fingerprint/FingerprintChecker.java	FingerprintChecker	setMinimumBaseQuality	int	void	143	145	true	FingerprintChecker::setMinimumBaseQuality
+fingerprint/FingerprintChecker.java	FingerprintChecker	setMinimumMappingQuality	int	void	150	152	true	FingerprintChecker::setMinimumMappingQuality
+fingerprint/FingerprintChecker.java	FingerprintChecker	setGenotypingErrorRate	double	void	157	159	true	FingerprintChecker::setGenotypingErrorRate
+fingerprint/FingerprintChecker.java	FingerprintChecker	getHeader		SAMFileHeader	161	163	true	FingerprintChecker::getHeader
+fingerprint/FingerprintChecker.java	FingerprintChecker	setAllowDuplicateReads	boolean	void	172	174	true	FingerprintChecker::setAllowDuplicateReads
+fingerprint/FingerprintChecker.java	FingerprintChecker	setpLossofHet	double	void	177	179	true	FingerprintChecker::setpLossofHet
+fingerprint/FingerprintChecker.java	FingerprintChecker	getVCFReader	Path,Path,boolean	VCFFileReader	184	193	true	FingerprintChecker::getVCFReader
+fingerprint/FingerprintChecker.java	FingerprintChecker	loadFingerprints	Path,Path,boolean,String	Map<String, Fingerprint>	204	219	true	FingerprintChecker::loadFingerprints
+fingerprint/FingerprintChecker.java	FingerprintChecker	checkDictionaryGoodForFingerprinting	SAMSequenceDictionary	void	221	232	true	FingerprintChecker::checkDictionaryGoodForFingerprinting
+fingerprint/FingerprintChecker.java	FingerprintChecker	getActiveDictionary	HaplotypeMap	SAMSequenceDictionary	234	246	true	FingerprintChecker::getActiveDictionary
+fingerprint/FingerprintChecker.java	FingerprintChecker	loadFingerprintsFromNonIndexedVcf	Path,String	Map<String, Fingerprint>	257	262	true	FingerprintChecker::loadFingerprintsFromNonIndexedVcf
+fingerprint/FingerprintChecker.java	FingerprintChecker	loadFingerprintsFromVariantContexts	Iterable<VariantContext>,String,Path	Map<String, Fingerprint>	274	307	true	FingerprintChecker::loadFingerprintsFromVariantContexts
+fingerprint/FingerprintChecker.java	FingerprintChecker	loadFingerprintsFromIndexedVcf	Path,String	Map<String, Fingerprint>	318	321	true	FingerprintChecker::loadFingerprintsFromIndexedVcf
+fingerprint/FingerprintChecker.java	FingerprintChecker	loadFingerprintsFromQueriableReader	VCFFileReader,String,Path	Map<String, Fingerprint>	333	351	true	FingerprintChecker::loadFingerprintsFromQueriableReader
+fingerprint/FingerprintChecker.java	FingerprintChecker	getFingerprintFromVc	Map<String, Fingerprint>,VariantContext	void	359	434	true	FingerprintChecker::getFingerprintFromVc
+fingerprint/FingerprintChecker.java	FingerprintChecker	getLociToGenotype	Collection<Fingerprint>	IntervalList	441	454	true	FingerprintChecker::getLociToGenotype
+fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintVcf	Path	Map<FingerprintIdDetails, Fingerprint>	457	460	true	FingerprintChecker::fingerprintVcf
+fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintVcf	Path,Path,boolean	Map<FingerprintIdDetails, Fingerprint>	462	475	true	FingerprintChecker::fingerprintVcfWithIndex
+fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintSamFile	Path,IntervalList	Map<FingerprintIdDetails, Fingerprint>	491	494	true	FingerprintChecker::fingerprintSamFileIgnoringLoci
+fingerprint/FingerprintChecker.java	FingerprintChecker	getSamReader	Path,Path,boolean	SamReader	496	516	true	FingerprintChecker::getSamReader
+fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintSamFile	Path,Function<HaplotypeBlock, HaplotypeProbabilities>	Map<FingerprintIdDetails, Fingerprint>	524	527	true	FingerprintChecker::fingerprintSamFileWithMapper
+fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintSamFile	Path,Path,boolean,Function<HaplotypeBlock, HaplotypeProbabilities>	Map<FingerprintIdDetails, Fingerprint>	529	649	true	FingerprintChecker::fingerprintSamFile
+fingerprint/FingerprintChecker.java	FingerprintChecker	createUnknownFP	Path,SAMRecord	FingerprintIdDetails	651	669	true	FingerprintChecker::createUnknownFP
+fingerprint/FingerprintChecker.java	FingerprintChecker	identifyContaminant	Path,double	Map<String, Fingerprint>	675	684	true	FingerprintChecker::identifyContaminant
+fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintFiles	Collection<Path>,int,int,TimeUnit	Map<FingerprintIdDetails, Fingerprint>	692	695	true	FingerprintChecker::fingerprintFilesLegacy
+fingerprint/FingerprintChecker.java	FingerprintChecker	fingerprintFiles	Collection<Path>,Map<Path, Path>,Boolean,int,int,TimeUnit	Map<FingerprintIdDetails, Fingerprint>	697	760	true	FingerprintChecker::fingerprintFiles
+fingerprint/FingerprintChecker.java	FingerprintChecker	checkFingerprints	List<Path>,List<Path>,String,boolean	List<FingerprintResults>	771	817	true	FingerprintChecker::checkFingerprints
+fingerprint/FingerprintChecker.java	FingerprintChecker	checkFingerprintsFromPaths	List<Path>,List<Path>,String,String	List<FingerprintResults>	828	861	true	FingerprintChecker::checkFingerprintsFromPaths
+fingerprint/FingerprintChecker.java	FingerprintChecker	calculateMatchResults	Fingerprint,Fingerprint,double	MatchResults	863	866	true	FingerprintChecker::calculateMatchResults
+fingerprint/FingerprintChecker.java	FingerprintChecker	calculateMatchResults	Fingerprint,Fingerprint,double,boolean,boolean	MatchResults	879	946	true	FingerprintChecker::calculateMatchResultsWithOptions
+fingerprint/FingerprintChecker.java	FingerprintChecker	calculateMatchResults	Fingerprint,Fingerprint	MatchResults	956	958	true	FingerprintChecker::calculateMatchResultsDefault
+fingerprint/FingerprintChecker.java	FingerprintChecker	setReferenceFasta	File	void	960	962	true	FingerprintChecker::setReferenceFasta
+fingerprint/FingerprintChecker.java	FingerprintChecker	getLocusMaxReads		int	964	966	true	FingerprintChecker::getLocusMaxReads
+fingerprint/FingerprintChecker.java	FingerprintChecker	setLocusMaxReads	int	void	968	970	true	FingerprintChecker::setLocusMaxReads
+fingerprint/FingerprintChecker.java	FingerprintChecker	getDefaultSampleID		String	972	974	true	FingerprintChecker::getDefaultSampleID
+fingerprint/FingerprintChecker.java	FingerprintChecker	setDefaultSampleID	String	void	976	978	true	FingerprintChecker::setDefaultSampleID
 fingerprint/FingerprintIdDetails.java	FingerprintIdDetails	<init>		null	48	48	true	FingerprintIdDetails::new
 fingerprint/FingerprintIdDetails.java	FingerprintIdDetails	<init>	String,String	null	52	56	true	FingerprintIdDetails::from_platform_unit
 fingerprint/FingerprintIdDetails.java	FingerprintIdDetails	<init>	SAMReadGroupRecord,String	null	58	62	true	FingerprintIdDetails::from_group
@@ -1284,8 +1284,8 @@ fingerprint/HaplotypeProbabilityOfNormalGivenTumor.java	HaplotypeProbabilityOfNo
 fingerprint/HaplotypeProbabilityOfNormalGivenTumor.java	HaplotypeProbabilityOfNormalGivenTumor	getObsAllele2		int	124	127	true	HaplotypeProbabilityOfNormalGivenTumor::getObsAllele2
 fingerprint/HaplotypeProbabilityOfNormalGivenTumor.java	HaplotypeProbabilityOfNormalGivenTumor	getTotalObs		int	129	132	true	HaplotypeProbabilityOfNormalGivenTumor::getTotalObs
 fingerprint/HaplotypeProbabilityOfNormalGivenTumor.java	HaplotypeProbabilityOfNormalGivenTumor	hasEvidence		boolean	134	137	true	HaplotypeProbabilityOfNormalGivenTumor::hasEvidence
-fingerprint/IdentifyContaminant.java	IdentifyContaminant	requiresReference		boolean	79	82	true	-
-fingerprint/IdentifyContaminant.java	IdentifyContaminant	doWork		int	84	103	true	-
+fingerprint/IdentifyContaminant.java	IdentifyContaminant	requiresReference		boolean	79	82	true	IdentifyContaminant::requiresReference
+fingerprint/IdentifyContaminant.java	IdentifyContaminant	doWork		int	84	103	true	IdentifyContaminant::doWork
 fingerprint/LiftOverHaplotypeMap.java	LiftOverHaplotypeMap	doWork		int	71	111	true	LiftOverHaplotypeMap::doWork
 fingerprint/LocusResult.java	LocusResult	<init>	Snp,DiploidGenotype,DiploidGenotype,int,int,double,double,double,double,double	null	46	60	true	LocusResult::new
 fingerprint/LocusResult.java	LocusResult	getSnp		Snp	62	62	true	LocusResult::getSnp
@@ -1360,92 +1360,92 @@ flow/FlowBasedRead.java	FlowBasedRead	clipProbs		void	306	315	true	FlowBasedRead
 flow/FlowBasedRead.java	FlowBasedRead	getReadName		String	317	319	true	FlowBasedRead::getReadName
 flow/FlowReadGroupInfo.java	FlowReadGroupInfo	<init>	SAMReadGroupRecord	null	15	29	true	FlowReadGroupInfo::new
 flow/FlowReadGroupInfo.java	FlowReadGroupInfo	getReversedFlowOrder		String	31	36	true	FlowReadGroupInfo::getReversedFlowOrder
-illumina/BarcodeExtractor.java	BarcodeExtractor	<init>	Map<String, BarcodeMetric>,BarcodeMetric,ReadStructure,int,int,int,int,DistanceMetric	null	31	77	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor	getMetrics		Map<String, BarcodeMetric>	79	81	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor	getNoMatchMetric		BarcodeMetric	83	85	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor	findBestBarcode	byte[][],byte[][],boolean	BarcodeMatch	103	121	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor	calculateBarcodeMatch	byte[][],byte[][],boolean	BarcodeMatch	123	191	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor	updateMetrics	BarcodeMatch,boolean,Map<String, BarcodeMetric>,BarcodeMetric	void	193	220	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor	areAllQualitiesAboveMinimum	byte[][],int	boolean	226	238	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor	getMinimumBaseQuality		int	240	242	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor	generateNoMatchBarcode	ReadStructure	String[]	244	254	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor$BarcodeMatch	isMatched		boolean	265	267	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor$BarcodeMatch	getBarcode		String	269	271	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor$BarcodeMatch	getMismatches		int	273	273	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor$BarcodeMatch	getMismatchesToSecondBest		int	275	275	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	<init>	byte[][]	null	285	299	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	hashCode		int	301	304	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	equals	Object	boolean	306	320	true	-
-illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	toString		String	322	329	true	-
+illumina/BarcodeExtractor.java	BarcodeExtractor	<init>	Map<String, BarcodeMetric>,BarcodeMetric,ReadStructure,int,int,int,int,DistanceMetric	null	31	77	true	BarcodeExtractor::new
+illumina/BarcodeExtractor.java	BarcodeExtractor	getMetrics		Map<String, BarcodeMetric>	79	81	true	BarcodeExtractor::getMetrics
+illumina/BarcodeExtractor.java	BarcodeExtractor	getNoMatchMetric		BarcodeMetric	83	85	true	BarcodeExtractor::getNoMatchMetric
+illumina/BarcodeExtractor.java	BarcodeExtractor	findBestBarcode	byte[][],byte[][],boolean	BarcodeMatch	103	121	true	BarcodeExtractor::findBestBarcode
+illumina/BarcodeExtractor.java	BarcodeExtractor	calculateBarcodeMatch	byte[][],byte[][],boolean	BarcodeMatch	123	191	true	BarcodeExtractor::calculateBarcodeMatch
+illumina/BarcodeExtractor.java	BarcodeExtractor	updateMetrics	BarcodeMatch,boolean,Map<String, BarcodeMetric>,BarcodeMetric	void	193	220	true	BarcodeExtractor::updateMetrics
+illumina/BarcodeExtractor.java	BarcodeExtractor	areAllQualitiesAboveMinimum	byte[][],int	boolean	226	238	true	BarcodeExtractor::areAllQualitiesAboveMinimum
+illumina/BarcodeExtractor.java	BarcodeExtractor	getMinimumBaseQuality		int	240	242	true	BarcodeExtractor::getMinimumBaseQuality
+illumina/BarcodeExtractor.java	BarcodeExtractor	generateNoMatchBarcode	ReadStructure	String[]	244	254	true	BarcodeExtractor::generateNoMatchBarcode
+illumina/BarcodeExtractor.java	BarcodeExtractor$BarcodeMatch	isMatched		boolean	265	267	true	BarcodeMatch::isMatched
+illumina/BarcodeExtractor.java	BarcodeExtractor$BarcodeMatch	getBarcode		String	269	271	true	BarcodeMatch::getBarcode
+illumina/BarcodeExtractor.java	BarcodeExtractor$BarcodeMatch	getMismatches		int	273	273	true	BarcodeMatch::getMismatches
+illumina/BarcodeExtractor.java	BarcodeExtractor$BarcodeMatch	getMismatchesToSecondBest		int	275	275	true	BarcodeMatch::getMismatchesToSecondBest
+illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	<init>	byte[][]	null	285	299	true	ByteString::new
+illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	hashCode		int	301	304	true	ByteString::hashCode
+illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	equals	Object	boolean	306	320	true	ByteString::equals
+illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	toString		String	322	329	true	ByteString::toString
 illumina/BarcodeMetric.java	BarcodeMetric	<init>	String,String,String,String[]	null	89	100	true	BarcodeMetric::new_utf16
 illumina/BarcodeMetric.java	BarcodeMetric	<init>		null	105	107	true	BarcodeMetric::default
 illumina/BarcodeMetric.java	BarcodeMetric	copy		BarcodeMetric	112	120	true	BarcodeMetric::copy
 illumina/BarcodeMetric.java	BarcodeMetric	merge	BarcodeMetric	void	125	132	true	BarcodeMetric::merge
-illumina/BasecallsConverter.java	BasecallsConverter	<init>	File,File,int[],ReadStructure,Map<String, ? extends Writer<CLUSTER_OUTPUT_RECORD>>,boolean,Integer,Integer,BclQualityEvaluationStrategy,boolean,boolean,boolean,AsyncWriterPool,BarcodeExtractor	null	86	120	true	-
-illumina/BasecallsConverter.java	BasecallsConverter	processTilesAndWritePerSampleOutputs	Set<String>	void	128	128	false	-
-illumina/BasecallsConverter.java	BasecallsConverter	closeWriters		void	135	143	true	-
-illumina/BasecallsConverter.java	BasecallsConverter$ClusterDataConverter	convertClusterToOutputRecord	ClusterData	OUTPUT_RECORD	154	154	false	-
-illumina/BasecallsConverter.java	BasecallsConverter$ConvertedClusterDataWriter	write	OUTPUT_RECORD	void	168	168	false	-
-illumina/BasecallsConverter.java	BasecallsConverter$ConvertedClusterDataWriter	close		void	173	173	false	-
-illumina/BasecallsConverter.java	BasecallsConverter	getTiledFiles	File,Pattern	File[]	202	204	true	-
-illumina/BasecallsConverter.java	BasecallsConverter	getDataTypesFromReadStructure	ReadStructure,boolean,File	Set<IlluminaDataType>	214	222	true	-
-illumina/BasecallsConverter.java	BasecallsConverter	getLaneFactories		IlluminaDataProviderFactory[]	229	231	true	-
-illumina/BasecallsConverter.java	BasecallsConverter	setConverter	ClusterDataConverter<CLUSTER_OUTPUT_RECORD>	void	239	241	true	-
-illumina/BasecallsConverter.java	BasecallsConverter	setTileLimits	Integer,Integer	void	250	266	true	-
-illumina/BasecallsConverter.java	BasecallsConverter	maybeDemultiplex	ClusterData,Map<String, BarcodeMetric>,BarcodeMetric,ReadStructure	String	277	307	true	-
-illumina/BasecallsConverter.java	BasecallsConverter	interruptAndShutdownExecutors	ThreadPoolExecutorWithExceptions[]	void	309	320	true	-
-illumina/BasecallsConverter.java	BasecallsConverter	updateMetrics	Map<String, BarcodeMetric>,BarcodeMetric	void	322	329	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	<init>	File,int[],ReadStructure,Map<String, ? extends Writer<CLUSTER_OUTPUT_RECORD>>	null	54	60	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withSorting	Comparator<CLUSTER_OUTPUT_RECORD>,SortingCollection.Codec<CLUSTER_OUTPUT_RECORD>,Class<CLUSTER_OUTPUT_RECORD>,List<File>	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	71	83	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	build		BasecallsConverter<CLUSTER_OUTPUT_RECORD>	90	105	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withIgnoreUnexpectedBarcodes	boolean	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	113	116	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withApplyEamssFiltering	boolean	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	124	127	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withIncludeNonPfReads	boolean	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	136	139	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withBclQualityEvaluationStrategy	BclQualityEvaluationStrategy	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	147	150	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	tileLimit	Integer	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	158	161	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	firstTile	Integer	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	169	172	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	numProcessors	int	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	181	184	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withDemultiplex	boolean	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	192	195	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withBarcodesDir	File	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	204	207	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withMaxRecordsInRam	int	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	216	219	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withAsyncWriterPool	AsyncWriterPool	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	221	224	true	-
-illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withBarcodeExtractor	BarcodeExtractor	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	226	229	true	-
-illumina/CheckIlluminaDirectory.java	CheckIlluminaDirectory	doWork		int	114	249	true	-
-illumina/CheckIlluminaDirectory.java	CheckIlluminaDirectory	createLocFileSymlinks	IlluminaFileUtil,int	void	251	277	true	-
-illumina/CheckIlluminaDirectory.java	CheckIlluminaDirectory	verifyLane	IlluminaFileUtil,List<Integer>,int[],Set<IlluminaDataType>,boolean	int	290	344	true	-
-illumina/CheckIlluminaDirectory.java	CheckIlluminaDirectory	customCommandLineValidation		String[]	346	364	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter$PopulateBarcode	<init>	String	null	93	95	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter$PopulateBarcode	getHelpDoc		String	97	100	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	<init>	String,Map<Integer, String>,ReadStructure,List<AdapterPair>,PopulateBarcode,boolean	null	113	140	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	withMolecularIndexTag	String	ClusterDataToSamConverter	146	150	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	withMolecularIndexQualityTag	String	ClusterDataToSamConverter	156	162	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	withTagPerMolecularIndex	List<String>	ClusterDataToSamConverter	169	175	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	createSamRecord	ReadData,String,boolean,boolean,String,String,List<String>,List<String>,Integer	SAMRecord	180	232	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	convertClusterToOutputRecord	ClusterData	IlluminaBasecallsToSam.SAMRecordsForCluster	237	305	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	getBarcodeQuality	ClusterData	String	307	314	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	getUnmatchedBarcode	ClusterData	String	316	318	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	getBarcodeSeqs	ClusterData	byte[][]	320	326	true	-
-illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	convertMissingToNoCall	String	String	328	330	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics	<init>		null	130	132	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics	doWork		int	134	191	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics	setupDataProvider	IlluminaDataProviderFactory	void	193	201	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics	addCluster	ClusterData	void	206	219	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics	onComplete		void	224	240	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	<init>	String,String,Integer	null	253	260	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	incrementClusterCount	int,boolean	void	263	265	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	incrementClusterCount	int,double,boolean	void	268	270	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	incrementClusterCount	Integer,double,double	void	273	276	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	onComplete		void	279	307	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	addMetricsToFile	MetricsFile<IlluminaBasecallingMetrics, Comparable<?>>	void	310	313	true	-
-illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	addIlluminaMetricCounts	IlluminaMetricCounts	void	316	319	true	-
-illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics	doWork		int	99	130	true	-
-illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	readLaneTiles	File,ReadStructure,ValidationStringency,int	Map<Integer, ? extends Collection<Tile>>	142	163	true	-
-illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	collectLaneMetrics	File,File,String,MetricsFile<MetricBase, Comparable<?>>,MetricsFile<MetricBase, Comparable<?>>,ReadStructure,String,ValidationStringency	void	166	175	true	-
-illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	determineTileMetricsVersion	File,ReadStructure	int	177	191	true	-
-illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	writePhasingMetrics	Map<Integer, ? extends Collection<Tile>>,File,String,MetricsFile<MetricBase, Comparable<?>>,String,int	void	193	200	true	-
-illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	writeLaneMetrics	Map<Integer, ? extends Collection<Tile>>,File,String,MetricsFile<MetricBase, Comparable<?>>,String	void	202	213	true	-
-illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	writeMetrics	MetricsFile<MetricBase, Comparable<?>>,File,String,String	void	215	220	true	-
-illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	calculateLaneDensityFromTiles	Collection<Tile>	double	222	230	true	-
+illumina/BasecallsConverter.java	BasecallsConverter	<init>	File,File,int[],ReadStructure,Map<String, ? extends Writer<CLUSTER_OUTPUT_RECORD>>,boolean,Integer,Integer,BclQualityEvaluationStrategy,boolean,boolean,boolean,AsyncWriterPool,BarcodeExtractor	null	86	120	true	BasecallsConverter::new
+illumina/BasecallsConverter.java	BasecallsConverter	processTilesAndWritePerSampleOutputs	Set<String>	void	128	128	false	TileProcessor::processTilesAndWritePerSampleOutputs
+illumina/BasecallsConverter.java	BasecallsConverter	closeWriters		void	135	143	true	BasecallsConverter::closeWriters
+illumina/BasecallsConverter.java	BasecallsConverter$ClusterDataConverter	convertClusterToOutputRecord	ClusterData	OUTPUT_RECORD	154	154	false	ClusterDataConverter::convertClusterToOutputRecord
+illumina/BasecallsConverter.java	BasecallsConverter$ConvertedClusterDataWriter	write	OUTPUT_RECORD	void	168	168	false	ConvertedClusterDataWriter::write
+illumina/BasecallsConverter.java	BasecallsConverter$ConvertedClusterDataWriter	close		void	173	173	false	ConvertedClusterDataWriter::close
+illumina/BasecallsConverter.java	BasecallsConverter	getTiledFiles	File,Pattern	File[]	202	204	true	BasecallsConverter::getTiledFiles
+illumina/BasecallsConverter.java	BasecallsConverter	getDataTypesFromReadStructure	ReadStructure,boolean,File	Set<IlluminaDataType>	214	222	true	BasecallsConverter::getDataTypesFromReadStructure
+illumina/BasecallsConverter.java	BasecallsConverter	getLaneFactories		IlluminaDataProviderFactory[]	229	231	true	BasecallsConverter::getLaneFactories
+illumina/BasecallsConverter.java	BasecallsConverter	setConverter	ClusterDataConverter<CLUSTER_OUTPUT_RECORD>	void	239	241	true	BasecallsConverter::setConverter
+illumina/BasecallsConverter.java	BasecallsConverter	setTileLimits	Integer,Integer	void	250	266	true	BasecallsConverter::setTileLimits
+illumina/BasecallsConverter.java	BasecallsConverter	maybeDemultiplex	ClusterData,Map<String, BarcodeMetric>,BarcodeMetric,ReadStructure	String	277	307	true	BasecallsConverter::maybeDemultiplex
+illumina/BasecallsConverter.java	BasecallsConverter	interruptAndShutdownExecutors	ThreadPoolExecutorWithExceptions[]	void	309	320	true	BasecallsConverter::interruptAndShutdownExecutors
+illumina/BasecallsConverter.java	BasecallsConverter	updateMetrics	Map<String, BarcodeMetric>,BarcodeMetric	void	322	329	true	BasecallsConverter::updateMetrics
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	<init>	File,int[],ReadStructure,Map<String, ? extends Writer<CLUSTER_OUTPUT_RECORD>>	null	54	60	true	BasecallsConverterBuilder::new
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withSorting	Comparator<CLUSTER_OUTPUT_RECORD>,SortingCollection.Codec<CLUSTER_OUTPUT_RECORD>,Class<CLUSTER_OUTPUT_RECORD>,List<File>	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	71	83	true	BasecallsConverterBuilder::withSorting
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	build		BasecallsConverter<CLUSTER_OUTPUT_RECORD>	90	105	true	BasecallsConverterBuilder::build
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withIgnoreUnexpectedBarcodes	boolean	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	113	116	true	BasecallsConverterBuilder::withIgnoreUnexpectedBarcodes
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withApplyEamssFiltering	boolean	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	124	127	true	BasecallsConverterBuilder::withApplyEamssFiltering
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withIncludeNonPfReads	boolean	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	136	139	true	BasecallsConverterBuilder::withIncludeNonPfReads
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withBclQualityEvaluationStrategy	BclQualityEvaluationStrategy	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	147	150	true	BasecallsConverterBuilder::withBclQualityEvaluationStrategy
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	tileLimit	Integer	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	158	161	true	BasecallsConverterBuilder::tileLimit
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	firstTile	Integer	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	169	172	true	BasecallsConverterBuilder::firstTile
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	numProcessors	int	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	181	184	true	BasecallsConverterBuilder::numProcessors
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withDemultiplex	boolean	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	192	195	true	BasecallsConverterBuilder::withDemultiplex
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withBarcodesDir	File	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	204	207	true	BasecallsConverterBuilder::withBarcodesDir
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withMaxRecordsInRam	int	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	216	219	true	BasecallsConverterBuilder::withMaxRecordsInRam
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withAsyncWriterPool	AsyncWriterPool	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	221	224	true	BasecallsConverterBuilder::withAsyncWriterPool
+illumina/BasecallsConverterBuilder.java	BasecallsConverterBuilder	withBarcodeExtractor	BarcodeExtractor	BasecallsConverterBuilder<CLUSTER_OUTPUT_RECORD>	226	229	true	BasecallsConverterBuilder::withBarcodeExtractor
+illumina/CheckIlluminaDirectory.java	CheckIlluminaDirectory	doWork		int	114	249	true	CheckIlluminaDirectory::doWork
+illumina/CheckIlluminaDirectory.java	CheckIlluminaDirectory	createLocFileSymlinks	IlluminaFileUtil,int	void	251	277	true	CheckIlluminaDirectory::createLocFileSymlinks
+illumina/CheckIlluminaDirectory.java	CheckIlluminaDirectory	verifyLane	IlluminaFileUtil,List<Integer>,int[],Set<IlluminaDataType>,boolean	int	290	344	true	CheckIlluminaDirectory::verifyLane
+illumina/CheckIlluminaDirectory.java	CheckIlluminaDirectory	customCommandLineValidation		String[]	346	364	true	CheckIlluminaDirectory::customCommandLineValidation
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter$PopulateBarcode	<init>	String	null	93	95	true	PopulateBarcode::new
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter$PopulateBarcode	getHelpDoc		String	97	100	true	PopulateBarcode::getHelpDoc
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	<init>	String,Map<Integer, String>,ReadStructure,List<AdapterPair>,PopulateBarcode,boolean	null	113	140	true	ClusterDataToSamConverter::new
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	withMolecularIndexTag	String	ClusterDataToSamConverter	146	150	true	ClusterDataToSamConverter::withMolecularIndexTag
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	withMolecularIndexQualityTag	String	ClusterDataToSamConverter	156	162	true	ClusterDataToSamConverter::withMolecularIndexQualityTag
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	withTagPerMolecularIndex	List<String>	ClusterDataToSamConverter	169	175	true	ClusterDataToSamConverter::withTagPerMolecularIndex
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	createSamRecord	ReadData,String,boolean,boolean,String,String,List<String>,List<String>,Integer	SAMRecord	180	232	true	ClusterDataToSamConverter::createSamRecord
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	convertClusterToOutputRecord	ClusterData	IlluminaBasecallsToSam.SAMRecordsForCluster	237	305	true	ClusterDataToSamConverter::convertClusterToOutputRecord
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	getBarcodeQuality	ClusterData	String	307	314	true	ClusterDataToSamConverter::getBarcodeQuality
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	getUnmatchedBarcode	ClusterData	String	316	318	true	ClusterDataToSamConverter::getUnmatchedBarcode
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	getBarcodeSeqs	ClusterData	byte[][]	320	326	true	ClusterDataToSamConverter::getBarcodeSeqs
+illumina/ClusterDataToSamConverter.java	ClusterDataToSamConverter	convertMissingToNoCall	String	String	328	330	true	ClusterDataToSamConverter::convertMissingToNoCall
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics	<init>		null	130	132	true	CollectIlluminaBasecallingMetrics::new
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics	doWork		int	134	191	true	CollectIlluminaBasecallingMetrics::doWork
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics	setupDataProvider	IlluminaDataProviderFactory	void	193	201	true	CollectIlluminaBasecallingMetrics::setupDataProvider
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics	addCluster	ClusterData	void	206	219	true	CollectIlluminaBasecallingMetrics::addCluster
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics	onComplete		void	224	240	true	CollectIlluminaBasecallingMetrics::onComplete
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	<init>	String,String,Integer	null	253	260	true	IlluminaMetricCounts::new
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	incrementClusterCount	int,boolean	void	263	265	true	IlluminaMetricCounts::incrementClusterCount
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	incrementClusterCount	int,double,boolean	void	268	270	true	IlluminaMetricCounts::incrementClusterCountBy
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	incrementClusterCount	Integer,double,double	void	273	276	true	IlluminaMetricCounts::incrementClusterCounts
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	onComplete		void	279	307	true	IlluminaMetricCounts::onComplete
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	addMetricsToFile	MetricsFile<IlluminaBasecallingMetrics, Comparable<?>>	void	310	313	true	IlluminaMetricCounts::addMetricsToFile
+illumina/CollectIlluminaBasecallingMetrics.java	CollectIlluminaBasecallingMetrics$IlluminaMetricCounts	addIlluminaMetricCounts	IlluminaMetricCounts	void	316	319	true	IlluminaMetricCounts::addIlluminaMetricCounts
+illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics	doWork		int	99	130	true	CollectIlluminaLaneMetrics::doWork
+illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	readLaneTiles	File,ReadStructure,ValidationStringency,int	Map<Integer, ? extends Collection<Tile>>	142	163	true	IlluminaLaneMetricsCollector::readLaneTiles
+illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	collectLaneMetrics	File,File,String,MetricsFile<MetricBase, Comparable<?>>,MetricsFile<MetricBase, Comparable<?>>,ReadStructure,String,ValidationStringency	void	166	175	true	IlluminaLaneMetricsCollector::collectLaneMetrics
+illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	determineTileMetricsVersion	File,ReadStructure	int	177	191	true	IlluminaLaneMetricsCollector::determineTileMetricsVersion
+illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	writePhasingMetrics	Map<Integer, ? extends Collection<Tile>>,File,String,MetricsFile<MetricBase, Comparable<?>>,String,int	void	193	200	true	IlluminaLaneMetricsCollector::writePhasingMetrics
+illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	writeLaneMetrics	Map<Integer, ? extends Collection<Tile>>,File,String,MetricsFile<MetricBase, Comparable<?>>,String	void	202	213	true	IlluminaLaneMetricsCollector::writeLaneMetrics
+illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	writeMetrics	MetricsFile<MetricBase, Comparable<?>>,File,String,String	void	215	220	true	IlluminaLaneMetricsCollector::writeMetrics
+illumina/CollectIlluminaLaneMetrics.java	CollectIlluminaLaneMetrics$IlluminaLaneMetricsCollector	calculateLaneDensityFromTiles	Collection<Tile>	double	222	230	true	IlluminaLaneMetricsCollector::calculateLaneDensityFromTiles
 illumina/CustomAdapterPair.java	CustomAdapterPair	<init>	String,String	null	36	44	true	CustomAdapterPair::new
 illumina/CustomAdapterPair.java	CustomAdapterPair	get3PrimeAdapter		String	46	46	true	CustomAdapterPair::get3PrimeAdapter
 illumina/CustomAdapterPair.java	CustomAdapterPair	get5PrimeAdapter		String	48	48	true	CustomAdapterPair::get5PrimeAdapter
@@ -1463,63 +1463,63 @@ illumina/DistanceMetric.java	DistanceMetric	<init>	String	null	59	61	true	Distan
 illumina/DistanceMetric.java	DistanceMetric	distance0	SingleBarcodeDistanceMetric	int	63	63	false	SingleDistance::distance0
 illumina/DistanceMetric.java	DistanceMetric	distance	BarcodeEditDistanceQuery	int	65	76	true	DistanceMetric::distance
 illumina/DistanceMetric.java	DistanceMetric	getHelpDoc		String	78	81	true	DistanceMetric::get_help_doc
-illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	createBarcodeExtractor		BarcodeExtractor	98	117	true	-
-illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	customCommandLineValidation		String[]	125	143	true	-
-illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	collectErrorMessages	List<String>,String[]	String[]	145	154	true	-
-illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	outputMetrics		void	156	163	true	-
-illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	finalizeMetrics	Map<String, BarcodeMetric>,BarcodeMetric	void	165	222	true	-
-illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	parseInputFile	File,ReadStructure	Tuple<Map<String, BarcodeMetric>, List<String>>	237	320	true	-
-illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes	<init>		null	154	157	true	-
-illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes	doWork		int	159	232	true	-
-illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes	customCommandLineValidation		String[]	234	279	true	-
-illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes	getBarcodeFile	int,int	File	286	289	true	-
-illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	<init>	int,File,IlluminaDataProviderFactory,BarcodeExtractor	null	311	329	true	-
-illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	getMetrics		Map<String, BarcodeMetric>	332	334	true	-
-illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	getNoMatchMetric		BarcodeMetric	336	338	true	-
-illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	getException		Exception	340	342	true	-
-illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	run		void	347	394	true	-
+illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	createBarcodeExtractor		BarcodeExtractor	98	117	true	ExtractBarcodesProgram::createBarcodeExtractor
+illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	customCommandLineValidation		String[]	125	143	true	ExtractBarcodesProgram::customCommandLineValidation
+illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	collectErrorMessages	List<String>,String[]	String[]	145	154	true	ExtractBarcodesProgram::collectErrorMessages
+illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	outputMetrics		void	156	163	true	ExtractBarcodesProgram::outputMetrics
+illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	finalizeMetrics	Map<String, BarcodeMetric>,BarcodeMetric	void	165	222	true	ExtractBarcodesProgram::finalizeMetrics
+illumina/ExtractBarcodesProgram.java	ExtractBarcodesProgram	parseInputFile	File,ReadStructure	Tuple<Map<String, BarcodeMetric>, List<String>>	237	320	true	ExtractBarcodesProgram::parseInputFile
+illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes	<init>		null	154	157	true	ExtractIlluminaBarcodes::new
+illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes	doWork		int	159	232	true	ExtractIlluminaBarcodes::doWork
+illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes	customCommandLineValidation		String[]	234	279	true	ExtractIlluminaBarcodes::customCommandLineValidation
+illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes	getBarcodeFile	int,int	File	286	289	true	ExtractIlluminaBarcodes::getBarcodeFile
+illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	<init>	int,File,IlluminaDataProviderFactory,BarcodeExtractor	null	311	329	true	PerTileBarcodeExtractor::new
+illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	getMetrics		Map<String, BarcodeMetric>	332	334	true	PerTileBarcodeExtractor::getMetrics
+illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	getNoMatchMetric		BarcodeMetric	336	338	true	PerTileBarcodeExtractor::getNoMatchMetric
+illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	getException		Exception	340	342	true	PerTileBarcodeExtractor::getException
+illumina/ExtractIlluminaBarcodes.java	ExtractIlluminaBarcodes$PerTileBarcodeExtractor	run		void	347	394	true	PerTileBarcodeExtractor::run
 illumina/IlluminaBasecallingMetrics.java	IlluminaBasecallingMetrics	toString		String	72	86	true	IlluminaBasecallingMetrics::toString
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	doWork		int	234	248	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	customCommandLineValidation		String[]	250	292	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	initialize		void	297	362	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	assertExpectedColumns	Set<String>,Set<String>	void	371	381	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	populateWritersFromMultiplexParams		void	387	426	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	buildWriter	File,int	Writer<ClusterData>	435	459	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	writeFileWithFormat	File,String,String,String,File[]	void	463	467	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$NoOpClusterConverter	convertClusterToOutputRecord	ClusterData	ClusterData	472	475	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	<init>	File[],File[],File[],Integer,List<AdapterPair>	null	494	513	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	makeWriter	File	OutputStream	515	531	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	write	ClusterData	void	533	564	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	trimRead	ReadData,int	void	571	599	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	writeSingle	OutputStream,String,ReadData	void	603	625	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	close		void	627	636	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataCodec	setOutputStream	OutputStream	void	646	649	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataCodec	setInputStream	InputStream	void	651	654	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataCodec	encode	ClusterData	void	656	684	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataCodec	decode		ClusterData	686	729	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataCodec	clone		SortingCollection.Codec<ClusterData>	731	734	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataQueryNameComparator	<init>	ReadNameEncoder	null	748	750	true	-
-illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataQueryNameComparator	compare	ClusterData,ClusterData	int	752	755	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	doWork		int	274	287	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	initialize		void	292	360	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	findAndFilterExpectedColumns	Set<String>,Set<String>	Set<String>	369	383	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	checkRgTagColumns	Set<String>	void	391	405	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	populateWritersFromLibraryParams		void	411	477	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	buildSamHeaderParameters	List<String>	Map<String, String>	487	510	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	buildSamFileWriter	File,String,String,Map<String, String>,boolean	SAMFileWriterWrapper	521	550	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	customCommandLineValidation		String[]	560	614	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$SAMFileWriterWrapper	<init>	SAMFileWriter	null	620	622	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$SAMFileWriterWrapper	write	SAMRecordsForCluster	void	624	629	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$SAMFileWriterWrapper	close		void	631	634	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$SAMRecordsForCluster	<init>	int	null	640	642	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$QueryNameComparator	compare	SAMRecordsForCluster,SAMRecordsForCluster	int	648	651	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	<init>	int,BAMRecordCodec	null	658	661	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	<init>	int	null	663	665	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	setOutputStream	OutputStream	void	667	670	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	setInputStream	InputStream	void	672	675	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	encode	SAMRecordsForCluster	void	677	686	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	decode		SAMRecordsForCluster	688	701	true	-
-illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	clone		SortingCollection.Codec<SAMRecordsForCluster>	703	706	true	-
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	doWork		int	234	248	true	IlluminaBasecallsToFastq::doWork
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	customCommandLineValidation		String[]	250	292	true	IlluminaBasecallsToFastq::customCommandLineValidation
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	initialize		void	297	362	true	IlluminaBasecallsToFastq::initialize
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	assertExpectedColumns	Set<String>,Set<String>	void	371	381	true	IlluminaBasecallsToFastq::assertExpectedColumns
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	populateWritersFromMultiplexParams		void	387	426	true	IlluminaBasecallsToFastq::populateWritersFromMultiplexParams
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	buildWriter	File,int	Writer<ClusterData>	435	459	true	IlluminaBasecallsToFastq::buildWriter
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq	writeFileWithFormat	File,String,String,String,File[]	void	463	467	true	IlluminaBasecallsToFastq::writeFileWithFormat
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$NoOpClusterConverter	convertClusterToOutputRecord	ClusterData	ClusterData	472	475	true	NoOpClusterConverter::convertClusterToOutputRecord
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	<init>	File[],File[],File[],Integer,List<AdapterPair>	null	494	513	true	ClusterToFastqWriter::new
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	makeWriter	File	OutputStream	515	531	true	ClusterToFastqWriter::makeWriter
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	write	ClusterData	void	533	564	true	ClusterToFastqWriter::write
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	trimRead	ReadData,int	void	571	599	true	ClusterToFastqWriter::trimRead
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	writeSingle	OutputStream,String,ReadData	void	603	625	true	ClusterToFastqWriter::writeSingle
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterToFastqWriter	close		void	627	636	true	ClusterToFastqWriter::close
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataCodec	setOutputStream	OutputStream	void	646	649	true	ClusterDataCodec::setOutputStream
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataCodec	setInputStream	InputStream	void	651	654	true	ClusterDataCodec::setInputStream
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataCodec	encode	ClusterData	void	656	684	true	ClusterDataCodec::encode
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataCodec	decode		ClusterData	686	729	true	ClusterDataCodec::decode
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataCodec	clone		SortingCollection.Codec<ClusterData>	731	734	true	ClusterDataCodec::clone
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataQueryNameComparator	<init>	ReadNameEncoder	null	748	750	true	ClusterDataQueryNameComparator::new
+illumina/IlluminaBasecallsToFastq.java	IlluminaBasecallsToFastq$ClusterDataQueryNameComparator	compare	ClusterData,ClusterData	int	752	755	true	ClusterDataQueryNameComparator::compare
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	doWork		int	274	287	true	IlluminaBasecallsToSam::doWork
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	initialize		void	292	360	true	IlluminaBasecallsToSam::initialize
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	findAndFilterExpectedColumns	Set<String>,Set<String>	Set<String>	369	383	true	IlluminaBasecallsToSam::findAndFilterExpectedColumns
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	checkRgTagColumns	Set<String>	void	391	405	true	IlluminaBasecallsToSam::checkRgTagColumns
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	populateWritersFromLibraryParams		void	411	477	true	IlluminaBasecallsToSam::populateWritersFromLibraryParams
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	buildSamHeaderParameters	List<String>	Map<String, String>	487	510	true	IlluminaBasecallsToSam::buildSamHeaderParameters
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	buildSamFileWriter	File,String,String,Map<String, String>,boolean	SAMFileWriterWrapper	521	550	true	IlluminaBasecallsToSam::buildSamFileWriter
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam	customCommandLineValidation		String[]	560	614	true	IlluminaBasecallsToSam::customCommandLineValidation
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$SAMFileWriterWrapper	<init>	SAMFileWriter	null	620	622	true	SAMFileWriterWrapper::new
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$SAMFileWriterWrapper	write	SAMRecordsForCluster	void	624	629	true	SAMFileWriterWrapper::write
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$SAMFileWriterWrapper	close		void	631	634	true	SAMFileWriterWrapper::close
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$SAMRecordsForCluster	<init>	int	null	640	642	true	SAMRecordsForCluster::new
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$QueryNameComparator	compare	SAMRecordsForCluster,SAMRecordsForCluster	int	648	651	true	QueryNameComparator::compare
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	<init>	int,BAMRecordCodec	null	658	661	true	Codec::withCodec
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	<init>	int	null	663	665	true	Codec::new
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	setOutputStream	OutputStream	void	667	670	true	Codec::setOutputStream
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	setInputStream	InputStream	void	672	675	true	Codec::setInputStream
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	encode	SAMRecordsForCluster	void	677	686	true	Codec::encode
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	decode		SAMRecordsForCluster	688	701	true	Codec::decode
+illumina/IlluminaBasecallsToSam.java	IlluminaBasecallsToSam$Codec	clone		SortingCollection.Codec<SAMRecordsForCluster>	703	706	true	Codec::clone
 illumina/IlluminaLaneMetrics.java	IlluminaLaneMetrics	getExtension		String	24	26	true	IlluminaLaneMetrics::getExtension
 illumina/IlluminaPhasingMetrics.java	IlluminaPhasingMetrics	getPhasingMetricsForTiles	long,Collection<Tile>,boolean	Collection<IlluminaPhasingMetrics>	56	69	true	IlluminaPhasingMetrics::getPhasingMetricsForTiles
 illumina/IlluminaPhasingMetrics.java	IlluminaPhasingMetrics	getExtension		String	72	74	true	IlluminaPhasingMetrics::getExtension
@@ -1527,25 +1527,25 @@ illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	<init>	Col
 illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	getMedianPhasingMap		Map<TileTemplateRead, Float>	70	72	true	LanePhasingMetricsCollector::getMedianPhasingMap
 illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	getMedianPrePhasingMap		Map<TileTemplateRead, Float>	74	76	true	LanePhasingMetricsCollector::getMedianPrePhasingMap
 illumina/LanePhasingMetricsCollector.java	LanePhasingMetricsCollector	median	Collection<Float>,boolean	float	79	88	true	LanePhasingMetricsCollector::median
-illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	customCommandLineValidation		String[]	141	148	true	-
-illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	hasEitherAdapter		boolean	150	152	true	-
-illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	doWork		int	154	252	true	-
-illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	hasBothAdapters		boolean	254	256	true	-
-illumina/SortedBasecallsConverter.java	SortedBasecallsConverter	<init>	File,File,int[],ReadStructure,Map<String, ? extends Writer<CLUSTER_OUTPUT_RECORD>>,boolean,int,List<File>,int,Integer,Integer,Comparator<CLUSTER_OUTPUT_RECORD>,SortingCollection.Codec<CLUSTER_OUTPUT_RECORD>,Class<CLUSTER_OUTPUT_RECORD>,BclQualityEvaluationStrategy,boolean,boolean,boolean,AsyncWriterPool,BarcodeExtractor	null	75	108	true	-
-illumina/SortedBasecallsConverter.java	SortedBasecallsConverter	processTilesAndWritePerSampleOutputs	Set<String>	void	119	127	true	-
-illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$SortedRecordToWriterPump	<init>	Writer<CLUSTER_OUTPUT_RECORD>,SortingCollection<CLUSTER_OUTPUT_RECORD>	null	137	141	true	-
-illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$SortedRecordToWriterPump	run		void	143	150	true	-
-illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$TileProcessor	<init>	int,Set<String>	null	168	183	true	-
-illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$TileProcessor	run		void	185	216	true	-
-illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$TileProcessor	addRecord	String,CLUSTER_OUTPUT_RECORD	void	218	226	true	-
-illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$TileProcessor	createSortingCollection		SortingCollection<CLUSTER_OUTPUT_RECORD>	228	238	true	-
-illumina/SortedBasecallsConverter.java	SortedBasecallsConverter	awaitTileProcessingCompletion		void	241	254	true	-
-illumina/SortedBasecallsConverter.java	SortedBasecallsConverter	awaitExecutor	String,ThreadPoolExecutorWithExceptions	void	256	269	true	-
-illumina/UnsortedBasecallsConverter.java	UnsortedBasecallsConverter	<init>	File,File,int[],ReadStructure,Map<String, ? extends Writer<CLUSTER_OUTPUT_RECORD>>,boolean,Integer,Integer,BclQualityEvaluationStrategy,boolean,boolean,boolean,AsyncWriterPool,BarcodeExtractor,Integer	null	66	95	true	-
-illumina/UnsortedBasecallsConverter.java	UnsortedBasecallsConverter$TileRecordToWriterPump	<init>	Queue<ClusterData>,Writer<CLUSTER_OUTPUT_RECORD>	null	104	108	true	-
-illumina/UnsortedBasecallsConverter.java	UnsortedBasecallsConverter$TileRecordToWriterPump	run		void	110	117	true	-
-illumina/UnsortedBasecallsConverter.java	UnsortedBasecallsConverter	processTilesAndWritePerSampleOutputs	Set<String>	void	128	171	true	-
-illumina/UnsortedBasecallsConverter.java	UnsortedBasecallsConverter	awaitTileWriting	ThreadPoolExecutorWithExceptions	void	173	185	true	-
+illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	customCommandLineValidation		String[]	141	148	true	MarkIlluminaAdapters::customCommandLineValidation
+illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	hasEitherAdapter		boolean	150	152	true	MarkIlluminaAdapters::hasEitherAdapter
+illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	doWork		int	154	252	true	MarkIlluminaAdapters::doWork
+illumina/MarkIlluminaAdapters.java	MarkIlluminaAdapters	hasBothAdapters		boolean	254	256	true	MarkIlluminaAdapters::hasBothAdapters
+illumina/SortedBasecallsConverter.java	SortedBasecallsConverter	<init>	File,File,int[],ReadStructure,Map<String, ? extends Writer<CLUSTER_OUTPUT_RECORD>>,boolean,int,List<File>,int,Integer,Integer,Comparator<CLUSTER_OUTPUT_RECORD>,SortingCollection.Codec<CLUSTER_OUTPUT_RECORD>,Class<CLUSTER_OUTPUT_RECORD>,BclQualityEvaluationStrategy,boolean,boolean,boolean,AsyncWriterPool,BarcodeExtractor	null	75	108	true	SortedBasecallsConverter::new
+illumina/SortedBasecallsConverter.java	SortedBasecallsConverter	processTilesAndWritePerSampleOutputs	Set<String>	void	119	127	true	SortedBasecallsConverter::processTilesAndWritePerSampleOutputs
+illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$SortedRecordToWriterPump	<init>	Writer<CLUSTER_OUTPUT_RECORD>,SortingCollection<CLUSTER_OUTPUT_RECORD>	null	137	141	true	SortedRecordToWriterPump::new
+illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$SortedRecordToWriterPump	run		void	143	150	true	SortedRecordToWriterPump::run
+illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$TileProcessor	<init>	int,Set<String>	null	168	183	true	TileProcessor::new
+illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$TileProcessor	run		void	185	216	true	TileProcessor::run
+illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$TileProcessor	addRecord	String,CLUSTER_OUTPUT_RECORD	void	218	226	true	TileProcessor::addRecord
+illumina/SortedBasecallsConverter.java	SortedBasecallsConverter$TileProcessor	createSortingCollection		SortingCollection<CLUSTER_OUTPUT_RECORD>	228	238	true	TileProcessor::createSortingCollection
+illumina/SortedBasecallsConverter.java	SortedBasecallsConverter	awaitTileProcessingCompletion		void	241	254	true	SortedBasecallsConverter::awaitTileProcessingCompletion
+illumina/SortedBasecallsConverter.java	SortedBasecallsConverter	awaitExecutor	String,ThreadPoolExecutorWithExceptions	void	256	269	true	SortedBasecallsConverter::awaitExecutor
+illumina/UnsortedBasecallsConverter.java	UnsortedBasecallsConverter	<init>	File,File,int[],ReadStructure,Map<String, ? extends Writer<CLUSTER_OUTPUT_RECORD>>,boolean,Integer,Integer,BclQualityEvaluationStrategy,boolean,boolean,boolean,AsyncWriterPool,BarcodeExtractor,Integer	null	66	95	true	UnsortedBasecallsConverter::new
+illumina/UnsortedBasecallsConverter.java	UnsortedBasecallsConverter$TileRecordToWriterPump	<init>	Queue<ClusterData>,Writer<CLUSTER_OUTPUT_RECORD>	null	104	108	true	TileRecordToWriterPump::new
+illumina/UnsortedBasecallsConverter.java	UnsortedBasecallsConverter$TileRecordToWriterPump	run		void	110	117	true	TileRecordToWriterPump::run
+illumina/UnsortedBasecallsConverter.java	UnsortedBasecallsConverter	processTilesAndWritePerSampleOutputs	Set<String>	void	128	171	true	UnsortedBasecallsConverter::processTilesAndWritePerSampleOutputs
+illumina/UnsortedBasecallsConverter.java	UnsortedBasecallsConverter	awaitTileWriting	ThreadPoolExecutorWithExceptions	void	173	185	true	UnsortedBasecallsConverter::awaitTileWriting
 illumina/parser/BarcodeParser.java	BarcodeParser	<init>	IlluminaFileMap	null	41	43	true	BarcodeParser::new
 illumina/parser/BarcodeParser.java	BarcodeParser	<init>	IlluminaFileMap,int	null	45	47	true	BarcodeParser::starting_at
 illumina/parser/BarcodeParser.java	BarcodeParser	makeTileIterator	File	CloseableIterator<BarcodeData>	49	52	true	BarcodeParser::makeTileIterator
@@ -1638,20 +1638,20 @@ illumina/parser/IlluminaDataProvider.java	IlluminaDataProvider	next		ClusterData
 illumina/parser/IlluminaDataProvider.java	IlluminaDataProvider	remove		void	155	157	true	IlluminaDataProvider::remove
 illumina/parser/IlluminaDataProvider.java	IlluminaDataProvider	seekToTile	Integer	void	162	167	true	IlluminaDataProvider::seekToTile
 illumina/parser/IlluminaDataProvider.java	IlluminaDataProvider	close		void	169	174	true	IlluminaDataProvider::close
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	<init>	File,int,ReadStructure,BclQualityEvaluationStrategy,Set<IlluminaDataType>	null	128	135	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	<init>	File,File,int,ReadStructure,BclQualityEvaluationStrategy,Set<IlluminaDataType>	null	149	195	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	getOutputReadStructure		ReadStructure	203	205	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	getAvailableTiles		List<Integer>	212	214	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	setApplyEamssFiltering	boolean	void	219	221	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	makeDataProvider		BaseIlluminaDataProvider	223	225	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	makeDataProvider	Integer	BaseIlluminaDataProvider	227	229	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	makeDataProvider	List<Integer>	BaseIlluminaDataProvider	236	256	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	findUnmatchedTypes	Set<IlluminaDataType>,Map<SupportedIlluminaFormat, Set<IlluminaDataType>>	Set<IlluminaDataType>	265	272	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	determineFormats	Set<IlluminaDataType>,IlluminaFileUtil	Map<SupportedIlluminaFormat, Set<IlluminaDataType>>	282	308	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	findPreferredAvailableFormat	IlluminaDataType,IlluminaFileUtil	SupportedIlluminaFormat	317	319	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	findPreferredFormat	IlluminaDataType,IlluminaFileUtil	SupportedIlluminaFormat	328	330	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	findPreferredFormat	IlluminaDataType,IlluminaFileUtil,boolean	SupportedIlluminaFormat	332	345	true	-
-illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	makeParser	SupportedIlluminaFormat,List<Integer>	IlluminaParser	355	404	true	-
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	<init>	File,int,ReadStructure,BclQualityEvaluationStrategy,Set<IlluminaDataType>	null	128	135	true	IlluminaDataProviderFactory::new
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	<init>	File,File,int,ReadStructure,BclQualityEvaluationStrategy,Set<IlluminaDataType>	null	149	195	true	IlluminaDataProviderFactory::with_barcodes
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	getOutputReadStructure		ReadStructure	203	205	true	IlluminaDataProviderFactory::getOutputReadStructure
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	getAvailableTiles		List<Integer>	212	214	true	IlluminaDataProviderFactory::getAvailableTiles
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	setApplyEamssFiltering	boolean	void	219	221	true	IlluminaDataProviderFactory::setApplyEamssFiltering
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	makeDataProvider		BaseIlluminaDataProvider	223	225	true	IlluminaDataProviderFactory::makeDataProvider
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	makeDataProvider	Integer	BaseIlluminaDataProvider	227	229	true	IlluminaDataProviderFactory::makeDataProviderForTile
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	makeDataProvider	List<Integer>	BaseIlluminaDataProvider	236	256	true	IlluminaDataProviderFactory::makeDataProviderForTiles
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	findUnmatchedTypes	Set<IlluminaDataType>,Map<SupportedIlluminaFormat, Set<IlluminaDataType>>	Set<IlluminaDataType>	265	272	true	IlluminaDataProviderFactory::findUnmatchedTypes
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	determineFormats	Set<IlluminaDataType>,IlluminaFileUtil	Map<SupportedIlluminaFormat, Set<IlluminaDataType>>	282	308	true	IlluminaDataProviderFactory::determineFormats
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	findPreferredAvailableFormat	IlluminaDataType,IlluminaFileUtil	SupportedIlluminaFormat	317	319	true	IlluminaDataProviderFactory::findPreferredAvailableFormat
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	findPreferredFormat	IlluminaDataType,IlluminaFileUtil	SupportedIlluminaFormat	328	330	true	IlluminaDataProviderFactory::findPreferredFormat
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	findPreferredFormat	IlluminaDataType,IlluminaFileUtil,boolean	SupportedIlluminaFormat	332	345	true	IlluminaDataProviderFactory::findPreferredFormatChecked
+illumina/parser/IlluminaDataProviderFactory.java	IlluminaDataProviderFactory	makeParser	SupportedIlluminaFormat,List<Integer>	IlluminaParser	355	404	true	IlluminaDataProviderFactory::makeParser
 illumina/parser/IlluminaFileMap.java	IlluminaFileMap	keep	List<Integer>	IlluminaFileMap	38	47	true	IlluminaFileMap::keep
 illumina/parser/IlluminaFileMap.java	IlluminaFileMap	getFilesStartingAt	int	List<File>	55	57	true	IlluminaFileMap::getFilesStartingAt
 illumina/parser/IlluminaFileNotFoundException.java	IlluminaFileNotFoundException	<init>	File,String	null	35	38	true	IlluminaFileNotFoundException::new
@@ -1912,18 +1912,18 @@ illumina/parser/TileIndex.java	TileIndex	findTile	int	TileIndexRecord	127	135	tr
 illumina/parser/TileIndex.java	TileIndex$TileIndexRecord	getNumClustersInTile		int	145	147	true	TileIndexRecord::get_num_clusters_in_tile
 illumina/parser/TileIndex.java	TileIndex$TileIndexRecord	getZeroBasedTileNumber		int	149	151	true	TileIndexRecord::get_zero_based_tile_number
 illumina/parser/TileIndex.java	TileIndex$TileIndexRecord	<init>	int,int,int,int	null	163	168	true	TileIndexRecord::new
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	findTileMetricsFiles	File,int	List<File>	70	89	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	getTileClusterRecords	Map<String, ? extends Collection<IlluminaTileMetrics>>,Map<Integer, Map<Integer, Collection<TilePhasingValue>>>,float	Collection<Tile>	91	110	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	parseClusterRecordsFromTileMetrics	Collection<File>,Map<Integer, File>,ReadStructure	Collection<Tile>	112	133	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	parseTileMetrics	File,ReadStructure,ValidationStringency	Collection<Tile>	144	175	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	getTilePhasingValues	Map<Integer, File>,ReadStructure	Map<Integer, Map<Integer, Collection<TilePhasingValue>>>	181	245	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	getTilePhasingValues	Map<Integer, ? extends Collection<IlluminaTileMetrics>>,ReadStructure,ValidationStringency	Collection<TilePhasingValue>	250	291	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	determineLastValueForLaneTileMetricsCode	Iterator<IlluminaTileMetrics>	Collection<IlluminaTileMetrics>	296	304	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	renderMetricLocationKey	IlluminaTileMetrics	String	306	308	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	partitionTileMetricsByCode	Collection<IlluminaTileMetrics>	Map<Integer, ? extends Collection<IlluminaTileMetrics>>	311	313	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	partitionTileMetricsByLocation	Collection<IlluminaTileMetrics>	Map<String, ? extends Collection<IlluminaTileMetrics>>	316	318	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	renderPhasingMetricsFilesFromBasecallingDirectory	File	Map<Integer, File>	320	335	true	-
-illumina/parser/TileMetricsUtil.java	TileMetricsUtil	computeLinearFit	Float[],Float[],int	float[]	376	405	true	-
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	findTileMetricsFiles	File,int	List<File>	70	89	true	findTileMetricsFiles
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	getTileClusterRecords	Map<String, ? extends Collection<IlluminaTileMetrics>>,Map<Integer, Map<Integer, Collection<TilePhasingValue>>>,float	Collection<Tile>	91	110	true	getTileClusterRecords
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	parseClusterRecordsFromTileMetrics	Collection<File>,Map<Integer, File>,ReadStructure	Collection<Tile>	112	133	true	parseClusterRecordsFromTileMetrics
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	parseTileMetrics	File,ReadStructure,ValidationStringency	Collection<Tile>	144	175	true	parseTileMetrics
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	getTilePhasingValues	Map<Integer, File>,ReadStructure	Map<Integer, Map<Integer, Collection<TilePhasingValue>>>	181	245	true	getTilePhasingValuesByCycle
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	getTilePhasingValues	Map<Integer, ? extends Collection<IlluminaTileMetrics>>,ReadStructure,ValidationStringency	Collection<TilePhasingValue>	250	291	true	getTilePhasingValuesByCode
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	determineLastValueForLaneTileMetricsCode	Iterator<IlluminaTileMetrics>	Collection<IlluminaTileMetrics>	296	304	true	determineLastValueForLaneTileMetricsCode
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	renderMetricLocationKey	IlluminaTileMetrics	String	306	308	true	renderMetricLocationKey
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	partitionTileMetricsByCode	Collection<IlluminaTileMetrics>	Map<Integer, ? extends Collection<IlluminaTileMetrics>>	311	313	true	partitionTileMetricsByCode
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	partitionTileMetricsByLocation	Collection<IlluminaTileMetrics>	Map<String, ? extends Collection<IlluminaTileMetrics>>	316	318	true	partitionTileMetricsByLocation
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	renderPhasingMetricsFilesFromBasecallingDirectory	File	Map<Integer, File>	320	335	true	renderPhasingMetricsFilesFromBasecallingDirectory
+illumina/parser/TileMetricsUtil.java	TileMetricsUtil	computeLinearFit	Float[],Float[],int	float[]	376	405	true	computeLinearFit
 illumina/parser/TilePhasingValue.java	TilePhasingValue	<init>	TileTemplateRead,float,float	null	13	17	true	TilePhasingValue::new
 illumina/parser/TilePhasingValue.java	TilePhasingValue	getTileTemplateRead		TileTemplateRead	19	21	true	TilePhasingValue::get_tile_template_read
 illumina/parser/TilePhasingValue.java	TilePhasingValue	getPhasingValue		float	23	25	true	TilePhasingValue::get_phasing_value
@@ -2131,20 +2131,20 @@ illumina/parser/readers/TileMetricsOutReader.java	TileMetricsOutReader$IlluminaL
 illumina/parser/readers/TileMetricsOutReader.java	TileMetricsOutReader$IlluminaLaneTileCode	hashCode		int	184	190	true	IlluminaLaneTileCode::hashCode
 illumina/parser/readers/TileMetricsOutReader.java	TileMetricsOutReader$TileMetricsVersion	<init>	int,int,int	null	202	206	true	TileMetricsVersion::new
 illumina/parser/readers/TileMetricsOutReader.java	TileMetricsOutReader$TileMetricsVersion	findByKey	int	TileMetricsVersion	214	216	true	TileMetricsVersion::findByKey
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics	customCommandLineValidation		String[]	158	175	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics	doWork		int	177	280	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PerTilePFMetricsExtractor	<init>	int,PFFailSummaryMetric,Collection<PFFailDetailedMetric>,IlluminaDataProviderFactory,double	null	301	313	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PerTilePFMetricsExtractor	getException		Exception	315	315	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PerTilePFMetricsExtractor	run		void	318	363	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$ReadClassifier	<init>	ReadData	null	399	416	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailDetailedMetric	<init>	Integer,int,int,int,int,ReadClassifier.PfFailReason	null	443	450	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailDetailedMetric	<init>		null	453	454	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailSummaryMetric	<init>	String	null	503	505	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailSummaryMetric	<init>		null	508	509	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailSummaryMetric	merge	PFFailSummaryMetric	void	516	523	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailSummaryMetric	calculateDerivedFields		void	525	534	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics	countEquals	byte[],byte	int	544	550	true	-
-illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics	countGreaterThan	byte[],byte	int	559	565	true	-
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics	customCommandLineValidation		String[]	158	175	true	CollectHiSeqXPfFailMetrics::customCommandLineValidation
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics	doWork		int	177	280	true	CollectHiSeqXPfFailMetrics::doWork
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PerTilePFMetricsExtractor	<init>	int,PFFailSummaryMetric,Collection<PFFailDetailedMetric>,IlluminaDataProviderFactory,double	null	301	313	true	PerTilePFMetricsExtractor::new
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PerTilePFMetricsExtractor	getException		Exception	315	315	true	PerTilePFMetricsExtractor::getException
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PerTilePFMetricsExtractor	run		void	318	363	true	PerTilePFMetricsExtractor::run
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$ReadClassifier	<init>	ReadData	null	399	416	true	ReadClassifier::new
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailDetailedMetric	<init>	Integer,int,int,int,int,ReadClassifier.PfFailReason	null	443	450	true	PFFailDetailedMetric::new
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailDetailedMetric	<init>		null	453	454	true	PFFailDetailedMetric::empty
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailSummaryMetric	<init>	String	null	503	505	true	PFFailSummaryMetric::new
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailSummaryMetric	<init>		null	508	509	true	PFFailSummaryMetric::empty
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailSummaryMetric	merge	PFFailSummaryMetric	void	516	523	true	PFFailSummaryMetric::merge
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics$PFFailSummaryMetric	calculateDerivedFields		void	525	534	true	PFFailSummaryMetric::calculateDerivedFields
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics	countEquals	byte[],byte	int	544	550	true	CollectHiSeqXPfFailMetrics::countEquals
+illumina/quality/CollectHiSeqXPfFailMetrics.java	CollectHiSeqXPfFailMetrics	countGreaterThan	byte[],byte	int	559	565	true	CollectHiSeqXPfFailMetrics::countGreaterThan
 metrics/MultiLevelCollector.java	MultiLevelCollector	makeArg	SAMRecord,ReferenceSequence	ARGTYPE	79	79	false	CollectorFactory::makeArg
 metrics/MultiLevelCollector.java	MultiLevelCollector	makeChildCollector	String,String,String	PerUnitMetricCollector<METRIC_TYPE, Histogram_KEY, ARGTYPE>	91	91	false	CollectorFactory::makeChildCollector
 metrics/MultiLevelCollector.java	MultiLevelCollector	makeAllReadCollector		PerUnitMetricCollector<METRIC_TYPE, Histogram_KEY, ARGTYPE>	96	98	true	CollectorFactory::makeAllReadCollector
@@ -2367,15 +2367,15 @@ sam/FastqToSam.java	FastqToSam	getBaseName	String,String,FastqReader,FastqReader
 sam/FastqToSam.java	FastqToSam	getReadNameTokens	String,int,FastqReader	String[]	558	580	true	FastqToSam::getReadNameTokens
 sam/FastqToSam.java	FastqToSam	error	FastqReader,String	String	583	585	true	FastqToSam::error
 sam/FastqToSam.java	FastqToSam	customCommandLineValidation		String[]	587	596	true	FastqToSam::customCommandLineValidation
-sam/FilterSamReads.java	FilterSamReads$Filter	<init>	String	null	170	172	true	-
-sam/FilterSamReads.java	FilterSamReads$Filter	getHelpDoc		String	174	177	true	-
-sam/FilterSamReads.java	FilterSamReads	setReferenceSequence	File	void	231	233	true	-
-sam/FilterSamReads.java	FilterSamReads	filterReads	FilteringSamIterator	void	240	271	true	-
-sam/FilterSamReads.java	FilterSamReads	writeReadsFile	File	void	279	291	true	-
-sam/FilterSamReads.java	FilterSamReads	getIntervalList	File	List<Interval>	293	296	true	-
-sam/FilterSamReads.java	FilterSamReads	doWork		int	298	368	true	-
-sam/FilterSamReads.java	FilterSamReads	customCommandLineValidation		String[]	370	392	true	-
-sam/FilterSamReads.java	FilterSamReads	checkInputs	List<Filter>,Object,String	Optional<String>	394	402	true	-
+sam/FilterSamReads.java	FilterSamReads$Filter	<init>	String	null	170	172	true	Filter::new
+sam/FilterSamReads.java	FilterSamReads$Filter	getHelpDoc		String	174	177	true	Filter::getHelpDoc
+sam/FilterSamReads.java	FilterSamReads	setReferenceSequence	File	void	231	233	true	FilterSamReads::setReferenceSequence
+sam/FilterSamReads.java	FilterSamReads	filterReads	FilteringSamIterator	void	240	271	true	FilterSamReads::filterReads
+sam/FilterSamReads.java	FilterSamReads	writeReadsFile	File	void	279	291	true	FilterSamReads::writeReadsFile
+sam/FilterSamReads.java	FilterSamReads	getIntervalList	File	List<Interval>	293	296	true	FilterSamReads::getIntervalList
+sam/FilterSamReads.java	FilterSamReads	doWork		int	298	368	true	FilterSamReads::doWork
+sam/FilterSamReads.java	FilterSamReads	customCommandLineValidation		String[]	370	392	true	FilterSamReads::customCommandLineValidation
+sam/FilterSamReads.java	FilterSamReads	checkInputs	List<Filter>,Object,String	Optional<String>	394	402	true	FilterSamReads::checkInputs
 sam/FixMateInformation.java	FixMateInformation	doWork		int	131	282	true	FixMateInformation::doWork
 sam/FixMateInformation.java	FixMateInformation$doWork_L131$anonymous1_L200	close		void	201	205	true	SortedReads::close
 sam/FixMateInformation.java	FixMateInformation	parseExtension	File	String	284	287	true	FixMateInformation::parseExtension
@@ -2414,8 +2414,8 @@ sam/MergeBamAlignment.java	MergeBamAlignment$PrimaryAlignmentStrategy	<init>	Cla
 sam/MergeBamAlignment.java	MergeBamAlignment$PrimaryAlignmentStrategy	newInstance		PrimaryAlignmentSelectionStrategy	333	339	true	PrimaryAlignmentStrategy::newInstance
 sam/MergeBamAlignment.java	MergeBamAlignment	doWork		int	342	379	true	MergeBamAlignment::doWork
 sam/MergeBamAlignment.java	MergeBamAlignment	customCommandLineValidation		String[]	389	414	true	MergeBamAlignment::customCommandLineValidation
-sam/MergeSamFiles.java	MergeSamFiles	doWork		int	137	233	true	-
-sam/MergeSamFiles.java	MergeSamFiles	customCommandLineValidation		String[]	235	241	true	-
+sam/MergeSamFiles.java	MergeSamFiles	doWork		int	137	233	true	MergeSamFiles::doWork
+sam/MergeSamFiles.java	MergeSamFiles	customCommandLineValidation		String[]	235	241	true	MergeSamFiles::customCommandLineValidation
 sam/MostDistantPrimaryAlignmentSelectionStrategy.java	MostDistantPrimaryAlignmentSelectionStrategy	pickPrimaryAlignment	HitsForInsert	void	51	120	true	MostDistantPrimaryAlignmentSelectionStrategy::pickPrimaryAlignment
 sam/MostDistantPrimaryAlignmentSelectionStrategy.java	MostDistantPrimaryAlignmentSelectionStrategy	pickRandomlyFromList	List<T>	T	122	124	true	MostDistantPrimaryAlignmentSelectionStrategy::pickRandomlyFromList
 sam/MostDistantPrimaryAlignmentSelectionStrategy.java	MostDistantPrimaryAlignmentSelectionStrategy	moveToHead	List<SAMRecord>,SAMRecord	void	127	137	true	MostDistantPrimaryAlignmentSelectionStrategy::moveToHead
@@ -2525,33 +2525,33 @@ sam/SamErrorMetric/BaseErrorCalculator.java	BaseErrorCalculator	addBase	SamLocus
 sam/SamErrorMetric/BaseErrorMetric.java	BaseErrorMetric	calculateDerivedFields		void	44	47	true	BaseErrorMetric::calculateDerivedFields
 sam/SamErrorMetric/BaseErrorMetric.java	BaseErrorMetric	<init>	String,long,long	null	49	52	true	BaseErrorMetric::with_values
 sam/SamErrorMetric/BaseErrorMetric.java	BaseErrorMetric	<init>		null	55	56	true	BaseErrorMetric::new
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	requiresReference		boolean	251	254	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	customCommandLineValidation		String[]	256	300	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	initializeVcfDataSource		void	307	321	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	checkLocusForVariantOverlap	SamLocusIterator.LocusInfo	boolean	343	359	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	closeVcfDataSource		void	366	375	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	processData		int	377	427	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	createSamLocusAndReferenceIterator	SamReader,ReferenceSequenceFileWalker	SamLocusAndReferenceIterator	437	476	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	initializeAggregationState		void	490	499	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	doWork		int	501	535	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	writeMetricsFileForAggregator	BaseErrorAggregation	void	542	557	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	advanceIteratorAndCheckLocus	PeekableIterator<VariantContext>,Locus,SAMSequenceDictionary	boolean	569	575	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	processDeletionLocus	SamLocusIterator.RecordAndOffset,SamLocusIterator.LocusInfo	boolean	596	614	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	addRecordAndOffset	Collection<BaseErrorAggregation>,SamLocusIterator.RecordAndOffset,SAMLocusAndReference	void	624	642	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	CompareVariantContextToLocus	SAMSequenceDictionary,VariantContext,Locus	int	657	672	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	checkLocus	VCFFileReader,SamLocusIterator.LocusInfo	boolean	683	699	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	addLocusBases	Collection<BaseErrorAggregation>,SAMLocusAndReference	void	704	719	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	getAggregatorList		Collection<BaseErrorAggregation>	728	744	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	getIntervals	SAMSequenceDictionary	IntervalList	754	776	true	-
-sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	parseDirective	String	BaseErrorAggregation	788	821	true	-
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	requiresReference		boolean	251	254	true	CollectSamErrorMetrics::requiresReference
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	customCommandLineValidation		String[]	256	300	true	CollectSamErrorMetrics::customCommandLineValidation
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	initializeVcfDataSource		void	307	321	true	CollectSamErrorMetrics::initializeVcfDataSource
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	checkLocusForVariantOverlap	SamLocusIterator.LocusInfo	boolean	343	359	true	CollectSamErrorMetrics::checkLocusForVariantOverlap
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	closeVcfDataSource		void	366	375	true	CollectSamErrorMetrics::closeVcfDataSource
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	processData		int	377	427	true	CollectSamErrorMetrics::processData
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	createSamLocusAndReferenceIterator	SamReader,ReferenceSequenceFileWalker	SamLocusAndReferenceIterator	437	476	true	CollectSamErrorMetrics::createSamLocusAndReferenceIterator
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	initializeAggregationState		void	490	499	true	CollectSamErrorMetrics::initializeAggregationState
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	doWork		int	501	535	true	CollectSamErrorMetrics::doWork
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	writeMetricsFileForAggregator	BaseErrorAggregation	void	542	557	true	CollectSamErrorMetrics::writeMetricsFileForAggregator
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	advanceIteratorAndCheckLocus	PeekableIterator<VariantContext>,Locus,SAMSequenceDictionary	boolean	569	575	true	CollectSamErrorMetrics::advanceIteratorAndCheckLocus
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	processDeletionLocus	SamLocusIterator.RecordAndOffset,SamLocusIterator.LocusInfo	boolean	596	614	true	CollectSamErrorMetrics::processDeletionLocus
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	addRecordAndOffset	Collection<BaseErrorAggregation>,SamLocusIterator.RecordAndOffset,SAMLocusAndReference	void	624	642	true	CollectSamErrorMetrics::addRecordAndOffset
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	CompareVariantContextToLocus	SAMSequenceDictionary,VariantContext,Locus	int	657	672	true	CollectSamErrorMetrics::CompareVariantContextToLocus
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	checkLocus	VCFFileReader,SamLocusIterator.LocusInfo	boolean	683	699	true	CollectSamErrorMetrics::checkLocus
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	addLocusBases	Collection<BaseErrorAggregation>,SAMLocusAndReference	void	704	719	true	CollectSamErrorMetrics::addLocusBases
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	getAggregatorList		Collection<BaseErrorAggregation>	728	744	true	CollectSamErrorMetrics::getAggregatorList
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	getIntervals	SAMSequenceDictionary	IntervalList	754	776	true	CollectSamErrorMetrics::getIntervals
+sam/SamErrorMetric/CollectSamErrorMetrics.java	CollectSamErrorMetrics	parseDirective	String	BaseErrorAggregation	788	821	true	CollectSamErrorMetrics::parseDirective
 sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	<init>	String,long	null	52	55	true	ErrorMetric::with_values
 sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	<init>		null	58	59	true	ErrorMetric::new
 sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	setPriorError	double	void	61	63	true	ErrorMetric::setPriorError
 sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	computeQScore	long	int	69	71	true	ErrorMetric::computeQScore
 sam/SamErrorMetric/ErrorMetric.java	ErrorMetric	computeQScore	long,long	int	77	80	true	ErrorMetric::computeQScoreWithTotal
-sam/SamErrorMetric/ErrorType.java	ErrorType	<init>	Supplier<? extends BaseCalculator>,String	null	47	50	true	-
-sam/SamErrorMetric/ErrorType.java	ErrorType	getErrorSupplier		Supplier<? extends BaseCalculator>	52	54	true	-
-sam/SamErrorMetric/ErrorType.java	ErrorType	getHelpDoc		String	58	61	true	-
+sam/SamErrorMetric/ErrorType.java	ErrorType	<init>	Supplier<? extends BaseCalculator>,String	null	47	50	true	ErrorType::new
+sam/SamErrorMetric/ErrorType.java	ErrorType	getErrorSupplier		Supplier<? extends BaseCalculator>	52	54	true	ErrorType::getErrorSupplier
+sam/SamErrorMetric/ErrorType.java	ErrorType	getHelpDoc		String	58	61	true	ErrorType::getHelpDoc
 sam/SamErrorMetric/IndelErrorCalculator.java	IndelErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	57	74	true	IndelErrorCalculator::addBase
 sam/SamErrorMetric/IndelErrorCalculator.java	IndelErrorCalculator	getSuffix		String	79	82	true	IndelErrorCalculator::getSuffix
 sam/SamErrorMetric/IndelErrorCalculator.java	IndelErrorCalculator	getMetric		IndelErrorMetric	87	90	true	IndelErrorCalculator::getMetric
@@ -2561,11 +2561,11 @@ sam/SamErrorMetric/IndelErrorMetric.java	IndelErrorMetric	<init>		null	95	96	tru
 sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	calculateDerivedFields		void	70	76	true	OverlappingErrorMetric::calculateDerivedFields
 sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	<init>	String,long,long,long,long,long	null	78	90	true	OverlappingErrorMetric::with_values
 sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	<init>		null	93	93	true	OverlappingErrorMetric::new
-sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	updateReadNameSet	SamLocusIterator.LocusInfo	void	54	61	true	-
-sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	66	105	true	-
-sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	getSuffix		String	110	113	true	-
-sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	getMetric		OverlappingErrorMetric	118	122	true	-
-sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	areReadsMates	SAMRecord,SAMRecord	boolean	124	146	true	-
+sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	updateReadNameSet	SamLocusIterator.LocusInfo	void	54	61	true	OverlappingReadsErrorCalculator::updateReadNameSet
+sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	66	105	true	OverlappingReadsErrorCalculator::addBase
+sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	getSuffix		String	110	113	true	OverlappingReadsErrorCalculator::getSuffix
+sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	getMetric		OverlappingErrorMetric	118	122	true	OverlappingReadsErrorCalculator::getMetric
+sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	areReadsMates	SAMRecord,SAMRecord	boolean	124	146	true	OverlappingReadsErrorCalculator::areReadsMates
 sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	setGcCacheSize	int	void	66	68	true	ReadBaseStratification::setGcCacheSize
 sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	setLongHomopolymer	int	void	73	75	true	ReadBaseStratification::setLongHomopolymer
 sam/SamErrorMetric/ReadBaseStratification.java	ReadBaseStratification	setLocationBinSize	int	void	80	82	true	ReadBaseStratification::setLocationBinSize
@@ -2683,10 +2683,10 @@ sam/SortSam.java	SortSam	doWork		int	151	172	true	SortSam::doWork
 sam/SplitSamByLibrary.java	SplitSamByLibrary	doWork		int	116	185	true	SplitSamByLibrary::doWork
 sam/SplitSamByNumberOfReads.java	SplitSamByNumberOfReads	doWork		int	93	169	true	SplitSamByNumberOfReads::doWork
 sam/SplitSamByNumberOfReads.java	SplitSamByNumberOfReads	customCommandLineValidation		String[]	171	186	true	SplitSamByNumberOfReads::customCommandLineValidation
-sam/ValidateSamFile.java	ValidateSamFile$ReturnTypes	<init>	int	null	191	193	true	-
-sam/ValidateSamFile.java	ValidateSamFile$ReturnTypes	value		int	195	197	true	-
-sam/ValidateSamFile.java	ValidateSamFile	doWork		int	207	296	true	-
-sam/ValidateSamFile.java	ValidateSamFile	customCommandLineValidation		String[]	298	308	true	-
+sam/ValidateSamFile.java	ValidateSamFile$ReturnTypes	<init>	int	null	191	193	true	ReturnTypes::new
+sam/ValidateSamFile.java	ValidateSamFile$ReturnTypes	value		int	195	197	true	ReturnTypes::value
+sam/ValidateSamFile.java	ValidateSamFile	doWork		int	207	296	true	ValidateSamFile::doWork
+sam/ValidateSamFile.java	ValidateSamFile	customCommandLineValidation		String[]	298	308	true	ValidateSamFile::customCommandLineValidation
 sam/ViewSam.java	ViewSam	doWork		int	129	132	true	ViewSam::doWork
 sam/ViewSam.java	ViewSam	customCommandLineValidation		String[]	134	140	true	ViewSam::customCommandLineValidation
 sam/ViewSam.java	ViewSam	writeSamText	PrintStream	int	146	205	true	ViewSam::writeSamText
@@ -2798,30 +2798,30 @@ sam/markduplicates/MarkDuplicatesForFlowHelper.java	MarkDuplicatesForFlowHelper$
 sam/markduplicates/MarkDuplicatesHelper.java	MarkDuplicatesHelper	generateDuplicateIndexes	boolean,boolean	void	33	33	false	MarkDuplicatesHelper::generateDuplicateIndexes
 sam/markduplicates/MarkDuplicatesHelper.java	MarkDuplicatesHelper	buildReadEnds	SAMFileHeader,long,SAMRecord,boolean	ReadEndsForMarkDuplicates	34	34	false	MarkDuplicatesHelper::buildReadEnds
 sam/markduplicates/MarkDuplicatesHelper.java	MarkDuplicatesHelper	getReadDuplicateScore	SAMRecord,ReadEndsForMarkDuplicates	short	35	35	false	MarkDuplicatesHelper::getReadDuplicateScore
-sam/markduplicates/MarkDuplicatesWithMateCigar.java	MarkDuplicatesWithMateCigar	doWork		int	118	194	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigar.java	MarkDuplicatesWithMateCigar	updateProgramRecord	SAMRecord,Map<String, String>	void	199	216	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigar.java	MarkDuplicatesWithMateCigar	setPGIdsSeen	SAMFileHeader	void	222	236	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	<init>	SAMFileHeader,CloseableIterator<SAMRecord>,OpticalDuplicateFinder,ScoringStrategy,int,boolean,boolean,int,int,List<File>	null	117	161	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	logMemoryStats	Log	void	163	172	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	assertSorted	SAMFileHeader.SortOrder	SAMRecordIterator	188	194	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	hasNext		boolean	196	204	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	next		SAMRecord	206	233	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	ignoreDueToMissingMateCigar	SamRecordWithOrdinal	boolean	239	274	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	nextIfRecordIsUnmappedAtEOF	SAMRecord	SAMRecord	281	308	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	checkForMinimumDistanceFailure	ReadEndsForMateCigar	void	315	337	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	markDuplicatesAndGetTheNextAvailable		SAMRecord	346	467	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	remove		void	470	473	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	close		void	475	481	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	checkCigarForSkips	Cigar	boolean	488	494	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	enforceClosed		void	496	498	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getNumRecordsWithNoMateCigar		long	501	504	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getNumDuplicates		int	506	509	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getLibraryIdGenerator		LibraryIdGenerator	511	514	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getOpticalDupesByLibraryId		Histogram<Short>	516	519	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	flush		SAMRecord	527	539	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	addRecordToTheOutputBuffer	SamRecordWithOrdinal	void	548	562	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	tryPollingTheToMarkQueue	boolean,ReadEndsForMateCigar	boolean	572	607	true	-
-sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getMetrics	SAMRecord	DuplicationMetrics	610	619	true	-
+sam/markduplicates/MarkDuplicatesWithMateCigar.java	MarkDuplicatesWithMateCigar	doWork		int	118	194	true	MarkDuplicatesWithMateCigar::doWork
+sam/markduplicates/MarkDuplicatesWithMateCigar.java	MarkDuplicatesWithMateCigar	updateProgramRecord	SAMRecord,Map<String, String>	void	199	216	true	MarkDuplicatesWithMateCigar::updateProgramRecord
+sam/markduplicates/MarkDuplicatesWithMateCigar.java	MarkDuplicatesWithMateCigar	setPGIdsSeen	SAMFileHeader	void	222	236	true	MarkDuplicatesWithMateCigar::setPGIdsSeen
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	<init>	SAMFileHeader,CloseableIterator<SAMRecord>,OpticalDuplicateFinder,ScoringStrategy,int,boolean,boolean,int,int,List<File>	null	117	161	true	MarkDuplicatesWithMateCigarIterator::new
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	logMemoryStats	Log	void	163	172	true	MarkDuplicatesWithMateCigarIterator::logMemoryStats
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	assertSorted	SAMFileHeader.SortOrder	SAMRecordIterator	188	194	true	MarkDuplicatesWithMateCigarIterator::assertSorted
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	hasNext		boolean	196	204	true	MarkDuplicatesWithMateCigarIterator::hasNext
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	next		SAMRecord	206	233	true	MarkDuplicatesWithMateCigarIterator::next
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	ignoreDueToMissingMateCigar	SamRecordWithOrdinal	boolean	239	274	true	MarkDuplicatesWithMateCigarIterator::ignoreDueToMissingMateCigar
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	nextIfRecordIsUnmappedAtEOF	SAMRecord	SAMRecord	281	308	true	MarkDuplicatesWithMateCigarIterator::nextIfRecordIsUnmappedAtEOF
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	checkForMinimumDistanceFailure	ReadEndsForMateCigar	void	315	337	true	MarkDuplicatesWithMateCigarIterator::checkForMinimumDistanceFailure
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	markDuplicatesAndGetTheNextAvailable		SAMRecord	346	467	true	MarkDuplicatesWithMateCigarIterator::markDuplicatesAndGetTheNextAvailable
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	remove		void	470	473	true	MarkDuplicatesWithMateCigarIterator::remove
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	close		void	475	481	true	MarkDuplicatesWithMateCigarIterator::close
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	checkCigarForSkips	Cigar	boolean	488	494	true	MarkDuplicatesWithMateCigarIterator::checkCigarForSkips
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	enforceClosed		void	496	498	true	MarkDuplicatesWithMateCigarIterator::enforceClosed
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getNumRecordsWithNoMateCigar		long	501	504	true	MarkDuplicatesWithMateCigarIterator::getNumRecordsWithNoMateCigar
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getNumDuplicates		int	506	509	true	MarkDuplicatesWithMateCigarIterator::getNumDuplicates
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getLibraryIdGenerator		LibraryIdGenerator	511	514	true	MarkDuplicatesWithMateCigarIterator::getLibraryIdGenerator
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getOpticalDupesByLibraryId		Histogram<Short>	516	519	true	MarkDuplicatesWithMateCigarIterator::getOpticalDupesByLibraryId
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	flush		SAMRecord	527	539	true	MarkDuplicatesWithMateCigarIterator::flush
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	addRecordToTheOutputBuffer	SamRecordWithOrdinal	void	548	562	true	MarkDuplicatesWithMateCigarIterator::addRecordToTheOutputBuffer
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	tryPollingTheToMarkQueue	boolean,ReadEndsForMateCigar	boolean	572	607	true	MarkDuplicatesWithMateCigarIterator::tryPollingTheToMarkQueue
+sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getMetrics	SAMRecord	DuplicationMetrics	610	619	true	MarkDuplicatesWithMateCigarIterator::getMetrics
 sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	SimpleMarkDuplicatesWithMateCigar	isPairedAndBothMapped	SAMRecord	boolean	80	84	true	SimpleMarkDuplicatesWithMateCigar::isPairedAndBothMapped
 sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	SimpleMarkDuplicatesWithMateCigar	doWork		int	89	228	true	SimpleMarkDuplicatesWithMateCigar::doWork
 sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	SimpleMarkDuplicatesWithMateCigar	getDuplicateSetIterator	SamHeaderAndIterator,SAMRecordDuplicateComparator	CloseableIterator<DuplicateSet>	230	235	true	SimpleMarkDuplicatesWithMateCigar::getDuplicateSetIterator
@@ -2881,21 +2881,21 @@ sam/markduplicates/util/LibraryIdGenerator.java	LibraryIdGenerator	getLibraryId	
 sam/markduplicates/util/LibraryIdGenerator.java	LibraryIdGenerator	getMetricsByLibrary	String	DuplicationMetrics	137	139	true	LibraryIdGenerator::getMetricsByLibrary
 sam/markduplicates/util/LibraryIdGenerator.java	LibraryIdGenerator	addMetricsByLibrary	String,DuplicationMetrics	void	141	143	true	LibraryIdGenerator::addMetricsByLibrary
 sam/markduplicates/util/LibraryIdGenerator.java	LibraryIdGenerator	getNumberOfOpticalDuplicateClusters		long	145	147	true	LibraryIdGenerator::getNumberOfOpticalDuplicateClusters
-sam/markduplicates/util/MarkQueue.java	MarkQueue$MarkQueueComparator	compare	ReadEndsForMateCigar,ReadEndsForMateCigar	int	55	63	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue$ReadEndsMCComparator	<init>	ScoringStrategy	null	73	75	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue$ReadEndsMCComparator	compare	ReadEndsForMateCigar,ReadEndsForMateCigar	int	77	100	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	<init>	ScoringStrategy	null	128	130	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	getNumDuplicates		int	133	133	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	size		int	136	138	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	isEmpty		boolean	140	142	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	setToMarkQueueMinimumDistance	int	void	145	147	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	getToMarkQueueMinimumDistance		int	150	150	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	shouldBeInLocations	ReadEndsForMateCigar	boolean	153	155	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	getLocations	ReadEndsForMateCigar	Set<ReadEnds>	158	164	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	peek		ReadEndsForMateCigar	167	169	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	updateDuplicationMetrics	ReadEndsForMateCigar,DuplicationMetrics	void	172	180	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	poll	SamRecordTrackingBuffer,SAMFileHeader,OpticalDuplicateFinder,LibraryIdGenerator	ReadEndsForMateCigar	187	251	true	-
-sam/markduplicates/util/MarkQueue.java	MarkQueue	add	ReadEndsForMateCigar,SamRecordTrackingBuffer,DuplicationMetrics	void	256	370	true	-
+sam/markduplicates/util/MarkQueue.java	MarkQueue$MarkQueueComparator	compare	ReadEndsForMateCigar,ReadEndsForMateCigar	int	55	63	true	MarkQueueComparator::compare
+sam/markduplicates/util/MarkQueue.java	MarkQueue$ReadEndsMCComparator	<init>	ScoringStrategy	null	73	75	true	ReadEndsMCComparator::new
+sam/markduplicates/util/MarkQueue.java	MarkQueue$ReadEndsMCComparator	compare	ReadEndsForMateCigar,ReadEndsForMateCigar	int	77	100	true	ReadEndsMCComparator::compare
+sam/markduplicates/util/MarkQueue.java	MarkQueue	<init>	ScoringStrategy	null	128	130	true	MarkQueue::new
+sam/markduplicates/util/MarkQueue.java	MarkQueue	getNumDuplicates		int	133	133	true	MarkQueue::getNumDuplicates
+sam/markduplicates/util/MarkQueue.java	MarkQueue	size		int	136	138	true	MarkQueue::size
+sam/markduplicates/util/MarkQueue.java	MarkQueue	isEmpty		boolean	140	142	true	MarkQueue::isEmpty
+sam/markduplicates/util/MarkQueue.java	MarkQueue	setToMarkQueueMinimumDistance	int	void	145	147	true	MarkQueue::setToMarkQueueMinimumDistance
+sam/markduplicates/util/MarkQueue.java	MarkQueue	getToMarkQueueMinimumDistance		int	150	150	true	MarkQueue::getToMarkQueueMinimumDistance
+sam/markduplicates/util/MarkQueue.java	MarkQueue	shouldBeInLocations	ReadEndsForMateCigar	boolean	153	155	true	MarkQueue::shouldBeInLocations
+sam/markduplicates/util/MarkQueue.java	MarkQueue	getLocations	ReadEndsForMateCigar	Set<ReadEnds>	158	164	true	MarkQueue::getLocations
+sam/markduplicates/util/MarkQueue.java	MarkQueue	peek		ReadEndsForMateCigar	167	169	true	MarkQueue::peek
+sam/markduplicates/util/MarkQueue.java	MarkQueue	updateDuplicationMetrics	ReadEndsForMateCigar,DuplicationMetrics	void	172	180	true	MarkQueue::updateDuplicationMetrics
+sam/markduplicates/util/MarkQueue.java	MarkQueue	poll	SamRecordTrackingBuffer,SAMFileHeader,OpticalDuplicateFinder,LibraryIdGenerator	ReadEndsForMateCigar	187	251	true	MarkQueue::poll
+sam/markduplicates/util/MarkQueue.java	MarkQueue	add	ReadEndsForMateCigar,SamRecordTrackingBuffer,DuplicationMetrics	void	256	370	true	MarkQueue::add
 sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	remove	int,String	ReadEndsForMarkDuplicates	44	49	true	MemoryBasedReadEndsForMarkDuplicatesMap::remove
 sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	put	int,String,ReadEndsForMarkDuplicates	void	51	56	true	MemoryBasedReadEndsForMarkDuplicatesMap::put
 sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java	MemoryBasedReadEndsForMarkDuplicatesMap	size		int	58	64	true	MemoryBasedReadEndsForMarkDuplicatesMap::size
@@ -2919,12 +2919,12 @@ sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMat
 sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	setLibraryId	short	void	58	59	true	PhysicalLocationForMateCigar::setLibraryId
 sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	equals	Object	boolean	61	74	true	PhysicalLocationForMateCigar::equals
 sam/markduplicates/util/PhysicalLocationForMateCigar.java	PhysicalLocationForMateCigar	hashCode		int	76	84	true	PhysicalLocationForMateCigar::hashCode
-sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	<init>		null	42	42	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	add	ReadEndsForMateCigar	void	45	51	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	size		int	54	54	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	remove	ReadEndsForMateCigar	void	57	63	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	getReadEnds		Set<ReadEnds>	66	66	true	-
-sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	replace	ReadEndsForMateCigar,ReadEndsForMateCigar	void	69	76	true	-
+sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	<init>		null	42	42	true	PhysicalLocationForMateCigarSet::new
+sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	add	ReadEndsForMateCigar	void	45	51	true	PhysicalLocationForMateCigarSet::add
+sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	size		int	54	54	true	PhysicalLocationForMateCigarSet::size
+sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	remove	ReadEndsForMateCigar	void	57	63	true	PhysicalLocationForMateCigarSet::remove
+sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	getReadEnds		Set<ReadEnds>	66	66	true	PhysicalLocationForMateCigarSet::getReadEnds
+sam/markduplicates/util/PhysicalLocationForMateCigarSet.java	PhysicalLocationForMateCigarSet	replace	ReadEndsForMateCigar,ReadEndsForMateCigar	void	69	76	true	PhysicalLocationForMateCigarSet::replace
 sam/markduplicates/util/ReadEnds.java	ReadEnds	isPaired		boolean	49	49	true	ReadEnds::isPaired
 sam/markduplicates/util/ReadEnds.java	ReadEnds	getReadGroup		short	51	52	true	ReadEnds::getReadGroup
 sam/markduplicates/util/ReadEnds.java	ReadEnds	setReadGroup	short	void	54	55	true	ReadEnds::setReadGroup
@@ -2958,16 +2958,16 @@ sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMa
 sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	clone		SortingCollection.Codec<ReadEndsForMarkDuplicates>	37	40	true	ReadEndsForMarkDuplicatesWithBarcodesCodec::clone
 sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	encode	ReadEndsForMarkDuplicates	void	42	57	true	ReadEndsForMarkDuplicatesWithBarcodesCodec::encode
 sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	decode		ReadEndsForMarkDuplicates	59	72	true	ReadEndsForMarkDuplicatesWithBarcodesCodec::decode
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	<init>	SAMFileHeader,SamRecordWithOrdinal,OpticalDuplicateFinder,short	null	56	117	true	-
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	<init>	ReadEndsForMateCigar,SamRecordWithOrdinal	null	120	133	true	-
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getSamRecordIndex		SamRecordWithOrdinal	136	136	true	-
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getRecord		SAMRecord	138	138	true	-
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getRecordReadName		String	140	140	true	-
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	isPaired		boolean	142	143	true	-
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getReadEndSetForOpticalDuplicates		Set<ReadEnds>	146	151	true	-
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getLocationSet		PhysicalLocationForMateCigarSet	153	155	true	-
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	removeLocationSet		PhysicalLocationForMateCigarSet	157	161	true	-
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	setLocationSet	PhysicalLocationForMateCigarSet	void	163	165	true	-
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	<init>	SAMFileHeader,SamRecordWithOrdinal,OpticalDuplicateFinder,short	null	56	117	true	ReadEndsForMateCigar::new
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	<init>	ReadEndsForMateCigar,SamRecordWithOrdinal	null	120	133	true	ReadEndsForMateCigar::copy
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getSamRecordIndex		SamRecordWithOrdinal	136	136	true	ReadEndsForMateCigar::getSamRecordIndex
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getRecord		SAMRecord	138	138	true	ReadEndsForMateCigar::getRecord
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getRecordReadName		String	140	140	true	ReadEndsForMateCigar::getRecordReadName
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	isPaired		boolean	142	143	true	ReadEndsForMateCigar::isPaired
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getReadEndSetForOpticalDuplicates		Set<ReadEnds>	146	151	true	ReadEndsForMateCigar::getReadEndSetForOpticalDuplicates
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getLocationSet		PhysicalLocationForMateCigarSet	153	155	true	ReadEndsForMateCigar::getLocationSet
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	removeLocationSet		PhysicalLocationForMateCigarSet	157	161	true	ReadEndsForMateCigar::removeLocationSet
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	setLocationSet	PhysicalLocationForMateCigarSet	void	163	165	true	ReadEndsForMateCigar::setLocationSet
 sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	clone		SortingCollection.Codec<RepresentativeReadIndexer>	37	39	true	RepresentativeReadIndexerCodec::clone
 sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	setOutputStream	OutputStream	void	41	41	true	RepresentativeReadIndexerCodec::setOutputStream
 sam/markduplicates/util/RepresentativeReadIndexerCodec.java	RepresentativeReadIndexerCodec	setInputStream	InputStream	void	43	43	true	RepresentativeReadIndexerCodec::setInputStream
@@ -3008,10 +3008,10 @@ sam/util/PhysicalLocationInt.java	PhysicalLocationInt	getLibraryId		short	33	33	
 sam/util/PhysicalLocationInt.java	PhysicalLocationInt	setLibraryId	short	void	35	35	true	PhysicalLocationInt::setLibraryId
 sam/util/PhysicalLocationShort.java	PhysicalLocationShort	setX	int	void	37	38	true	PhysicalLocationShort::setX
 sam/util/PhysicalLocationShort.java	PhysicalLocationShort	setY	int	void	40	41	true	PhysicalLocationShort::setY
-sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	<init>	SAMRecord	null	19	27	true	-
-sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	hashCode		int	29	32	true	-
-sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	equals	Object	boolean	34	44	true	-
-sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	compareTo	PrimaryAlignmentKey	int	47	54	true	-
+sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	<init>	SAMRecord	null	19	27	true	PrimaryAlignmentKey::new
+sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	hashCode		int	29	32	true	PrimaryAlignmentKey::hashCode
+sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	equals	Object	boolean	34	44	true	PrimaryAlignmentKey::equals
+sam/util/PrimaryAlignmentKey.java	PrimaryAlignmentKey	compareTo	PrimaryAlignmentKey	int	47	54	true	PrimaryAlignmentKey::compareTo
 sam/util/ReadNameParser.java	ReadNameParser	<init>		null	50	52	true	ReadNameParser::new
 sam/util/ReadNameParser.java	ReadNameParser	<init>	String	null	59	61	true	ReadNameParser::with_regex
 sam/util/ReadNameParser.java	ReadNameParser	<init>	String,Log	null	69	73	true	ReadNameParser::with_log
@@ -3074,47 +3074,47 @@ util/AbstractInputParser.java	AbstractInputParser	setTreatGroupedDelimitersAsOne
 util/AbstractInputParser.java	AbstractInputParser	isSkipBlankLines		boolean	195	195	true	AbstractInputParser::isSkipBlankLines
 util/AbstractInputParser.java	AbstractInputParser	setSkipBlankLines	boolean	void	196	198	true	AbstractInputParser::setSkipBlankLines
 util/AccumulateQualityYieldMetrics.java	AccumulateQualityYieldMetrics	doWork		int	59	76	true	AccumulateQualityYieldMetrics::doWork
-util/AdapterMarker.java	AdapterMarker	<init>	AdapterPair[]	null	78	80	true	-
-util/AdapterMarker.java	AdapterMarker	<init>	int,AdapterPair[]	null	86	100	true	-
-util/AdapterMarker.java	AdapterMarker	getNumAdaptersToKeep		int	102	104	true	-
-util/AdapterMarker.java	AdapterMarker	setNumAdaptersToKeep	int	AdapterMarker	109	115	true	-
-util/AdapterMarker.java	AdapterMarker	getThresholdForSelectingAdaptersToKeep		int	117	119	true	-
-util/AdapterMarker.java	AdapterMarker	setThresholdForSelectingAdaptersToKeep	int	AdapterMarker	126	129	true	-
-util/AdapterMarker.java	AdapterMarker	getMinSingleEndMatchBases		int	131	133	true	-
-util/AdapterMarker.java	AdapterMarker	setMinSingleEndMatchBases	int	AdapterMarker	138	141	true	-
-util/AdapterMarker.java	AdapterMarker	getMinPairMatchBases		int	143	145	true	-
-util/AdapterMarker.java	AdapterMarker	setMinPairMatchBases	int	AdapterMarker	150	153	true	-
-util/AdapterMarker.java	AdapterMarker	getMaxSingleEndErrorRate		double	155	157	true	-
-util/AdapterMarker.java	AdapterMarker	setMaxSingleEndErrorRate	double	AdapterMarker	163	166	true	-
-util/AdapterMarker.java	AdapterMarker	getMaxPairErrorRate		double	168	170	true	-
-util/AdapterMarker.java	AdapterMarker	setMaxPairErrorRate	double	AdapterMarker	176	179	true	-
-util/AdapterMarker.java	AdapterMarker	adapterTrimIlluminaSingleRead	SAMRecord	AdapterPair	181	183	true	-
-util/AdapterMarker.java	AdapterMarker	findAdapterPairAndIndexForSingleRead	byte[],int	Tuple<AdapterPair, Integer>	191	193	true	-
-util/AdapterMarker.java	AdapterMarker	adapterTrimIlluminaPairedReads	SAMRecord,SAMRecord	AdapterPair	195	197	true	-
-util/AdapterMarker.java	AdapterMarker	adapterTrimIlluminaSingleRead	SAMRecord,int,double	AdapterPair	202	206	true	-
-util/AdapterMarker.java	AdapterMarker	findAdapterPairAndIndexForSingleRead	byte[],int,double,int	Tuple<AdapterPair, Integer>	216	229	true	-
-util/AdapterMarker.java	AdapterMarker	tallyAndFixAdapters	AdapterPair,SAMRecord[]	void	231	239	true	-
-util/AdapterMarker.java	AdapterMarker	adapterTrimIlluminaPairedReads	SAMRecord,SAMRecord,int,double	AdapterPair	244	249	true	-
-util/AdapterMarker.java	AdapterMarker	getAdapters		AdapterPair[]	254	256	true	-
-util/AdapterMarker.java	AdapterMarker	makeTruncatedAdapterPair	AdapterPair,int	TruncatedAdapterPair	258	262	true	-
-util/AdapterMarker.java	AdapterMarker	substringAndRemoveTrailingNs	String,int	String	267	274	true	-
-util/AdapterMarker.java	AdapterMarker	tallyFoundAdapter	AdapterPair,boolean	void	279	328	true	-
-util/AdapterMarker.java	AdapterMarker$tallyFoundAdapter_L279$anonymous1_L294	compare	Integer,Integer	int	295	299	true	-
-util/AdapterMarker.java	AdapterMarker	fixAlreadySeenReads		void	330	340	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	<init>	String,String,String	null	347	355	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get3PrimeAdapter		String	357	359	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get5PrimeAdapter		String	361	363	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get3PrimeAdapterInReadOrder		String	365	367	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get5PrimeAdapterInReadOrder		String	369	371	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get3PrimeAdapterBytes		byte[]	373	375	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get5PrimeAdapterBytes		byte[]	377	379	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get3PrimeAdapterBytesInReadOrder		byte[]	381	383	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get5PrimeAdapterBytesInReadOrder		byte[]	385	387	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	getName		String	389	391	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	setName	String	void	393	395	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	equals	Object	boolean	398	409	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	hashCode		int	411	416	true	-
-util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	toString		String	418	425	true	-
+util/AdapterMarker.java	AdapterMarker	<init>	AdapterPair[]	null	78	80	true	AdapterMarker::new
+util/AdapterMarker.java	AdapterMarker	<init>	int,AdapterPair[]	null	86	100	true	AdapterMarker::with_length
+util/AdapterMarker.java	AdapterMarker	getNumAdaptersToKeep		int	102	104	true	AdapterMarker::getNumAdaptersToKeep
+util/AdapterMarker.java	AdapterMarker	setNumAdaptersToKeep	int	AdapterMarker	109	115	true	AdapterMarker::setNumAdaptersToKeep
+util/AdapterMarker.java	AdapterMarker	getThresholdForSelectingAdaptersToKeep		int	117	119	true	AdapterMarker::getThresholdForSelectingAdaptersToKeep
+util/AdapterMarker.java	AdapterMarker	setThresholdForSelectingAdaptersToKeep	int	AdapterMarker	126	129	true	AdapterMarker::setThresholdForSelectingAdaptersToKeep
+util/AdapterMarker.java	AdapterMarker	getMinSingleEndMatchBases		int	131	133	true	AdapterMarker::getMinSingleEndMatchBases
+util/AdapterMarker.java	AdapterMarker	setMinSingleEndMatchBases	int	AdapterMarker	138	141	true	AdapterMarker::setMinSingleEndMatchBases
+util/AdapterMarker.java	AdapterMarker	getMinPairMatchBases		int	143	145	true	AdapterMarker::getMinPairMatchBases
+util/AdapterMarker.java	AdapterMarker	setMinPairMatchBases	int	AdapterMarker	150	153	true	AdapterMarker::setMinPairMatchBases
+util/AdapterMarker.java	AdapterMarker	getMaxSingleEndErrorRate		double	155	157	true	AdapterMarker::getMaxSingleEndErrorRate
+util/AdapterMarker.java	AdapterMarker	setMaxSingleEndErrorRate	double	AdapterMarker	163	166	true	AdapterMarker::setMaxSingleEndErrorRate
+util/AdapterMarker.java	AdapterMarker	getMaxPairErrorRate		double	168	170	true	AdapterMarker::getMaxPairErrorRate
+util/AdapterMarker.java	AdapterMarker	setMaxPairErrorRate	double	AdapterMarker	176	179	true	AdapterMarker::setMaxPairErrorRate
+util/AdapterMarker.java	AdapterMarker	adapterTrimIlluminaSingleRead	SAMRecord	AdapterPair	181	183	true	AdapterMarker::adapterTrimIlluminaSingleRead
+util/AdapterMarker.java	AdapterMarker	findAdapterPairAndIndexForSingleRead	byte[],int	Tuple<AdapterPair, Integer>	191	193	true	AdapterMarker::findAdapterPairAndIndexForSingleRead
+util/AdapterMarker.java	AdapterMarker	adapterTrimIlluminaPairedReads	SAMRecord,SAMRecord	AdapterPair	195	197	true	AdapterMarker::adapterTrimIlluminaPairedReads
+util/AdapterMarker.java	AdapterMarker	adapterTrimIlluminaSingleRead	SAMRecord,int,double	AdapterPair	202	206	true	AdapterMarker::adapterTrimIlluminaSingleReadWithThresholds
+util/AdapterMarker.java	AdapterMarker	findAdapterPairAndIndexForSingleRead	byte[],int,double,int	Tuple<AdapterPair, Integer>	216	229	true	AdapterMarker::findAdapterPairAndIndexForSingleReadWithThresholds
+util/AdapterMarker.java	AdapterMarker	tallyAndFixAdapters	AdapterPair,SAMRecord[]	void	231	239	true	AdapterMarker::tallyAndFixAdapters
+util/AdapterMarker.java	AdapterMarker	adapterTrimIlluminaPairedReads	SAMRecord,SAMRecord,int,double	AdapterPair	244	249	true	AdapterMarker::adapterTrimIlluminaPairedReadsWithThresholds
+util/AdapterMarker.java	AdapterMarker	getAdapters		AdapterPair[]	254	256	true	AdapterMarker::getAdapters
+util/AdapterMarker.java	AdapterMarker	makeTruncatedAdapterPair	AdapterPair,int	TruncatedAdapterPair	258	262	true	AdapterMarker::makeTruncatedAdapterPair
+util/AdapterMarker.java	AdapterMarker	substringAndRemoveTrailingNs	String,int	String	267	274	true	AdapterMarker::substringAndRemoveTrailingNs
+util/AdapterMarker.java	AdapterMarker	tallyFoundAdapter	AdapterPair,boolean	void	279	328	true	AdapterMarker::tallyFoundAdapter
+util/AdapterMarker.java	AdapterMarker$tallyFoundAdapter_L279$anonymous1_L294	compare	Integer,Integer	int	295	299	true	AdapterCountComparator::compare
+util/AdapterMarker.java	AdapterMarker	fixAlreadySeenReads		void	330	340	true	AdapterMarker::fixAlreadySeenReads
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	<init>	String,String,String	null	347	355	true	TruncatedAdapterPair::new
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get3PrimeAdapter		String	357	359	true	TruncatedAdapterPair::get3PrimeAdapter
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get5PrimeAdapter		String	361	363	true	TruncatedAdapterPair::get5PrimeAdapter
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get3PrimeAdapterInReadOrder		String	365	367	true	TruncatedAdapterPair::get3PrimeAdapterInReadOrder
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get5PrimeAdapterInReadOrder		String	369	371	true	TruncatedAdapterPair::get5PrimeAdapterInReadOrder
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get3PrimeAdapterBytes		byte[]	373	375	true	TruncatedAdapterPair::get3PrimeAdapterBytes
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get5PrimeAdapterBytes		byte[]	377	379	true	TruncatedAdapterPair::get5PrimeAdapterBytes
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get3PrimeAdapterBytesInReadOrder		byte[]	381	383	true	TruncatedAdapterPair::get3PrimeAdapterBytesInReadOrder
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	get5PrimeAdapterBytesInReadOrder		byte[]	385	387	true	TruncatedAdapterPair::get5PrimeAdapterBytesInReadOrder
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	getName		String	389	391	true	TruncatedAdapterPair::getName
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	setName	String	void	393	395	true	TruncatedAdapterPair::setName
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	equals	Object	boolean	398	409	true	TruncatedAdapterPair::equals
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	hashCode		int	411	416	true	TruncatedAdapterPair::hashCode
+util/AdapterMarker.java	AdapterMarker$TruncatedAdapterPair	toString		String	418	425	true	TruncatedAdapterPair::toString
 util/AdapterPair.java	AdapterPair	get3PrimeAdapter		String	5	5	false	AdapterPair::get3PrimeAdapter
 util/AdapterPair.java	AdapterPair	get3PrimeAdapterInReadOrder		String	6	6	false	AdapterPair::get3PrimeAdapterInReadOrder
 util/AdapterPair.java	AdapterPair	get3PrimeAdapterBytes		byte[]	7	7	false	AdapterPair::get3PrimeAdapterBytes
@@ -3661,12 +3661,12 @@ vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	next
 vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	hasNext		boolean	131	131	true	FilterApplyingVariantIterator::hasNext
 vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	close		void	132	132	true	FilterApplyingVariantIterator::close
 vcf/filter/FilterApplyingVariantIterator.java	FilterApplyingVariantIterator	remove		void	133	133	true	FilterApplyingVariantIterator::remove
-vcf/filter/FilterVcf.java	FilterVcf	<init>		null	93	93	true	-
-vcf/filter/FilterVcf.java	FilterVcf	doWork		int	98	158	true	-
-vcf/filter/FilterVcf.java	FilterVcf	isVcfOrBcf	File	boolean	160	163	true	-
-vcf/filter/FilterVcf.java	FilterVcf$VariantContextJavascriptFilter	<init>	File,VCFHeader	null	174	181	true	-
-vcf/filter/FilterVcf.java	FilterVcf$VariantContextJavascriptFilter	filter	VariantContext	String	187	190	true	-
-vcf/filter/FilterVcf.java	FilterVcf$VariantContextJavascriptFilter	headerLines		List<VCFFilterHeaderLine>	192	196	true	-
+vcf/filter/FilterVcf.java	FilterVcf	<init>		null	93	93	true	FilterVcf::new
+vcf/filter/FilterVcf.java	FilterVcf	doWork		int	98	158	true	FilterVcf::doWork
+vcf/filter/FilterVcf.java	FilterVcf	isVcfOrBcf	File	boolean	160	163	true	FilterVcf::isVcfOrBcf
+vcf/filter/FilterVcf.java	FilterVcf$VariantContextJavascriptFilter	<init>	File,VCFHeader	null	174	181	true	VariantContextJavascriptFilter::new
+vcf/filter/FilterVcf.java	FilterVcf$VariantContextJavascriptFilter	filter	VariantContext	String	187	190	true	VariantContextJavascriptFilter::filter
+vcf/filter/FilterVcf.java	FilterVcf$VariantContextJavascriptFilter	headerLines		List<VCFFilterHeaderLine>	192	196	true	VariantContextJavascriptFilter::headerLines
 vcf/filter/FisherStrandFilter.java	FisherStrandFilter	<init>	double	null	41	43	true	FisherStrandFilter::new
 vcf/filter/FisherStrandFilter.java	FisherStrandFilter	headerLines		List<VCFFilterHeaderLine>	45	48	true	FisherStrandFilter::headerLines
 vcf/filter/FisherStrandFilter.java	FisherStrandFilter	filter	VariantContext	String	50	54	true	FisherStrandFilter::filter

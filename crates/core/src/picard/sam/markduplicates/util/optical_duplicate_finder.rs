@@ -1,14 +1,9 @@
 //! Port of `picard/sam/markduplicates/util/OpticalDuplicateFinder.java` (owner: T15).
 
-use super::read_ends_for_mark_duplicates::{End, FR, RF};
+use super::read_ends_for_mark_duplicates::End;
 use crate::picard::{sam::util::physical_location::PhysicalLocation, util::graph_utils::Graph};
-use rupicard_boundary::batch::Caps;
-use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_jdk::java::lang::throwable::JResult;
-use std::{collections::BTreeMap, io::Write, time::Instant};
-
-pub(crate) const BASE: &str =
-    "picard.sam.markduplicates.util.AbstractOpticalDuplicateFinderCommandLineProgram";
+use std::collections::BTreeMap;
 
 use crate::picard::sam::util::read_name_parser::ReadNameParser;
 const DEFAULT_REGEX: &str = ReadNameParser::DEFAULT_READ_NAME_REGEX;
@@ -289,145 +284,6 @@ impl PhysicalLocation for End {
     }
 }
 
-pub(crate) fn locate<T: Transport>(
-    _ch: &mut Channel<T>,
-    end: &mut End,
-    name: &str,
-    rg: i16,
-    warned: &mut bool,
-) -> Result<(), Fault> {
-    let mut fields = [0; 3];
-    let warning = match ReadNameParser::getLastThreeFields(name, 58, &mut fields) {
-        Ok(5 | 7) => {
-            let [tile, x, y] = fields;
-            end.rg = rg;
-            end.tile = tile as i16;
-            end.x = x;
-            end.y = y;
-            return Ok(());
-        }
-        _ if *warned => return Ok(()),
-        Ok(_) => format!(
-            "Default READ_NAME_REGEX '<optimized capture of last three ':' separated fields as numeric values>' did not match read name '{name}'.  You may need to specify a READ_NAME_REGEX in order to correctly identify optical duplicates.  Note that this message will not be emitted again even if other read names do not match the regex."
-        ),
-        Err(error) => format!(
-            "A field field parsed out of a read name was expected to contain an integer and did not. Read name: {name}. Cause: {error}"
-        ),
-    };
-    *warned = true;
-    let _ = writeln!(std::io::stderr(), "WARN\t{BASE}\t{warning}");
-    Ok(())
-}
-
-pub(crate) struct Finder {
-    pub distance: i32,
-    pub max_set: i64,
-}
-
-impl Finder {
-    pub fn find<T: Transport>(
-        &self,
-        _ch: &mut Channel<T>,
-        _caps: &Caps,
-        ends: &[End],
-        best: usize,
-    ) -> Result<Vec<bool>, Fault> {
-        let mut flags = vec![false; ends.len()];
-        let has = |o| ends.iter().any(|e| e.optical_orientation == o);
-        let split = has(FR) && has(RF);
-        let finder = OpticalDuplicateFinder::with_limit(
-            Some(DEFAULT_REGEX),
-            self.distance,
-            self.max_set,
-            false,
-        );
-        let keeper = ends.get(best).map(|e| e as &dyn PhysicalLocation);
-        for &o in if split { &[FR, RF][..] } else { &[0][..] } {
-            let indices: Vec<_> = (0..ends.len())
-                .filter(|&i| !split || ends[i].optical_orientation == o)
-                .collect();
-            let list: Vec<_> = indices
-                .iter()
-                .map(|&i| &ends[i] as &dyn PhysicalLocation)
-                .collect();
-            let local = finder
-                .findOpticalDuplicates(&list, keeper)
-                .map_err(|e| Fault::Internal(e.to_string()))?;
-            for (i, flag) in indices.into_iter().zip(local) {
-                flags[i] = flag;
-            }
-        }
-        Ok(flags)
-    }
-}
-
-// Shared counters still used by other commands while those ports are in progress.
-pub(crate) struct Progress {
-    start: Instant,
-    last: Option<Instant>,
-    count: i64,
-    interval: i64,
-    verb: &'static str,
-    noun: &'static str,
-}
-impl Progress {
-    pub fn new<T: Transport>(
-        _ch: &mut Channel<T>,
-        interval: i64,
-        verb: &'static str,
-        noun: &'static str,
-        _active: bool,
-    ) -> Result<Self, Fault> {
-        Ok(Self {
-            start: Instant::now(),
-            last: None,
-            count: 0,
-            interval,
-            verb,
-            noun,
-        })
-    }
-    pub fn tick<T: Transport>(&mut self, _ch: &mut Channel<T>) -> Result<bool, Fault> {
-        self.last.get_or_insert_with(Instant::now);
-        self.count += 1;
-        Ok(self.count % self.interval == 0)
-    }
-    pub fn report<T: Transport>(
-        &mut self,
-        _ch: &mut Channel<T>,
-        class: &str,
-        chrom: &str,
-        pos: i32,
-        name: Option<&str>,
-    ) -> Result<(), Fault> {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.start).as_secs();
-        let period = now
-            .duration_since(self.last.replace(now).unwrap_or(now))
-            .as_secs();
-        let mut location = if chrom == "*" {
-            "*/*".to_owned()
-        } else {
-            format!("{chrom}:{pos}")
-        };
-        if let Some(name) = name {
-            location.push_str(".  Last read name: ");
-            location.push_str(name);
-        }
-        let _ = writeln!(
-            std::io::stderr(),
-            "INFO\t{class}\t{} {:13} {}.  Elapsed time: {:02}:{:02}:{:02}s.  Time for last {}: {period:4}s.  Last read position: {location}",
-            self.verb,
-            self.count,
-            self.noun,
-            elapsed / 3600,
-            elapsed / 60 % 60,
-            elapsed % 60,
-            self.interval
-        );
-        Ok(())
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::{OpticalDuplicateFinder as Finder, PhysicalLocation};

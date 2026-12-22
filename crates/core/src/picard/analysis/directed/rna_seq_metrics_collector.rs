@@ -1,396 +1,678 @@
 //! Port of `picard/analysis/directed/RnaSeqMetricsCollector.java` (owner: T29).
-use super::super::collect_rna_seq_metrics::pending_rna::Counts;
-use crate::helpers::{
-    hts_metrics2::{Groups, pair_error},
-    hts_records::exception,
+#![allow(non_snake_case)]
+use crate::picard::annotation::locus_function::LocusFunction;
+use crate::picard::{
+    analysis::{
+        metric_accumulation_level::MetricAccumulationLevel, rna_seq_metrics::RnaSeqMetrics,
+    },
+    annotation::{
+        gene::{GeneTranscript, PicardGene},
+        ref_flat_reader::GeneDetector,
+    },
+    metrics::{
+        multi_level_collector::{ChildRef, CollectorFactory, MultiLevelCollector},
+        multilevel_metrics::MetricBean,
+        per_unit_metric_collector::PerUnitMetricCollector,
+        sam_record_and_reference::{RecordRef, ReferenceRef},
+        sam_record_multi_level_collector::SAMRecordMultiLevelCollector,
+    },
+    util::{graph_utils::map_order, math_util},
 };
-use crate::picard::annotation::{locus_function::LocusFunction, ref_flat_reader::Annotation};
 use ruhtsjdk::htsjdk::samtools::{
     PairOrientation, SAMRecord, SAMUtils, SamPairUtil,
     util::{Interval, OverlapDetector},
 };
-use rupicard_boundary::{
-    batch::Caps,
-    channel::{Channel, Fault, Transport},
-    wire::JavaString,
+use ruhtsjdk::htsjdk::samtools::{
+    SAMFileHeader, SAMReadGroupRecord, SAMRecordError,
+    metrics::MetricsFile,
+    util::{Histogram, IntervalList, SequenceUtil},
 };
-use rupicard_spi::functions::{self, Function, RnaOrder, RnaStep};
+use rupicard_jdk::java::lang::{
+    j_str::JStr,
+    throwable::{JResult, JavaException},
+};
 use std::collections::{BTreeMap, BTreeSet};
+use std::{cell::RefCell, path::Path, rc::Rc};
 
-pub(crate) struct Settings {
-    pub caps: Caps,
-    pub annotation: Annotation,
-    pub ribosomal: Option<OverlapDetector<Interval>>,
-    pub ignored: BTreeSet<i32>,
-    pub minimum: usize,
-    pub end_bias: usize,
-    pub fraction: f64,
-    pub first_agrees: Option<bool>,
+fn failure(class: &'static str, message: impl Into<String>) -> JavaException {
+    JavaException {
+        class,
+        message: Some(message.into().into()),
+    }
+}
+fn record_failure(e: SAMRecordError) -> JavaException {
+    JavaException {
+        class: e.className(),
+        message: e.getMessageOrNull().map(Into::into),
+    }
+}
+fn illegal(message: impl Into<String>) -> JavaException {
+    failure("java.lang.IllegalArgumentException", message)
 }
 
-#[derive(Default)]
-pub(crate) struct Unit {
-    pub counts: Counts,
-    runs: Vec<OverlapRun>,
-    last_hits: Vec<usize>,
-    coverage: BTreeMap<usize, Vec<i32>>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+pub enum StrandSpecificity {
+    NONE,
+    FIRST_READ_TRANSCRIPTION_STRAND,
+    SECOND_READ_TRANSCRIPTION_STRAND,
+}
+impl StrandSpecificity {
+    pub fn valueOf(value: &str) -> JResult<Self> {
+        match value {
+            "NONE" => Ok(Self::NONE),
+            "FIRST_READ_TRANSCRIPTION_STRAND" => Ok(Self::FIRST_READ_TRANSCRIPTION_STRAND),
+            "SECOND_READ_TRANSCRIPTION_STRAND" => Ok(Self::SECOND_READ_TRANSCRIPTION_STRAND),
+            _ => Err(illegal(format!(
+                "No enum constant picard.analysis.directed.RnaSeqMetricsCollector.StrandSpecificity.{value}"
+            ))),
+        }
+    }
 }
 
-// A run of reads with identical overlapping genes and block count.
-// No reads, sequences, or per-base coverage cross the boundary.
-struct OverlapRun {
-    gene: usize,
-    start: i32,
-    end: i32,
-    blocks: usize,
-    repeats: i32,
+pub struct RnaSeqMetricsCollector {
+    pub levels: MultiLevelCollector<RnaSeqFactory>,
 }
-
-impl Settings {
-    fn is_ribosomal(&self, fragment: &Interval) -> Result<bool, Fault> {
-        let Some(detector) = &self.ribosomal else {
-            return Ok(false);
+pub struct RnaSeqFactory(Rc<RnaSeqOptions>);
+pub struct RnaSeqOptions {
+    minimumLength: i32,
+    strandSpecificity: StrandSpecificity,
+    rrnaFragmentPercentage: f64,
+    ribosomalInitialValue: Option<i64>,
+    endBiasBases: i32,
+    ignoredSequenceIndices: BTreeSet<i32>,
+    geneOverlapDetector: GeneDetector,
+    ribosomalSequenceOverlapDetector: OverlapDetector<Interval>,
+    collectCoverageStatistics: bool,
+}
+impl RnaSeqMetricsCollector {
+    #[allow(non_upper_case_globals)]
+    pub const defaultEndBiasBases: i32 = 100;
+    #[allow(clippy::too_many_arguments)]
+    pub fn newWithEndBiasBases(
+        accumulationLevels: &[MetricAccumulationLevel],
+        samRgRecords: &[SAMReadGroupRecord],
+        ribosomalBasesInitialValue: Option<i64>,
+        geneOverlapDetector: GeneDetector,
+        ribosomalSequenceOverlapDetector: OverlapDetector<Interval>,
+        ignoredSequenceIndices: BTreeSet<i32>,
+        minimumLength: i32,
+        strandSpecificity: StrandSpecificity,
+        rrnaFragmentPercentage: f64,
+        collectCoverageStatistics: bool,
+        endBiasBases: i32,
+    ) -> JResult<Self> {
+        let options = Rc::new(RnaSeqOptions {
+            minimumLength,
+            strandSpecificity,
+            rrnaFragmentPercentage,
+            ribosomalInitialValue: ribosomalBasesInitialValue,
+            endBiasBases,
+            ignoredSequenceIndices,
+            geneOverlapDetector,
+            ribosomalSequenceOverlapDetector,
+            collectCoverageStatistics,
+        });
+        let mut levels = MultiLevelCollector::new(RnaSeqFactory(options));
+        let groups = samRgRecords.iter().cloned().map(Some).collect::<Vec<_>>();
+        levels.setup(Some(accumulationLevels), Some(&groups))?;
+        Ok(Self { levels })
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        accumulationLevels: &[MetricAccumulationLevel],
+        samRgRecords: &[SAMReadGroupRecord],
+        ribosomalBasesInitialValue: Option<i64>,
+        geneOverlapDetector: GeneDetector,
+        ribosomalSequenceOverlapDetector: OverlapDetector<Interval>,
+        ignoredSequenceIndices: BTreeSet<i32>,
+        minimumLength: i32,
+        strandSpecificity: StrandSpecificity,
+        rrnaFragmentPercentage: f64,
+        collectCoverageStatistics: bool,
+    ) -> JResult<Self> {
+        Self::newWithEndBiasBases(
+            accumulationLevels,
+            samRgRecords,
+            ribosomalBasesInitialValue,
+            geneOverlapDetector,
+            ribosomalSequenceOverlapDetector,
+            ignoredSequenceIndices,
+            minimumLength,
+            strandSpecificity,
+            rrnaFragmentPercentage,
+            collectCoverageStatistics,
+            Self::defaultEndBiasBases,
+        )
+    }
+    pub fn makeChildCollector(
+        options: &Rc<RnaSeqOptions>,
+        sample: Option<&str>,
+        library: Option<&str>,
+        readGroup: Option<&str>,
+    ) -> PerUnitRnaSeqMetricsCollector {
+        PerUnitRnaSeqMetricsCollector::new(
+            options.clone(),
+            sample,
+            library,
+            readGroup,
+            options.ribosomalInitialValue,
+        )
+    }
+    pub fn makeOverlapDetector(
+        samFile: &Path,
+        header: &SAMFileHeader,
+        ribosomalIntervalsFile: Option<&Path>,
+    ) -> JResult<OverlapDetector<Interval>> {
+        let Some(path) = ribosomalIntervalsFile else {
+            return Ok(OverlapDetector::new(0, 0));
         };
-        let mut intersection = 0;
-        for interval in detector.getOverlaps(fragment) {
-            intersection = intersection.max(
-                interval
-                    .getIntersectionLength(fragment)
-                    .map_err(|e| Fault::Internal(e.into()))?,
-            );
-        }
-        Ok(intersection as f64 / fragment.length() as f64 >= self.fraction)
-    }
-
-    pub fn accept<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        groups: &mut Groups<Unit>,
-        r: &SAMRecord,
-    ) -> Result<(), Fault> {
-        let mut result = Ok(());
-        groups
-            .accept(r, |unit| {
-                if result.is_ok() {
-                    result = unit.accept(ch, self, r);
-                }
-            })
-            .map_err(|e| pair_error(ch, e))?;
-        result
-    }
-}
-
-impl Unit {
-    fn accept<T: Transport>(
-        &mut self,
-        ch: &mut Channel<T>,
-        s: &mut Settings,
-        r: &SAMRecord,
-    ) -> Result<(), Fault> {
-        if r.getReadFailsVendorQualityCheckFlag() || r.isSecondaryAlignment() {
-            return Ok(());
-        }
-        let m = &mut self.counts;
-        m.pf += i64::from(r.getReadLength());
-        if r.getReadUnmappedFlag() {
-            return Ok(());
-        }
-        let reference = r
-            .getReferenceIndex()
-            .map_err(|e| pair_error(ch, e.into()))?;
-        if s.ignored.contains(&reference) {
-            m.ignored += 1;
-            return Ok(());
-        }
-        let start = r.getAlignmentStart();
-        let end = r.getAlignmentEnd().map_err(|e| pair_error(ch, e.into()))?;
-        let read = Interval::new(r.getReferenceName(), start, end);
-        let paired = r.getReadPairedFlag();
-        let mate_unmapped = paired
-            && r.getMateUnmappedFlag()
-                .map_err(|e| pair_error(ch, e.into()))?;
-        let ribo = if !paired {
-            s.is_ribosomal(&read)?
-        } else if mate_unmapped
-            || reference
-                != r.getMateReferenceIndex()
-                    .map_err(|e| pair_error(ch, e.into()))?
+        let list = IntervalList::fromFile(path)
+            .map_err(|e| failure("htsjdk.samtools.SAMException", e.to_string()))?;
+        if SequenceUtil::assertSequenceDictionariesEqual(
+            header.getSequenceDictionary(),
+            list.getHeader().getSequenceDictionary(),
+        )
+        .is_err()
         {
-            false
-        } else {
-            let lo = start.min(r.getMateAlignmentStart());
-            let hi = lo
-                .wrapping_add(r.getInferredInsertSize().wrapping_abs())
-                .wrapping_sub(1);
-            s.is_ribosomal(&Interval::new(r.getReferenceName(), lo, hi))?
-        };
-        let blocks = r
-            .getAlignmentBlocks()
-            .map_err(|e| pair_error(ch, e.into()))?;
-        if ribo {
-            let n = blocks.iter().map(|b| i64::from(b.getLength())).sum::<i64>();
-            m.ribosomal += n;
-            m.aligned += n;
-            return Ok(());
+            let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
+            return Err(failure(
+                "picard.PicardException",
+                format!(
+                    "Sequence dictionaries differ in {} and {}",
+                    absolute(samFile).display(),
+                    absolute(path).display()
+                ),
+            ));
         }
-        let mut genes: Vec<_> = s
-            .annotation
-            .detector
-            .getOverlaps(&read)
-            .into_iter()
+        let unique = list.uniqued().map_err(illegal)?;
+        OverlapDetector::create(unique.getIntervals()).map_err(illegal)
+    }
+    pub fn makeIgnoredSequenceIndicesSet(
+        header: &SAMFileHeader,
+        ignoredSequence: &[String],
+    ) -> JResult<BTreeSet<i32>> {
+        let mut ignored = BTreeSet::new();
+        for name in ignoredSequence {
+            let index = header
+                .getSequenceDictionary()
+                .getSequenceIndex(name.as_str());
+            if index < 0 {
+                return Err(failure(
+                    "picard.PicardException",
+                    format!("Unrecognized sequence {name} passed as argument to IGNORE_SEQUENCE"),
+                ));
+            }
+            ignored.insert(index);
+        }
+        Ok(ignored)
+    }
+}
+impl CollectorFactory for RnaSeqFactory {
+    type Arg = Option<RecordRef>;
+    type Child = PerUnitRnaSeqMetricsCollector;
+    fn makeArg(
+        &mut self,
+        record: Option<RecordRef>,
+        reference: Option<ReferenceRef>,
+    ) -> JResult<Self::Arg> {
+        Ok(SAMRecordMultiLevelCollector::makeArg(record, reference))
+    }
+    fn makeChildCollector(
+        &mut self,
+        sample: Option<&str>,
+        library: Option<&str>,
+        readGroup: Option<&str>,
+    ) -> JResult<Option<ChildRef<Self::Child>>> {
+        Ok(Some(Rc::new(RefCell::new(
+            RnaSeqMetricsCollector::makeChildCollector(&self.0, sample, library, readGroup),
+        ))))
+    }
+}
+
+// Gene.Transcript.equals deliberately omits the gene, exon bounds and strand.
+// Keep the original key object and the first allocated coverage array on a hit.
+type TxKey = (Option<JStr>, i32, i32, i32, i32);
+fn key(tx: &GeneTranscript) -> TxKey {
+    (
+        tx.name.clone(),
+        tx.transcriptionStart,
+        tx.transcriptionEnd,
+        tx.codingStart,
+        tx.codingEnd,
+    )
+}
+fn gene_key(g: &PicardGene) -> (Option<JStr>, i32, i32, bool) {
+    (
+        g.getContig().cloned(),
+        g.getStart(),
+        g.getEnd(),
+        g.isNegativeStrand(),
+    )
+}
+#[derive(Default)]
+pub struct TranscriptCoverage {
+    slots: BTreeMap<TxKey, usize>,
+    entries: Vec<(GeneTranscript, Vec<i32>)>,
+}
+impl TranscriptCoverage {
+    pub fn insert(&mut self, tx: GeneTranscript, counts: Vec<i32>) {
+        let next = self.entries.len();
+        let index = *self.slots.entry(key(&tx)).or_insert(next);
+        if index == next {
+            self.entries.push((tx, counts))
+        } else {
+            self.entries[index].1 = counts
+        }
+    }
+    fn counts(&mut self, tx: &GeneTranscript) -> JResult<&mut [i32]> {
+        let next = self.entries.len();
+        let index = *self.slots.entry(key(tx)).or_insert(next);
+        if index == next {
+            tx.hashCode()?;
+            let size = usize::try_from(tx.length()).map_err(|_| {
+                failure(
+                    "java.lang.NegativeArraySizeException",
+                    tx.length().to_string(),
+                )
+            })?;
+            self.entries.push((tx.clone(), vec![0; size]));
+        }
+        Ok(&mut self.entries[index].1)
+    }
+}
+pub struct PerUnitRnaSeqMetricsCollector {
+    pub metrics: RnaSeqMetrics,
+    options: Rc<RnaSeqOptions>,
+    coverageByTranscript: TranscriptCoverage,
+}
+impl PerUnitRnaSeqMetricsCollector {
+    pub fn newWithMetrics(
+        options: Rc<RnaSeqOptions>,
+        mut metrics: RnaSeqMetrics,
+        sample: Option<&str>,
+        library: Option<&str>,
+        readGroup: Option<&str>,
+        ribosomalBasesInitialValue: Option<i64>,
+    ) -> Self {
+        metrics.SAMPLE = sample.map(str::to_owned);
+        metrics.LIBRARY = library.map(str::to_owned);
+        metrics.READ_GROUP = readGroup.map(str::to_owned);
+        metrics.RIBOSOMAL_BASES = ribosomalBasesInitialValue;
+        Self {
+            metrics,
+            options,
+            coverageByTranscript: TranscriptCoverage::default(),
+        }
+    }
+    pub fn new(
+        options: Rc<RnaSeqOptions>,
+        sample: Option<&str>,
+        library: Option<&str>,
+        readGroup: Option<&str>,
+        ribosomalBasesInitialValue: Option<i64>,
+    ) -> Self {
+        Self::newWithMetrics(
+            options,
+            RnaSeqMetrics::new(),
+            sample,
+            library,
+            readGroup,
+            ribosomalBasesInitialValue,
+        )
+    }
+    pub fn getNumAlignedBases(rec: &SAMRecord) -> JResult<i32> {
+        Ok(rec
+            .getAlignmentBlocks()
+            .map_err(record_failure)?
+            .iter()
+            .fold(0i32, |n, b| n.wrapping_add(b.getLength())))
+    }
+    fn copyAndReverse(input: &[f64]) -> Vec<f64> {
+        input.iter().rev().copied().collect()
+    }
+    pub fn getGenesForPickTranscripts(&self) -> Vec<PicardGene> {
+        self.options.geneOverlapDetector.getAll()
+    }
+    fn getGenesWithTranscripts(&self, coverage: &TranscriptCoverage) -> JResult<Vec<PicardGene>> {
+        let all: BTreeSet<_> = self
+            .getGenesForPickTranscripts()
+            .iter()
+            .map(gene_key)
             .collect();
-        // Locus precedence is a maximum. Strand counts only use a singleton.
-        // This sort is for run equality, never for map order.
-        genes.sort_unstable();
-        if !genes.is_empty() && !blocks.is_empty() {
-            if let Some(last) = self.runs.last_mut()
-                && genes == self.last_hits
-                && blocks.len() == last.blocks
-                && last.repeats < i32::MAX
-            {
-                last.repeats += 1;
-            } else {
-                self.last_hits.clone_from(&genes);
-                self.runs.push(OverlapRun {
-                    gene: genes[0],
-                    start,
-                    end,
-                    blocks: blocks.len(),
-                    repeats: 1,
-                });
+        let order = coverage
+            .entries
+            .iter()
+            .map(|(tx, _)| tx.hashCode())
+            .collect::<JResult<Vec<_>>>()?;
+        let mut seen = BTreeSet::new();
+        let mut genes = Vec::new();
+        for i in map_order(&order) {
+            let gene = coverage.entries[i].0.getGene();
+            let k = gene_key(&gene);
+            if all.contains(&k) && seen.insert(k) {
+                genes.push(gene)
             }
         }
-        let mut exon = false;
-        for block in blocks {
-            let mut functions = vec![LocusFunction::Intergenic; block.getLength() as usize];
-            for &gene in &genes {
-                for &id in &s.annotation.genes[gene].transcripts {
-                    let tx = &s.annotation.transcripts[id];
-                    let coverage = self
-                        .coverage
-                        .entry(id)
-                        .or_insert_with(|| vec![0; tx.length]);
-                    tx.add_block(block.getReferenceStart(), &mut functions, coverage);
+        let hashes = genes
+            .iter()
+            .map(|g| g.hashCode())
+            .collect::<JResult<Vec<_>>>()?;
+        Ok(map_order(&hashes)
+            .into_iter()
+            .map(|i| genes[i].clone())
+            .collect())
+    }
+    pub fn pickTranscripts<'a>(
+        &self,
+        transcriptCoverage: &'a TranscriptCoverage,
+    ) -> JResult<Vec<(GeneTranscript, &'a [i32])>> {
+        let mut best = Vec::new();
+        let mut slots = BTreeMap::new();
+        let mut hashes = Vec::new();
+        for gene in self.getGenesWithTranscripts(transcriptCoverage)? {
+            let mut selected = None;
+            let mut bestMean = 0.0;
+            for tx in gene.iterator() {
+                let tx = tx?;
+                if tx.length() < self.options.minimumLength.max(self.options.endBiasBases) {
+                    continue;
+                }
+                let index = *transcriptCoverage.slots.get(&key(&tx)).ok_or_else(|| {
+                    failure(
+                        "java.lang.NullPointerException",
+                        r#"Cannot read the array length because "cov" is null"#,
+                    )
+                })?;
+                let counts = &transcriptCoverage.entries[index].1;
+                let values = math_util::promote(counts.as_slice())?;
+                let mean = math_util::mean_range(values.as_slice(), 0, counts.len() as i32)?;
+                if mean < 1.0 {
+                    continue;
+                }
+                if selected.is_none() || mean > bestMean {
+                    selected = Some((tx, index));
+                    bestMean = mean
                 }
             }
-            for f in functions {
-                m.aligned += 1;
-                match f {
-                    LocusFunction::Intergenic => m.intergenic += 1,
-                    LocusFunction::Intronic => m.intronic += 1,
-                    LocusFunction::Ribosomal => m.ribosomal = m.ribosomal.wrapping_add(1),
+            if let Some((tx, index)) = selected {
+                let pos = *slots.entry(key(&tx)).or_insert(best.len());
+                if pos == best.len() {
+                    hashes.push(tx.hashCode()?);
+                    best.push((tx, index, bestMean))
+                } else {
+                    best[pos].2 = bestMean
+                }
+            }
+        }
+        let mut means: Vec<_> = best.iter().map(|x| x.2).collect();
+        means.sort_by(f64::total_cmp);
+        // Picard's threshold really is size - 1001, including ties.
+        let minimum = means
+            .get(means.len().saturating_sub(1001))
+            .copied()
+            .unwrap_or(0.0);
+        let order: Vec<_> = map_order(&hashes)
+            .into_iter()
+            .filter(|&i| best[i].2 >= minimum)
+            .collect();
+        let filtered: Vec<_> = order.iter().map(|&i| hashes[i]).collect();
+        Ok(map_order(&filtered)
+            .into_iter()
+            .map(|k| {
+                let (tx, index, _) = &best[order[k]];
+                (tx.clone(), transcriptCoverage.entries[*index].1.as_slice())
+            })
+            .collect())
+    }
+    fn computeCoverageMetrics(&mut self) -> JResult<Histogram<i32>> {
+        let mut cvs = Histogram::<f64>::new();
+        let mut five = Histogram::<f64>::new();
+        let mut three = Histogram::<f64>::new();
+        let mut ratios = Histogram::<f64>::new();
+        let prefix = self
+            .metrics
+            .READ_GROUP
+            .as_deref()
+            .or(self.metrics.LIBRARY.as_deref())
+            .or(self.metrics.SAMPLE.as_deref())
+            .unwrap_or("All_Reads");
+        let mut normalized = Histogram::withLabels(
+            "normalized_position",
+            format!("{prefix}.normalized_coverage"),
+        );
+        let transcripts = self.pickTranscripts(&self.coverageByTranscript)?;
+        let count = transcripts.len() as f64;
+        for (tx, counts) in transcripts {
+            let values = math_util::promote(counts)?;
+            let cov = if tx.getGene().isPositiveStrand() {
+                values
+            } else {
+                Self::copyAndReverse(&values)
+            };
+            let mean = math_util::mean(cov.as_slice())?;
+            let stdev = math_util::stddev(cov.as_slice(), mean)?;
+            cvs.increment(stdev / mean);
+            let n = self.options.endBiasBases;
+            let left = math_util::mean_range(cov.as_slice(), 0, n)?;
+            let right = math_util::mean_range(
+                cov.as_slice(),
+                (cov.len() as i32).wrapping_sub(n),
+                cov.len() as i32,
+            )?;
+            five.increment(left / mean);
+            three.increment(right / mean);
+            ratios.increment(math_util::divide(left, right));
+            let last = cov.len() as i32 - 1;
+            for percent in 0..=100 {
+                let p = f64::from(percent) / 100.;
+                let start = (0f64.max(f64::from(last) * (p - 0.005))) as i32;
+                let end = f64::from(last).min(f64::from(last) * (p + 0.005)) as i32;
+                let mut sum = 0.;
+                for i in start..=end {
+                    sum += cov[i as usize]
+                }
+                normalized
+                    .incrementBy(percent, ((sum / f64::from(end - start + 1)) / mean) / count);
+            }
+        }
+        self.metrics.MEDIAN_CV_COVERAGE = cvs.getMedian().map_err(illegal)?;
+        self.metrics.MEDIAN_5PRIME_BIAS = five.getMedian().map_err(illegal)?;
+        self.metrics.MEDIAN_3PRIME_BIAS = three.getMedian().map_err(illegal)?;
+        self.metrics.MEDIAN_5PRIME_TO_3PRIME_BIAS = ratios.getMedian().map_err(illegal)?;
+        Ok(normalized)
+    }
+}
+impl PerUnitMetricCollector<Option<RecordRef>> for PerUnitRnaSeqMetricsCollector {
+    type File = MetricsFile<i32>;
+    fn acceptRecord(&mut self, args: &Option<RecordRef>) -> JResult<()> {
+        let rec=args.as_ref().ok_or_else(||failure("java.lang.NullPointerException",r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadFailsVendorQualityCheckFlag()" because "rec" is null"#))?.borrow();
+        let rec = &*rec;
+        if rec.getReadFailsVendorQualityCheckFlag() {
+            return Ok(());
+        }
+        let metrics = &mut self.metrics;
+        let options = &self.options;
+        if !rec.isSecondaryAlignment() {
+            metrics.PF_BASES = metrics
+                .PF_BASES
+                .wrapping_add(i64::from(rec.getReadLength()))
+        }
+        if rec.isSecondaryAlignment() || rec.getReadUnmappedFlag() {
+            return Ok(());
+        }
+        let index = rec.getReferenceIndex().map_err(record_failure)?;
+        if options.ignoredSequenceIndices.contains(&index) {
+            metrics.IGNORED_READS = metrics.IGNORED_READS.wrapping_add(1);
+            return Ok(());
+        }
+        let start = rec.getAlignmentStart();
+        let end = rec.getAlignmentEnd().map_err(record_failure)?;
+        let paired = rec.getReadPairedFlag();
+        let mateUnmapped = paired && rec.getMateUnmappedFlag().map_err(record_failure)?;
+        let fragment = if !paired {
+            Some((start, end))
+        } else if mateUnmapped || index != rec.getMateReferenceIndex().map_err(record_failure)? {
+            None
+        } else {
+            let lo = start.min(rec.getMateAlignmentStart());
+            Some((
+                lo,
+                lo.wrapping_add(rec.getInferredInsertSize().wrapping_abs())
+                    .wrapping_sub(1),
+            ))
+        };
+        if let Some((left, right)) = fragment {
+            let interval = Interval::new(rec.getReferenceName(), left, right);
+            let mut intersection = 0;
+            for overlapping in options
+                .ribosomalSequenceOverlapDetector
+                .getOverlaps(&interval)
+            {
+                intersection = intersection.max(
+                    overlapping
+                        .getIntersectionLength(&interval)
+                        .map_err(illegal)?,
+                )
+            }
+            if f64::from(intersection) / f64::from(interval.length())
+                >= options.rrnaFragmentPercentage
+            {
+                let r=metrics.RIBOSOMAL_BASES.as_mut().ok_or_else(||failure("java.lang.NullPointerException",r#"Cannot invoke "java.lang.Long.longValue()" because "this.metrics.RIBOSOMAL_BASES" is null"#))?;
+                let aligned = i64::from(Self::getNumAlignedBases(rec)?);
+                *r = r.wrapping_add(aligned);
+                metrics.PF_ALIGNED_BASES = metrics.PF_ALIGNED_BASES.wrapping_add(aligned);
+                return Ok(());
+            }
+        }
+        let genes = options.geneOverlapDetector.getOverlaps(
+            &JStr::from(rec.getReferenceName()),
+            start,
+            end,
+        );
+        let mut overlapsExon = false;
+        for block in rec.getAlignmentBlocks().map_err(record_failure)? {
+            let pos = block.getReferenceStart();
+            let len = block.getLength();
+            let mut functions = vec![Some(LocusFunction::Intergenic); len as usize];
+            for gene in &genes {
+                for tx in gene.iterator() {
+                    let tx = tx?;
+                    tx.assignLocusFunctionForRange(pos, Some(&mut functions))?;
+                    if options.collectCoverageStatistics {
+                        let counts = self.coverageByTranscript.counts(&tx)?;
+                        tx.addCoverageCounts(
+                            pos,
+                            pos.wrapping_add(len).wrapping_sub(1),
+                            Some(counts),
+                        )?;
+                    }
+                }
+            }
+            for function in functions.into_iter().flatten() {
+                metrics.PF_ALIGNED_BASES = metrics.PF_ALIGNED_BASES.wrapping_add(1);
+                let counter = match function {
+                    LocusFunction::Intergenic => &mut metrics.INTERGENIC_BASES,
+                    LocusFunction::Intronic => &mut metrics.INTRONIC_BASES,
                     LocusFunction::Utr => {
-                        m.utr += 1;
-                        exon = true;
+                        overlapsExon = true;
+                        &mut metrics.UTR_BASES
                     }
                     LocusFunction::Coding => {
-                        m.coding += 1;
-                        exon = true;
+                        overlapsExon = true;
+                        &mut metrics.CODING_BASES
                     }
-                }
+                    LocusFunction::Ribosomal => {
+                        metrics.RIBOSOMAL_BASES.as_mut().ok_or_else(|| {
+                            failure("java.lang.NullPointerException", "RIBOSOMAL_BASES is null")
+                        })?
+                    }
+                };
+                *counter = counter.wrapping_add(1);
             }
         }
-        if !r.getSupplementaryAlignmentFlag() && exon && genes.len() == 1 {
-            let gene = &s.annotation.genes[genes[0]];
-            let first = !paired
-                || r.getFirstOfPairFlag()
-                    .map_err(|e| pair_error(ch, e.into()))?;
-            let agrees = r.getReadNegativeStrandFlag() == gene.negative;
-            if let Some(expected) = s.first_agrees {
-                if agrees == (first == expected) {
-                    m.correct += 1;
+        if !rec.getSupplementaryAlignmentFlag() && overlapsExon && genes.len() == 1 {
+            let gene = &genes[0];
+            let agrees = rec.getReadNegativeStrandFlag() == gene.isNegativeStrand();
+            let first = !paired || rec.getFirstOfPairFlag().map_err(record_failure)?;
+            if options.strandSpecificity != StrandSpecificity::NONE {
+                let firstAgrees =
+                    options.strandSpecificity == StrandSpecificity::FIRST_READ_TRANSCRIPTION_STRAND;
+                let counter = if agrees == (first == firstAgrees) {
+                    &mut metrics.CORRECT_STRAND_READS
                 } else {
-                    m.incorrect += 1;
-                }
+                    &mut metrics.INCORRECT_STRAND_READS
+                };
+                *counter = counter.wrapping_add(1)
             }
             if first {
                 let (proper, left, right) = if !paired {
                     (true, start, end)
-                } else if mate_unmapped {
+                } else if mateUnmapped {
                     (false, 0, 0)
                 } else {
-                    let mate = SAMUtils::getMateCigar(r)
-                        .map_err(|e| exception(ch, e.className(), Some(e.getMessage())))?;
-                    let length = mate.map_or(r.getReadLength(), |c| c.getReferenceLength());
-                    let pos = r.getMateAlignmentStart();
-                    let fr = r.getReferenceName() == r.getMateReferenceName()
-                        && SamPairUtil::getPairOrientation(r).map_err(|e| pair_error(ch, e))?
+                    let cigar = SAMUtils::getMateCigar(rec)
+                        .map_err(|e| failure(e.className(), e.getMessage()))?;
+                    let length = cigar.map_or(rec.getReadLength(), |c| c.getReferenceLength());
+                    let mateStart = rec.getMateAlignmentStart();
+                    let fr = rec.getReferenceName() == rec.getMateReferenceName()
+                        && SamPairUtil::getPairOrientation(rec)
+                            .map_err(|e| failure(e.className(), e.getMessage()))?
                             == PairOrientation::FR;
-                    (fr, start.min(pos), end.max(pos + length - 1))
+                    (
+                        fr,
+                        start.min(mateStart),
+                        end.max(mateStart.wrapping_add(length).wrapping_sub(1)),
+                    )
                 };
-                if !proper || left < gene.start || right > gene.end {
-                    m.unexplained += 1;
+                let counter = if !proper || left < gene.getStart() || right > gene.getEnd() {
+                    &mut metrics.NUM_UNEXPLAINED_READS
                 } else if agrees {
-                    m.r1 += 1;
+                    &mut metrics.NUM_R1_TRANSCRIPT_STRAND_READS
                 } else {
-                    m.r2 += 1;
-                }
+                    &mut metrics.NUM_R2_TRANSCRIPT_STRAND_READS
+                };
+                *counter = counter.wrapping_add(1)
             }
         }
         Ok(())
     }
-
-    fn pick<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        s: &Settings,
-        order: &mut RnaOrder,
-        merged: &mut BTreeMap<usize, Vec<i32>>,
-    ) -> Result<Vec<(usize, usize)>, Fault> {
-        let tx = &s.annotation.transcripts;
-        let mut steps = vec![];
-        // getAll() includes every gene. Only genes reached by an alignment
-        // block need their isoforms populated. Preserve both insertion orders.
-        for gene in &s.annotation.genes {
-            steps.push(RnaStep::Gene(gene.key()));
-            for &id in &gene.transcripts {
-                if self.coverage.contains_key(&id) {
-                    let t = &tx[id];
-                    steps.push(RnaStep::Transcript(
-                        id,
-                        JavaString::of(&t.name),
-                        [t.start, t.end, t.coding_start, t.coding_end],
-                        &t.exons,
-                    ));
-                }
+    fn finish(&mut self) -> JResult<()> {
+        let m = &mut self.metrics;
+        if m.PF_ALIGNED_BASES > 0 {
+            let aligned = m.PF_ALIGNED_BASES as f64;
+            if let Some(r) = m.RIBOSOMAL_BASES {
+                m.PCT_RIBOSOMAL_BASES = Some(r as f64 / aligned)
             }
+            m.PCT_CODING_BASES = m.CODING_BASES as f64 / aligned;
+            m.PCT_UTR_BASES = m.UTR_BASES as f64 / aligned;
+            m.PCT_INTRONIC_BASES = m.INTRONIC_BASES as f64 / aligned;
+            m.PCT_INTERGENIC_BASES = m.INTERGENIC_BASES as f64 / aligned;
+            m.PCT_MRNA_BASES = m.PCT_CODING_BASES + m.PCT_UTR_BASES;
+            m.PCT_USABLE_BASES =
+                m.CODING_BASES.wrapping_add(m.UTR_BASES) as f64 / m.PF_BASES as f64;
         }
-        steps.push(RnaStep::Loaded);
-        for run in &self.runs {
-            steps.push(RnaStep::Overlaps(
-                run.gene,
-                run.start,
-                run.end,
-                run.blocks,
-                run.repeats,
-            ));
+        if m.CORRECT_STRAND_READS > 0 || m.INCORRECT_STRAND_READS > 0 {
+            m.PCT_CORRECT_STRAND_READS = m.CORRECT_STRAND_READS as f64
+                / m.CORRECT_STRAND_READS
+                    .wrapping_add(m.INCORRECT_STRAND_READS) as f64;
         }
-        steps.push(RnaStep::Candidates);
-        let candidates = order.apply(ch, &s.caps, &steps)?;
-        steps.clear();
-
-        // Equal transcripts can have different parents and exons. Stock adds
-        // their coverage to the array allocated by the first successful put.
-        let aliases: BTreeMap<_, _> = candidates.owners.into_iter().collect();
-        for (&id, &owner) in &aliases {
-            let total = merged
-                .entry(owner)
-                .or_insert_with(|| self.coverage[&owner].clone());
-            for (i, &n) in self.coverage[&id].iter().enumerate() {
-                if n != 0 {
-                    let len = total.len();
-                    let val = total.get_mut(i).ok_or_else(|| {
-                        exception(
-                            ch,
-                            "java.lang.ArrayIndexOutOfBoundsException",
-                            Some(format!("Index {i} out of bounds for length {len}")),
-                        )
-                    })?;
-                    *val = val.wrapping_add(n);
-                }
-            }
+        let examined = m
+            .NUM_R1_TRANSCRIPT_STRAND_READS
+            .wrapping_add(m.NUM_R2_TRANSCRIPT_STRAND_READS);
+        if examined > 0 {
+            m.PCT_R1_TRANSCRIPT_STRAND_READS =
+                m.NUM_R1_TRANSCRIPT_STRAND_READS as f64 / examined as f64;
+            m.PCT_R2_TRANSCRIPT_STRAND_READS =
+                m.NUM_R2_TRANSCRIPT_STRAND_READS as f64 / examined as f64
         }
-        let avg = |id: usize| {
-            let owner = aliases.get(&id).unwrap_or(&id);
-            mean(merged.get(owner).unwrap_or_else(|| &self.coverage[owner]))
-        };
-        for ids in candidates.ids.chunk_by(|&a, &b| tx[a].gene == tx[b].gene) {
-            let mut best = None;
-            for &id in ids {
-                if tx[id].length < s.minimum.max(s.end_bias) {
-                    continue;
-                }
-                let m = avg(id);
-                if m >= 1. && best.is_none_or(|(_, high)| m > high) {
-                    best = Some((id, m));
-                }
-            }
-            steps.push(RnaStep::Best(best));
-        }
-        steps.push(RnaStep::Rank);
-        let mut best = order.apply(ch, &s.caps, &steps)?;
-        steps.clear();
-        best.means.sort_by(f64::total_cmp);
-        let cutoff = best
-            .means
-            .get(best.means.len().saturating_sub(1001))
-            .copied()
-            .unwrap_or(0.);
-        for id in best.ids {
-            if avg(id) >= cutoff {
-                steps.push(RnaStep::Select(id));
-            }
-        }
-        steps.push(RnaStep::Selected);
-        Ok(order.apply(ch, &s.caps, &steps)?.owners)
+        Ok(())
     }
-
-    pub fn compute<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        s: &Settings,
-    ) -> Result<([f64; 4], Vec<f64>), Fault> {
-        let mut merged = BTreeMap::new();
-        let mut order = RnaOrder::default();
-        let result = self.pick(ch, s, &mut order, &mut merged);
-        order.release(ch)?;
-        let chosen = result?;
-        let count = chosen.len() as f64;
-        if chosen.is_empty() {
-            return Ok(([0.; 4], vec![]));
-        }
-        let mut normalized = vec![0.; 101];
-        let mut variances = vec![];
-        let mut means = vec![];
-        let mut five = vec![];
-        let mut three = vec![];
-        let mut ratio = vec![];
-        for (id, owner) in chosen {
-            let tx = &s.annotation.transcripts[id];
-            let mut cov = merged
-                .remove(&owner)
-                .unwrap_or_else(|| self.coverage[&owner].clone());
-            if s.annotation.genes[tx.gene].negative {
-                cov.reverse();
-            }
-            let avg = mean(&cov);
-            let squares = cov
-                .iter()
-                .map(|&v| f64::from(v) * f64::from(v))
-                .sum::<f64>();
-            variances.push(squares / cov.len() as f64 - avg * avg);
-            means.push(avg);
-            let a = mean(&cov[..s.end_bias]);
-            let b = mean(&cov[cov.len() - s.end_bias..]);
-            five.push(a / avg);
-            three.push(b / avg);
-            ratio.push(if b.abs() > 0.000001 { a / b } else { 0. });
-            let last = (cov.len() - 1) as f64;
-            for (percent, bin) in normalized.iter_mut().enumerate() {
-                let p = percent as f64 / 100.;
-                let start = (last * (p - 0.005)).max(0.) as usize;
-                let end = (last * (p + 0.005)).min(last) as usize;
-                *bin += mean(&cov[start..=end]) / avg / count;
-            }
-        }
-        let stddev = functions::math(ch, &s.caps, Function::Sqrt, &variances)?;
-        let cv = stddev
-            .into_iter()
-            .zip(means)
-            .map(|(sd, m)| sd / m)
-            .collect();
-        Ok((
-            [median(cv), median(five), median(three), median(ratio)],
-            normalized,
-        ))
+    fn addMetricsToFile(&mut self, file: Option<&mut Self::File>) -> JResult<()> {
+        let hist = self.computeCoverageMetrics()?;
+        let file=file.ok_or_else(||failure("java.lang.NullPointerException",r#"Cannot invoke "htsjdk.samtools.metrics.MetricsFile.addMetric(htsjdk.samtools.metrics.MetricBase)" because "file" is null"#))?;
+        file.addMetric(self.metrics.to_metric_base());
+        file.addHistogram(hist);
+        Ok(())
     }
-}
-
-fn mean(values: &[i32]) -> f64 {
-    values.iter().map(|&v| f64::from(v)).sum::<f64>() / values.len() as f64
-}
-
-fn median(mut values: Vec<f64>) -> f64 {
-    values.sort_by(f64::total_cmp);
-    (values[(values.len() - 1) / 2] + values[values.len() / 2]) / 2.
 }

@@ -390,34 +390,6 @@ pub fn running_in_gatk_lite_docker<T: Transport>(ch: &mut Channel<T>) -> Result<
     Ok(runtime::property(ch, GATK_LITE_DOCKER_ENV_VAR)?
         .is_some_and(|s| parse_boolean(&s.to_string_lossy())))
 }
-pub(crate) struct Process;
-impl<T: Transport> RService<T> for Process {
-    fn resource_to_temp_file(
-        &mut self,
-        ch: &mut Channel<T>,
-        resource: &str,
-    ) -> Result<Option<JavaString>, Fault> {
-        if stock_script(resource).is_none() {
-            return Ok(None);
-        }
-        RExecutor::default()
-            .writeScriptFile(Some(&JStr::from(resource)))
-            .map(|file| Some(JavaString::of(&file.to_string_lossy())))
-            .map_err(|e| transport_error(ch, &e))
-    }
-    fn execute(&mut self, ch: &mut Channel<T>, command: &[JavaString]) -> Result<i32, Fault> {
-        let values = command
-            .iter()
-            .map(|x| JStr::from_slice(x.units()))
-            .collect::<Vec<_>>();
-        run(&values).map_err(|e| transport_error(ch, &e))
-    }
-    fn delete_file(&mut self, _: &mut Channel<T>, path: &JavaString) -> Result<(), Fault> {
-        IOUtil::deleteFiles([path.to_string_lossy()]);
-        Ok(())
-    }
-}
-
 // Picard 3.5.0, src/main/resources. See licenses/picard-LICENSE.txt.
 // Each entry is the original UTF-8 text. The digest covers every byte,
 // including trailing spaces and the final line terminator.

@@ -44,9 +44,23 @@ use rupicard_core::picard::cmdline::command_line_program::{
 };
 use rupicard_core::picard::fastq::bam_to_bfq::BamToBfq;
 use rupicard_core::picard::flow::flow_based_argument_collection::FlowBasedArgumentCollection;
+use rupicard_core::picard::illumina::collect_illumina_basecalling_metrics::CollectIlluminaBasecallingMetrics;
+use rupicard_core::picard::illumina::quality::collect_hi_seq_x_pf_fail_metrics::CollectHiSeqXPfFailMetrics;
+use rupicard_core::picard::illumina::{
+    check_illumina_directory::CheckIlluminaDirectory, parser::illumina_data_type::IlluminaDataType,
+};
+use rupicard_core::picard::illumina::{
+    collect_illumina_lane_metrics::{CollectIlluminaLaneMetrics, validation_policy},
+    parser::read_structure::ReadStructure,
+};
 use rupicard_core::picard::sam::add_comments_to_bam::AddCommentsToBam;
 use rupicard_core::picard::sam::calculate_read_group_checksum::CalculateReadGroupChecksum;
 use rupicard_core::picard::sam::downsample_sam::DownsampleSam;
+use rupicard_core::picard::sam::sam_error_metric::{
+    collect_sam_error_metrics::{CollectSamErrorMetrics, DEFAULT_DIRECTIVES},
+    error_type::ErrorType,
+    read_base_stratification::Stratifier,
+};
 use rupicard_core::picard::sam::{
     add_oa_tag::AddOATag,
     add_or_replace_read_groups::AddOrReplaceReadGroups,
@@ -88,9 +102,9 @@ use rupicard_core::picard::util::{
     scatter_intervals_by_ns::ScatterIntervalsByNs,
 };
 use rupicard_core::picard::{
-    cmdline::{
-        command_line_program::{NativeResult, configure_native, local_path},
-        command_line_syntax_translater::report_syntax,
+    cmdline::command_line_program::{
+        CommandLineProgram, NativeProgram, NativeResult, ParsedLaunch, ParserKind, ParserSession,
+        local_path,
     },
     reference::{
         extract_sequences::ExtractSequences, non_n_fasta_size::NonNFastaSize,
@@ -124,6 +138,18 @@ use rupicard_core::picard::{util::liftover_utils::LiftoverUtils, vcf::liftover_v
 use std::{collections::BTreeMap, path::Path};
 
 use rupicard_core::picard::cmdline::picard_command_line::PicardCommandLine;
+use rupicard_core::picard::{
+    analysis::{
+        collect_rna_seq_metrics::CollectRnaSeqMetrics,
+        directed::rna_seq_metrics_collector::StrandSpecificity,
+    },
+    illumina::mark_illumina_adapters::MarkIlluminaAdapters,
+    sam::{
+        markduplicates::mark_duplicates_with_mate_cigar::MarkDuplicatesWithMateCigar,
+        merge_sam_files::MergeSamFiles,
+    },
+    util::illumina_util::IlluminaAdapterPair,
+};
 
 use crate::argschema::ArgDef;
 use std::{collections::HashSet, fs};
@@ -152,6 +178,14 @@ fn legacy_name(key: &str) -> &str {
     }
 }
 
+const ADAPTER_COMMAND: &str = "MarkIlluminaAdapters";
+const MATE_CIGAR: &str = "MarkDuplicatesWithMateCigar";
+const SAM_ERROR: &str = "CollectSamErrorMetrics";
+use rupicard_core::picard::illumina::{
+    distance_metric::DistanceMetric, extract_illumina_barcodes::ExtractIlluminaBarcodes,
+};
+const EXTRACT_COMMAND: &str = "ExtractIlluminaBarcodes";
+const HISEQ_COMMAND: &str = "CollectHiSeqXPfFailMetrics";
 const ELC: &str = "EstimateLibraryComplexity";
 const MARK_DUPLICATES: &str = "MarkDuplicates";
 const TILE_SAMPLE: &str = "PositionBasedDownsampleSam";
@@ -174,7 +208,10 @@ fn wgs_command(tool: &str) -> bool {
 }
 
 fn mate_command(tool: &str) -> bool {
-    matches!(tool, ELC | MARK_DUPLICATES | SIMPLE_MATE | UMI_MATE)
+    matches!(
+        tool,
+        ELC | MATE_CIGAR | MARK_DUPLICATES | SIMPLE_MATE | UMI_MATE
+    )
 }
 
 // These tools share the optical duplicate argument collection. Even
@@ -200,6 +237,10 @@ fn mate_default<'a>(tool: &'a str, key: &str) -> Option<&'a str> {
         | "FLOW_SKIP_FIRST_N_FLOWS" => "0",
         "FLOW_EFFECTIVE_QUALITY_THRESHOLD" => "15",
         // MarkDuplicates() overrides the abstract parent's default.
+        "MINIMUM_DISTANCE" => "-1",
+        "SKIP_PAIRS_WITH_NO_MATE_CIGAR" => "true",
+        "BLOCK_SIZE" => "100000",
+        "DUPLICATE_SCORING_STRATEGY" if tool == MATE_CIGAR => "TOTAL_MAPPED_REFERENCE_LENGTH",
         "DUPLICATE_SCORING_STRATEGY" => "SUM_OF_BASE_QUALITIES",
         "PROGRAM_RECORD_ID" => "MarkDuplicates",
         "PROGRAM_GROUP_NAME" => tool,
@@ -208,6 +249,10 @@ fn mate_default<'a>(tool: &'a str, key: &str) -> Option<&'a str> {
         "MAX_OPTICAL_DUPLICATE_SET_SIZE" => "300000",
         _ => return None,
     })
+}
+
+fn extraction_command(tool: &str) -> bool {
+    matches!(tool, "IdentifyContaminant" | "ExtractFingerprint")
 }
 
 fn mate_number_error(key: &str, kind: &str, value: &str, legacy: bool) -> String {
@@ -247,6 +292,9 @@ fn mate_null_error(field: &ArgDef, legacy: bool) -> String {
         | "READ2_TRIM"
         | "INCLUDE_NON_PRIMARY_ALIGNMENTS" => "picard.sam.SamToFastq",
         "CREATE_MD5_FILE" | "COMPRESSION_LEVEL" => "picard.cmdline.CommandLineProgram",
+        "MINIMUM_DISTANCE" | "SKIP_PAIRS_WITH_NO_MATE_CIGAR" | "BLOCK_SIZE" => {
+            "picard.sam.markduplicates.MarkDuplicatesWithMateCigar"
+        }
         "ADD_PG_TAG_TO_READS" => "picard.sam.util.PGTagArgumentCollection",
         "MAX_EDIT_DISTANCE_TO_JOIN" | "ALLOW_MISSING_UMIS" => {
             "picard.sam.markduplicates.UmiAwareMarkDuplicatesWithMateCigar"
@@ -410,8 +458,36 @@ fn legacy_arguments<'a>(
             if from_file {
                 continue;
             }
+            if fields
+                .first()
+                .is_some_and(|d| d.tool == "ClusterCrosscheckMetrics")
+            {
+                return Err(format!("ERROR: Unrecognized option: {name}").into());
+            }
             return Err(format!("Unrecognized option: {name}").into());
         };
+        if field.tool == "ClusterCrosscheckMetrics" && raw == "null" && field.long == "INPUT" {
+            return Err(format!("ERROR: non-null value must be provided for '{name}'.").into());
+        }
+        if field.tool == "CollectIlluminaBasecallingMetrics" {
+            let name = name.to_ascii_uppercase();
+            if raw == "null"
+                && matches!(
+                    field.long.as_str(),
+                    "BASECALLS_DIR" | "LANE" | "READ_STRUCTURE"
+                )
+            {
+                return Err(format!("non-null value must be provided for '{name}'.").into());
+            }
+            if !from_file
+                && !field.collection
+                && result
+                    .iter()
+                    .any(|a| !a.from_file && a.field.long == field.long)
+            {
+                return Err(format!("Option '{name}' cannot be specified more than once.").into());
+            }
+        }
         if field.tool == TILE_SAMPLE
             && raw == "null"
             && matches!(field.long.as_str(), "INPUT" | "OUTPUT" | "FRACTION")
@@ -560,7 +636,10 @@ fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<
                 }));
             } else if !positional.is_empty() {
                 if fields.first().is_some_and(|d| {
-                    d.tool == TILE_SAMPLE || to_fastq(&d.tool) || mate_command(&d.tool)
+                    d.tool == TILE_SAMPLE
+                        || to_fastq(&d.tool)
+                        || mate_command(&d.tool)
+                        || extraction_command(&d.tool)
                 }) {
                     return Err(format!("Illegal argument value: Positional arguments were provided ',{}}}' but no positional argument is defined for this tool.", positional.iter().map(|s|s.as_str()).collect::<Vec<_>>().join(",")).into());
                 }
@@ -573,14 +652,45 @@ fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<
     }
 }
 impl Options {
+    #[cfg(test)]
     fn parse(schema: &ArgSchema, tool: &str, args: &[String]) -> NativeResult<Self> {
-        let fields = schema.tool(tool);
         let legacy =
             args.iter().all(|t| !t.starts_with('-')) && args.iter().any(|t| t.contains('='));
+        Self::parse_with(schema, tool, args, legacy)
+    }
+    fn parse_with(
+        schema: &ArgSchema,
+        tool: &str,
+        args: &[String],
+        legacy: bool,
+    ) -> NativeResult<Self> {
+        let fields = schema.tool(tool);
         let mut parsed = Self {
             legacy,
             ..Self::default()
         };
+        if tool == "CollectMultipleMetrics" {
+            use rupicard_core::picard::analysis::collect_multiple_metrics::Program;
+            parsed.values.insert(
+                "PROGRAM".into(),
+                Program::DEFAULT.iter().map(ToString::to_string).collect(),
+            );
+        }
+        if tool == ADAPTER_COMMAND {
+            parsed.values.insert(
+                "ADAPTERS".into(),
+                MarkIlluminaAdapters::DEFAULTS
+                    .into_iter()
+                    .map(|v| v.name().to_owned())
+                    .collect(),
+            );
+        }
+        if tool == SAM_ERROR {
+            parsed.values.insert(
+                "ERROR_METRICS".into(),
+                DEFAULT_DIRECTIVES.map(str::to_owned).into(),
+            );
+        }
         if tool == "CollectAlignmentSummaryMetrics" {
             let adapters = DEFAULT_ADAPTER_SEQUENCE.read().unwrap();
             let values = adapters
@@ -604,6 +714,7 @@ impl Options {
         if matches!(
             tool,
             "CollectInsertSizeMetrics"
+                | "CollectMultipleMetrics"
                 | "CollectAlignmentSummaryMetrics"
                 | "CollectGcBiasMetrics"
                 | "CollectRrbsMetrics"
@@ -680,13 +791,300 @@ impl Options {
         } in arguments
         {
             let key = &field.long;
+            if tool == "CheckIlluminaDirectory" {
+                let label = if legacy {
+                    args.iter()
+                        .filter_map(|s| s.split_once('='))
+                        .map(|(k, _)| k)
+                        .rfind(|k| {
+                            key.eq_ignore_ascii_case(k)
+                                || field.aliases.iter().any(|x| x.eq_ignore_ascii_case(k))
+                        })
+                        .unwrap_or(key)
+                } else {
+                    key
+                };
+                if !field.collection && legacy && explicit.contains(key) {
+                    return Err(
+                        format!("Option '{label}' cannot be specified more than once.").into(),
+                    );
+                }
+                if raw == "null" && !field.collection {
+                    if matches!(key.as_str(), "FAKE_FILES" | "LINK_LOCS") {
+                        explicit.insert(key);
+                        parsed.values.remove(key);
+                        parsed.supplied.insert(key.clone(), vec![raw]);
+                        continue;
+                    }
+                    if legacy && matches!(key.as_str(), "BASECALLS_DIR" | "READ_STRUCTURE") {
+                        return Err(
+                            format!("non-null value must be provided for '{label}'.").into()
+                        );
+                    }
+                }
+            }
+            if tool == "ClusterCrosscheckMetrics" && key == "LOD_THRESHOLD" {
+                if raw == "null" {
+                    return Err(if legacy { "java.lang.IllegalArgumentException: Can not set double field picard.fingerprint.ClusterCrosscheckMetrics.LOD_THRESHOLD to null value" } else { "Illegal argument value: Argument 'LOD/LOD_THRESHOLD' is not a nullable argument type." }.into());
+                }
+                if parse_native_double(&raw).is_err() {
+                    return Err(if legacy {format!("ERROR: Problem constructing Double from the string '{raw}'.")}else{ format!("Argument LOD_THRESHOLD has a bad value: {raw}. Failure constructing 'Double' from the string '{raw}'.") }.into());
+                }
+            }
+            if tool == "CollectIlluminaLaneMetrics" && legacy && !field.collection {
+                let label = args
+                    .iter()
+                    .filter_map(|s| s.split_once('='))
+                    .map(|(k, _)| k)
+                    .rfind(|k| {
+                        key.eq_ignore_ascii_case(k)
+                            || field.aliases.iter().any(|x| x.eq_ignore_ascii_case(k))
+                    })
+                    .unwrap_or(key);
+                if explicit.contains(key) {
+                    return Err(
+                        format!("Option '{label}' cannot be specified more than once.").into(),
+                    );
+                }
+                if raw == "null"
+                    && matches!(
+                        key.as_str(),
+                        "RUN_DIRECTORY" | "OUTPUT_PREFIX" | "OUTPUT_DIRECTORY"
+                    )
+                {
+                    return Err(format!("non-null value must be provided for '{label}'.").into());
+                }
+            }
+            if tool == ADAPTER_COMMAND {
+                let label = if legacy {
+                    args.iter()
+                        .filter_map(|s| s.split_once('='))
+                        .map(|(k, _)| k)
+                        .rfind(|k| {
+                            key.eq_ignore_ascii_case(k)
+                                || field.aliases.iter().any(|x| x.eq_ignore_ascii_case(k))
+                        })
+                        .unwrap_or(key)
+                } else {
+                    key
+                };
+                if !field.collection && legacy && explicit.contains(key) {
+                    return Err(
+                        format!("Option '{label}' cannot be specified more than once.").into(),
+                    );
+                }
+                if raw == "null" && !field.collection {
+                    if matches!(
+                        key.as_str(),
+                        "PAIRED_RUN" | "FIVE_PRIME_ADAPTER" | "THREE_PRIME_ADAPTER" | "OUTPUT"
+                    ) {
+                        explicit.insert(key);
+                        parsed.values.remove(key);
+                        parsed
+                            .supplied
+                            .insert(key.clone(), if legacy { vec![raw] } else { Vec::new() });
+                        continue;
+                    }
+                    if legacy && matches!(key.as_str(), "INPUT" | "METRICS") {
+                        return Err(
+                            format!("non-null value must be provided for '{label}'.").into()
+                        );
+                    }
+                    if matches!(
+                        key.as_str(),
+                        "MIN_MATCH_BASES_SE"
+                            | "MIN_MATCH_BASES_PE"
+                            | "MAX_ERROR_RATE_SE"
+                            | "MAX_ERROR_RATE_PE"
+                            | "ADAPTER_TRUNCATION_LENGTH"
+                            | "PRUNE_ADAPTER_LIST_AFTER_THIS_MANY_ADAPTERS_SEEN"
+                            | "NUM_ADAPTERS_TO_KEEP"
+                    ) {
+                        if !legacy {
+                            return Err(mate_null_error(field, false).into());
+                        }
+                        let t = if field.java_type == "java.lang.Integer" {
+                            "int"
+                        } else {
+                            "double"
+                        };
+                        return Err(format!("java.lang.IllegalArgumentException: Can not set {t} field picard.illumina.MarkIlluminaAdapters.{key} to null value").into());
+                    }
+                } else if field.java_type == "java.lang.Double" {
+                    parse_native_double(&raw)
+                        .map_err(|_| mate_number_error(key, "Double", &raw, legacy))?;
+                }
+            }
+            if tool == EXTRACT_COMMAND {
+                let alias = field.aliases.first().map_or(key.as_str(), String::as_str);
+                let label = if legacy {
+                    args.iter()
+                        .filter_map(|s| s.split_once('='))
+                        .map(|(name, _)| name)
+                        .rfind(|k| key.eq_ignore_ascii_case(k) || alias.eq_ignore_ascii_case(k))
+                        .unwrap_or(key)
+                } else {
+                    key
+                };
+                if legacy && !field.collection && explicit.contains(key) {
+                    return Err(
+                        format!("Option '{label}' cannot be specified more than once.").into(),
+                    );
+                }
+                if raw == "null" && !field.collection {
+                    if legacy && key == "BARCODE_FILE" {
+                        return Err(
+                            format!("non-null value must be provided for '{label}'.").into()
+                        );
+                    }
+                    if matches!(key.as_str(), "BASECALLS_DIR" | "READ_STRUCTURE") {
+                        if legacy {
+                            return Err(
+                                format!("non-null value must be provided for '{label}'.").into()
+                            );
+                        }
+                        return Err(format!(
+                            r#"Non "null" value must be provided for '{alias}/{key}'"#
+                        )
+                        .into());
+                    }
+                    if matches!(
+                        key.as_str(),
+                        "NUM_PROCESSORS"
+                            | "MINIMUM_QUALITY"
+                            | "MAX_MISMATCHES"
+                            | "MIN_MISMATCH_DELTA"
+                            | "MAX_NO_CALLS"
+                            | "MINIMUM_BASE_QUALITY"
+                            | "COMPRESS_OUTPUTS"
+                    ) {
+                        if !legacy {
+                            let name = if alias == key {
+                                key.clone()
+                            } else {
+                                format!("{alias}/{key}")
+                            };
+                            return Err(format!("Illegal argument value: Argument '{name}' is not a nullable argument type.").into());
+                        }
+                        let kind = if field.flag { "boolean" } else { "int" };
+                        let owner = if key == "NUM_PROCESSORS" {
+                            "ExtractIlluminaBarcodes"
+                        } else {
+                            "ExtractBarcodesProgram"
+                        };
+                        return Err(format!("java.lang.IllegalArgumentException: Can not set {kind} field picard.illumina.{owner}.{key} to null value").into());
+                    }
+                    if key == "DISTANCE_MODE" {
+                        parsed
+                            .supplied
+                            .insert(key.clone(), if legacy { vec![raw] } else { vec![] });
+                        continue;
+                    }
+                }
+                if key == "DISTANCE_MODE" && !DistanceMetric::VALUES.iter().any(|m| m.name() == raw)
+                {
+                    let problem = format!("'{raw}' is not a valid value for DistanceMetric.");
+                    if legacy {
+                        return Err(problem.into());
+                    }
+                    let allowed = DistanceMetric::VALUES
+                        .iter()
+                        .map(|m| format!("{} ({})", m.name(), m.get_help_doc()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    return Err(format!("Argument DISTANCE_MODE has a bad value: {raw}. {problem} Allowed values are {allowed}").into());
+                }
+            }
+            if tool == HISEQ_COMMAND {
+                let label = if legacy {
+                    args.iter()
+                        .filter_map(|s| s.split_once('='))
+                        .map(|(k, _)| k)
+                        .rfind(|k| {
+                            key.eq_ignore_ascii_case(k)
+                                || field.aliases.iter().any(|x| x.eq_ignore_ascii_case(k))
+                        })
+                        .unwrap_or(key)
+                } else {
+                    key
+                };
+                if !field.collection && legacy && explicit.contains(key) {
+                    return Err(
+                        format!("Option '{label}' cannot be specified more than once.").into(),
+                    );
+                }
+                if raw == "null" {
+                    if legacy && matches!(key.as_str(), "BASECALLS_DIR" | "LANE" | "OUTPUT") {
+                        return Err(
+                            format!("non-null value must be provided for '{label}'.").into()
+                        );
+                    }
+                    if matches!(
+                        key.as_str(),
+                        "PROB_EXPLICIT_READS" | "NUM_PROCESSORS" | "N_CYCLES"
+                    ) {
+                        if !legacy {
+                            return Err(mate_null_error(field, false).into());
+                        }
+                        let t = if field.java_type == "java.lang.Integer" {
+                            "int"
+                        } else {
+                            "double"
+                        };
+                        return Err(format!("java.lang.IllegalArgumentException: Can not set {t} field picard.illumina.quality.CollectHiSeqXPfFailMetrics.{key} to null value").into());
+                    }
+                } else if field.java_type == "java.lang.Double" {
+                    parse_native_double(&raw)
+                        .map_err(|_| mate_number_error(key, "Double", &raw, legacy))?;
+                }
+            }
+            if tool == SAM_ERROR && raw != "null" {
+                match field.java_type.as_str() {
+                    "java.lang.Double" => {
+                        parse_native_double(&raw)
+                            .map_err(|_| mate_number_error(key, "Double", &raw, legacy))?;
+                    }
+                    "java.lang.Long" => {
+                        raw.parse::<i64>()
+                            .map_err(|_| mate_number_error(key, "Long", &raw, legacy))?;
+                    }
+                    _ => {}
+                }
+            }
             if !field.collection {
                 if explicit.contains(key) {
-                    if matches!(tool, "CompareSAMs" | TILE_SAMPLE | "MergeBamAlignment")
+                    if matches!(
+                        tool,
+                        "CompareSAMs"
+                            | TILE_SAMPLE
+                            | "MergeBamAlignment"
+                            | "CollectIlluminaLaneMetrics"
+                            | "CheckIlluminaDirectory"
+                            | ADAPTER_COMMAND
+                            | EXTRACT_COMMAND
+                            | HISEQ_COMMAND
+                            | SAM_ERROR
+                    ) || extraction_command(tool)
+                        || (tool == "CollectIlluminaBasecallingMetrics" && !legacy)
                         || to_fastq(tool)
                         || mate_command(tool)
                     {
                         if legacy {
+                            let key = if tool == SAM_ERROR {
+                                args.iter()
+                                    .filter_map(|s| s.split_once('='))
+                                    .map(|(k, _)| k)
+                                    .rfind(|k| {
+                                        key.eq_ignore_ascii_case(k)
+                                            || field
+                                                .aliases
+                                                .iter()
+                                                .any(|x| x.eq_ignore_ascii_case(k))
+                                    })
+                                    .unwrap_or(key)
+                            } else {
+                                key.as_str()
+                            };
                             return Err(format!(
                                 "Option '{key}' cannot be specified more than once."
                             )
@@ -706,11 +1104,36 @@ impl Options {
                 parsed.values.remove(key);
                 parsed.supplied.remove(key);
             }
+            if tool == SAM_ERROR && legacy && raw == "null" {
+                let primitive = match key.as_str() {
+                    "MIN_BASE_Q"
+                    | "MIN_MAPPING_Q"
+                    | "PRIOR_Q"
+                    | "LONG_HOMOPOLYMER"
+                    | "LOCATION_BIN_SIZE"
+                    | "PROGRESS_STEP_INTERVAL" => Some("int"),
+                    "PROBABILITY" => Some("double"),
+                    "MAX_LOCI" => Some("long"),
+                    "INTERVAL_ITERATOR" => Some("boolean"),
+                    _ => None,
+                };
+                if let Some(ty) = primitive {
+                    return Err(format!("java.lang.IllegalArgumentException: Can not set {ty} field picard.sam.SamErrorMetric.CollectSamErrorMetrics.{key} to null value").into());
+                }
+            }
             if raw == "null"
                 && tool == "BamToBfq"
                 && (key == "READ_CHUNK_SIZE" || (legacy && key == "INCLUDE_NON_PF_READS"))
             {
                 parsed.supplied.insert(key.clone(), vec![raw]);
+                continue;
+            }
+            if raw == "null"
+                && tool == "CollectIlluminaBasecallingMetrics"
+                && !legacy
+                && !field.has_default
+            {
+                parsed.supplied.insert(key.clone(), Vec::new());
                 continue;
             }
             if raw == "null" && tool == "DownsampleSam" && key == "RANDOM_SEED" {
@@ -766,6 +1189,130 @@ impl Options {
                 parsed.supplied.insert(key.clone(), vec![]);
                 continue;
             }
+            if matches!(
+                tool,
+                "CrosscheckFingerprints" | "CrosscheckReadGroupFingerprints"
+            ) {
+                let primitive = match key.as_str() {
+                    "NUM_THREADS"
+                    | "EXIT_CODE_WHEN_MISMATCH"
+                    | "EXIT_CODE_WHEN_NO_VALID_CHECKS" => Some("int"),
+                    "LOD_THRESHOLD"
+                    | "GENOTYPING_ERROR_RATE"
+                    | "LOSS_OF_HET_RATE"
+                    | "MAX_EFFECT_OF_EACH_HAPLOTYPE_BLOCK" => Some("double"),
+                    "REQUIRE_INDEX_FILES"
+                    | "CALCULATE_TUMOR_AWARE_RESULTS"
+                    | "ALLOW_DUPLICATE_READS"
+                    | "OUTPUT_ERRORS_ONLY"
+                    | "EXPECT_ALL_GROUPS_TO_MATCH"
+                    | "TEST_INPUT_READABILITY"
+                    | "CROSSCHECK_SAMPLES"
+                    | "CROSSCHECK_LIBRARIES"
+                    | "EXPECT_ALL_READ_GROUPS_TO_MATCH" => Some("boolean"),
+                    _ => None,
+                };
+                if raw == "null" && matches!(key.as_str(), "CROSSCHECK_BY" | "CROSSCHECK_MODE") {
+                    parsed
+                        .supplied
+                        .insert(key.clone(), if legacy { vec![raw] } else { Vec::new() });
+                    continue;
+                }
+                if let Some(kind) = primitive {
+                    if raw == "null" {
+                        if !legacy {
+                            return Err(format!("Illegal argument value: Argument '{key}' is not a nullable argument type.").into());
+                        }
+                        let owner = if matches!(
+                            key.as_str(),
+                            "CROSSCHECK_SAMPLES"
+                                | "CROSSCHECK_LIBRARIES"
+                                | "EXPECT_ALL_READ_GROUPS_TO_MATCH"
+                        ) {
+                            "CrosscheckReadGroupFingerprints"
+                        } else {
+                            "CrosscheckFingerprints"
+                        };
+                        return Err(format!("java.lang.IllegalArgumentException: Can not set {kind} field picard.fingerprint.{owner}.{key} to null value").into());
+                    }
+                    if kind == "double" {
+                        parse_native_double(&raw)
+                            .map_err(|_| mate_number_error(key, "Double", &raw, legacy))?;
+                    }
+                    if kind == "int" {
+                        raw.parse::<i32>()
+                            .map_err(|_| mate_number_error(key, "Integer", &raw, legacy))?;
+                    }
+                }
+            }
+            if tool == "CalculateFingerprintMetrics" {
+                if raw == "null" && key == "CALCULATE_BY" {
+                    parsed
+                        .supplied
+                        .insert(key.clone(), if legacy { vec![raw] } else { vec![] });
+                    continue;
+                }
+                if raw == "null"
+                    && matches!(
+                        key.as_str(),
+                        "GENOTYPE_LOD_THRESHOLD" | "NUMBER_OF_SAMPLING" | "TEST_INPUT_READABILITY"
+                    )
+                {
+                    if !legacy {
+                        return Err(format!("Illegal argument value: Argument '{key}' is not a nullable argument type.").into());
+                    }
+                    let kind = match key.as_str() {
+                        "GENOTYPE_LOD_THRESHOLD" => "double",
+                        "NUMBER_OF_SAMPLING" => "int",
+                        _ => "boolean",
+                    };
+                    return Err(format!("java.lang.IllegalArgumentException: Can not set {kind} field picard.fingerprint.{tool}.{key} to null value").into());
+                }
+                if key == "GENOTYPE_LOD_THRESHOLD" {
+                    parse_native_double(&raw)
+                        .map_err(|_| mate_number_error(key, "Double", &raw, legacy))?;
+                }
+                if key == "NUMBER_OF_SAMPLING" {
+                    raw.parse::<i32>()
+                        .map_err(|_| mate_number_error(key, "Integer", &raw, legacy))?;
+                }
+            }
+            if extraction_command(tool) {
+                let primitive = match key.as_str() {
+                    "CONTAMINATION" => Some("double"),
+                    "LOCUS_MAX_READS" => Some("int"),
+                    "TEST_INPUT_READABILITY"
+                    | "EXTRACT_CONTAMINATED"
+                    | "EXTRACT_CONTAMINATION"
+                    | "EXTRACT_NON_REPRESENTATIVES_TOO" => Some("boolean"),
+                    _ => None,
+                };
+                if let Some(kind) = primitive
+                    && raw == "null"
+                {
+                    if !legacy {
+                        let label = field
+                            .aliases
+                            .first()
+                            .map_or_else(|| key.clone(), |a| format!("{a}/{key}"));
+                        return Err(format!("Illegal argument value: Argument '{label}' is not a nullable argument type.").into());
+                    }
+                    return Err(format!("java.lang.IllegalArgumentException: Can not set {kind} field picard.fingerprint.{tool}.{key} to null value").into());
+                }
+                if key == "CONTAMINATION" {
+                    let value = parse_native_double(&raw)
+                        .map_err(|_| mate_number_error(key, "Double", &raw, legacy))?;
+                    // Barclay uses two ordered comparisons. NaN is checked by
+                    // the contamination model, not the range validator.
+                    if !legacy && !value.is_nan() && !(0.0..=1.0).contains(&value) {
+                        return Err(format!(
+                            "Argument CONTAMINATION has a bad value: {}. allowed range [0.0, 1.0].",
+                            native_double_text(value)
+                        )
+                        .into());
+                    }
+                }
+            }
             if raw == "null" && key != "SAM_FILES" {
                 if field.collection {
                     if !legacy && key == "INPUT" {
@@ -794,12 +1341,17 @@ impl Options {
                 }
                 continue;
             }
-            let raw = if field.java_type == "java.lang.Integer" {
+            let raw = if tool == "CollectIlluminaLaneMetrics" && key == "READ_STRUCTURE" {
+                ReadStructure::parse(Some(&raw)).and_then(|s|s.to_string_java()).map_err(|_| {
+                    if legacy {format!("Problem constructing ReadStructure from the string '{raw}'.")}
+                    else {format!("Argument READ_STRUCTURE has a bad value: {raw}. Failure constructing 'ReadStructure' from the string '{raw}'.")}
+                })?
+            } else if field.java_type == "java.lang.Integer" {
                 raw.parse::<i32>()
                     .map_err(|e|match (tool,legacy){
-                        (SIMPLE_MATE | UMI_MATE | ELC | TILE_SAMPLE | TO_FASTQ | TO_TAGS, _) => mate_number_error(key, "Integer", &raw, legacy),
-                        ("CompareSAMs",true)=>format!("Problem constructing Integer from the string '{raw}'."),
-                        ("CompareSAMs",false)=>format!("Argument {key} has a bad value: {raw}. Failure constructing 'Integer' from the string '{raw}'."),
+                        (SIMPLE_MATE | MATE_CIGAR | UMI_MATE | ELC | TILE_SAMPLE | TO_FASTQ | TO_TAGS | "CollectIlluminaBasecallingMetrics" | "ExtractFingerprint" | "IdentifyContaminant", _) => mate_number_error(key, "Integer", &raw, legacy),
+                        ("CompareSAMs" | "CheckIlluminaDirectory" | ADAPTER_COMMAND | EXTRACT_COMMAND | HISEQ_COMMAND | SAM_ERROR,true)=>format!("Problem constructing Integer from the string '{raw}'."),
+                        ("CompareSAMs" | "CheckIlluminaDirectory" | ADAPTER_COMMAND | EXTRACT_COMMAND | HISEQ_COMMAND | SAM_ERROR,false)=>format!("Argument {key} has a bad value: {raw}. Failure constructing 'Integer' from the string '{raw}'."),
                         _=>format!("Invalid integer for {key}: {e}")
                     })?
                     .to_string()
@@ -832,11 +1384,32 @@ impl Options {
             }
             parsed.supplied.entry(key.clone()).or_default().push(raw);
         }
+        if tool == SAM_ERROR && parsed.supplied.contains_key("ERROR_METRICS") {
+            parsed
+                .supplied
+                .insert("ERROR_METRICS".into(), parsed.all("ERROR_METRICS").to_vec());
+        }
+        if tool == "CollectRnaSeqMetrics" && parsed.supplied.contains_key("IGNORE_SEQUENCE") {
+            let key = "IGNORE_SEQUENCE".to_owned();
+            let order = CollectRnaSeqMetrics::orderedIgnoredSequences(parsed.all(&key))?;
+            parsed.values.insert(key.clone(), order.clone());
+            parsed.supplied.insert(key, order);
+        }
         if tool == "CollectRrbsMetrics" && parsed.supplied.contains_key("SEQUENCE_NAMES") {
             let key = "SEQUENCE_NAMES".to_owned();
             let order = CollectRrbsMetrics::orderedSequenceNames(parsed.all(&key))?;
             parsed.values.insert(key.clone(), order.clone());
             parsed.supplied.insert(key, order);
+        }
+        if tool == "CollectMultipleMetrics" {
+            for field in ["PROGRAM", "IGNORE_SEQUENCE"] {
+                if parsed.supplied.contains_key(field) {
+                    let mut seen = HashSet::new();
+                    let list = parsed.values.entry(field.to_owned()).or_default();
+                    list.retain(|x| seen.insert(x.clone()));
+                    parsed.supplied.insert(field.into(), list.clone());
+                }
+            }
         }
         if tool == "CollectAlignmentSummaryMetrics" {
             for key in ["EXPECTED_PAIR_ORIENTATIONS", "ADAPTER_SEQUENCE"] {
@@ -857,6 +1430,7 @@ impl Options {
         if matches!(
             tool,
             "CollectInsertSizeMetrics"
+                | "CollectMultipleMetrics"
                 | "CollectAlignmentSummaryMetrics"
                 | "CollectGcBiasMetrics"
                 | "CollectRrbsMetrics"
@@ -885,6 +1459,22 @@ impl Options {
                     values.clone_from(&ordered);
                 }
                 parsed.values.insert(key.to_owned(), ordered);
+            }
+        }
+        if tool == "CollectIlluminaBasecallingMetrics"
+            && !parsed.flag("help", false)
+            && !parsed.flag("version", false)
+        {
+            for key in ["BASECALLS_DIR", "LANE", "READ_STRUCTURE"] {
+                if !parsed.supplied.contains_key(key) {
+                    if legacy {
+                        return Err(format!("Option '{key}' is required.").into());
+                    }
+                    return Err(format!(
+                        "Argument {key} was missing: Argument '{key}' is required"
+                    )
+                    .into());
+                }
             }
         }
         if tool == TILE_SAMPLE && !parsed.flag("help", false) && !parsed.flag("version", false) {
@@ -989,12 +1579,74 @@ impl Options {
         Ok(parsed)
     }
     fn push_value(&mut self, tool: &str, field: &ArgDef, raw: &str) -> NativeResult<()> {
+        if tool == "CollectMultipleMetrics"
+            && matches!(field.long.as_str(), "PROGRAM" | "METRIC_ACCUMULATION_LEVEL")
+        {
+            use rupicard_core::picard::analysis::collect_multiple_metrics::Program;
+            let is_program = field.long == "PROGRAM";
+            let valid = if is_program {
+                Program::VALUES.iter().any(|p| p.name() == raw)
+            } else {
+                MetricAccumulationLevel::valueOf(raw).is_ok()
+            };
+            if !valid {
+                let name = if is_program {
+                    "Program"
+                } else {
+                    "MetricAccumulationLevel"
+                };
+                let message = format!("'{raw}' is not a valid value for {name}.");
+                if self.legacy {
+                    return Err(format!("ERROR: {message}").into());
+                }
+                let options = if is_program {
+                    Program::VALUES
+                        .into_iter()
+                        .map(|p| format!("{p} ({})", p.getHelpDoc()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    "Possible values: {ALL_READS, SAMPLE, LIBRARY, READ_GROUP}".to_owned()
+                };
+                return Err(format!(
+                    "Argument {} has a bad value: {raw}. {message} Allowed values are {options}",
+                    field.long
+                )
+                .into());
+            }
+        }
+        if tool == "CheckIlluminaDirectory"
+            && field.long == "DATA_TYPES"
+            && !IlluminaDataType::VALUES.iter().any(|v| v.name() == raw)
+        {
+            let error = format!("'{raw}' is not a valid value for IlluminaDataType.");
+            return Err(if self.legacy{error}else{format!("Argument DATA_TYPES has a bad value: {raw}. {error} Allowed values are Possible values: {{Position, BaseCalls, QualityScores, PF, Barcodes}} ")}.into());
+        }
+        if tool == ADAPTER_COMMAND
+            && field.long == "ADAPTERS"
+            && !IlluminaAdapterPair::values()
+                .iter()
+                .any(|v| v.name() == raw)
+        {
+            let error = format!("'{raw}' is not a valid value for IlluminaAdapterPair.");
+            let choices = IlluminaAdapterPair::values().map(|x| x.name()).join(", ");
+            return Err(if self.legacy{error}else{format!("Argument ADAPTERS has a bad value: {raw}. {error} Allowed values are Possible values: {{{choices}}} ")}.into());
+        }
         let value = if raw.is_empty() && field.java_type.ends_with("HtsPath") {
             String::from(".")
         } else if tool != "CompareMetrics"
             && !((matches!(
                 tool,
-                "CompareSAMs" | "CheckDuplicateMarking" | TILE_SAMPLE | TO_FASTQ | TO_TAGS
+                "CompareSAMs"
+                    | "CheckDuplicateMarking"
+                    | TILE_SAMPLE
+                    | TO_FASTQ
+                    | TO_TAGS
+                    | "CheckIlluminaDirectory"
+                    | ADAPTER_COMMAND
+                    | EXTRACT_COMMAND
+                    | HISEQ_COMMAND
+                    | SAM_ERROR
             ) || mate_command(tool))
                 && field.java_type == "java.io.File")
             && raw.starts_with("file:")
@@ -1039,6 +1691,22 @@ impl Options {
         for d in schema.tool(tool) {
             let key = d.long.as_str();
             let label = if legacy { legacy_name(key) } else { key };
+            if tool == ADAPTER_COMMAND && key == "ADAPTERS" {
+                let values = self.all(key);
+                let dest = if self.supplied.contains_key(key) {
+                    &mut supplied
+                } else {
+                    &mut defaults
+                };
+                if legacy {
+                    dest.push(format!("ADAPTERS=[{}]", values.join(", ")))
+                } else if values.is_empty() {
+                    dest.push(String::new())
+                } else {
+                    dest.extend(values.iter().map(|v| format!("--ADAPTERS {v}")))
+                }
+                continue;
+            }
             if let Some(values) = self.supplied.get(key) {
                 let mut rendered = Vec::with_capacity(values.len());
                 for value in values {
@@ -1055,6 +1723,16 @@ impl Options {
                                         | "CompareMetrics"
                                         | "CompareSAMs"
                                         | TILE_SAMPLE
+                                        | HISEQ_COMMAND
+                                        | EXTRACT_COMMAND
+                                        | SAM_ERROR
+                                        | ADAPTER_COMMAND
+                                        | "CollectIlluminaBasecallingMetrics"
+                                        | "CollectIlluminaLaneMetrics"
+                                        | "CheckFingerprint"
+                                        | "CalculateFingerprintMetrics"
+                                        | "CrosscheckFingerprints"
+                                        | "CrosscheckReadGroupFingerprints"
                                 ) =>
                         {
                             let mut path = String::with_capacity(value.len());
@@ -1118,8 +1796,18 @@ impl Options {
                     }
                     continue;
                 }
+                if tool == SAM_ERROR && key == "ERROR_METRICS" {
+                    if legacy {
+                        defaults.push(format!("{label}=[{}]", self.all(key).join(", ")))
+                    } else {
+                        defaults.extend(self.all(key).iter().map(|v| format!("--{key} {v}")))
+                    }
+                    continue;
+                }
                 let constructor_limit;
-                if ((wgs_command(tool) || panel_command(tool)) && key == "ALLELE_FRACTION")
+                if (tool == "CollectMultipleMetrics"
+                    && matches!(key, "PROGRAM" | "METRIC_ACCUMULATION_LEVEL"))
+                    || ((wgs_command(tool) || panel_command(tool)) && key == "ALLELE_FRACTION")
                     || (matches!(
                         tool,
                         "CollectInsertSizeMetrics"
@@ -1162,6 +1850,7 @@ impl Options {
                     "MINIMUM_BASE_QUALITY" if tool == "CollectTargetedPcrMetrics" => "0",
                     "COVERAGE_CAP" if panel_command(tool) => "200",
                     "SAMPLE_SIZE" if panel_command(tool) => "10000",
+                    "ASSUME_SORTED" if tool == "CollectMultipleMetrics" => "true",
                     "ASSUME_SORTED" if tool == "CollectGcBiasMetrics" => "true",
                     "SCAN_WINDOW_SIZE" if tool == "CollectGcBiasMetrics" => "100",
                     "MINIMUM_GENOME_FRACTION" if tool == "CollectGcBiasMetrics" => "1.0E-5",
@@ -1186,6 +1875,100 @@ impl Options {
                         && let Some(value) = mate_default(tool, key) =>
                     {
                         value
+                    }
+                    "CROSSCHECK_MODE" => "CHECK_SAME_SAMPLE",
+                    "CROSSCHECK_BY" => "READGROUP",
+                    "LOD_THRESHOLD"
+                        if matches!(
+                            tool,
+                            "CrosscheckFingerprints" | "CrosscheckReadGroupFingerprints"
+                        ) =>
+                    {
+                        "0.0"
+                    }
+                    "GENOTYPING_ERROR_RATE" => "0.01",
+                    "LOSS_OF_HET_RATE" => "0.5",
+                    "MAX_EFFECT_OF_EACH_HAPLOTYPE_BLOCK" => "3.0",
+                    "CALCULATE_TUMOR_AWARE_RESULTS" => "true",
+                    "TEST_INPUT_READABILITY"
+                        if matches!(
+                            tool,
+                            "CrosscheckFingerprints" | "CrosscheckReadGroupFingerprints"
+                        ) =>
+                    {
+                        "true"
+                    }
+                    "NUM_THREADS"
+                    | "EXIT_CODE_WHEN_MISMATCH"
+                    | "EXIT_CODE_WHEN_NO_VALID_CHECKS"
+                        if matches!(
+                            tool,
+                            "CrosscheckFingerprints" | "CrosscheckReadGroupFingerprints"
+                        ) =>
+                    {
+                        "1"
+                    }
+                    "GENOTYPE_LOD_THRESHOLD" if tool == "CalculateFingerprintMetrics" => "3.0",
+                    "NUMBER_OF_SAMPLING" if tool == "CalculateFingerprintMetrics" => "100",
+                    "CALCULATE_BY" if tool == "CalculateFingerprintMetrics" => "READGROUP",
+                    "TEST_INPUT_READABILITY" if tool == "CalculateFingerprintMetrics" => "true",
+                    "GENOTYPE_LOD_THRESHOLD" if tool == "CheckFingerprint" => "5.0",
+                    "EXIT_CODE_WHEN_EXPECTED_SAMPLE_NOT_FOUND" if tool == "CheckFingerprint" => "1",
+                    "EXIT_CODE_WHEN_NO_VALID_CHECKS" if tool == "CheckFingerprint" => "2",
+                    "MIN_BASE_Q" | "MIN_MAPPING_Q" if tool == SAM_ERROR => "20",
+                    "PRIOR_Q" if tool == SAM_ERROR => "30",
+                    "LONG_HOMOPOLYMER" if tool == SAM_ERROR => "6",
+                    "LOCATION_BIN_SIZE" if tool == SAM_ERROR => "2500",
+                    "PROGRESS_STEP_INTERVAL" if tool == SAM_ERROR => "100000",
+                    "FILE_EXTENSION" if tool == SAM_ERROR => "",
+                    "MAX_LOCI" if tool == SAM_ERROR => "0",
+                    "NUM_PROCESSORS" | "MAX_MISMATCHES" | "MIN_MISMATCH_DELTA"
+                        if tool == EXTRACT_COMMAND =>
+                    {
+                        "1"
+                    }
+                    "MINIMUM_BASE_QUALITY" if tool == EXTRACT_COMMAND => "0",
+                    "MINIMUM_QUALITY" | "MAX_NO_CALLS" if tool == EXTRACT_COMMAND => "2",
+                    "DISTANCE_MODE" if tool == EXTRACT_COMMAND => "HAMMING",
+                    "PROB_EXPLICIT_READS" if tool == HISEQ_COMMAND => "0.0",
+                    "N_CYCLES" if tool == HISEQ_COMMAND => "24",
+                    "NUM_PROCESSORS" if tool == HISEQ_COMMAND => "1",
+                    "PAIRED_RUN" if tool == ADAPTER_COMMAND => continue,
+                    "MIN_MATCH_BASES_SE" if tool == ADAPTER_COMMAND => "12",
+                    "MIN_MATCH_BASES_PE" if tool == ADAPTER_COMMAND => "6",
+                    "MAX_ERROR_RATE_SE" | "MAX_ERROR_RATE_PE" if tool == ADAPTER_COMMAND => "0.1",
+                    "ADAPTER_TRUNCATION_LENGTH" if tool == ADAPTER_COMMAND => "30",
+                    "PRUNE_ADAPTER_LIST_AFTER_THIS_MANY_ADAPTERS_SEEN"
+                        if tool == ADAPTER_COMMAND =>
+                    {
+                        "100"
+                    }
+                    "NUM_ADAPTERS_TO_KEEP" if tool == ADAPTER_COMMAND => "1",
+                    _ if tool == "CollectIndependentReplicateMetrics"
+                        && matches!(
+                            key,
+                            "MINIMUM_GQ"
+                                | "MINIMUM_MQ"
+                                | "MINIMUM_BQ"
+                                | "STOP_AFTER"
+                                | "BARCODE_TAG"
+                                | "BARCODE_BQ"
+                                | "MINIMUM_BARCODE_BQ"
+                                | "FILTER_UNPAIRED_READS"
+                                | "PROGRESS_STEP_INTERVAL"
+                        ) =>
+                    {
+                        match key {
+                            "MINIMUM_GQ" => "90",
+                            "MINIMUM_MQ" => "40",
+                            "MINIMUM_BQ" => "17",
+                            "STOP_AFTER" => "0",
+                            "BARCODE_TAG" => "RX",
+                            "BARCODE_BQ" => "QX",
+                            "MINIMUM_BARCODE_BQ" => "30",
+                            "FILTER_UNPAIRED_READS" => "true",
+                            _ => "100000",
+                        }
                     }
                     "MINIMUM_QUALITY_SCORE" if tool == "CollectOxoGMetrics" => "20",
                     "MINIMUM_MAPPING_QUALITY" if tool == "CollectOxoGMetrics" => "30",
@@ -1245,6 +2028,7 @@ impl Options {
                     "BARCODE_BQ" if tool == "CollectUmiPrevalenceMetrics" => "BQ",
                     "FILTER_UNPAIRED_READS" if tool == "CollectUmiPrevalenceMetrics" => "true",
                     "PROGRESS_STEP_INTERVAL" if tool == "CollectUmiPrevalenceMetrics" => "1000000",
+                    "LOD_THRESHOLD" if tool == "ClusterCrosscheckMetrics" => "0.0",
                     "MINIMUM_MAPPING_QUALITY" if tool == "CollectJumpingLibraryMetrics" => "0",
                     "TAIL_LIMIT" if tool == "CollectJumpingLibraryMetrics" => "10000",
                     "CHIMERA_KB_MIN" if tool == "CollectJumpingLibraryMetrics" => "100000",
@@ -1279,7 +2063,7 @@ impl Options {
         }
         // The legacy parser appends three spaces after explicit arguments.
         // The first default, when present, contributes the fourth space.
-        if legacy && tool == ELC && defaults.is_empty() {
+        if legacy && matches!(tool, ELC | MATE_CIGAR) && defaults.is_empty() {
             return Ok(format!("{}   ", supplied.join(" ")));
         }
         Ok([supplied.join(" "), defaults.join(" ")].join(if legacy { "    " } else { " " }))
@@ -1460,6 +2244,58 @@ fn run_check(path: &str) -> NativeResult<i32> {
     eprintln!("{status}");
     Ok(code)
 }
+/// SplitSamByLibrary uses new File(".").getAbsoluteFile() as the output default.
+/// Barclay wraps the expanded text at 90 UTF-16 code units before indenting it.
+fn split_library_output_help(template: &str) -> NativeResult<String> {
+    let directory = std::env::current_dir()?.join(".");
+    let bytes = directory.as_os_str().as_encoded_bytes();
+    // The pinned JVM decodes user.dir as ASCII in the C and POSIX locales.
+    let mut path = directory.to_string_lossy();
+    if !bytes.is_ascii()
+        && ["LC_ALL", "LC_CTYPE", "LANG"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .find(|v| !v.is_empty())
+            .is_none_or(|v| v == "C" || v == "POSIX")
+    {
+        path = bytes
+            .iter()
+            .map(|&b| {
+                if b.is_ascii() {
+                    char::from(b)
+                } else {
+                    '\u{fffd}'
+                }
+            })
+            .collect::<String>()
+            .into();
+    }
+    let expanded = template.replace("{cwd}", &path);
+    let mut lines = Vec::new();
+    let paragraphs = expanded.replace("\r\n", "\n").replace('\r', "\n");
+    for paragraph in paragraphs.split('\n') {
+        let mut rest = paragraph.trim_start_matches(' ');
+        while rest.encode_utf16().count() > 90 {
+            let Some(cut) = rest
+                .match_indices(' ')
+                .map(|(index, _)| index)
+                .take_while(|&index| rest[..index].encode_utf16().count() <= 90)
+                .last()
+                .or_else(|| rest.find(' '))
+            else {
+                break;
+            };
+            lines.push(&rest[..cut]);
+            rest = rest[cut + 1..].trim_start_matches(' ');
+        }
+        lines.push(rest);
+    }
+    while lines.last() == Some(&"") {
+        lines.pop();
+    }
+    Ok(lines.join("\n                              "))
+}
+
 /// The descriptions are Picard documentation. Names, argument types and aliases come
 /// from the same schema used for parsing. Shared options carry one description per variant.
 fn command_help(schema: &ArgSchema, tool: &str, show_hidden: bool) -> NativeResult<String> {
@@ -1542,56 +2378,143 @@ fn command_help(schema: &ArgSchema, tool: &str, show_hidden: bool) -> NativeResu
                 writeln!(out, "{label}")?;
                 label.clear();
             }
-            writeln!(out, "{label:<30}{}\n", decode(body))?;
+            let mut description = decode(body);
+            if tool == "SplitSamByLibrary" && name == "OUTPUT" {
+                description = split_library_output_help(&description)?;
+            }
+            writeln!(out, "{label:<30}{description}\n")?;
         }
     }
     Ok(out)
 }
 
-fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
-    let started = std::time::SystemTime::now();
-    let schema = ArgSchema::parse(ARG_SCHEMA)?;
-    report_syntax(tool, args);
-    let opts = Options::parse(&schema, tool, args)?;
-    // These requests finish in argument parsing, before the program creates any files.
-    if opts.flag("help", false) {
-        eprint!(
-            "{}",
-            command_help(&schema, tool, opts.flag("showHidden", false))?
-        );
-        return Ok(1);
+struct CliProgram<'a> {
+    tool: &'a str,
+    schema: Option<ArgSchema>,
+    options: Option<Options>,
+}
+#[allow(non_snake_case)]
+impl NativeProgram for CliProgram<'_> {
+    fn requiresReference(&self) -> bool {
+        self.tool == "ExtractSequences" && ExtractSequences::requiresReference()
     }
-    if opts.flag("version", false) {
-        eprintln!("Version:3.5.0");
-        return Ok(1);
-    }
-    // CommandLineProgram.instanceMain constructs a StringHeader before starting any tool.
-    if args.iter().any(|arg| arg.contains('\n')) {
-        return Err("Supplied String contains illegal character '\n'.".into());
-    }
-    if mate_command(tool) || tool == TILE_SAMPLE || to_fastq(tool) {
-        if opts.supplied.contains_key("VERBOSITY") && opts.opt("VERBOSITY").is_none() {
-            return Err(r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.util.Log$LogLevel.ordinal()" because "htsjdk.samtools.util.Log.globalLogLevel" is null"#.into());
-        }
-        if opts.supplied.contains_key("VALIDATION_STRINGENCY")
-            && opts.opt("VALIDATION_STRINGENCY").is_none()
-        {
-            return Err(
-                "java.lang.IllegalArgumentException: null validationStringency not allowed".into(),
+    fn parse_options(&mut self, parser: ParserKind, args: &[String]) -> NativeResult<ParsedLaunch> {
+        let tool = self.tool;
+        let schema = self.schema.as_ref().ok_or("Command has already run")?;
+        let opts = Options::parse_with(schema, tool, args, parser == ParserKind::Legacy)?;
+        // These requests finish in argument parsing, before the program creates any files.
+        if opts.flag("help", false) {
+            eprint!(
+                "{}",
+                command_help(schema, tool, opts.flag("showHidden", false))?
             );
+            return Ok(ParsedLaunch {
+                run: false,
+                ..ParsedLaunch::default()
+            });
         }
+        if opts.flag("version", false) {
+            eprintln!("Version:3.5.0");
+            return Ok(ParsedLaunch {
+                run: false,
+                ..ParsedLaunch::default()
+            });
+        }
+        // CommandLineProgram.instanceMain constructs a StringHeader before starting any tool.
+        if args.iter().any(|arg| arg.contains('\n')) {
+            return Err("Supplied String contains illegal character '\n'.".into());
+        }
+        if mate_command(tool) || tool == TILE_SAMPLE || to_fastq(tool) {
+            if opts.supplied.contains_key("VERBOSITY") && opts.opt("VERBOSITY").is_none() {
+                return Err(r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.util.Log$LogLevel.ordinal()" because "htsjdk.samtools.util.Log.globalLogLevel" is null"#.into());
+            }
+            if opts.supplied.contains_key("VALIDATION_STRINGENCY")
+                && opts.opt("VALIDATION_STRINGENCY").is_none()
+            {
+                return Err(
+                    "java.lang.IllegalArgumentException: null validationStringency not allowed"
+                        .into(),
+                );
+            }
+        }
+        if !matches!(
+            opts.opt("VERBOSITY").unwrap_or("INFO"),
+            "DEBUG" | "INFO" | "WARNING" | "ERROR"
+        ) {
+            return Err("Invalid VERBOSITY".into());
+        }
+
+        if self.requiresReference() {
+            opts.req("REFERENCE_SEQUENCE")?;
+        }
+        let max_records = if opts.supplied.contains_key("MAX_RECORDS_IN_RAM")
+            && opts.opt("MAX_RECORDS_IN_RAM").is_none()
+        {
+            None
+        } else if opts.opt("MAX_RECORDS_IN_RAM").is_some() {
+            Some(opts.int("MAX_RECORDS_IN_RAM", 500000)?)
+        } else if tool == ELC {
+            Some(EstimateLibraryComplexity::new().max_records_in_ram)
+        } else {
+            ParsedLaunch::default().max_records
+        };
+        let compression = opts.int("COMPRESSION_LEVEL", 5)?;
+        if tool == EXTRACT_COMMAND && !(0..=9).contains(&compression) {
+            return Err(format!(
+                "java.lang.IllegalArgumentException: Invalid compression level: {compression}"
+            )
+            .into());
+        }
+        let launch = ParsedLaunch {
+            command: opts.command_line(schema, tool, opts.legacy)?,
+            run: true,
+            reference: opts.opt("REFERENCE_SEQUENCE").map(str::to_owned),
+            tmp: opts
+                .values
+                .get("TMP_DIR")
+                .into_iter()
+                .flatten()
+                .map(std::path::PathBuf::from)
+                .collect(),
+            level: opts.opt("VERBOSITY").unwrap_or("INFO").to_owned(),
+            policy: opts
+                .opt("VALIDATION_STRINGENCY")
+                .unwrap_or("STRICT")
+                .to_owned(),
+            compression: opts.int("COMPRESSION_LEVEL", 5)?,
+            max_records,
+            index: opts.flag("CREATE_INDEX", false),
+            md5: opts.flag("CREATE_MD5_FILE", false),
+        };
+        self.options = Some(opts);
+        Ok(launch)
     }
-    if !matches!(
-        opts.opt("VERBOSITY").unwrap_or("INFO"),
-        "DEBUG" | "INFO" | "WARNING" | "ERROR"
-    ) {
-        return Err("Invalid VERBOSITY".into());
+    fn doWork(&mut self, state: &CommandLineProgram) -> NativeResult<i32> {
+        run_tool(
+            self.tool,
+            self.schema.take().ok_or("Missing argument schema")?,
+            self.options.take().ok_or("Missing parsed arguments")?,
+            state,
+        )
     }
-    let policy = opts.opt("VALIDATION_STRINGENCY").unwrap_or("STRICT");
-    configure_native(policy, opts.int("COMPRESSION_LEVEL", 5)?)?;
-    if tool == "ExtractSequences" && ExtractSequences::requiresReference() {
-        opts.req("REFERENCE_SEQUENCE")?;
-    }
+}
+fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
+    let mut program = CliProgram {
+        tool,
+        schema: Some(ArgSchema::parse(ARG_SCHEMA)?),
+        options: None,
+    };
+    let mut state = CommandLineProgram::new(tool, &program, ParserSession::environment());
+    state.instanceMain(&mut program, args)
+}
+fn run_tool(
+    tool: &str,
+    schema: ArgSchema,
+    opts: Options,
+    state: &CommandLineProgram,
+) -> NativeResult<i32> {
+    let started = state.started.ok_or("Missing start time")?;
+    let policy = state.args.policy.as_str();
     let _script_directory = matches!(
         tool,
         "CollectWgsMetricsWithNonZeroCoverage"
@@ -1616,7 +2539,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 bait_bias_in: arg("BAIT_BIAS_IN"),
                 output_base: arg("OUTPUT_BASE"),
                 oxog_out: arg("OXOG_OUT"),
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
             };
             if let Some(messages) = job.customCommandLineValidation() {
                 return Err(messages.join("\n").into());
@@ -1674,10 +2597,10 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
             if let Some(errors) = job.customCommandLineValidation() {
                 return Err(errors.join("\n").into());
             }
-            job.headers = metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?;
+            job.headers = state.getMetricsFile();
             return job.doWork();
         }
-        MARK_DUPLICATES | SIMPLE_MATE | UMI_MATE => {
+        MARK_DUPLICATES | MATE_CIGAR | SIMPLE_MATE | UMI_MATE => {
             // The parser records the input spelling for the command header.
             // Resolve file URIs only for the actual reader.
             let inputs = opts
@@ -1723,6 +2646,51 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 opts.opt("ASSUME_SORT_ORDER")
             };
             let command = opts.command_line(&schema, tool, opts.legacy)?;
+            if tool == MATE_CIGAR {
+                let option = |key: &str| opts.mate_option(tool, key).map(str::to_owned);
+                let mut job = MarkDuplicatesWithMateCigar::default();
+                job.shared.inputs = inputs;
+                job.shared.reference = io.reference.clone();
+                job.shared.stringency = ValidationStringency::valueOf(policy)?;
+                job.shared.assume_sort_order = assume.map(FastqToSam::parse_order).transpose()?;
+                job.shared.assume_sorted = false;
+                job.shared.program_record_id = option("PROGRAM_RECORD_ID");
+                job.shared.program_group_name = option("PROGRAM_GROUP_NAME");
+                job.shared.program_group_version = option("PROGRAM_GROUP_VERSION");
+                job.shared.program_group_command_line = option("PROGRAM_GROUP_COMMAND_LINE");
+                let program = NativeCommandLine {
+                    name: tool,
+                    command: &command,
+                    legacy: opts.legacy,
+                };
+                job.shared.version = Some(program.getVersion().to_owned());
+                job.headers = metrics_file(&command, started)?;
+                job.shared.command_line = Some(command);
+                job.io = io;
+                job.comments = opts.all("COMMENT").to_vec();
+                job.output = opts.req("OUTPUT")?.to_owned();
+                job.metrics = opts.req("METRICS_FILE")?.to_owned();
+                job.scoring = opts
+                    .mate_option(tool, "DUPLICATE_SCORING_STRATEGY")
+                    .map(ScoringStrategy::valueOf)
+                    .transpose()?;
+                job.optical_duplicate_finder = OpticalDuplicateFinder::with_limit(
+                    opts.mate_option(tool, "READ_NAME_REGEX"),
+                    opts.int("OPTICAL_DUPLICATE_PIXEL_DISTANCE", 100)?,
+                    opts.opt("MAX_OPTICAL_DUPLICATE_SET_SIZE")
+                        .unwrap_or("300000")
+                        .parse()?,
+                    true,
+                );
+                job.minimum_distance = opts.int("MINIMUM_DISTANCE", -1)?;
+                job.block_size = opts.int("BLOCK_SIZE", 100000)?;
+                job.skip_pairs_with_no_mate_cigar =
+                    opts.flag("SKIP_PAIRS_WITH_NO_MATE_CIGAR", true);
+                job.remove_duplicates = opts.flag("REMOVE_DUPLICATES", false);
+                job.add_pg_tag_to_reads = opts.flag("ADD_PG_TAG_TO_READS", true);
+                job.tmp_dirs = opts.all("TMP_DIR").iter().map(Into::into).collect();
+                return job.doWork();
+            }
             if tool == MARK_DUPLICATES {
                 let option = |key: &str| opts.mate_option(tool, key).map(str::to_owned);
                 let mut job = MarkDuplicates::new();
@@ -1932,7 +2900,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                     LOW_MQ_THRESHOLD: opts.int("LOW_MQ_THRESHOLD", 3)?,
                     COMPARE_MQ: opts.flag("COMPARE_MQ", false),
                 }),
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
             };
             return command.doWork().map_err(|e| {
                 e.toString()
@@ -1972,8 +2940,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
             })? {
                 return Err(errors.join("\n").into());
             }
-            command.headers =
-                metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?;
+            command.headers = state.getMetricsFile();
             let code = command.doWork().map_err(|e| {
                 e.toString()
                     .to_rust_string()
@@ -1994,6 +2961,31 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
         "AccumulateQualityYieldMetrics" => {
             AccumulateQualityYieldMetrics::doWork(opts.all("INPUT"), opts.req("OUTPUT")?)?
         }
+        "ClusterCrosscheckMetrics" => {
+            use rupicard_core::picard::fingerprint::cluster_crosscheck_metrics::ClusterCrosscheckMetrics;
+            let mut job = ClusterCrosscheckMetrics {
+                INPUT: opts.opt("INPUT").ok_or(if opts.legacy {
+                    "ERROR: Option 'INPUT' is required."
+                } else {
+                    "Argument INPUT was missing: Argument 'INPUT' is required"
+                })?,
+                OUTPUT: opts.opt("OUTPUT"),
+                LOD_THRESHOLD: parse_native_double(opts.opt("LOD_THRESHOLD").unwrap_or("0.0"))?,
+                headers: state.getMetricsFile(),
+            };
+            return job.doWork();
+        }
+        "CollectIlluminaBasecallingMetrics" => {
+            let mut job = CollectIlluminaBasecallingMetrics::new();
+            job.basecalls_dir = opts.opt("BASECALLS_DIR").map(str::to_owned);
+            job.barcodes_dir = opts.opt("BARCODES_DIR").map(str::to_owned);
+            job.lane = opts.opt("LANE").map(str::parse).transpose()?;
+            job.input = opts.opt("INPUT").map(str::to_owned);
+            job.read_structure = opts.opt("READ_STRUCTURE").map(str::to_owned);
+            job.output = opts.opt("OUTPUT").map(str::to_owned);
+            job.headers = state.getMetricsFile();
+            job.doWork()?;
+        }
         "CollectJumpingLibraryMetrics" => {
             let mut collector = CollectJumpingLibraryMetrics {
                 inputs: opts.all("INPUT"),
@@ -2006,7 +2998,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                     reference: opts.opt("REFERENCE_SEQUENCE").map(Into::into),
                     ..Default::default()
                 },
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
             };
             collector.doWork()?;
         }
@@ -2021,7 +3013,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 assume_sorted: opts.flag("ASSUME_SORTED", true),
                 stop_after: opts.opt("STOP_AFTER").unwrap_or("0").parse()?,
             };
-            let file = metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?;
+            let file = state.getMetricsFile();
             let mut collector = CollectDuplicateMetrics::new(opts.req("METRICS_FILE")?, &file);
             scan.doWork(&mut collector)?;
         }
@@ -2042,7 +3034,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                     reference: opts.opt("REFERENCE_SEQUENCE").map(Into::into),
                     ..Default::default()
                 },
-                file: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                file: state.getMetricsFile(),
             };
             collector.doWork()?;
         }
@@ -2077,6 +3069,41 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
             }
             return wgs.doWork(&command, started);
         }
+        "CollectMultipleMetrics" => {
+            use rupicard_core::picard::analysis::collect_multiple_metrics::{
+                CollectMultipleMetrics, Program as Multiple,
+            };
+            let mut job = CollectMultipleMetrics::default();
+            job.INPUT = opts.req("INPUT")?.to_owned();
+            job.OUTPUT = opts.req("OUTPUT")?.to_owned();
+            job.REFERENCE_SEQUENCE = opts.opt("REFERENCE_SEQUENCE").map(str::to_owned);
+            job.ASSUME_SORTED = opts.flag("ASSUME_SORTED", true);
+            job.STOP_AFTER = opts.int("STOP_AFTER", 0)?;
+            job.FILE_EXTENSION = opts.opt("FILE_EXTENSION").map(str::to_owned);
+            job.INTERVALS = opts.opt("INTERVALS").map(str::to_owned);
+            job.DB_SNP = opts.opt("DB_SNP").map(str::to_owned);
+            job.REF_FLAT = opts.opt("REF_FLAT").map(str::to_owned);
+            job.INCLUDE_UNPAIRED = opts.flag("INCLUDE_UNPAIRED", false);
+            job.DO_NOT_CREATE_PLOTS = opts.flag("DO_NOT_CREATE_PLOTS", false);
+            job.IGNORE_SEQUENCE = opts.all("IGNORE_SEQUENCE").to_vec();
+            job.EXTRA_ARGUMENT = Some(opts.all("EXTRA_ARGUMENT").to_vec());
+            job.PROGRAM = opts
+                .all("PROGRAM")
+                .iter()
+                .map(|s| Multiple::valueOf(s))
+                .collect::<NativeResult<_>>()?;
+            job.METRIC_ACCUMULATION_LEVEL = opts
+                .all("METRIC_ACCUMULATION_LEVEL")
+                .iter()
+                .map(|v| MetricAccumulationLevel::valueOf(v))
+                .collect::<Result<_, _>>()?;
+            job.io.policy = policy.to_owned();
+            if let Some(errors) = job.customCommandLineValidation()? {
+                return Err(errors.join("\n").into());
+            }
+            job.headers = state.getMetricsFile();
+            return job.doWork();
+        }
         "CollectBaseDistributionByCycle" | "QualityScoreDistribution" | "MeanQualityByCycle" => {
             let mut scan = SinglePassSamProgram {
                 input: opts.req("INPUT")?,
@@ -2096,7 +3123,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 chart: opts.opt("CHART_OUTPUT"),
                 aligned_only: opts.flag("ALIGNED_READS_ONLY", false),
                 pf_only: opts.flag("PF_READS_ONLY", false),
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
             };
             match tool {
                 "CollectBaseDistributionByCycle" => {
@@ -2353,7 +3380,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                     .collect::<Result<Vec<_>, _>>()?,
                 INCLUDE_DUPLICATES: opts.flag("INCLUDE_DUPLICATES", false),
                 multiCollector: None,
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
             };
             if let Some(errors) = job.customCommandLineValidation()? {
                 return Err(errors.join("\n").into());
@@ -2456,7 +3483,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 size: opts.int("CONTEXT_SIZE", 1)?,
                 contexts: CollectOxoGMetrics::ordered_contexts(opts.all("CONTEXTS")),
                 stop_after: opts.int("STOP_AFTER", i32::MAX)?,
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
             };
             if let Some(messages) = job.customCommandLineValidation() {
                 return Err(messages.join("\n").into());
@@ -2502,11 +3529,8 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 extension: opts.opt("FILE_EXTENSION").unwrap_or(""),
             };
             let intervals = std::cell::OnceCell::new();
-            let mut job = CollectSequencingArtifactMetrics::new(
-                options,
-                metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
-                &intervals,
-            );
+            let mut job =
+                CollectSequencingArtifactMetrics::new(options, state.getMetricsFile(), &intervals);
             if let Some(messages) = job.customCommandLineValidation() {
                 return Err(messages.join("\n").into());
             }
@@ -2527,7 +3551,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
             args.output = opts.opt("OUTPUT");
             let mut collector = CollectQualityYieldMetrics {
                 output: args.getOutputFile().ok_or("Missing required OUTPUT")?,
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
                 original: opts.flag("USE_ORIGINAL_QUALITIES", true),
                 secondary: opts.flag("INCLUDE_SECONDARY_ALIGNMENTS", false),
                 supplementary: opts.flag("INCLUDE_SUPPLEMENTAL_ALIGNMENTS", false),
@@ -2551,7 +3575,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
             args.output = opts.opt("OUTPUT");
             let mut collector = CollectQualityYieldMetricsSNVQ {
                 output: args.getOutputFile().ok_or("Missing required OUTPUT")?,
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
                 alternate: opts.opt("ALTERNATE_QUALITY_ATTRIBUTE").map(str::to_owned),
                 secondary: opts.flag("INCLUDE_SECONDARY_ALIGNMENTS", false),
                 supplementary: opts.flag("INCLUDE_SUPPLEMENTAL_ALIGNMENTS", false),
@@ -2575,7 +3599,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
             args.output = opts.opt("OUTPUT");
             let mut collector = CollectQualityYieldMetricsFlow {
                 output: args.getOutputFile().ok_or("Missing required OUTPUT")?,
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
                 args: FlowBasedArgumentCollection {
                     ignore_t0_tag: opts.flag("flow-ignore-t0-tag", false),
                     filling_value: parse_native_double(
@@ -2599,6 +3623,266 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
             }
             fifo.name = opts.opt("NAME").map(String::from);
             return fifo.doWork();
+        }
+        "CheckIlluminaDirectory" => {
+            for field in ["BASECALLS_DIR", "READ_STRUCTURE", "LANES"] {
+                if opts.opt(field).is_none() {
+                    let msg = if !opts.legacy {
+                        format!("Argument {field} was missing: Argument '{field}' is required")
+                    } else if field == "LANES" {
+                        "Option 'LANES' must be specified at least 1 times.".into()
+                    } else {
+                        format!("Option '{field}' is required.")
+                    };
+                    return Err(msg.into());
+                }
+            }
+            let ints = |key: &str| {
+                opts.all(key)
+                    .iter()
+                    .map(|s| s.parse::<i32>())
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            let flag = |key: &str| {
+                (!opts.supplied.contains_key(key) || opts.opt(key).is_some())
+                    .then(|| opts.flag(key, false))
+            };
+            let mut cmd = CheckIlluminaDirectory {
+                BASECALLS_DIR: opts.req("BASECALLS_DIR")?.into(),
+                READ_STRUCTURE: opts.req("READ_STRUCTURE")?.to_owned(),
+                LANES: ints("LANES")?,
+                TILE_NUMBERS: ints("TILE_NUMBERS")?,
+                DATA_TYPES: IlluminaDataType::VALUES
+                    .into_iter()
+                    .filter(|v| opts.all("DATA_TYPES").iter().any(|s| s == v.name()))
+                    .collect(),
+                FAKE_FILES: flag("FAKE_FILES"),
+                LINK_LOCS: flag("LINK_LOCS"),
+            };
+            if let Some(messages) = cmd.customCommandLineValidation()? {
+                return Err(messages.join("\n").into());
+            }
+            return Ok(cmd.doWork()?);
+        }
+        "CollectIlluminaLaneMetrics" => {
+            for key in ["RUN_DIRECTORY", "OUTPUT_DIRECTORY", "OUTPUT_PREFIX"] {
+                if opts.opt(key).is_none() {
+                    let message = if opts.legacy {
+                        format!("Option '{key}' is required.")
+                    } else {
+                        format!("Argument {key} was missing: Argument '{key}' is required")
+                    };
+                    return Err(message.into());
+                }
+            }
+            let mut job = CollectIlluminaLaneMetrics {
+                RUN_DIRECTORY: opts.req("RUN_DIRECTORY")?.into(),
+                OUTPUT_DIRECTORY: opts.req("OUTPUT_DIRECTORY")?.into(),
+                OUTPUT_PREFIX: opts.req("OUTPUT_PREFIX")?.to_owned(),
+                FILE_EXTENSION: opts.opt("FILE_EXTENSION").map(str::to_owned),
+                READ_STRUCTURE: opts
+                    .opt("READ_STRUCTURE")
+                    .map(|s| ReadStructure::parse(Some(s)))
+                    .transpose()?,
+                VALIDATION_STRINGENCY: validation_policy(policy)?,
+                headers: state.getMetricsFile(),
+            };
+            return job.doWork();
+        }
+        ADAPTER_COMMAND => {
+            for key in ["INPUT", "METRICS"] {
+                if opts.opt(key).is_none() {
+                    return Err(if opts.legacy {
+                        format!("Option '{key}' is required.")
+                    } else {
+                        format!("Argument {key} was missing: Argument '{key}' is required")
+                    }
+                    .into());
+                }
+            }
+            let values = IlluminaAdapterPair::values();
+            let adapters = opts
+                .all("ADAPTERS")
+                .iter()
+                .map(|name| {
+                    values
+                        .iter()
+                        .find(|v| v.name() == name)
+                        .copied()
+                        .ok_or_else(|| {
+                            format!("'{name}' is not a valid value for IlluminaAdapterPair.")
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut command = MarkIlluminaAdapters {
+                INPUT: opts.req("INPUT")?.to_owned(),
+                OUTPUT: opts.opt("OUTPUT").map(str::to_owned),
+                METRICS: opts.req("METRICS")?.to_owned(),
+                MIN_MATCH_BASES_SE: opts.int("MIN_MATCH_BASES_SE", 12)?,
+                MIN_MATCH_BASES_PE: opts.int("MIN_MATCH_BASES_PE", 6)?,
+                MAX_ERROR_RATE_SE: parse_native_double(
+                    opts.opt("MAX_ERROR_RATE_SE").unwrap_or("0.1"),
+                )?,
+                MAX_ERROR_RATE_PE: parse_native_double(
+                    opts.opt("MAX_ERROR_RATE_PE").unwrap_or("0.1"),
+                )?,
+                PAIRED_RUN: opts
+                    .opt("PAIRED_RUN")
+                    .map(|s| s.eq_ignore_ascii_case("true")),
+                ADAPTERS: adapters,
+                FIVE_PRIME_ADAPTER: opts.opt("FIVE_PRIME_ADAPTER").map(str::to_owned),
+                THREE_PRIME_ADAPTER: opts.opt("THREE_PRIME_ADAPTER").map(str::to_owned),
+                ADAPTER_TRUNCATION_LENGTH: opts.int("ADAPTER_TRUNCATION_LENGTH", 30)?,
+                PRUNE_ADAPTER_LIST_AFTER_THIS_MANY_ADAPTERS_SEEN: opts
+                    .int("PRUNE_ADAPTER_LIST_AFTER_THIS_MANY_ADAPTERS_SEEN", 100)?,
+                NUM_ADAPTERS_TO_KEEP: opts.int("NUM_ADAPTERS_TO_KEEP", 1)?,
+                headers: state.getMetricsFile(),
+                io: AlignmentIo {
+                    reference: opts.opt("REFERENCE_SEQUENCE").map(Into::into),
+                    policy: policy.to_owned(),
+                    index: opts.flag("CREATE_INDEX", false),
+                    md5: opts.flag("CREATE_MD5_FILE", false),
+                    compression: opts.int("COMPRESSION_LEVEL", 5)?,
+                    max_records: Some(opts.int("MAX_RECORDS_IN_RAM", 500000)?),
+                    tmp: opts.all("TMP_DIR").last().map(Into::into),
+                },
+            };
+            if let Some(messages) = command.customCommandLineValidation() {
+                return Err(messages.join("\n").into());
+            }
+            return command.doWork();
+        }
+        EXTRACT_COMMAND => {
+            let barcode_file = opts.opt("BARCODE_FILE");
+            let barcodes = opts.all("BARCODE");
+            if barcode_file.is_none() && barcodes.is_empty() {
+                return Err(if opts.legacy{"Option 'BARCODE_FILE' is required unless any of [BARCODE] are specified."}else{"Argument BARCODE_FILE was missing: Argument 'BARCODE_FILE' is required unless one of {[BARCODE]} are provided"}.into());
+            }
+            if barcode_file.is_some() && !barcodes.is_empty() {
+                return Err(if opts.legacy {
+                    "Option 'BARCODE_FILE' cannot be used in conjunction with option(s) BARCODE"
+                } else {
+                    "Argument 'BARCODE_FILE' cannot be used in conjunction with argument(s) BARCODE"
+                }
+                .into());
+            }
+            for key in ["READ_STRUCTURE", "BASECALLS_DIR"] {
+                if !opts.legacy && opts.all("LANE").is_empty() {
+                    return Err("Argument LANE was missing: Argument 'LANE' is required".into());
+                }
+                if opts.opt(key).is_none() {
+                    return Err(if opts.legacy {
+                        format!("Option '{key}' is required.")
+                    } else {
+                        format!("Argument {key} was missing: Argument '{key}' is required")
+                    }
+                    .into());
+                }
+            }
+            let mut cmd = ExtractIlluminaBarcodes::new();
+            cmd.BARCODE_FILE = barcode_file.map(str::to_owned);
+            cmd.BARCODE = barcodes.to_vec();
+            cmd.NUM_PROCESSORS = opts.int("NUM_PROCESSORS", 1)?;
+            cmd.OUTPUT_DIR = opts.opt("OUTPUT_DIR").map(str::to_owned);
+            let base = &mut cmd.base;
+            base.BASECALLS_DIR = opts.opt("BASECALLS_DIR").map(str::to_owned);
+            base.METRICS_FILE = opts.opt("METRICS_FILE").map(str::to_owned);
+            base.INPUT_PARAMS_FILE = opts.opt("INPUT_PARAMS_FILE").map(str::to_owned);
+            base.READ_STRUCTURE = opts.opt("READ_STRUCTURE").map(str::to_owned);
+            base.LANE = opts
+                .all("LANE")
+                .iter()
+                .map(|v| v.parse::<i32>())
+                .collect::<Result<Vec<_>, _>>()?;
+            base.COMPRESS_OUTPUTS = opts.flag("COMPRESS_OUTPUTS", false);
+            base.MAX_MISMATCHES = opts.int("MAX_MISMATCHES", 1)?;
+            base.MIN_MISMATCH_DELTA = opts.int("MIN_MISMATCH_DELTA", 1)?;
+            base.MAX_NO_CALLS = opts.int("MAX_NO_CALLS", 2)?;
+            base.MINIMUM_BASE_QUALITY = opts.int("MINIMUM_BASE_QUALITY", 0)?;
+            base.MINIMUM_QUALITY = opts.int("MINIMUM_QUALITY", 2)?;
+            if opts.supplied.contains_key("DISTANCE_MODE") {
+                base.DISTANCE_MODE = DistanceMetric::VALUES
+                    .into_iter()
+                    .find(|m| Some(m.name()) == opts.opt("DISTANCE_MODE"));
+            }
+            if let Some(messages) = cmd.customCommandLineValidation()? {
+                return Err(messages.join("\n").into());
+            }
+            cmd.base.headers = state.getMetricsFile();
+            return cmd.doWork();
+        }
+        HISEQ_COMMAND => {
+            for key in ["BASECALLS_DIR", "OUTPUT", "LANE"] {
+                if opts.opt(key).is_none() {
+                    return Err(if opts.legacy {
+                        format!("Option '{key}' is required.")
+                    } else {
+                        format!("Argument {key} was missing: Argument '{key}' is required")
+                    }
+                    .into());
+                }
+            }
+            let mut command = CollectHiSeqXPfFailMetrics::default();
+            command.BASECALLS_DIR = opts.req("BASECALLS_DIR")?.to_owned();
+            command.OUTPUT = opts.req("OUTPUT")?.to_owned();
+            command.LANE = Some(opts.req("LANE")?.parse()?);
+            command.PROB_EXPLICIT_READS =
+                parse_native_double(opts.opt("PROB_EXPLICIT_READS").unwrap_or("0"))?;
+            command.NUM_PROCESSORS = opts.int("NUM_PROCESSORS", 1)?;
+            command.N_CYCLES = opts.int("N_CYCLES", 24)?;
+            if let Some(messages) = command.customCommandLineValidation() {
+                return Err(messages.join("\n").into());
+            }
+            command.headers = state.getMetricsFile();
+            return command.doWork();
+        }
+        SAM_ERROR => {
+            for key in ["INPUT", "OUTPUT", "REFERENCE_SEQUENCE"] {
+                if opts.opt(key).is_none() {
+                    return Err(if opts.legacy {
+                        format!("Option '{key}' is required.")
+                    } else {
+                        format!("Argument {key} was missing: Argument '{key}' is required")
+                    }
+                    .into());
+                }
+            }
+            let mut c = CollectSamErrorMetrics::default();
+            c.INPUT = opts.req("INPUT")?.into();
+            c.OUTPUT = opts.req("OUTPUT")?.into();
+            c.REFERENCE_SEQUENCE = opts.opt("REFERENCE_SEQUENCE").map(Into::into);
+            c.ERROR_METRICS = opts.all("ERROR_METRICS").to_vec();
+            c.ERROR_VALUE = opts
+                .opt("ERROR_VALUE")
+                .map(|v| {
+                    ErrorType::valueOf(Some(v))
+                        .map_err(|_| format!("'{v}' is not a valid value for ErrorType."))
+                })
+                .transpose()?;
+            c.STRATIFIER_VALUE = opts
+                .opt("STRATIFIER_VALUE")
+                .map(|v| {
+                    Stratifier::valueOf(v)
+                        .map_err(|_| format!("'{v}' is not a valid value for Stratifier."))
+                })
+                .transpose()?;
+            c.VCF = opts.opt("VCF").map(Into::into);
+            c.INTERVALS = opts.all("INTERVALS").to_vec();
+            c.MIN_MAPPING_Q = opts.int("MIN_MAPPING_Q", 20)?;
+            c.MIN_BASE_Q = opts.int("MIN_BASE_Q", 20)?;
+            c.PRIOR_Q = opts.int("PRIOR_Q", 30)?;
+            c.MAX_LOCI = opts.opt("MAX_LOCI").unwrap_or("0").parse()?;
+            c.LONG_HOMOPOLYMER = opts.int("LONG_HOMOPOLYMER", 6)?;
+            c.LOCATION_BIN_SIZE = opts.int("LOCATION_BIN_SIZE", 2500)?;
+            c.PROBABILITY = parse_native_double(opts.opt("PROBABILITY").unwrap_or("1"))?;
+            c.PROGRESS_STEP_INTERVAL = opts.int("PROGRESS_STEP_INTERVAL", 100000)?;
+            c.INTERVAL_ITERATOR = opts.flag("INTERVAL_ITERATOR", false);
+            c.FILE_EXTENSION = opts.opt("FILE_EXTENSION").unwrap_or_default().into();
+            if let Some(messages) = c.customCommandLineValidation() {
+                return Err(messages.join("\n").into());
+            }
+            c.headers = state.getMetricsFile();
+            return c.doWork();
         }
         "CheckTerminatorBlock" => return run_check(opts.req("INPUT")?),
         "NormalizeFasta" => NormalizeFasta::doWork(
@@ -2675,14 +3959,14 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
             return CreateBafRegressMetricsFile::doWork(
                 opts.req("INPUT")?,
                 opts.req("OUTPUT")?,
-                &metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                &state.getMetricsFile(),
             );
         }
         "CreateVerifyIDIntensityContaminationMetricsFile" => {
             return CreateVerifyIDIntensityContaminationMetricsFile::doWork(
                 opts.req("INPUT")?,
                 opts.req("OUTPUT")?,
-                &metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                &state.getMetricsFile(),
             );
         }
         "CombineGenotypingArrayVcfs" => {
@@ -2836,7 +4120,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 call_rate_pf_threshold: parse_native_double(
                     opts.opt("CALL_RATE_PF_THRESHOLD").unwrap_or("0.98"),
                 )?,
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
             };
             if let Some(errors) = job.customCommandLineValidation() {
                 return Err(errors.join("\n").into());
@@ -2852,7 +4136,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 sequence_dictionary: opts.opt("SEQUENCE_DICTIONARY"),
                 gvcf_input: opts.flag("GVCF_INPUT", false),
                 thread_count: opts.int("THREAD_COUNT", 1)?,
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
             }
             .doWork();
         }
@@ -2860,7 +4144,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
             return AccumulateVariantCallingMetrics {
                 input: opts.all("INPUT"),
                 output: opts.req("OUTPUT")?,
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
             }
             .doWork();
         }
@@ -2904,7 +4188,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 par: opts.all("PSEUDO_AUTOSOMAL_REGIONS").to_vec(),
                 thread_count: opts.int("THREAD_COUNT", 1)?,
                 tab_mode: opts.flag("TAB_MODE", false),
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
             }
             .doWork();
         }
@@ -2924,11 +4208,507 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 use_vcf_index: opts.flag("USE_VCF_INDEX", false),
                 missing_sites_hom_ref: opts.flag("MISSING_SITES_HOM_REF", false),
                 ignore_filter_status: opts.flag("IGNORE_FILTER_STATUS", false),
-                headers: metrics_file(&opts.command_line(&schema, tool, opts.legacy)?, started)?,
+                headers: state.getMetricsFile(),
                 snp_counter: Default::default(),
                 indel_counter: Default::default(),
             };
             return job.doWork();
+        }
+        "FilterSamReads" => {
+            use rupicard_core::picard::sam::filter_sam_reads::{Filter, FilterSamReads};
+            let required = |key: &str| {
+                opts.opt(key).ok_or_else(|| {
+                    if opts.legacy {
+                        format!("ERROR: Option '{key}' is required.")
+                    } else {
+                        format!("Argument {key} was missing: Argument '{key}' is required")
+                    }
+                })
+            };
+            let input = required("INPUT")?;
+            let filter = Filter::new(required("FILTER")?)?;
+            let output = required("OUTPUT")?;
+            let io = AlignmentIo {
+                reference: opts.opt("REFERENCE_SEQUENCE").map(Into::into),
+                policy: policy.to_owned(),
+                index: opts.flag("CREATE_INDEX", false),
+                md5: opts.flag("CREATE_MD5_FILE", false),
+                compression: opts.int("COMPRESSION_LEVEL", 5)?,
+                max_records: Some(opts.int("MAX_RECORDS_IN_RAM", 500000)?),
+                tmp: opts.all("TMP_DIR").last().map(Into::into),
+            };
+            let job = FilterSamReads {
+                input,
+                output,
+                filter,
+                io,
+                read_list: opts.opt("READ_LIST_FILE"),
+                intervals: opts.opt("INTERVAL_LIST"),
+                javascript: opts.opt("JAVASCRIPT_FILE"),
+                tag: opts.opt("TAG"),
+                tag_values: opts.all("TAG_VALUE"),
+                sort_order: opts
+                    .opt("SORT_ORDER")
+                    .map(|v| {
+                        FastqToSam::parse_order(v).map_err(|_| {
+                            format!("ERROR: '{v}' is not a valid value for SortOrder.")
+                        })
+                    })
+                    .transpose()?,
+                write_reads_files: opts.flag("WRITE_READS_FILES", false),
+            };
+            if let Some(err) = job.customCommandLineValidation() {
+                return Err(err.join("\n").into());
+            }
+            return Ok(job.doWork());
+        }
+        "FilterVcf" => {
+            use rupicard_core::picard::vcf::filter::filter_vcf::FilterVcf;
+            let mut job = FilterVcf::new();
+            job.create_index = opts.flag("CREATE_INDEX", job.create_index);
+            job.min_gq = opts.int("MIN_GQ", job.min_gq)?;
+            job.min_dp = opts.int("MIN_DP", job.min_dp)?;
+            job.min_ab = opts
+                .opt("MIN_AB")
+                .map(parse_native_double)
+                .transpose()?
+                .unwrap_or(job.min_ab);
+            job.min_qd = opts
+                .opt("MIN_QD")
+                .map(parse_native_double)
+                .transpose()?
+                .unwrap_or(job.min_qd);
+            job.max_fs = opts
+                .opt("MAX_FS")
+                .map(parse_native_double)
+                .transpose()?
+                .unwrap_or(job.max_fs);
+            return job.doWork(
+                opts.req("INPUT")?,
+                opts.req("OUTPUT")?,
+                opts.opt("JAVASCRIPT_FILE"),
+            );
+        }
+        "CollectIndependentReplicateMetrics" => {
+            use rupicard_core::picard::analysis::replicates::collect_independent_replicate_metrics::CollectIndependentReplicateMetrics;
+            for key in ["INPUT", "OUTPUT", "VCF"] {
+                if opts.opt(key).is_none() {
+                    return Err(format!("ERROR: Option '{key}' is required.").into());
+                }
+            }
+            let mut job = CollectIndependentReplicateMetrics {
+                input: opts.req("INPUT")?,
+                vcf: opts.req("VCF")?,
+                output: opts.req("OUTPUT")?,
+                matrix: opts.opt("MATRIX_OUTPUT"),
+                sample: opts.opt("SAMPLE").map(str::to_owned),
+                mq: opts.int("MINIMUM_MQ", 40)?,
+                gq: opts.int("MINIMUM_GQ", 90)?,
+                bq: opts.int("MINIMUM_BQ", 17)?,
+                barcode_bq: opts.int("MINIMUM_BARCODE_BQ", 30)?,
+                paired: opts.flag("FILTER_UNPAIRED_READS", true),
+                step: opts.int("PROGRESS_STEP_INTERVAL", 100000)?,
+                stop: opts.int("STOP_AFTER", 0)?,
+                tag: opts.opt("BARCODE_TAG").unwrap_or("RX"),
+                quality: opts.opt("BARCODE_BQ").unwrap_or("QX"),
+                io: AlignmentIo {
+                    policy: policy.into(),
+                    reference: opts.opt("REFERENCE_SEQUENCE").map(Into::into),
+                    max_records: Some(opts.int("MAX_RECORDS_IN_RAM", 500000)?),
+                    tmp: opts.all("TMP_DIR").last().map(Into::into),
+                    ..Default::default()
+                },
+                headers: state.getMetricsFile(),
+            };
+            return job.doWork();
+        }
+        "ValidateSamFile" => {
+            use rupicard_core::picard::sam::validate_sam_file::ValidateSamFile;
+            let input = opts
+                .opt("INPUT")
+                .ok_or("ERROR: Option 'INPUT' is required.")?;
+            let mode = opts.opt("MODE").unwrap_or("VERBOSE");
+            if !matches!(mode, "VERBOSE" | "SUMMARY") {
+                return Err(format!("ERROR: '{mode}' is not a valid value for Mode.").into());
+            }
+            let index = opts
+                .opt("INDEX_VALIDATION_STRINGENCY")
+                .unwrap_or("EXHAUSTIVE");
+            if !matches!(index, "NONE" | "EXHAUSTIVE" | "LESS_EXHAUSTIVE") {
+                return Err(format!(
+                    "ERROR: '{index}' is not a valid value for IndexValidationStringency."
+                )
+                .into());
+            }
+            let mut job = ValidateSamFile {
+                input: local_path(input)?,
+                output: opts.opt("OUTPUT").map(local_path).transpose()?,
+                reference: opts.opt("REFERENCE_SEQUENCE").map(local_path).transpose()?,
+                summary: mode == "SUMMARY",
+                ignore: ValidateSamFile::ignored(opts.all("IGNORE"))?,
+                max_output: if opts.supplied.contains_key("MAX_OUTPUT")
+                    && opts.opt("MAX_OUTPUT").is_none()
+                {
+                    None
+                } else {
+                    Some(opts.int("MAX_OUTPUT", 100)?)
+                },
+                ignore_warnings: opts.flag("IGNORE_WARNINGS", false),
+                validate_index: opts.flag("VALIDATE_INDEX", true),
+                index_validation_stringency: index.to_owned(),
+                bisulfite: opts.flag("IS_BISULFITE_SEQUENCED", false),
+                max_temp_files: opts.int("MAX_OPEN_TEMP_FILES", 8000)?,
+                skip_mate: opts.flag("SKIP_MATE_VALIDATION", false),
+            };
+            if let Some(messages) = job.customCommandLineValidation() {
+                return Err(messages.join("\n").into());
+            }
+            return Ok(job.doWork());
+        }
+        "CollectRnaSeqMetrics" => {
+            for key in ["REF_FLAT", "STRAND_SPECIFICITY", "INPUT", "OUTPUT"] {
+                if opts.opt(key).is_none() {
+                    if opts.legacy {
+                        return Err(format!("ERROR: Option '{key}' is required.").into());
+                    }
+                    return Err(format!(
+                        "Argument {key} was missing: Argument '{key}' is required"
+                    )
+                    .into());
+                }
+            }
+            let strand = opts.req("STRAND_SPECIFICITY")?;
+            let strand = StrandSpecificity::valueOf(strand).map_err(|_| {
+                format!("ERROR: '{strand}' is not a valid value for StrandSpecificity.")
+            })?;
+            let mut scan = SinglePassSamProgram {
+                input: opts.req("INPUT")?,
+                io: AlignmentIo {
+                    policy: policy.into(),
+                    ..Default::default()
+                },
+                assume_sorted: opts.flag("ASSUME_SORTED", true),
+                stop_after: opts.opt("STOP_AFTER").unwrap_or("0").parse()?,
+            };
+            scan.setReferenceSequence(opts.opt("REFERENCE_SEQUENCE"));
+            let mut args = SinglePassSamProgram::getOutputArgumentCollection();
+            args.output = opts.opt("OUTPUT");
+            let command = opts.command_line(&schema, tool, opts.legacy)?;
+            let mut job = CollectRnaSeqMetrics {
+                INPUT: opts.req("INPUT")?,
+                OUTPUT: args.getOutputFile().ok_or("Missing required OUTPUT")?,
+                REF_FLAT: opts.req("REF_FLAT")?,
+                RIBOSOMAL_INTERVALS: opts.opt("RIBOSOMAL_INTERVALS"),
+                STRAND_SPECIFICITY: strand,
+                MINIMUM_LENGTH: opts.int("MINIMUM_LENGTH", 500)?,
+                CHART_OUTPUT: opts.opt("CHART_OUTPUT"),
+                IGNORE_SEQUENCE: opts.all("IGNORE_SEQUENCE"),
+                RRNA_FRAGMENT_PERCENTAGE: parse_native_double(
+                    opts.opt("RRNA_FRAGMENT_PERCENTAGE").unwrap_or("0.8"),
+                )?,
+                METRIC_ACCUMULATION_LEVEL: opts
+                    .all("METRIC_ACCUMULATION_LEVEL")
+                    .iter()
+                    .map(|v| MetricAccumulationLevel::valueOf(v))
+                    .collect::<Result<Vec<_>, _>>()?,
+                END_BIAS_BASES: opts.int("END_BIAS_BASES", 100)?,
+                collector: None,
+                plotSubtitle: String::new(),
+                file: metrics_file(&command, started)?,
+            };
+            if let Some(errors) = job.customCommandLineValidation()? {
+                return Err(errors.join("\n").into());
+            }
+            scan.doWork(&mut job)?;
+        }
+        "CheckFingerprint" => {
+            use rupicard_core::picard::fingerprint::check_fingerprint::CheckFingerprint;
+            let output = opts.opt("OUTPUT");
+            let summary = opts.opt("SUMMARY_OUTPUT");
+            let detail = opts.opt("DETAIL_OUTPUT");
+            let missing = |argument: &str, mutex: Option<&str>| match (opts.legacy, mutex) {
+                (true, None) => format!("Option '{argument}' is required."),
+                (false, None) => {
+                    format!("Argument {argument} was missing: Argument '{argument}' is required")
+                }
+                (true, Some(excluding)) => format!(
+                    "Option '{argument}' is required unless any of [{excluding}] are specified."
+                ),
+                (false, Some(excluding)) => format!(
+                    "Argument {argument} was missing: Argument '{argument}' is required unless one of {{[{excluding}]}} are provided"
+                ),
+            };
+            let input = opts.opt("INPUT").ok_or_else(|| missing("INPUT", None))?;
+            match (output, summary, detail) {
+                (None, None, None) => {
+                    return Err(missing("OUTPUT", Some("SUMMARY_OUTPUT, DETAIL_OUTPUT")).into());
+                }
+                (None, None, Some(_)) => {
+                    return Err(missing("SUMMARY_OUTPUT", Some("OUTPUT")).into());
+                }
+                (None, Some(_), None) => {
+                    return Err(missing("DETAIL_OUTPUT", Some("OUTPUT")).into());
+                }
+                (Some(_), None, None) | (None, Some(_), Some(_)) => {}
+                _ => {
+                    let conflicts = match (summary, detail) {
+                        (Some(_), Some(_)) => "SUMMARY_OUTPUT DETAIL_OUTPUT",
+                        (Some(_), None) => "SUMMARY_OUTPUT",
+                        _ => "DETAIL_OUTPUT",
+                    };
+                    let text = if opts.legacy {
+                        format!(
+                            "Option 'OUTPUT' cannot be used in conjunction with option(s) {conflicts}"
+                        )
+                    } else {
+                        format!(
+                            "Argument 'OUTPUT' cannot be used in conjunction with argument(s) {conflicts}"
+                        )
+                    };
+                    return Err(text.into());
+                }
+            }
+            let genotypes = opts
+                .opt("GENOTYPES")
+                .ok_or_else(|| missing("GENOTYPES", None))?;
+            let haplotype_map = opts
+                .opt("HAPLOTYPE_MAP")
+                .ok_or_else(|| missing("HAPLOTYPE_MAP", None))?;
+            let mut check = CheckFingerprint {
+                input,
+                genotypes,
+                haplotype_map,
+                output,
+                summary_output: summary,
+                detail_output: detail,
+                reference_sequence: opts.opt("REFERENCE_SEQUENCE"),
+                observed_sample_alias: opts.opt("OBSERVED_SAMPLE_ALIAS"),
+                expected_sample_alias: opts.opt("EXPECTED_SAMPLE_ALIAS").map(str::to_owned),
+                genotype_lod_threshold: parse_native_double(
+                    opts.opt("GENOTYPE_LOD_THRESHOLD").unwrap_or("5.0"),
+                )?,
+                ignore_read_groups: opts.flag("IGNORE_READ_GROUPS", false),
+                exit_code_when_expected_sample_not_found: opts
+                    .int("EXIT_CODE_WHEN_EXPECTED_SAMPLE_NOT_FOUND", 1)?,
+                exit_code_when_no_valid_checks: opts.int("EXIT_CODE_WHEN_NO_VALID_CHECKS", 2)?,
+                headers: state.getMetricsFile(),
+            };
+            if let Some(errors) = check.customCommandLineValidation() {
+                return Err(errors.join("\n").into());
+            }
+            return check.doWork();
+        }
+        "IdentifyContaminant" | "ExtractFingerprint" => {
+            use rupicard_core::picard::fingerprint::{
+                extract_fingerprint::ExtractFingerprint, identify_contaminant::IdentifyContaminant,
+            };
+            let req = |name: &str| {
+                opts.opt(name).ok_or_else(|| {
+                    if opts.legacy {
+                        format!("Option '{name}' is required.")
+                    } else {
+                        format!("Argument {name} was missing: Argument '{name}' is required")
+                    }
+                })
+            };
+            let input = req("INPUT")?;
+            let output = req("OUTPUT")?;
+            let haplotype_map = req("HAPLOTYPE_MAP")?;
+            let contamination = parse_native_double(opts.opt("CONTAMINATION").unwrap_or("0.0"))?;
+            let sample_alias = opts.opt("SAMPLE_ALIAS");
+            let verbosity = opts.opt("VERBOSITY").unwrap_or("INFO");
+            let test_input_readability = opts.flag("TEST_INPUT_READABILITY", true);
+            let reference_sequence = req("REFERENCE_SEQUENCE")?;
+            if tool == "IdentifyContaminant" {
+                let identify = IdentifyContaminant {
+                    input,
+                    output,
+                    haplotype_map,
+                    contamination,
+                    sample_alias,
+                    verbosity,
+                    test_input_readability,
+                    reference_sequence,
+                    validation_stringency: policy,
+                    locus_max_reads: opts.int("LOCUS_MAX_READS", 200)?,
+                    extract_contaminated: opts.flag("EXTRACT_CONTAMINATED", false),
+                };
+                return identify.doWork();
+            }
+            let mut extract = ExtractFingerprint {
+                input,
+                output,
+                haplotype_map,
+                contamination,
+                sample_alias,
+                verbosity,
+                test_input_readability,
+                reference_sequence,
+                validation_stringency: policy,
+                locus_max_reads: opts.int("LOCUS_MAX_READS", 50)?,
+                extract_contamination: opts.flag("EXTRACT_CONTAMINATION", false),
+                reader_reference: Some(reference_sequence),
+                extract_non_representatives_too: opts
+                    .flag("EXTRACT_NON_REPRESENTATIVES_TOO", false),
+            };
+            return extract.doWork();
+        }
+        "CalculateFingerprintMetrics" => {
+            use rupicard_core::picard::fingerprint::{
+                calculate_fingerprint_metrics::CalculateFingerprintMetrics,
+                crosscheck_metric::DataType,
+            };
+            let required = |key: &str| {
+                opts.opt(key).ok_or_else(|| {
+                    if opts.legacy {
+                        format!("Option '{key}' is required.")
+                    } else {
+                        format!("Argument {key} was missing: Argument '{key}' is required")
+                    }
+                })
+            };
+            let input = opts.all("INPUT");
+            if input.is_empty() && !opts.legacy {
+                return Err("Argument INPUT was missing: Argument 'INPUT' is required".into());
+            }
+            let calculate_by = if opts.supplied.contains_key("CALCULATE_BY")
+                && opts.opt("CALCULATE_BY").is_none()
+            {
+                None
+            } else {
+                let name = opts.opt("CALCULATE_BY").unwrap_or("READGROUP");
+                Some(DataType::values().into_iter().find(|x|x.name()==name).ok_or_else(||{
+                    if opts.legacy { format!("'{name}' is not a valid value for DataType.") }
+                    else {format!("Argument CALCULATE_BY has a bad value: {name}. '{name}' is not a valid value for DataType. Allowed values are Possible values: {{FILE, SAMPLE, LIBRARY, READGROUP}} ")}
+                })?)
+            };
+            let tool = CalculateFingerprintMetrics {
+                input,
+                output: required("OUTPUT")?,
+                haplotype_map: required("HAPLOTYPE_MAP")?,
+                calculate_by,
+                test_input_readability: opts.flag("TEST_INPUT_READABILITY", true),
+                headers: state.getMetricsFile(),
+            };
+            return tool.doWork();
+        }
+        "CrosscheckFingerprints" | "CrosscheckReadGroupFingerprints" => {
+            use rupicard_core::picard::fingerprint::{
+                crosscheck_fingerprints::{CrosscheckFingerprints, ValidationStringency},
+                crosscheck_metric::DataType,
+                crosscheck_read_group_fingerprints::CrosscheckReadGroupFingerprints,
+                fingerprint::CrosscheckMode,
+            };
+            let value = |key: &str| opts.opt(key).map(str::to_owned);
+            let empty = |key: &str| opts.supplied.contains_key(key) && opts.opt(key).is_none();
+            let number =
+                |key: &str, default: &str| parse_native_double(opts.opt(key).unwrap_or(default));
+            let input = opts.all("INPUT");
+            if input.is_empty() && !opts.legacy {
+                return Err("Argument INPUT was missing: Argument 'INPUT' is required".into());
+            }
+            let haplotype_map = value("HAPLOTYPE_MAP").ok_or({
+                if opts.legacy {
+                    "Option 'HAPLOTYPE_MAP' is required."
+                } else {
+                    "Argument HAPLOTYPE_MAP was missing: Argument 'HAPLOTYPE_MAP' is required"
+                }
+            })?;
+            for (a, b) in [
+                ("INPUT_SAMPLE_MAP", "INPUT_SAMPLE_FILE_MAP"),
+                ("SECOND_INPUT", "MATRIX_OUTPUT"),
+                (
+                    "EXPECT_ALL_READ_GROUPS_TO_MATCH",
+                    "EXPECT_ALL_GROUPS_TO_MATCH",
+                ),
+            ] {
+                if opts.opt(a).is_some() && opts.opt(b).is_some() {
+                    if opts.legacy {
+                        return Err(format!(
+                            "Option '{a}' cannot be used in conjunction with option(s) {b}"
+                        )
+                        .into());
+                    }
+                    return Err(format!(
+                        "Argument '{a}' cannot be used in conjunction with argument(s) {b}"
+                    )
+                    .into());
+                }
+            }
+            let kind = if empty("CROSSCHECK_BY") {
+                None
+            } else {
+                let raw = opts.opt("CROSSCHECK_BY").unwrap_or("READGROUP");
+                Some(DataType::values().into_iter().find(|t|t.name()==raw).ok_or_else(||if opts.legacy{format!("'{raw}' is not a valid value for DataType.")}else{format!("Argument CROSSCHECK_BY has a bad value: {raw}. '{raw}' is not a valid value for DataType. Allowed values are Possible values: {{FILE, SAMPLE, LIBRARY, READGROUP}} ")})?)
+            };
+            let mode = if empty("CROSSCHECK_MODE") {
+                None
+            } else {
+                Some(
+                    match opts.opt("CROSSCHECK_MODE").unwrap_or("CHECK_SAME_SAMPLE") {
+                        "CHECK_SAME_SAMPLE" => CrosscheckMode::CheckSameSample,
+                        "CHECK_ALL_OTHERS" => CrosscheckMode::CheckAllOthers,
+                        bad => {
+                            let message =
+                                format!("'{bad}' is not a valid value for CrosscheckMode.");
+                            if opts.legacy {
+                                return Err(message.into());
+                            }
+                            let first = CrosscheckMode::CheckSameSample.getHelpDoc();
+                            let other = CrosscheckMode::CheckAllOthers.getHelpDoc();
+                            return Err(format!("Argument CROSSCHECK_MODE has a bad value: {bad}. {message} Allowed values are CHECK_SAME_SAMPLE ({first})\nCHECK_ALL_OTHERS ({other})").into());
+                        }
+                    },
+                )
+            };
+            let mut base = CrosscheckFingerprints::default();
+            base.INPUT = Some(input.to_vec());
+            base.INPUT_INDEX_MAP = value("INPUT_INDEX_MAP");
+            base.REQUIRE_INDEX_FILES = opts.flag("REQUIRE_INDEX_FILES", false);
+            base.INPUT_SAMPLE_MAP = value("INPUT_SAMPLE_MAP");
+            base.INPUT_SAMPLE_FILE_MAP = value("INPUT_SAMPLE_FILE_MAP");
+            base.SECOND_INPUT = Some(opts.all("SECOND_INPUT").to_vec());
+            base.SECOND_INPUT_INDEX_MAP = value("SECOND_INPUT_INDEX_MAP");
+            base.SECOND_INPUT_SAMPLE_MAP = value("SECOND_INPUT_SAMPLE_MAP");
+            base.SAMPLE_INDIVIDUAL_MAP = value("SAMPLE_INDIVIDUAL_MAP");
+            base.CROSSCHECK_MODE = mode;
+            base.OUTPUT = value("OUTPUT");
+            base.MATRIX_OUTPUT = value("MATRIX_OUTPUT");
+            base.HAPLOTYPE_MAP = haplotype_map;
+            base.LOD_THRESHOLD = number("LOD_THRESHOLD", "0.0")?;
+            base.CROSSCHECK_BY = kind;
+            base.NUM_THREADS = opts.int("NUM_THREADS", 1)?;
+            base.CALCULATE_TUMOR_AWARE_RESULTS = opts.flag("CALCULATE_TUMOR_AWARE_RESULTS", true);
+            base.ALLOW_DUPLICATE_READS = opts.flag("ALLOW_DUPLICATE_READS", false);
+            base.GENOTYPING_ERROR_RATE = number("GENOTYPING_ERROR_RATE", "0.01")?;
+            base.OUTPUT_ERRORS_ONLY = opts.flag("OUTPUT_ERRORS_ONLY", false);
+            base.LOSS_OF_HET_RATE = number("LOSS_OF_HET_RATE", "0.5")?;
+            base.EXPECT_ALL_GROUPS_TO_MATCH = opts.flag("EXPECT_ALL_GROUPS_TO_MATCH", false);
+            base.EXIT_CODE_WHEN_MISMATCH = opts.int("EXIT_CODE_WHEN_MISMATCH", 1)?;
+            base.EXIT_CODE_WHEN_NO_VALID_CHECKS = opts.int("EXIT_CODE_WHEN_NO_VALID_CHECKS", 1)?;
+            base.MAX_EFFECT_OF_EACH_HAPLOTYPE_BLOCK =
+                number("MAX_EFFECT_OF_EACH_HAPLOTYPE_BLOCK", "3.0")?;
+            base.TEST_INPUT_READABILITY = opts.flag("TEST_INPUT_READABILITY", true);
+            base.REFERENCE_SEQUENCE = value("REFERENCE_SEQUENCE").map(std::path::PathBuf::from);
+            base.VALIDATION_STRINGENCY = ValidationStringency::valueOf(policy)?;
+            base.headers = state.getMetricsFile();
+            if tool == "CrosscheckReadGroupFingerprints" {
+                let mut sub = CrosscheckReadGroupFingerprints {
+                    base,
+                    CROSSCHECK_SAMPLES: opts.flag("CROSSCHECK_SAMPLES", false),
+                    CROSSCHECK_LIBRARIES: opts.flag("CROSSCHECK_LIBRARIES", false),
+                    EXPECT_ALL_READ_GROUPS_TO_MATCH: opts
+                        .flag("EXPECT_ALL_READ_GROUPS_TO_MATCH", false),
+                };
+                if let Some(errors) = sub.customCommandLineValidation()? {
+                    return Err(errors.join("\n").into());
+                }
+                return sub.doWork();
+            }
+            if let Some(errors) = base.customCommandLineValidation()? {
+                return Err(errors.join("\n").into());
+            }
+            return base.doWork();
         }
         "FixVcfHeader" => {
             return FixVcfHeader::doWork(
@@ -3087,6 +4867,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
         | TILE_SAMPLE
         | TO_FASTQ
         | TO_TAGS
+        | "MergeSamFiles"
         | "FixMateInformation"
         | "RevertOriginalBaseQualitiesAndAddMateCigar"
         | "ReorderSam"
@@ -3264,6 +5045,19 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
                 job.doWork(input, opts.req("OUTPUT")?, &io)?;
                 return Ok(0);
             }
+            if tool == "MergeSamFiles" {
+                MergeSamFiles {
+                    sort_order: opts.opt("SORT_ORDER").unwrap_or("coordinate"),
+                    assume_sorted: opts.flag("ASSUME_SORTED", false),
+                    merge_sequence_dictionaries: opts.flag("MERGE_SEQUENCE_DICTIONARIES", false),
+                    use_threading: opts.flag("USE_THREADING", false),
+                    comments: opts.all("COMMENT"),
+                    intervals: opts.opt("INTERVALS"),
+                }
+                .doWork(opts.all("INPUT"), opts.req("OUTPUT")?, &io)?;
+                return Ok(0);
+            }
+
             if tool == "FixMateInformation" {
                 let job = FixMateInformation {
                     assume_sorted: opts.flag("ASSUME_SORTED", false),
@@ -3444,7 +5238,18 @@ mod tests {
                         .count()
                 };
                 assert_eq!(count(&all), 1, "{} {label}", t.name);
-                let hidden = t.name == "BedToIntervalList" && d.long == "DROP_MISSING_CONTIGS";
+                let hidden = matches!(
+                    (t.name, d.long.as_str()),
+                    ("BedToIntervalList", "DROP_MISSING_CONTIGS")
+                        | (
+                            "ExtractFingerprint"
+                                | "IdentifyContaminant"
+                                | "CalculateFingerprintMetrics"
+                                | "CrosscheckFingerprints"
+                                | "CrosscheckReadGroupFingerprints",
+                            "TEST_INPUT_READABILITY"
+                        )
+                );
                 assert_eq!(count(&visible), usize::from(!hidden), "{} {label}", t.name);
             }
         }

@@ -1,23 +1,6 @@
 //! Port of `picard/fingerprint/Fingerprint.java` (owner: U-FP).
 #![allow(non_snake_case)]
 
-use super::{haplotype_probabilities::Likelihood, snp::Snp};
-use std::collections::BTreeMap;
-
-// Fingerprint is a TreeMap. Block starts are unique since the map
-// rejects duplicate loci. String.compareTo compares UTF-16 units.
-pub(super) type BlockKey = (Vec<u16>, i32);
-pub(super) type Fingerprint<'a> = BTreeMap<BlockKey, Call<'a>>;
-
-#[derive(Clone, Copy)]
-pub(super) struct Call<'a> {
-    pub snp: &'a Snp,
-    pub maf: f64,
-    pub likelihood: Likelihood,
-    pub counts: [i32; 2],
-}
-
-// The batch representation above predates the mutable Java-facing model.
 // NativeFingerprint retains the original block and probability objects.
 use super::{
     crosscheck_metric::DataType,
@@ -374,6 +357,9 @@ impl NativeFingerprint {
         block.borrow().compareTo(Some(&block.borrow()))?;
         self.calls.borrow_mut().put(Key(block), h);
         Ok(())
+    }
+    pub(super) fn lookup(&self, block: &SharedBlock) -> Option<SharedProbabilities> {
+        self.calls.borrow().get(&Key(block.clone())).cloned()
     }
     pub fn entries(&self) -> Vec<(SharedBlock, SharedProbabilities)> {
         self.calls

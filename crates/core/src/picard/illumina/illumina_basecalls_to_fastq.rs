@@ -1,238 +1,859 @@
-//! Port of `picard/illumina/IlluminaBasecallsToFastq.java` (owner: T33C).
-
-use ruhtsjdk::htsjdk::samtools::fastq::{BasicFastqWriter, FastqRecord};
-use ruhtsjdk::htsjdk::samtools::util::{SequenceUtil, TrimmingUtil};
-use ruhtsjdk::htsjdk::samtools::{Defaults, SAMUtils};
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{bytes, runtime};
-use std::fs::File;
-use std::io::BufWriter;
-
-use super::basecalls_converter::{Conversion, clip};
-use crate::helpers::{
-    hts_fastq::{flag, number, text},
-    hts_illumina::{EXTRACT, eamss, info, integer},
-    hts_records::{field, file},
+//! Port of picard/illumina/IlluminaBasecallsToFastq.java.
+#![allow(non_snake_case, non_camel_case_types)]
+use super::{
+    basecalls_converter::{
+        ClusterDataConverter, ConvertedClusterDataWriter, SharedPool, SharedWriter, TileProcessor,
+        WriterMap,
+    },
+    basecalls_converter_builder::{BasecallsConverterBuilder, BuiltBasecallsConverter},
+    custom_adapter_pair::CustomAdapterPair,
+    extract_barcodes_program::ExtractBarcodesProgram,
+    parser::{
+        cluster_data::ClusterData, read_data::ReadData, read_structure::ReadStructure,
+        read_type::ReadType,
+    },
+    sorted_basecalls_converter::CodecPrototype,
 };
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::picard_exception::throwable;
-
-const CLASS: &str = "picard.illumina.IlluminaBasecallsToFastq";
-
-#[derive(Default)]
+use crate::picard::{
+    cmdline::command_line_program::NativeResult,
+    fastq::{
+        casava18_read_name_encoder::Casava18ReadNameEncoder,
+        illumina_read_name_encoder::IlluminaReadNameEncoder, read_name_encoder::ReadNameEncoder,
+    },
+    util::{
+        adapter_marker::AdapterMarker, clipping_utility::AdapterRef,
+        tabbed_text_file_with_header_parser::TabbedTextFileWithHeaderParser as Sheet,
+    },
+};
+use ruhtsjdk::htsjdk::{
+    io::{AsyncWriterPool, PooledWriter, Writer, WriterError, WriterQueue},
+    samtools::{
+        Defaults, SAMUtils,
+        util::{BlockCompressedOutputStream, IOUtil, Md5CalculatingOutputStream, TrimmingUtil},
+    },
+};
+use rupicard_jdk::java::lang::{
+    j_str::JStr,
+    throwable::{JResult, JavaException},
+};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    fs::File,
+    io::{self, BufWriter, Write},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::mpsc,
+};
+type Record = Rc<ClusterData>;
+#[derive(Copy, Clone, Default, PartialEq, Eq)]
+pub enum ReadNameFormat {
+    #[default]
+    CASAVA_1_8,
+    ILLUMINA,
+}
 pub struct IlluminaBasecallsToFastq {
-    casava: bool,
-    prefix: String,
-    adapters: Option<[Vec<u8>; 2]>,
-    quality: Option<i32>,
-    minimum: usize,
+    pub args: ExtractBarcodesProgram,
+    pub BARCODES_DIR: Option<PathBuf>,
+    pub OUTPUT_PREFIX: Option<PathBuf>,
+    pub RUN_BARCODE: Option<String>,
+    pub MACHINE_NAME: Option<String>,
+    pub FLOWCELL_BARCODE: Option<String>,
+    pub MULTIPLEX_PARAMS: Option<String>,
+    pub ADAPTERS_TO_CHECK: Option<Vec<Option<AdapterRef>>>,
+    pub FIVE_PRIME_ADAPTER: Option<String>,
+    pub THREE_PRIME_ADAPTER: Option<String>,
+    pub NUM_PROCESSORS: i32,
+    pub FIRST_TILE: Option<i32>,
+    pub TILE_LIMIT: Option<i32>,
+    pub APPLY_EAMSS_FILTER: bool,
+    pub FORCE_GC: bool,
+    pub SORT: bool,
+    pub MAX_READS_IN_RAM_PER_TILE: i32,
+    pub INCLUDE_NON_PF_READS: bool,
+    pub IGNORE_UNEXPECTED_BARCODES: bool,
+    pub READ_NAME_FORMAT: ReadNameFormat,
+    pub MATCH_BARCODES_INLINE: bool,
+    pub TRIMMING_QUALITY: Option<i32>,
+    pub MIN_TRIMMED_LENGTH: i32,
+    pub TMP_DIR: Vec<PathBuf>,
+    pub CREATE_MD5_FILE: bool,
+    pub MAX_RECORDS_IN_RAM: i32,
+    pub COMPRESSION_LEVEL: i32,
+    writers: WriterMap<Record>,
+    converter: Option<BuiltBasecallsConverter<Record>>,
+    encoder: Option<Rc<dyn ReadNameEncoder>>,
+    pool: Option<SharedPool>,
+    adapters: Vec<Option<AdapterRef>>,
+    streams: Option<mpsc::SyncSender<OutputAction>>,
 }
-
-type Writer = BasicFastqWriter<BufWriter<File>>;
-
-// ClusterToFastqWriter uses Files.newOutputStream directly. There is no
-// assertFileIsWritable, and the command's CREATE_MD5_FILE never reaches
-// this stream (it is set on an unused FastqWriterFactory).
-fn open<T: Transport>(ch: &mut Channel<T>, prefix: &str, suffix: &str) -> Result<Writer, Fault> {
-    let name = format!("{prefix}.{suffix}.fastq");
-    let file = match File::create(&name) {
-        Ok(f) => f,
-        Err(_) => {
-            let path = JavaString::of(&name);
-            let error = bytes::nio_output_open_error(ch, &path);
-            let Fault::Thrown(cause) = error else {
-                return Err(error);
-            };
-            let uri = runtime::hts_path_uri_string(ch, &path)?
-                .ok_or_else(|| Fault::Internal("output URI".into()))?;
-            let msg = JavaString::of(&format!("Error opening file: {uri}"));
-            let fault = throwable(
-                ch,
-                "htsjdk.samtools.util.RuntimeIOException",
-                Some(&msg),
-                Some(&cause),
-            );
-            runtime::token_release(ch, cause.id)?;
-            return Err(fault);
+impl Default for IlluminaBasecallsToFastq {
+    fn default() -> Self {
+        Self {
+            args: ExtractBarcodesProgram::default(),
+            BARCODES_DIR: None,
+            OUTPUT_PREFIX: None,
+            RUN_BARCODE: None,
+            MACHINE_NAME: None,
+            FLOWCELL_BARCODE: None,
+            MULTIPLEX_PARAMS: None,
+            ADAPTERS_TO_CHECK: None,
+            FIVE_PRIME_ADAPTER: None,
+            THREE_PRIME_ADAPTER: None,
+            NUM_PROCESSORS: 0,
+            FIRST_TILE: None,
+            TILE_LIMIT: None,
+            APPLY_EAMSS_FILTER: true,
+            FORCE_GC: true,
+            SORT: true,
+            MAX_READS_IN_RAM_PER_TILE: -1,
+            INCLUDE_NON_PF_READS: true,
+            IGNORE_UNEXPECTED_BARCODES: false,
+            READ_NAME_FORMAT: ReadNameFormat::CASAVA_1_8,
+            MATCH_BARCODES_INLINE: false,
+            TRIMMING_QUALITY: None,
+            MIN_TRIMMED_LENGTH: 20,
+            TMP_DIR: vec![],
+            CREATE_MD5_FILE: false,
+            MAX_RECORDS_IN_RAM: 500000,
+            COMPRESSION_LEVEL: 5,
+            writers: Default::default(),
+            converter: None,
+            encoder: None,
+            pool: None,
+            adapters: Vec::new(),
+            streams: None,
         }
-    };
-    Ok(BasicFastqWriter::new(BufWriter::with_capacity(
-        Defaults::BUFFER_SIZE as usize,
-        file,
-    )))
+    }
 }
-
-struct Cluster {
-    key: String,
-    reads: [FastqRecord; 3],
-}
-
 impl IlluminaBasecallsToFastq {
-    fn record(
-        &self,
-        key: &str,
-        pass: bool,
-        end: Option<usize>,
-        mut bases: Vec<u8>,
-        mut q: Vec<u8>,
-    ) -> Result<FastqRecord, Fault> {
-        let name = if self.casava {
-            let number = end.map(|n| (n + 1).to_string()).unwrap_or_default();
-            let filtered = if pass { "N" } else { "Y" };
-            format!("{key} {number}:{filtered}:0:")
-        } else if let Some(end) = end {
-            format!("{key}/{}", end + 1)
-        } else {
-            key.to_owned()
-        };
-        if let Some(end) = end {
-            if let Some(limit) = self.quality {
-                let n = (TrimmingUtil::findQualityTrimPoint(&q, limit) as usize).max(self.minimum);
-                q.truncate(n);
-                bases.truncate(n);
+    pub fn doWork(&mut self) -> NativeResult<i32> {
+        self.initialize()?;
+        let keys: Vec<_> = self.writers.borrow().iter().map(|x| x.0.clone()).collect();
+        if let Err(e) = self
+            .converter
+            .as_mut()
+            .unwrap()
+            .processTilesAndWritePerSampleOutputs(Some(&keys))
+        {
+            if e.class == "java.io.IOException" {
+                return Err(format!(
+                    "picard.PicardException: Error converting basecalls to Fastq.\nCaused by: {e}"
+                )
+                .into());
             }
-            if let Some(adapters) = &self.adapters
-                && let Some(index) = clip(&bases, &adapters[end])
-            {
-                q.truncate(index.max(self.minimum));
-                bases.truncate(index.max(self.minimum));
-            }
+            return Err(e.into());
         }
-        let sequence = std::str::from_utf8(&bases).map_err(|e| Fault::Internal(e.to_string()))?;
-        let qualities =
-            SAMUtils::phredToFastq(q.as_slice()).map_err(|e| Fault::Internal(e.to_string()))?;
-        Ok(FastqRecord::new(
-            Some(&name),
-            Some(sequence),
-            None,
-            qualities.as_deref(),
-        ))
+        if self.args.METRICS_FILE.is_some() && self.MATCH_BARCODES_INLINE {
+            let no_match = self
+                .args
+                .noMatchMetric
+                .as_ref()
+                .ok_or("java.lang.NullPointerException")?;
+            ExtractBarcodesProgram::finalizeMetrics(&self.args.barcodeToMetrics, no_match);
+            self.args.outputMetrics()?;
+        }
+        Ok(0)
     }
-
-    fn collect<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        job: &Conversion,
-        tile: u32,
-    ) -> Result<Vec<Cluster>, Fault> {
-        let pf = job.lane.filter(ch, tile)?;
-        let positions = job.lane.positions(ch, tile)?;
-        if pf.len() != positions.len() {
-            return Err(Fault::Internal(
-                "position count changed after preflight".into(),
-            ));
+    pub fn customCommandLineValidation(&mut self) -> NativeResult<Option<Vec<String>>> {
+        if self.args.INPUT_PARAMS_FILE.is_none() {
+            self.args.INPUT_PARAMS_FILE = self.MULTIPLEX_PARAMS.clone();
         }
-        let calls = job.lane.cycles(ch, tile, 1..=58, pf.len())?;
-        let mut rows = Vec::new();
-        for (i, (flag, (x, y))) in pf.into_iter().zip(positions).enumerate() {
-            if !job.include_non_pf && flag == 0 {
-                continue;
+        let mut errors = Vec::new();
+        IOUtil::assertDirectoryIsReadableNullable(
+            self.args.BASECALLS_DIR.as_deref().map(Path::new),
+        )?;
+        if let Some(p) = &self.BARCODES_DIR {
+            IOUtil::assertDirectoryIsReadable(p)?;
+        }
+        if self.NUM_PROCESSORS <= 0 {
+            self.NUM_PROCESSORS = self
+                .NUM_PROCESSORS
+                .wrapping_add(std::thread::available_parallelism().map_or(1, |n| n.get() as i32));
+        }
+        self.pool = Some(Rc::new(RefCell::new(AsyncWriterPool::withThreads(
+            self.NUM_PROCESSORS,
+        )?)));
+        if self.MAX_READS_IN_RAM_PER_TILE != -1 {
+            self.MAX_RECORDS_IN_RAM = self
+                .MAX_READS_IN_RAM_PER_TILE
+                .wrapping_mul(self.NUM_PROCESSORS);
+        }
+        if self.READ_NAME_FORMAT == ReadNameFormat::CASAVA_1_8 {
+            if self.MACHINE_NAME.is_none() {
+                errors.push(
+                    "MACHINE_NAME is required when using Casava1.8-style read name headers."
+                        .to_owned(),
+                );
             }
-            let key = format!("{}:1:{tile}:{x}:{y}", self.prefix);
-            let (bases, q) = calls.cluster(i);
-            let make = |range: std::ops::Range<usize>, end| {
-                let b = bases[range.clone()].to_vec();
-                let mut quals = q[range].to_vec();
-                if job.apply_eamss {
-                    eamss(&b, &mut quals);
-                }
-                self.record(&key, flag != 0, end, b, quals)
+            if self.FLOWCELL_BARCODE.is_none() {
+                errors.push(
+                    "FLOWCELL_BARCODE is required when using Casava1.8-style read name headers."
+                        .to_owned(),
+                );
+            }
+        }
+        if self.FIVE_PRIME_ADAPTER.is_some() != self.THREE_PRIME_ADAPTER.is_some() {
+            errors.push("THREE_PRIME_ADAPTER and FIVE_PRIME_ADAPTER must either both be null or both be set.".to_owned());
+        }
+        let rest = self.args.customCommandLineValidation()?;
+        Ok(self.args.collectErrorMessages(&mut errors, Some(&rest)))
+    }
+    fn initialize(&mut self) -> NativeResult<()> {
+        self.adapters=self.ADAPTERS_TO_CHECK.clone().ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.util.Collection.toArray()" because "c" is null"#)?;
+        if let (Some(a), Some(b)) = (&self.FIVE_PRIME_ADAPTER, &self.THREE_PRIME_ADAPTER) {
+            let custom =
+                CustomAdapterPair::new(Some(JStr::from(a.as_str())), Some(JStr::from(b.as_str())))?;
+            self.adapters
+                .push(Some(AdapterRef::Other(Rc::new(RefCell::new(custom)))));
+        }
+        let encoder: Rc<dyn ReadNameEncoder> = match self.READ_NAME_FORMAT {
+            ReadNameFormat::CASAVA_1_8 => Rc::new(Casava18ReadNameEncoder::new(
+                self.MACHINE_NAME.as_deref(),
+                self.RUN_BARCODE.as_deref(),
+                self.FLOWCELL_BARCODE.as_deref(),
+            )),
+            ReadNameFormat::ILLUMINA => {
+                Rc::new(IlluminaReadNameEncoder::new(self.RUN_BARCODE.as_deref()))
+            }
+        };
+        self.encoder = Some(encoder.clone());
+        self.args.inputReadStructure =
+            Some(ReadStructure::parse(self.args.READ_STRUCTURE.as_deref())?);
+        if let Some(p) = &self.MULTIPLEX_PARAMS {
+            IOUtil::assertFileIsReadable(p)?;
+        }
+        self.streams = Some(output_channel()?);
+        let demux = self.OUTPUT_PREFIX.is_none();
+        if let Some(prefix) = &self.OUTPUT_PREFIX {
+            let writer = self.buildWriter(prefix, 1)?;
+            self.writers.borrow_mut().push((None, Some(writer)));
+        } else {
+            self.populateWritersFromMultiplexParams()?;
+        }
+        let mut builder = BasecallsConverterBuilder::new(
+            self.args.BASECALLS_DIR.as_deref().map(Path::new),
+            Some(&self.args.LANE),
+            self.args.inputReadStructure.as_ref(),
+            Some(self.writers.clone()),
+        );
+        builder
+            .withBarcodesDir(self.BARCODES_DIR.as_deref())
+            .withDemultiplex(demux)
+            .numProcessors(self.NUM_PROCESSORS)
+            .firstTile(self.FIRST_TILE)
+            .tileLimit(self.TILE_LIMIT)
+            .withMaxRecordsInRam(self.MAX_RECORDS_IN_RAM)?
+            .withApplyEamssFiltering(self.APPLY_EAMSS_FILTER)
+            .withIncludeNonPfReads(self.INCLUDE_NON_PF_READS)
+            .withIgnoreUnexpectedBarcodes(self.IGNORE_UNEXPECTED_BARCODES)
+            .withBclQualityEvaluationStrategy(Some(self.args.bclQualityEvaluationStrategy.clone()))
+            .withAsyncWriterPool(self.pool.clone());
+        if self.MATCH_BARCODES_INLINE && demux {
+            builder
+                .withBarcodeExtractor(Some(Rc::new(self.args.createBarcodeExtractor()?)))
+                .withBarcodesDir(None);
+        } else {
+            builder.withBarcodesDir(
+                self.BARCODES_DIR
+                    .as_deref()
+                    .or_else(|| self.args.BASECALLS_DIR.as_deref().map(Path::new)),
+            );
+        }
+        if self.SORT {
+            let cmp = ClusterDataQueryNameComparator::new(encoder);
+            builder.withSorting(
+                Some(Rc::new(move |a, b| cmp.compare(a, b))),
+                Some(CodecPrototype::new(ClusterDataCodec::default())),
+                Some("picard.illumina.parser.ClusterData"),
+                Some(self.TMP_DIR.clone()),
+            )?;
+        }
+        let mut converter = builder.build()?;
+        converter.setConverter(Some(Rc::new(RefCell::new(NoOpClusterConverter))));
+        self.converter = Some(converter);
+        Ok(())
+    }
+    fn assertExpectedColumns(
+        &self,
+        actual: &[Option<String>],
+        expected: &[String],
+    ) -> NativeResult<()> {
+        let absent = expected
+            .iter()
+            .filter(|&e| !actual.iter().flatten().any(|v| v == e))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !absent.is_empty() {
+            let p = std::path::absolute(self.MULTIPLEX_PARAMS.as_ref().unwrap())?;
+            return Err(format!("picard.PicardException: MULTIPLEX_PARAMS file {} is missing the following columns: {}.",p.display(),absent.join(", ")).into());
+        }
+        Ok(())
+    }
+    fn populateWritersFromMultiplexParams(&self) -> NativeResult<()> {
+        let file = self
+            .MULTIPLEX_PARAMS
+            .as_deref()
+            .ok_or("java.lang.NullPointerException")?;
+        let p = Sheet::file(file)?;
+        let mut expected = vec!["OUTPUT_PREFIX".to_string()];
+        let n = self
+            .args
+            .inputReadStructure
+            .as_ref()
+            .unwrap()
+            .sample_barcodes
+            .length();
+        expected.extend((1..=n).map(|i| format!("BARCODE_{i}")));
+        self.assertExpectedColumns(&p.columnLabelsList(), &expected)?;
+        let mut rows = vec![];
+        let iter = p.iterator()?;
+        while iter.hasNext()? {
+            rows.push(iter.next()?);
+        }
+        let mut seen = HashSet::new();
+        for row in &rows {
+            let parts = expected[1..]
+                .iter()
+                .map(|s| row.getField(s.as_str()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let key = if parts.is_empty() || parts.contains(&Some("N")) {
+                None
+            } else {
+                Some(
+                    parts
+                        .into_iter()
+                        .map(|v| v.unwrap_or("null"))
+                        .collect::<String>(),
+                )
             };
-            let reads = [
-                make(0..25, Some(0))?,
-                make(25..33, None)?,
-                make(33..58, Some(1))?,
-            ];
-            rows.push(Cluster { key, reads });
+            if !seen.insert(key.clone()) {
+                return Err(format!("picard.PicardException: Row for barcode {} appears more than once in MULTIPLEX_PARAMS file {file}",key.as_deref().unwrap_or("null")).into());
+            }
+            let prefix = row
+                .getField("OUTPUT_PREFIX")?
+                .ok_or("java.lang.NullPointerException")?;
+            let w = self.buildWriter(Path::new(prefix), rows.len() as i32)?;
+            self.writers.borrow_mut().push((key, Some(w)));
         }
-        if job.sorted {
-            rows.sort_by(|a, b| a.key.cmp(&b.key));
+        if seen.is_empty() {
+            return Err(format!(
+                "picard.PicardException: MULTIPLEX_PARAMS file {file} does have any data rows."
+            )
+            .into());
         }
-        Ok(rows)
+        p.close();
+        Ok(())
+    }
+    fn buildWriter(&self, prefix: &Path, samples: i32) -> NativeResult<SharedWriter<Record>> {
+        let full = std::path::absolute(prefix)?;
+        let dir = full.parent().ok_or("java.lang.NullPointerException")?;
+        IOUtil::assertDirectoryIsWritable(dir)?;
+        let name = prefix.file_name().unwrap_or_default().to_string_lossy();
+        let suffix = if self.args.COMPRESS_OUTPUTS {
+            "fastq.gz"
+        } else {
+            "fastq"
+        };
+        let structure = self.args.inputReadStructure.as_ref().unwrap();
+        let lengths = [
+            structure.templates.length(),
+            structure.sample_barcodes.length(),
+            structure.molecular_barcode.length(),
+        ];
+        let mut paths = Vec::new();
+        for (kind, n) in ["", "barcode_", "index_"].into_iter().zip(lengths) {
+            paths.extend(Self::writeFileWithFormat(dir, kind, &name, suffix, n));
+        }
+        let capacity = (self.MAX_RECORDS_IN_RAM / 2)
+            .checked_div(samples)
+            .ok_or("java.lang.ArithmeticException: / by zero")?;
+        let w = ClusterToFastqWriter::new(self, paths, lengths, capacity)?;
+        Ok(Rc::new(RefCell::new(w)))
+    }
+    fn writeFileWithFormat(
+        dir: &Path,
+        kind: &str,
+        name: &str,
+        suffix: &str,
+        n: i32,
+    ) -> Vec<PathBuf> {
+        (1..=n)
+            .map(|i| dir.join(format!("{name}.{kind}{i}.{suffix}")))
+            .collect()
     }
 }
-
-impl<T: Transport> Program<T> for IlluminaBasecallsToFastq {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        let base = file(clp, EXTRACT, "BASECALLS_DIR")?;
-        bytes::assert_directory_is_readable(clp.ch, &JavaString::of(&base))?;
-        let mut errors = Vec::new();
-        self.casava = matches!(field(clp,CLASS,"READ_NAME_FORMAT")?,Value::Enum{name,..} if name.eq_str("CASAVA_1_8"));
-        let run = text(clp, CLASS, "RUN_BARCODE")?.unwrap_or_default();
-        self.prefix = if self.casava {
-            let machine = text(clp, CLASS, "MACHINE_NAME")?;
-            let flowcell = text(clp, CLASS, "FLOWCELL_BARCODE")?;
-            if machine.is_none() {
-                errors.push(Some(JavaString::of(
-                    "MACHINE_NAME is required when using Casava1.8-style read name headers.",
-                )));
+struct NoOpClusterConverter;
+impl ClusterDataConverter<Record> for NoOpClusterConverter {
+    fn convertClusterToOutputRecord(&mut self, cluster: &mut ClusterData) -> JResult<Record> {
+        // At each call the upstream processor owns this cluster until transfer.
+        Ok(Rc::new(std::mem::replace(
+            cluster,
+            ClusterData::from_reads(None),
+        )))
+    }
+}
+type Packet = Vec<(usize, Vec<u8>)>;
+type Reply = mpsc::SyncSender<Result<usize, WriterError>>;
+enum OutputAction {
+    Open(Vec<PathBuf>, i32, Reply),
+    Emit(usize, Packet),
+    Finish(usize, Reply),
+}
+struct FileGroup {
+    output: Vec<Box<dyn FastqOutput>>,
+    error: Option<WriterError>,
+}
+trait FastqOutput: Write {
+    fn finish(&mut self) -> io::Result<()>;
+}
+impl FastqOutput for BufWriter<File> {
+    fn finish(&mut self) -> io::Result<()> {
+        self.flush()
+    }
+}
+impl FastqOutput for BlockCompressedOutputStream<'static> {
+    fn finish(&mut self) -> io::Result<()> {
+        self.close()
+    }
+}
+impl FastqOutput for Md5CalculatingOutputStream<Box<dyn FastqOutput>> {
+    fn finish(&mut self) -> io::Result<()> {
+        self.close()
+    }
+}
+// BlockCompressedOutputStream and cluster objects both have thread-local state.
+// Only owned FASTQ packets cross into the pool. Keep all output handles on one
+// worker and acknowledge open and close synchronously to retain exceptions.
+fn output_channel() -> io::Result<mpsc::SyncSender<OutputAction>> {
+    let (tx, rx) = mpsc::sync_channel(128);
+    std::thread::Builder::new()
+        .name("fastq-output".into())
+        .spawn(move || {
+            let mut writers: Vec<Option<FileGroup>> = Vec::new();
+            for cmd in rx {
+                match cmd {
+                    OutputAction::Open(paths, level, reply) => {
+                        let group = paths
+                            .iter()
+                            .map(|path| ClusterToFastqWriter::makeWriter(path, level))
+                            .collect::<Result<Vec<_>, _>>();
+                        let _ = reply.send(group.map(|output| {
+                            let id = writers.len();
+                            writers.push(Some(FileGroup {
+                                output,
+                                error: None,
+                            }));
+                            id
+                        }));
+                    }
+                    OutputAction::Emit(id, records) => {
+                        let Some(s) = writers[id].as_mut() else {
+                            continue;
+                        };
+                        if s.error.is_none() {
+                            for (i, data) in records {
+                                if let Err(e) = s.output[i].write_all(&data) {
+                                    s.error = Some(WriterError::new(
+                                        "htsjdk.samtools.util.RuntimeIOException",
+                                        e.to_string(),
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    OutputAction::Finish(id, reply) => {
+                        let res = (|| -> Result<usize, WriterError> {
+                            if let Some(mut group) = writers[id].take() {
+                                if let Some(e) = group.error {
+                                    return Err(e);
+                                }
+                                for w in &mut group.output {
+                                    w.finish()?;
+                                }
+                            }
+                            Ok(id)
+                        })();
+                        let _ = reply.send(res);
+                    }
+                }
             }
-            if flowcell.is_none() {
-                errors.push(Some(JavaString::of(
-                    "FLOWCELL_BARCODE is required when using Casava1.8-style read name headers.",
-                )));
-            }
-            format!(
-                "{}:{run}:{}",
-                machine.unwrap_or_default(),
-                flowcell.unwrap_or_default()
+        })?;
+    Ok(tx)
+}
+fn disconnected<T>(_: T) -> WriterError {
+    WriterError::new("java.io.IOException", "FASTQ output closed")
+}
+struct FileQueue {
+    sender: mpsc::SyncSender<OutputAction>,
+    id: usize,
+}
+impl Writer<Packet> for FileQueue {
+    fn write(&mut self, p: Packet) -> Result<(), WriterError> {
+        self.sender
+            .send(OutputAction::Emit(self.id, p))
+            .map_err(disconnected)
+    }
+    fn close(&mut self) -> Result<(), WriterError> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.sender
+            .send(OutputAction::Finish(self.id, tx))
+            .map_err(disconnected)?;
+        rx.recv().map_err(disconnected)??;
+        Ok(())
+    }
+}
+struct ClusterToFastqWriter {
+    encoder: Rc<dyn ReadNameEncoder>,
+    limits: [i32; 3],
+    sink: PooledWriter<Packet>,
+    trimmingQuality: Option<i32>,
+    minimum: i32,
+    marker: Option<AdapterMarker>,
+}
+fn as_writer(e: JavaException) -> WriterError {
+    match e.message {
+        Some(msg) => WriterError::new(e.class, msg.to_string()),
+        None => WriterError::withoutMessage(e.class),
+    }
+}
+fn null() -> WriterError {
+    WriterError::withoutMessage("java.lang.NullPointerException")
+}
+impl ClusterToFastqWriter {
+    fn new(
+        program: &IlluminaBasecallsToFastq,
+        paths: Vec<PathBuf>,
+        limits: [i32; 3],
+        capacity: i32,
+    ) -> NativeResult<Self> {
+        let sender = program
+            .streams
+            .clone()
+            .ok_or("java.lang.NullPointerException")?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        sender
+            .send(OutputAction::Open(paths, program.COMPRESSION_LEVEL, tx))
+            .map_err(disconnected)?;
+        let id = rx.recv().map_err(disconnected)??;
+        let marker = if program.adapters.is_empty() {
+            None
+        } else {
+            Some(AdapterMarker::new(Some(&program.adapters))?)
+        };
+        let sink = program
+            .pool
+            .as_ref()
+            .ok_or("java.lang.NullPointerException")?
+            .borrow_mut()
+            .pool(
+                FileQueue { sender, id },
+                WriterQueue::bounded(capacity)?,
+                capacity / 2,
+            )?;
+        Ok(Self {
+            encoder: program.encoder.clone().unwrap(),
+            limits,
+            sink,
+            trimmingQuality: program.TRIMMING_QUALITY,
+            minimum: program.MIN_TRIMMED_LENGTH,
+            marker,
+        })
+    }
+    fn makeWriter(path: &Path, level: i32) -> Result<Box<dyn FastqOutput>, WriterError> {
+        let fail = |e: io::Error| {
+            WriterError::withCause(
+                "htsjdk.samtools.util.RuntimeIOException",
+                format!("Error opening file: file://{}", path.display()),
+                e.into(),
+            )
+        };
+        let f = File::create(path).map_err(fail)?;
+        let out: Box<dyn FastqOutput> = if IOUtil::hasGzipFileExtension(path) {
+            Box::new(
+                BlockCompressedOutputStream::withCompressionLevel(f, None, level).map_err(fail)?,
             )
         } else {
-            run
+            Box::new(BufWriter::with_capacity(Defaults::BUFFER_SIZE as usize, f))
         };
-        match (text(clp,CLASS,"FIVE_PRIME_ADAPTER")?,text(clp,CLASS,"THREE_PRIME_ADAPTER")?) {
-            (Some(five),Some(three))=>{
-                let mut five=five.into_bytes();
-                SequenceUtil::reverseComplementInPlace(&mut five);
-                self.adapters=Some([three.into_bytes(),five]);
-            }
-            (None,None)=>(),
-            _=>errors.push(Some(JavaString::of("THREE_PRIME_ADAPTER and FIVE_PRIME_ADAPTER must either both be null or both be set.")))
+        if Defaults::CREATE_MD5 {
+            let mut digest = path.as_os_str().to_owned();
+            digest.push(".md5");
+            return Ok(Box::new(Md5CalculatingOutputStream::withCloseAction(
+                out,
+                Some(Path::new(&digest)),
+                |w| w.finish(),
+            )));
         }
-        Ok((!errors.is_empty()).then_some(errors))
+        Ok(out)
+    }
+    fn trimRead(&self, read: &mut ReadData, template: i32) -> Result<(), WriterError> {
+        let mut bases = read.get_bases().ok_or_else(null)?;
+        let mut quals = read.get_qualities().ok_or_else(null)?;
+        let copy = |v: &Rc<RefCell<Vec<u8>>>, index: i32| {
+            let mut data = v.borrow().clone();
+            data.resize(index.max(self.minimum) as usize, 0);
+            Rc::new(RefCell::new(data))
+        };
+        if let Some(q) = self.trimmingQuality {
+            let index = TrimmingUtil::findQualityTrimPoint(&quals.borrow(), q);
+            quals = copy(&quals, index);
+            bases = copy(&bases, index);
+        }
+        if let Some(marker) = &self.marker {
+            let pair = marker
+                .findAdapterPairAndIndexForSingleRead(Some(&bases.borrow()), template)
+                .map_err(as_writer)?;
+            if let Some(hit) = pair {
+                quals = copy(&quals, hit.b);
+                bases = copy(&bases, hit.b);
+            }
+        }
+        read.set_bases(Some(bases));
+        read.set_qualities(Some(quals));
+        Ok(())
+    }
+    fn writeSingle(name: &str, read: &ReadData) -> Result<Vec<u8>, WriterError> {
+        let bases = read.get_bases().ok_or_else(null)?;
+        let quals = read.get_qualities().ok_or_else(null)?;
+        let len = bases.borrow().len();
+        {
+            let mut q = quals.borrow_mut();
+            let width = q.len();
+            for i in 0..len {
+                let raw = q.get_mut(i).ok_or_else(|| {
+                    WriterError::new(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        format!("Index {i} out of bounds for length {width}"),
+                    )
+                })?;
+                *raw = SAMUtils::phredToFastqScore(i32::from(*raw as i8)).map_err(|e| {
+                    WriterError::new("java.lang.IllegalArgumentException", e.to_string())
+                })? as u8;
+            }
+        }
+        let mut v = Vec::with_capacity(name.len() + len + quals.borrow().len() + 6);
+        v.push(b'@');
+        v.extend_from_slice(name.as_bytes());
+        v.push(b'\n');
+        v.extend_from_slice(&bases.borrow());
+        v.extend_from_slice(b"\n+\n");
+        v.extend_from_slice(&quals.borrow());
+        v.push(b'\n');
+        Ok(v)
+    }
+}
+impl Writer<Record> for ClusterToFastqWriter {
+    fn write(&mut self, record: Record) -> Result<(), WriterError> {
+        let mut indices = [0i32; 3];
+        let total = self.limits.iter().sum::<i32>();
+        let mut packet = Vec::with_capacity(total as usize);
+        for i in 0..total {
+            let read = record.get_read(i).map_err(as_writer)?.ok_or_else(null)?;
+            let kind = match read.borrow().get_read_type().ok_or_else(null)? {
+                ReadType::T => 0,
+                ReadType::B => 1,
+                ReadType::M => 2,
+                ReadType::S => {
+                    return Err(WriterError::new(
+                        "java.lang.IllegalStateException",
+                        "Read type other than T/B/M encountered.",
+                    ));
+                }
+            };
+            let index = indices[kind];
+            indices[kind] += 1;
+            if index >= self.limits[kind] {
+                return Err(WriterError::new(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                    format!(
+                        "Index {index} out of bounds for length {}",
+                        self.limits[kind]
+                    ),
+                ));
+            }
+            let pair = (kind != 1 && self.limits[kind] > 1).then_some(index + 1);
+            let name = self
+                .encoder
+                .generate_read_name(Some(&record), pair)
+                .map_err(as_writer)?;
+            if kind == 0 {
+                self.trimRead(&mut read.borrow_mut(), index + 1)?;
+            }
+            let pos = self.limits[..kind].iter().sum::<i32>() + index;
+            packet.push((pos as usize, Self::writeSingle(&name, &read.borrow())?));
+        }
+        self.sink.write(packet)
+    }
+    fn close(&mut self) -> Result<(), WriterError> {
+        self.sink.close()
+    }
+}
+impl ConvertedClusterDataWriter<Record> for ClusterToFastqWriter {}
+
+use ruhtsjdk::htsjdk::samtools::util::{BinaryCodec, RuntimeEOFException, SortingCollectionCodec};
+use std::io::Read;
+fn failure(class: &'static str, message: impl Into<String>) -> io::Error {
+    let text: String = message.into();
+    io::Error::other(JavaException {
+        class,
+        message: Some(text.into()),
+    })
+}
+
+fn codec_null(message: &str) -> io::Error {
+    failure("java.lang.NullPointerException", message)
+}
+
+fn array_size(n: i32) -> io::Result<usize> {
+    usize::try_from(n).map_err(|_| failure("java.lang.NegativeArraySizeException", n.to_string()))
+}
+
+#[derive(Default)]
+struct ClusterDataCodec {}
+
+impl Clone for ClusterDataCodec {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl SortingCollectionCodec<Rc<ClusterData>> for ClusterDataCodec {
+    // SortingCollection passes the active borrowed stream again on every
+    // encode/decode call. A clone retains no borrow from the previous run.
+    fn setOutputStream(&mut self, _stream: &mut dyn Write) -> io::Result<()> {
+        Ok(())
     }
 
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let raw = file(clp, CLASS, "OUTPUT_PREFIX")?;
-        let prefix = runtime::file_absolute_path(clp.ch, &JavaString::of(&raw))?;
-        let parent = bytes::file_parent(clp.ch, &prefix)?
-            .ok_or_else(|| Fault::Internal("missing prefix parent".into()))?;
-        bytes::assert_directory_is_writable(clp.ch, &parent)?;
-        let prefix = prefix.to_string_lossy();
-        let structure = text(clp, EXTRACT, "READ_STRUCTURE")?.unwrap_or_default();
-        let middle = if structure == "25T8M25T" {
-            "index_1"
-        } else {
-            "barcode_1"
+    fn setInputStream(&mut self, _stream: &mut dyn Read) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn encode(&mut self, data: &Rc<ClusterData>, stream: &mut dyn Write) -> io::Result<()> {
+        let mut binary = BinaryCodec::fromOutputStream(stream);
+        let count = data.get_num_reads().map_err(io::Error::other)?;
+        binary.writeInt(count)?;
+        binary.writeInt(data.get_lane())?;
+        binary.writeInt(data.get_tile())?;
+        binary.writeInt(data.get_x())?;
+        binary.writeInt(data.get_y())?;
+        binary.writeBoolean(data.is_pf().ok_or_else(|| {
+                codec_null(r#"Cannot invoke "java.lang.Boolean.booleanValue()" because the return value of "picard.illumina.parser.ClusterData.isPf()" is null"#)
+            })?)?;
+        binary.writeString(data.get_matched_barcode().unwrap_or(""), true, true)?;
+        for i in 0..count {
+            let read = data.get_read(i).map_err(io::Error::other)?.ok_or_else(|| {
+                    codec_null(r#"Cannot invoke "picard.illumina.parser.ReadData.getBases()" because "read" is null"#)
+                })?;
+            let read = read.borrow();
+            let bases = read.get_bases();
+            let quals = read.get_qualities();
+            let bases = bases.ok_or_else(|| {
+                codec_null(r#"Cannot read the array length because "bases" is null"#)
+            })?;
+            let bases = bases.borrow();
+            binary.writeInt(bases.len() as i32)?;
+            let ty = read.get_read_type().ok_or_else(|| {
+                    codec_null(r#"Cannot invoke "picard.illumina.parser.ReadType.name()" because the return value of "picard.illumina.parser.ReadData.getReadType()" is null"#)
+                })?;
+            binary.writeString(ty.name(), false, false)?;
+            // The base is already on the stream when a missing or short
+            // qualities array fails. Empty reads never index that array.
+            let quals = quals.as_ref().map(|q| q.borrow());
+            for (j, &base) in bases.iter().enumerate() {
+                binary.writeByte(base)?;
+                let q = quals.as_ref().ok_or_else(|| {
+                    codec_null(r#"Cannot load from byte/boolean array because "quals" is null"#)
+                })?;
+                let value = q.get(j).ok_or_else(|| {
+                    failure(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        format!("Index {j} out of bounds for length {}", q.len()),
+                    )
+                })?;
+                binary.writeByte(*value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(&mut self, stream: &mut dyn Read) -> io::Result<Option<Rc<ClusterData>>> {
+        let mut binary = BinaryCodec::fromInputStream(stream);
+        let n = match binary.readInt() {
+            Ok(n) => array_size(n)?,
+            // Java catches RuntimeEOFException only at the initial read,
+            // even when one to three bytes of this integer were present.
+            Err(e) if e.get_ref().is_some_and(|x| x.is::<RuntimeEOFException>()) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
         };
-        let mut first = open(clp.ch, &prefix, "1")?;
-        let mut second = open(clp.ch, &prefix, "2")?;
-        let mut index = open(clp.ch, &prefix, middle)?;
-        self.quality = number(clp, CLASS, "TRIMMING_QUALITY")?;
-        self.minimum = integer(clp, CLASS, "MIN_TRIMMED_LENGTH")?;
-        let base = file(clp, EXTRACT, "BASECALLS_DIR")?;
-        let sorted = flag(clp, CLASS, "SORT")?;
-        let job = Conversion::new(clp, CLASS, &base, sorted)?;
-        info(clp.ch, CLASS, &format!("READ STRUCTURE IS {structure}"))?;
-        let io = |e: std::io::Error| Fault::Internal(format!("FASTQ writer: {e}"));
-        job.process(
-            clp.ch,
-            |ch, tile| self.collect(ch, &job, tile),
-            |_, row| {
-                let [a, b, c] = row.reads;
-                first.write(&a).map_err(io)?;
-                index.write(&b).map_err(io)?;
-                second.write(&c).map_err(io)
-            },
-        )?;
-        first.close().map_err(io)?;
-        second.close().map_err(io)?;
-        index.close().map_err(io)?;
-        Ok(0)
+        let reads = Rc::new(RefCell::new(Vec::with_capacity(n)));
+        let mut cluster = ClusterData::from_reads(Some(Rc::clone(&reads)));
+        cluster.set_lane(binary.readInt()?);
+        cluster.set_tile(binary.readInt()?);
+        cluster.set_x(binary.readInt()?);
+        cluster.set_y(binary.readInt()?);
+        cluster.set_pf(binary.readBoolean()?);
+        let barcode = binary.readLengthAndString(true)?;
+        cluster.set_matched_barcode((!barcode.is_empty()).then_some(barcode));
+        for _ in 0..n {
+            let mut read = ReadData::new();
+            let length = binary.readInt()?;
+            let name = binary.readString(1)?;
+            let ty = ReadType::VALUES
+                .into_iter()
+                .find(|ty| ty.name() == name)
+                .ok_or_else(|| {
+                    failure(
+                        "java.lang.IllegalArgumentException",
+                        format!("No enum constant picard.illumina.parser.ReadType.{name}"),
+                    )
+                })?;
+            read.set_read_type(Some(ty));
+            let length = array_size(length)?;
+            let mut bases = Vec::with_capacity(length);
+            let mut quals = Vec::with_capacity(length);
+            for _ in 0..length {
+                bases.push(binary.readByte()? as u8);
+                quals.push(binary.readByte()? as u8);
+            }
+            read.set_bases(Some(Rc::new(RefCell::new(bases))));
+            read.set_qualities(Some(Rc::new(RefCell::new(quals))));
+            reads.borrow_mut().push(Some(Rc::new(RefCell::new(read))));
+        }
+        Ok(Some(Rc::new(cluster)))
+    }
+}
+
+struct ClusterDataQueryNameComparator {
+    encoder: Rc<dyn ReadNameEncoder>,
+}
+
+impl ClusterDataQueryNameComparator {
+    fn new(encoder: Rc<dyn ReadNameEncoder>) -> Self {
+        Self { encoder }
+    }
+
+    fn compare_names(&self, a: &ClusterData, b: &ClusterData) -> JResult<i32> {
+        let left = self.encoder.generate_short_name(Some(a))?;
+        let right = self.encoder.generate_short_name(Some(b))?;
+        // String.compareTo returns the actual UTF-16 unit difference,
+        // or the length difference for a common prefix.
+        for (x, y) in left.encode_utf16().zip(right.encode_utf16()) {
+            if x != y {
+                return Ok(i32::from(x) - i32::from(y));
+            }
+        }
+        Ok(left.encode_utf16().count() as i32 - right.encode_utf16().count() as i32)
+    }
+
+    fn compare(&self, a: &ClusterData, b: &ClusterData) -> i32 {
+        // Both Picard encoders can reject only a null cluster here.
+        match self.compare_names(a, b) {
+            Ok(order) => order,
+            Err(e) => std::panic::panic_any(e),
+        }
     }
 }

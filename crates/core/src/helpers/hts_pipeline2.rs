@@ -184,18 +184,6 @@ pub fn filter_error<T: Transport>(ch: &mut Channel<T>, e: FilteringIteratorError
     }
 }
 
-/// The locus iterator hands on the failure of the reader below it.
-pub(crate) fn locus_error<T: Transport>(
-    ch: &mut Channel<T>,
-    err: ruhtsjdk::htsjdk::samtools::util::LocusIteratorError,
-) -> Fault {
-    use ruhtsjdk::htsjdk::samtools::util::LocusIteratorError as E;
-    match err {
-        E::Input(e) => filter_error(ch, e),
-        e => hts_records::exception(ch, e.className(), e.getMessage()),
-    }
-}
-
 /// VCFRecordCodec maps write failures into VCFCodecError, losing the
 /// typed OS cause. Encode into reusable memory, then write to the spill
 /// stream directly so SortingCollection sees the original I/O error.

@@ -904,7 +904,24 @@ impl<V> StringValueMap<V> {
             self.bins = next;
         }
     }
+    /// Java clear retains its allocated table and the next resize threshold.
+    pub fn clear(&mut self) {
+        self.lookup.clear();
+        self.slots.clear();
+        self.free.clear();
+        for bin in &mut self.bins {
+            *bin = StringBin::default();
+        }
+    }
     pub fn remove_from_iterator(&mut self, key: &Option<JStr>) -> Option<V> {
+        self.remove_entry(key, false)
+    }
+    /// Ordinary key removal can promote the new tree root to the front.
+    /// Iterator removal must keep the remaining traversal in its original order.
+    pub fn remove(&mut self, key: &Option<JStr>) -> Option<V> {
+        self.remove_entry(key, true)
+    }
+    fn remove_entry(&mut self, key: &Option<JStr>, movable: bool) -> Option<V> {
         let i = self.lookup.remove(key)?;
         let mask = self.bins.len() - 1;
         let slot = self.slots[i].take().unwrap();
@@ -912,9 +929,19 @@ impl<V> StringValueMap<V> {
         let bin = &mut self.bins[(slot.hash as usize) & mask];
         bin.order.retain(|&id| id != i);
         if bin.order.is_empty() {
-            bin.tree = None
+            bin.tree = None;
         } else if let Some(tree) = &mut bin.tree {
-            tree.unlink(i)
+            let [left, right] = tree.links[tree.root].children;
+            if movable
+                && (right.is_none() || left.and_then(|n| tree.links[n].children[0]).is_none())
+            {
+                bin.tree = None;
+            } else {
+                tree.unlink(i);
+                if movable {
+                    bin.promote_root();
+                }
+            }
         }
         Some(slot.value)
     }

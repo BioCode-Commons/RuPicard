@@ -1,4 +1,4 @@
-//! Comparator-driven subset of Java 17 TreeSet used by the external merge.
+//! Comparator-driven subset of Java 17 TreeSet used by the external merge and MarkQueue.
 //!
 //! Integer subtraction can wrap, making comparisons non-transitive. In that
 //! case even the search path is observable. Preserve TreeMap's comparison
@@ -68,16 +68,61 @@ impl<T> ComparatorTree<T> {
         true
     }
 
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.root == NONE
+    }
+    fn minimum(&self, mut id: usize) -> usize {
+        while self.child(id, LEFT) != NONE {
+            id = self.nodes[id].children[LEFT];
+        }
+        id
+    }
+    pub fn first(&self) -> Option<&T> {
+        self.nodes.get(self.minimum(self.root)).map(|n| &n.key)
+    }
+    fn find(&self, key: &T, compare: impl Fn(&T, &T) -> i32) -> usize {
+        let mut id = self.root;
+        while id != NONE {
+            let order = compare(key, &self.nodes[id].key);
+            if order == 0 {
+                break;
+            }
+            id = self.nodes[id].children[usize::from(order > 0)];
+        }
+        id
+    }
+    pub fn get(&self, key: &T, compare: impl Fn(&T, &T) -> i32) -> Option<&T> {
+        self.nodes.get(self.find(key, compare)).map(|n| &n.key)
+    }
+    pub fn remove(&mut self, key: &T, compare: impl Fn(&T, &T) -> i32) -> Option<T> {
+        let index = self.find(key, compare);
+        self.delete(index)
+    }
     /// Remove the leftmost node by identity, without invoking the comparator.
     pub fn poll_first(&mut self) -> Option<T> {
-        let mut first = self.root;
+        self.delete(self.minimum(self.root))
+    }
+    fn delete(&mut self, mut first: usize) -> Option<T> {
         if first == NONE {
             return None;
         }
-        while self.nodes[first].children[LEFT] != NONE {
-            first = self.nodes[first].children[LEFT];
+        // TreeMap copies the successor into a node with two children. Only
+        // exchange keys, leaving links and colors in their original positions.
+        let [left, right] = self.nodes[first].children;
+        if left != NONE && right != NONE {
+            let next = self.minimum(right);
+            let [a, b] = self
+                .nodes
+                .get_disjoint_mut([first, next])
+                .expect("distinct successor");
+            std::mem::swap(&mut a.key, &mut b.key);
+            first = next;
         }
-        let replacement = self.nodes[first].children[RIGHT];
+        let [left, right] = self.nodes[first].children;
+        let replacement = if left != NONE { left } else { right };
         let needs_fix = !self.nodes[first].red;
         if replacement != NONE {
             self.replace(first, replacement);

@@ -209,6 +209,20 @@ pub(crate) fn map_order_with_capacity<K: GraphKey>(
     keys: &[K],
     initial_capacity: usize,
 ) -> Vec<usize> {
+    ordered_keys(keys, initial_capacity, None)
+}
+
+/// groupingBy calls computeIfAbsent even for a previously grouped item.
+/// It prepends new list entries and checks capacity before each call.
+pub(crate) fn grouping_order(keys: &[i32], last_repeated: bool) -> Vec<usize> {
+    ordered_keys(keys, 16, Some(last_repeated))
+}
+
+fn ordered_keys<K: GraphKey>(
+    keys: &[K],
+    initial_capacity: usize,
+    grouping: Option<bool>,
+) -> Vec<usize> {
     let hashes: Vec<i32> = keys
         .iter()
         .map(|key| {
@@ -232,13 +246,20 @@ pub(crate) fn map_order_with_capacity<K: GraphKey>(
             bin.add_to_tree(i, &compare);
             false
         } else {
-            bin.order.push(i);
-            if bin.order.len() > 8 && n >= 64 {
+            let threshold = if grouping.is_some() {
+                bin.order.insert(0, i);
+                8
+            } else {
+                bin.order.push(i);
+                9
+            };
+            if bin.order.len() >= threshold && n >= 64 {
                 bin.build_tree(&compare);
             }
-            bin.order.len() > 8 && n < 64
+            bin.order.len() >= threshold && n < 64
         };
-        if n < (1 << 30) && (grow || i + 1 > n * 3 / 4) {
+        let check_load = grouping.is_none_or(|last_repeated| i + 1 < keys.len() || last_repeated);
+        if n < (1 << 30) && (grow || (check_load && i + 1 > n * 3 / 4)) {
             let mut next = Vec::new();
             next.resize_with(2 * n, Bin::default);
             for (slot, bucket) in bins.into_iter().enumerate() {

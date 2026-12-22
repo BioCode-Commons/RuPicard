@@ -1,212 +1,249 @@
-//! Port of `picard/sam/FilterSamReads.java` (owner: T03).
-use crate::helpers::{
-    hts_records as hts, hts_records2 as bam, hts_records3 as records, hts_sort::info,
-};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
+//! Port of picard/sam/FilterSamReads.java (owner: T03).
+use crate::helpers::hts_records::AlignmentIo;
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
-    SAMTagValue, SamReader, SamReaderFactory, SortOrder, ValidationStringency,
-    filter::{AlignedFilter, FilteringSamIterator, ReadNameFilter, SamRecordFilter, TagFilter},
-    util::IOUtil,
+    SAMTagValue, SamReadIterator, SamReader, SamReaderFactory, SortOrder, ValidationStringency,
+    filter::{
+        AlignedFilter, FilteringSamIterator, IntervalKeepPairFilter, JavascriptSamRecordFilter,
+        ReadNameFilter, SamRecordFilter, TagFilter,
+    },
+    util::{IOUtil, Interval, IntervalList},
 };
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{bytes, runtime};
-use std::sync::Arc;
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
-const CLASS: &str = "picard.sam.FilterSamReads";
-
-#[derive(Default)]
-pub struct FilterSamReads;
-
-fn mode<T: Transport>(clp: &mut Clp<'_, T>) -> Result<String, Fault> {
-    match hts::field(clp, CLASS, "FILTER")? {
-        Value::Enum { name, .. } => Ok(name.to_string_lossy()),
-        _ => Err(Fault::Internal("missing FILTER".into())),
+#[derive(Clone, Copy, Debug)]
+pub struct Filter {
+    pub name: &'static str,
+    description: &'static str,
+}
+#[allow(non_snake_case)]
+impl Filter {
+    pub fn new(value: &str) -> NativeResult<Self> {
+        let (name, description) = match value {
+            "includeAligned" => (
+                "includeAligned",
+                "Output aligned reads only. INPUT SAM/BAM/CRAM must be in queryname SortOrder. (Note: first and second of paired reads must both be aligned to be included in OUTPUT.)",
+            ),
+            "excludeAligned" => (
+                "excludeAligned",
+                "Output Unmapped reads only. INPUT SAM/BAM/CRAM must be in queryname SortOrder. (Note: first and second of pair must both be aligned to be excluded from OUTPUT.)",
+            ),
+            "includeReadList" => (
+                "includeReadList",
+                "Output reads with names contained in READ_LIST_FILE. See READ_LIST_FILE for more detail.",
+            ),
+            "excludeReadList" => (
+                "excludeReadList",
+                "Output reads with names *not* contained in READ_LIST_FILE. See READ_LIST_FILE for more detail.",
+            ),
+            "includeJavascript" => (
+                "includeJavascript",
+                "Output reads that have been accepted by the JAVASCRIPT_FILE script, that is, reads for which the value of the script is true. See the JAVASCRIPT_FILE argument for more detail. ",
+            ),
+            "includePairedIntervals" => (
+                "includePairedIntervals",
+                "Output reads that overlap with an interval from INTERVAL_LIST (and their mate). INPUT must be coordinate sorted.",
+            ),
+            "includeTagValues" => (
+                "includeTagValues",
+                "Output reads that have a value of tag TAG that is contained in the values for TAG_VALUES",
+            ),
+            "excludeTagValues" => (
+                "excludeTagValues",
+                "Output reads that do not have a value of tag TAG that is contained in the values for TAG_VALUES",
+            ),
+            _ => return Err(format!("ERROR: '{value}' is not a valid value for Filter.").into()),
+        };
+        Ok(Self { name, description })
+    }
+    pub fn getHelpDoc(&self) -> &'static str {
+        self.description
     }
 }
+pub struct FilterSamReads<'a> {
+    pub input: &'a str,
+    pub output: &'a str,
+    pub filter: Filter,
+    pub read_list: Option<&'a str>,
+    pub intervals: Option<&'a str>,
+    pub tag: Option<&'a str>,
+    pub tag_values: &'a [String],
+    pub sort_order: Option<SortOrder>,
+    pub javascript: Option<&'a str>,
+    pub write_reads_files: bool,
+    pub io: AlignmentIo,
+}
 
-impl<T: Transport> Program<T> for FilterSamReads {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        // The launcher has already excluded aliases and JavaScript.
-        let mode = mode(clp)?;
-        let mut errors = Vec::new();
-        for (key, filters) in [
-            ("READ_LIST_FILE", ["includeReadList", "excludeReadList"]),
-            ("TAG", ["includeTagValues", "excludeTagValues"]),
-        ] {
-            let field = hts::field(clp, CLASS, key)?;
-            let needed = filters.contains(&mode.as_str());
-            if needed && field == Value::Null {
-                errors.push(Some(JavaString::of(&format!(
-                    "{key} must be specified when using FILTER={mode}, but it was null."
-                ))));
-            } else if !needed && field != Value::Null {
-                let value = runtime::to_string(clp.ch, &field)?;
-                errors.push(Some(JavaString::of(&format!("{key} may only be specified when using FILTER from {}, FILTER value: {mode}, {key} value: {value}", filters.join(", ")))));
-            }
+#[allow(non_snake_case)]
+impl FilterSamReads<'_> {
+    pub fn setReferenceSequence(&mut self, reference: Option<PathBuf>) {
+        self.io.reference = reference;
+    }
+    fn filterReads(
+        &self,
+        mut passing: FilteringSamIterator<SamReadIterator<'_>, Box<dyn SamRecordFilter>>,
+    ) -> NativeResult<()> {
+        // Re-open the input header only after the filter has primed its first record.
+        let mut header = SamReaderFactory::makeDefault()
+            .setValidationStringency(ValidationStringency::valueOf(&self.io.policy)?)
+            .referenceSequenceNullable(self.io.reference.as_deref())?
+            .getFileHeader(self.input)?;
+        let order = header.getSortOrder();
+        if let Some(output_order) = self.sort_order {
+            header.setSortOrder(output_order);
         }
-        if mode.ends_with("TagValues")
-            && matches!(hts::field(clp, CLASS, "TAG_VALUE")?, Value::List(items) if items.is_empty())
+        if self.filter.name == "includePairedIntervals"
+            && header.getSortOrder() != SortOrder::coordinate
         {
-            runtime::log(
-                clp.ch,
-                CLASS,
-                runtime::Level::Warning,
-                None,
-                &[Value::Str(JavaString::of(
-                    "Running FilterSamReads with a Tag Filter but no TAG_VALUE argument provided.  This will recreate the original input file i.e. not filter anything",
-                ))],
-            )?;
-            clp.ch.flush()?;
+            return Err("Input must be coordinate sorted to use includePairedIntervals".into());
         }
-        Ok((!errors.is_empty()).then_some(errors))
+        let presorted = header.getSortOrder() == order;
+        let mut writer = self.io.writer(header, presorted, self.output)?;
+        while passing.hasNext() {
+            writer.addAlignment(passing.nextOrError()?)?;
+        }
+        passing.close();
+        writer.close()?;
+        Ok(())
     }
-
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = hts::file(clp, CLASS, "INPUT")?;
-        let output = hts::file(clp, CLASS, "OUTPUT")?;
-        match filter(clp, &input, &output) {
-            Err(Fault::Thrown(error))
-                if runtime::token_instanceof(clp.ch, error.id, "java.lang.Exception")? =>
-            {
-                let ch = &mut *clp.ch;
-                let name = bytes::file_name(ch, &JavaString::of(&input))?;
-                runtime::log(
-                    ch,
-                    CLASS,
-                    runtime::Level::Error,
-                    Some(error.id),
-                    &[Value::Str(JavaString::of(&format!(
-                        "Failed to filter {name}"
-                    )))],
-                )?;
-                ch.flush()?;
-                runtime::token_release(ch, error.id)?;
-                // The catch deletes OUTPUT even when the failure preceded writer creation.
-                let path = JavaString::of(&output);
-                if runtime::file_test(ch, runtime::FileOp::Exists, &path)?
-                    && std::fs::remove_file(&output).is_err()
-                {
-                    let absolute = runtime::file_absolute_path(ch, &path)?;
-                    runtime::log(
-                        ch,
-                        CLASS,
-                        runtime::Level::Warning,
-                        None,
-                        &[Value::Str(JavaString::of(&format!(
-                            "Failed to delete possibly incomplete output file:{absolute}"
-                        )))],
-                    )?;
-                    ch.flush()?;
+    fn writeReadsFile(&self, path: &str) -> NativeResult<()> {
+        let file =
+            Path::new(self.output).with_file_name(format!("{}.reads", IOUtil::basename(path)));
+        IOUtil::assertFileIsWritable(&file)?;
+        {
+            let mut reader = self.io.reader(path)?;
+            let mut out = IOUtil::openFileForBufferedWriting(&file)?;
+            for rec in reader.iterator()? {
+                writeln!(out, "{}", rec?.toString()?)?;
+            }
+            out.flush()?;
+            reader.close()?;
+        }
+        IOUtil::assertFileIsReadable(&file)?;
+        Ok(())
+    }
+    fn getIntervalList(&self, path: &str) -> NativeResult<Vec<Interval>> {
+        IOUtil::assertFileIsReadable(path)?;
+        Ok(IntervalList::fromFile(path)?.getIntervals().to_vec())
+    }
+    pub fn doWork(&self) -> i32 {
+        if let Err(e) = self.run() {
+            eprintln!("Failed to filter {}: {e}", self.input);
+            // The original catch also removes a pre-existing output on setup errors.
+            let path = Path::new(self.output);
+            if path.exists() {
+                let removed = if path.is_dir() && !path.is_symlink() {
+                    std::fs::remove_dir(path)
+                } else {
+                    std::fs::remove_file(path)
+                };
+                if let Err(err) = removed {
+                    eprintln!(
+                        "Failed to delete possibly incomplete output file:{} ({err})",
+                        self.output
+                    );
                 }
-                Ok(1)
             }
-            result => result,
+            return 1;
         }
+        0
     }
-}
-
-fn filter<T: Transport>(clp: &mut Clp<'_, T>, input: &str, output: &str) -> Result<i32, Fault> {
-    let opts = hts::common(clp)?;
-    bytes::assert_file_is_writable(clp.ch, &JavaString::of(output))?;
-    let mut reader = hts::pipeline_reader(clp.ch, input, &opts.validation_stringency)?;
-    let it = reader.iterator().map_err(|e| hts::read_error(clp.ch, e))?;
-    let mode = mode(clp)?;
-    let include = mode.starts_with("include");
-    let by_pair = mode.ends_with("Aligned");
-    let filter: Box<dyn SamRecordFilter> = match mode.as_str() {
-        "includeAligned" | "excludeAligned" => Box::new(AlignedFilter::new(include)),
-        "includeReadList" | "excludeReadList" => {
-            let path = hts::file(clp, CLASS, "READ_LIST_FILE")?;
-            Box::new(
-                ReadNameFilter::fromFile(path, include).map_err(|e| bam::sam_error(clp.ch, &e))?,
+    fn run(&self) -> NativeResult<()> {
+        IOUtil::assertFileIsReadable(self.input)?;
+        IOUtil::assertFileIsWritable(self.output)?;
+        if self.write_reads_files {
+            self.writeReadsFile(self.input)?;
+        }
+        let mut reader = self.io.reader(self.input)?;
+        let mode = self.filter.name;
+        let include = mode.starts_with("include");
+        let header = if mode == "includeJavascript" {
+            Some(
+                reader
+                    .getFileHeader()
+                    .ok_or("Missing SAM header")?
+                    .tryClone()?,
             )
-        }
-        "includeTagValues" | "excludeTagValues" => {
-            let Value::Str(tag) = hts::field(clp, CLASS, "TAG")? else {
-                return Err(Fault::Internal("missing TAG".into()));
-            };
-            let Value::List(values) = hts::field(clp, CLASS, "TAG_VALUE")? else {
-                return Err(Fault::Internal("missing TAG_VALUE list".into()));
-            };
-            let tags = values
-                .into_iter()
-                .map(|v| match v {
-                    Value::Str(s) => Ok(SAMTagValue::String(s.to_string_lossy())),
-                    _ => Err(Fault::Internal("invalid TAG_VALUE".into())),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Box::new(TagFilter::fromValuesWithIncludeReads(
-                tag.to_string_lossy(),
-                tags,
+        } else {
+            None
+        };
+        let records = reader.iterator()?;
+        let filter: Box<dyn SamRecordFilter> = match mode {
+            "includeAligned" | "excludeAligned" => Box::new(AlignedFilter::new(include)),
+            "includeReadList" | "excludeReadList" => Box::new(ReadNameFilter::fromFile(
+                self.read_list.ok_or("READ_LIST_FILE is null")?,
                 include,
-            ))
-        }
-        _ => {
-            return Err(Fault::Internal(
-                "unsupported FILTER reached native code".into(),
-            ));
-        }
-    };
-    // FilteringSamIterator primes its first passing record before Picard
-    // reads the header again. Errors here leave no new output or writer log.
-    let mut passing = FilteringSamIterator::fromReader(it, filter, by_pair)
-        .map_err(|e| crate::helpers::hts_pipeline2::filter_error(clp.ch, e))?;
-    let mut header = SamReaderFactory::makeDefault()
-        .setValidationStringency(
-            ValidationStringency::valueOf(&opts.validation_stringency).map_err(Fault::Internal)?,
-        )
-        .getFileHeader(input)
-        .map_err(|e| hts::exception(clp.ch, e.className(), e.getMessage()))?;
-    let order = header.getSortOrder();
-    if let Value::Enum { name, .. } = hts::field(clp, CLASS, "SORT_ORDER")? {
-        header.setSortOrder(SortOrder::valueOf(&name.to_string_lossy()).map_err(Fault::Internal)?);
-    }
-    let presorted = order == header.getSortOrder();
-    let ch = &mut *clp.ch;
-    let i = bytes::file_name(ch, &JavaString::of(input))?;
-    let o = bytes::file_name(ch, &JavaString::of(output))?;
-    info(
-        ch,
-        CLASS,
-        &format!(
-            "Filtering [presorted={presorted}] {i} -> OUTPUT={o} [sortorder={}]",
-            header.getSortOrder().name()
-        ),
-    )?;
-    let header = Arc::new(header);
-    let mut writer = hts::writer_with_header(ch, header.clone(), output, &opts)?;
-    let copied = (|| {
-        let mut sorted = records::output_sorter(ch, header, &opts, presorted)?;
-        let mut progress = hts::Progress::new(ch)?;
-        writer.pipeline(ch, output, &opts, |ch, writer| {
-            for record in passing.by_ref() {
-                let rec = record.map_err(|e| crate::helpers::hts_pipeline2::filter_error(ch, e))?;
-                records::add(ch, writer, output, &mut sorted, rec.clone())?;
-                progress.sync_before_record(ch, writer, output)?;
-                progress.record(ch, CLASS, "Written", &rec)?;
+            )?),
+            "includeJavascript" => Box::new(JavascriptSamRecordFilter::fromFile(
+                self.javascript.ok_or("JAVASCRIPT_FILE is null")?,
+                header.as_ref().ok_or("Missing SAM header")?,
+            )?),
+            "includePairedIntervals" => Box::new(IntervalKeepPairFilter::new(
+                &self.getIntervalList(self.intervals.ok_or("INTERVAL_LIST is null")?)?,
+            )?),
+            "includeTagValues" | "excludeTagValues" => {
+                Box::new(TagFilter::fromValuesWithIncludeReads(
+                    self.tag.ok_or("TAG is null")?.to_owned(),
+                    self.tag_values
+                        .iter()
+                        .cloned()
+                        .map(SAMTagValue::String)
+                        .collect::<Vec<_>>(),
+                    include,
+                ))
             }
-            passing.close();
-            records::drain(ch, writer, output, sorted)?;
-            Ok(())
-        })?;
-        writer.close(ch, output)?;
-        Ok(progress.count)
-    })();
-    let count = match copied {
-        Ok(n) => n,
-        Err(f) => {
-            writer.abandon(ch)?;
-            return Err(f);
+            _ => return Err(format!("{mode} has not been implemented!").into()),
+        };
+        self.filterReads(FilteringSamIterator::fromReader(
+            records,
+            filter,
+            mode.ends_with("Aligned"),
+        )?)?;
+        IOUtil::assertFileIsReadable(self.output)?;
+        if self.write_reads_files {
+            self.writeReadsFile(self.output)?;
         }
-    };
-    let n = runtime::decimal_format(ch, "#,###", count as f64)?;
-    info(ch, CLASS, &format!("{n} SAMRecords written to {o}"))?;
-    IOUtil::assertFileIsReadable(output)
-        .map_err(|e| hts::exception(ch, e.className(), Some(e.getMessage().into())))?;
-    Ok(0)
+        Ok(())
+    }
+    pub fn customCommandLineValidation(&self) -> Option<Vec<String>> {
+        let mut errors = Vec::new();
+        if self.input == self.output {
+            errors.push("INPUT file and OUTPUT file must differ!".into());
+        }
+        let tags = &["includeTagValues", "excludeTagValues"];
+        errors.extend(self.checkInputs(
+            &["includeReadList", "excludeReadList"],
+            self.read_list,
+            "READ_LIST_FILE",
+        ));
+        errors.extend(self.checkInputs(
+            &["includePairedIntervals"],
+            self.intervals,
+            "INTERVAL_LIST",
+        ));
+        errors.extend(self.checkInputs(&["includeJavascript"], self.javascript, "JAVASCRIPT_FILE"));
+        errors.extend(self.checkInputs(tags, self.tag, "TAG"));
+        if tags.contains(&self.filter.name) && self.tag_values.is_empty() {
+            eprintln!(
+                "Running FilterSamReads with a Tag Filter but no TAG_VALUE argument provided.  This will recreate the original input file i.e. not filter anything"
+            );
+        }
+        (!errors.is_empty()).then_some(errors)
+    }
+    fn checkInputs(&self, filters: &[&str], value: Option<&str>, field: &str) -> Option<String> {
+        let mode = self.filter.name;
+        match (filters.contains(&mode), value) {
+            (true, None) => Some(format!(
+                "{field} must be specified when using FILTER={mode}, but it was null."
+            )),
+            (false, Some(v)) => Some(format!(
+                "{field} may only be specified when using FILTER from {}, FILTER value: {mode}, {field} value: {v}",
+                filters.join(", ")
+            )),
+            _ => None,
+        }
+    }
 }

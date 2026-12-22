@@ -254,24 +254,6 @@ fn visit(
     Ok(())
 }
 
-// The existing collector has already checked the width. Share the same
-// sliding calculation while it streams bins into its two accumulators.
-pub(super) fn windows(bases: &[u8], width: usize, mut emit: impl FnMut(usize, i8)) {
-    if width == 0 || width >= bases.len() {
-        return;
-    }
-    visit(
-        bases,
-        (bases.len() - width) as i32,
-        width as i32,
-        |i, bin| {
-            emit(i as usize, bin as i8);
-            Ok(())
-        },
-    )
-    .expect("validated collector window");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

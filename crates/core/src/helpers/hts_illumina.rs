@@ -129,41 +129,6 @@ impl Calls {
     }
 }
 
-impl Lane {
-    /// ClocsFileReader. Stored offsets are already in tenths of a pixel.
-    /// Convert bin coordinates to the QSEQ grid in these same units.
-    pub fn positions<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        tile: u32,
-    ) -> Result<Vec<(u32, u32)>, Fault> {
-        let file = self
-            .path
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| Fault::Internal("missing Intensities".into()))?
-            .join("L001")
-            .join(format!("s_1_{tile}.clocs"));
-        let data = read(ch, &file)?;
-        let bad = || Fault::Internal("CLOCS changed after preflight".into());
-        let mut rest = data.get(5..).ok_or_else(bad)?;
-        let bins = u32::from_le_bytes(data[1..5].try_into().map_err(|_| bad())?);
-        let mut result = Vec::new();
-        for bin in 0..bins {
-            let (&n, bytes) = rest.split_first().ok_or_else(bad)?;
-            let (pairs, next) = bytes.split_at_checked(usize::from(n) * 2).ok_or_else(bad)?;
-            for pair in pairs.as_chunks::<2>().0 {
-                result.push((
-                    1000 + 250 * (bin % 82) + u32::from(pair[0]),
-                    1000 + 250 * (bin / 82) + u32::from(pair[1]),
-                ));
-            }
-            rest = next;
-        }
-        Ok(result)
-    }
-}
-
 /// Picard BclParser.runEamssForReadInPlace, independently on each read.
 /// A tie selects the leftmost maximum. Extend over a sufficiently long
 /// run of G, with the limited intervening exceptions allowed by skipBy.

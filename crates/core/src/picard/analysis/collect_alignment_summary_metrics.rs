@@ -56,8 +56,6 @@ use std::{
     rc::Rc,
 };
 
-// Class identifier for the existing CollectMultipleMetrics option adapter.
-pub(super) const CLASS: &str = "picard.analysis.CollectAlignmentSummaryMetrics";
 const HISTOGRAM_R_SCRIPT: &str = "picard/analysis/readLengthDistribution.R";
 
 #[derive(Default)]
