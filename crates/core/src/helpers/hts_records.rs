@@ -389,6 +389,32 @@ impl AlignmentIo {
         }
         Ok(Box::new(writer))
     }
+    /// A coordinate re-sort after fixing mates uses a private BAM spill
+    /// codec. Keep ordinary sort settings, including the user RAM limit.
+    pub(crate) fn mate_sort_writer(
+        &self,
+        header: SAMFileHeader,
+        output: &str,
+        workers: usize,
+    ) -> NativeResult<Box<dyn SAMFileWriter>> {
+        if header.getSortOrder() != SortOrder::coordinate
+            || !output.ends_with(".bam")
+            || !std::fs::symlink_metadata(output)
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            return self.writer(header, false, output);
+        }
+        let mut writer = self
+            .open_bam(header.into(), false, output)
+            .map_err(|e| e as Box<dyn std::error::Error>)?;
+        if std::fs::symlink_metadata(output).is_ok_and(|m| m.is_file()) {
+            writer.prepare_mate_spills();
+            if workers >= 2 {
+                writer.parallel_sorted_output(workers);
+            }
+        }
+        Ok(Box::new(writer))
+    }
     fn open_bam(
         &self,
         header: std::sync::Arc<SAMFileHeader>,
@@ -440,6 +466,27 @@ impl AlignmentIo {
             io: self.clone(),
             output: output.to_owned(),
             header: std::sync::Arc::new(header),
+            threaded,
+        }
+    }
+    /// Stream a single presorted BAM to a fresh file. Keep the original
+    /// shared header and regular writer semantics for every other format.
+    pub(crate) fn stream_output(
+        &self,
+        input: &str,
+        output: &str,
+        header: std::sync::Arc<SAMFileHeader>,
+    ) -> MarkedOutput {
+        let threaded = input.ends_with(".bam")
+            && output.ends_with(".bam")
+            && threads() >= 2
+            && std::fs::metadata(input).is_ok_and(|m| m.is_file() && m.len() >= 128 * 1024)
+            && std::fs::symlink_metadata(output)
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+        MarkedOutput {
+            io: self.clone(),
+            output: output.to_owned(),
+            header,
             threaded,
         }
     }
@@ -501,6 +548,7 @@ pub(crate) struct MarkedOutput {
 pub(crate) enum OnInputError {
     Close,
     Abandon,
+    PipelineAbandon,
 }
 type EmitMarked<'a> = dyn FnMut(SAMRecord) -> NativeResult<()> + 'a;
 
@@ -530,8 +578,21 @@ impl MarkedOutput {
         produce: impl FnOnce(&mut EmitMarked<'_>) -> NativeResult<T>,
     ) -> NativeResult<T> {
         use std::{sync::mpsc, thread};
-        const BATCH: usize = 256;
-        const BASES: usize = 256 * 1024;
+        let parallel = !matches!(on_error, OnInputError::Abandon);
+        let indexed = self.io.index && parallel;
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let width = cores.saturating_sub(2).min(6);
+        let deep_queue = indexed && matches!(on_error, OnInputError::Close) && width >= 2;
+        let batch = if deep_queue {
+            // Supply roughly 170 ordinary records for each of the writer's
+            // two blocks per core. Also cap rows independently of bytes.
+            cores.saturating_mul(340).min(65536)
+        } else if indexed {
+            (width * 224).clamp(256, 1344)
+        } else {
+            256
+        };
+        let bases_limit = batch * 1024;
         enum Message {
             Rows(Vec<SAMRecord>),
             Close,
@@ -541,8 +602,9 @@ impl MarkedOutput {
             return self.direct(close_on_error, produce);
         }
         thread::scope(|scope| {
-            let (send, recv) = mpsc::sync_channel(1);
-            let (recycle, pool) = mpsc::sync_channel(3);
+            let ahead = if deep_queue { 2 } else { 1 };
+            let (send, recv) = mpsc::sync_channel(ahead);
+            let (recycle, pool) = mpsc::sync_channel(ahead + 2);
             let (opened, ready) = mpsc::sync_channel(0);
             let worker = thread::Builder::new()
                 .name("picard-bam".into())
@@ -558,32 +620,46 @@ impl MarkedOutput {
                     if opened.send(Ok(())).is_err() {
                         return Ok(Ok(()));
                     }
-                    // The coordinator and this writer stay on their own
-                    // threads. Keep indexed and abandon-on-error output on
-                    // the original synchronous block path.
-                    let workers = if close_on_error
-                        && !self.io.index
-                        && std::fs::symlink_metadata(&self.output).is_ok_and(|m| m.is_file())
-                    {
-                        std::thread::available_parallelism()
-                            .map_or(1, usize::from)
-                            .saturating_sub(2)
-                    } else {
-                        0
-                    };
-                    let result = writer.write_recycled_batches(workers, |submit| {
-                        while let Ok(message) = recv.recv() {
-                            let Message::Rows(mut rows) = message else {
-                                return Ok(true);
-                            };
-                            // Return each batch to the producer for reclamation.
-                            for row in &mut rows {
-                                submit(row)?;
+                    let regular = parallel
+                        && std::fs::symlink_metadata(&self.output).is_ok_and(|m| m.is_file());
+                    let pump =
+                        |submit: &mut dyn FnMut(&mut [SAMRecord]) -> Result<(), SAMWriterError>| {
+                            while let Ok(message) = recv.recv() {
+                                let Message::Rows(mut rows) = message else {
+                                    return Ok(true);
+                                };
+                                submit(&mut rows)?;
+                                let _ = recycle.try_send(rows);
                             }
-                            let _ = recycle.try_send(rows);
-                        }
-                        Ok(false)
-                    });
+                            Ok(false)
+                        };
+                    let result = if indexed && regular && width >= 2 {
+                        writer.write_indexed_batches(width, pump)
+                    } else {
+                        let workers = if regular && !self.io.index {
+                            std::thread::available_parallelism()
+                                .map_or(1, usize::from)
+                                .saturating_sub(2)
+                        } else {
+                            0
+                        };
+                        // With one ordered producer, every additional unindexed
+                        // compressor keeps input, output and a deflater alive.
+                        // Bound this pool only on the single-pass streaming path.
+                        let workers = if close_on_error {
+                            workers
+                        } else {
+                            workers.min(6)
+                        };
+                        writer.write_recycled_batches(workers, |submit| {
+                            pump(&mut |rows| {
+                                for row in rows {
+                                    submit(row)?;
+                                }
+                                Ok(())
+                            })
+                        })
+                    };
                     match result {
                         Ok(true) => Ok(writer.close()),
                         Ok(false) => Ok(Ok(())),
@@ -599,18 +675,18 @@ impl MarkedOutput {
                 return self.direct(close_on_error, produce);
             };
             ready.recv()?.map_err(|e| e as Box<dyn std::error::Error>)?;
-            let mut rows = Vec::with_capacity(BATCH);
+            let mut rows = Vec::with_capacity(batch);
             let mut bases = 0usize;
             let body = produce(&mut |row| {
                 Self::prepare(&row);
                 bases = bases.saturating_add(row.getReadLength() as usize);
                 rows.push(row);
-                if rows.len() == BATCH || bases >= BASES {
+                if rows.len() == batch || bases >= bases_limit {
                     send.send(Message::Rows(std::mem::take(&mut rows)))
                         .map_err(|_| "BAM writer stopped")?;
                     rows = pool
                         .try_recv()
-                        .unwrap_or_else(|_| Vec::with_capacity(BATCH));
+                        .unwrap_or_else(|_| Vec::with_capacity(batch));
                     rows.clear();
                     bases = 0;
                 }

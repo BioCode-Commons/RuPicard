@@ -1,7 +1,7 @@
 //! Fix mate fields after a query-name merge or a bounded external sort.
 use crate::helpers::{
-    hts_records::AlignmentIo,
-    hts_records3::{QuerySorter, RecordStream, fix_mates},
+    hts_records::{AlignmentIo, OnInputError},
+    hts_records3::{QuerySorter, RecordStream, fix_mates_for_output},
 };
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::samtools::{
@@ -98,6 +98,24 @@ impl FixMateInformation {
         let source = merger
             .as_ref()
             .map_or(original, SamFileHeaderMerger::sharedHeader);
+        // Restrict read-ahead to a single regular BAM and an explicit fresh output.
+        // In-place updates and merges retain the original synchronous path.
+        let packed = inputs.len() == 1
+            && output.is_some()
+            && io.policy == "SILENT"
+            && first.ends_with(".bam")
+            && out.ends_with(".bam")
+            && fs::metadata(first).is_ok_and(|m| m.is_file())
+            && fs::symlink_metadata(out).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let cpus = if packed && fs::metadata(first).is_ok_and(|m| m.len() >= 128 * 1024) {
+            std::thread::available_parallelism().map_or(1, usize::from)
+        } else {
+            1
+        };
+        if packed {
+            readers[0].prepare_packed_bam_scan(cpus.saturating_sub(2).min(2));
+        }
+        let input = first.as_str();
         let mut records: Box<RecordStream<'_>> = if let Some(m) = &merger {
             Box::new(MergingSamRecordIterator::fromReaders(m, &mut readers, false)?.map(|r| Ok(r?)))
         } else {
@@ -112,11 +130,31 @@ impl FixMateInformation {
             if io.index && order != SortOrder::coordinate {
                 return Err("Can't CREATE_INDEX unless sort order is coordinate".into());
             }
-            let mut writer = Self::createSamFileWriter(Arc::new(h), out, io)?;
-            fix_mates(
+            if packed && order == SortOrder::queryname && cpus >= 2 {
+                return io.stream_output(input, out, Arc::new(h)).write(
+                    OnInputError::PipelineAbandon,
+                    |emit| {
+                        fix_mates_for_output(
+                            &mut primed,
+                            self.add_mate_cigar,
+                            self.ignore_missing_mates,
+                            true,
+                            emit,
+                        )?;
+                        Ok(())
+                    },
+                );
+            }
+            let mut writer = if packed && order == SortOrder::coordinate {
+                io.mate_sort_writer(h, out, cpus - 1)?
+            } else {
+                Self::createSamFileWriter(Arc::new(h), out, io)?
+            };
+            fix_mates_for_output(
                 &mut primed,
                 self.add_mate_cigar,
                 self.ignore_missing_mates,
+                packed,
                 |rec| Self::writeAlignment(&mut *writer, rec),
             )?;
             Self::closeWriter(&mut *writer)
@@ -124,7 +162,7 @@ impl FixMateInformation {
         if self.assume_sorted || all_query {
             process(&mut *records)?;
         } else {
-            let mut sorted = SortedReads(QuerySorter::new(source.clone(), io)?);
+            let mut sorted = SortedReads(QuerySorter::for_output(source.clone(), io, packed)?);
             for item in records.by_ref() {
                 sorted.0.add(item?)?;
             }

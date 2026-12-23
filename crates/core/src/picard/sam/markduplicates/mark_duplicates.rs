@@ -52,8 +52,8 @@ use crate::{
     },
 };
 use ruhtsjdk::htsjdk::samtools::{
-    DuplicateScoringStrategy, GroupOrder, SAMFileHeader, SAMRecord, SAMRecordError, SAMTag,
-    SAMTagValue, SortOrder,
+    DuplicateScoringStrategy, GroupOrder, ReadEndInput, SAMFileHeader, SAMRecord, SAMRecordError,
+    SAMTag, SAMTagValue, SortOrder,
     metrics::MetricsFile,
     util::{
         IOUtil, SortingCollection, SortingCollectionCodec, SortingError, SortingLongCollection,
@@ -1024,7 +1024,11 @@ impl MarkDuplicates {
         let flow = self.flow_arguments.FLOW_MODE;
         self.library_id_generator
             .get_or_insert_with(|| LibraryIdGenerator::withFlowMetrics(&header, flow));
-        let mut records = input.iterator;
+        let project = !flow
+            && !barcodes
+            && order == SortOrder::coordinate
+            && self.scoring == Some(ScoringStrategy::SUM_OF_BASE_QUALITIES);
+        let mut records = input.iterator.into_read_ends(project);
         let mut index = 0i64;
         let mut duplicate_index = i64::MAX;
         let mut previous = None;
@@ -1032,7 +1036,70 @@ impl MarkDuplicates {
         let mut pair_key = String::new();
         while records.hasNext() {
             let Some(row) = records.next() else { break };
-            let rec = row?;
+            let rec = match row? {
+                ReadEndInput::Full(record) => *record,
+                ReadEndInput::Compact(r) => {
+                    // This projection only covers coordinate-sorted primary
+                    // pairs without a PG. Preserve the first-seen PG order.
+                    if self.shared.program_record_id.is_some()
+                        && self.shared.pg_ids_seen.last().is_none_or(Option::is_some)
+                        && programs.insert(None)
+                    {
+                        self.shared.pg_ids_seen.push(None);
+                    }
+                    let (id, name) = r.key.split_at(r.group_len);
+                    let mut end = Plain::new();
+                    end.read1_reference_index = r.reference;
+                    end.read2_reference_index = r.reference;
+                    end.read1_coordinate = r.coordinate;
+                    end.read1_index_in_file = index;
+                    end.orientation = if r.reverse { ReadEnds::R } else { ReadEnds::F };
+                    end.score = r.score;
+                    end.library_id = self
+                        .library_id_generator
+                        .as_mut()
+                        .ok_or_else(|| missing("this.libraryIdGenerator is null"))?
+                        .id_for_group(Some(id));
+                    if self
+                        .optical_duplicate_finder
+                        .parser
+                        .addLocationInformation(name, &mut end)?
+                    {
+                        let groups = header.getReadGroups();
+                        end.read_group = groups
+                            .iter()
+                            .position(|g| g.getReadGroupId() == Some(id))
+                            .unwrap_or(groups.len())
+                            as i16;
+                    }
+                    let fragment = Record::Plain(end);
+                    let single = fragment.clone();
+                    fragments.add(fragment)?;
+                    let map = disk.as_mut().expect("coordinate pair map");
+                    if let Some(mut ends) = map.remove_prepared(r.reference, &r.key)? {
+                        let negative = base_end(&ends).orientation == ReadEnds::R;
+                        base_end_mut(&mut ends).orientation_for_optical_duplicates = if r.first {
+                            ReadEnds::getOrientationByte(r.reverse, negative)
+                        } else {
+                            ReadEnds::getOrientationByte(negative, r.reverse)
+                        };
+                        Self::finish_pair(
+                            &mut ends,
+                            index,
+                            r.reference,
+                            r.coordinate,
+                            r.score,
+                            r.reverse,
+                            negative,
+                        );
+                        pairs.add(ends)?;
+                    } else {
+                        map.put(r.reference, r.key, single)?;
+                    }
+                    index = index.wrapping_add(1);
+                    continue;
+                }
+            };
             // The ordinary first pass only consults RG and PG. Short,
             // validated scalar lists need no allocated tag nodes here.
             let ids = if flow || barcodes {
@@ -1171,6 +1238,18 @@ impl MarkDuplicates {
                 b.read_two_barcode = self.getReadTwoBarcodeValue(rec)?
             }
         }
+        Self::finish_pair(pair, index, reference, coordinate, score, reverse, negative);
+        Ok(())
+    }
+    fn finish_pair(
+        pair: &mut Record,
+        index: i64,
+        reference: i32,
+        coordinate: i32,
+        score: i16,
+        reverse: bool,
+        negative: bool,
+    ) {
         let e = base_end_mut(pair);
         let original = (e.read1_reference_index, e.read1_coordinate);
         if (reference, coordinate) >= original {
@@ -1191,7 +1270,6 @@ impl MarkDuplicates {
             e.orientation = ReadEnds::getOrientationByte(reverse, negative);
         }
         base_end_mut(pair).score = base_end(pair).score.wrapping_add(score);
-        Ok(())
     }
 }
 fn read_name(rec: &SAMRecord) -> JResult<&str> {
@@ -1376,7 +1454,13 @@ impl MarkDuplicates {
             && !barcodes
             && !self.tag_duplicate_set_members
             && order == SortOrder::coordinate;
+        let stage_program = new_pg.filter(|pg| direct_tags && !tag && pg.len() <= 60);
+        if let Some(pg) = new_pg.filter(|pg| direct_tags && pg.len() <= 60) {
+            // An optional DT:Z:LB or DT:Z:SQ takes six additional bytes.
+            records.reserve_output_tags((4 + pg.len() + if tag { 6 } else { 0 }).min(64));
+        }
         writer.write(OnInputError::Close, |emit| {
+            let mut scratch = Vec::new();
             let mut index = 0i64;
             let mut opt = first_index(self.optical_duplicate_indexes.as_mut())?;
             let mut dup = first_index(self.duplicate_indexes.as_mut())?;
@@ -1411,7 +1495,13 @@ impl MarkDuplicates {
             while records.hasNext() {
                 let Some(row) = records.next() else { break };
                 let mut rec = row?;
-                let projected = if direct_tags {
+                // In DontTag mode only the program needs to be inserted.
+                // Reuse the verified RG from that same tag walk.
+                let staged =
+                    stage_program.and_then(|pg| rec.try_stage_bam_program(pg, &mut scratch));
+                let projected = if staged.is_some() {
+                    staged
+                } else if direct_tags {
                     rec.pending_group_and_program()
                         .and_then(|(rg, pg)| pg.is_none().then_some(rg))
                 } else {
@@ -1455,11 +1545,12 @@ impl MarkDuplicates {
                 };
                 // A clean, single-operation BAM frame with no prior program
                 // or duplicate tag can be updated in one ordered pass.
-                let prepared = can_prepare
-                    && rec.try_insert_bam_strings_for_output(&[
-                        (i16::from_le_bytes(*b"PG"), new_pg),
-                        (DT, duplicate_tag),
-                    ]);
+                let prepared = staged.is_some()
+                    || can_prepare
+                        && rec.try_insert_bam_strings_with_buffer(
+                            &[(i16::from_le_bytes(*b"PG"), new_pg), (DT, duplicate_tag)],
+                            &mut scratch,
+                        );
                 if !prepared {
                     if self.clear_dt {
                         rec.setAttribute(DT, None)?;

@@ -599,13 +599,32 @@ impl AbstractAlignmentMerger {
         {
             rec.setCigar(cigar);
         }
+        // A single match wholly inside the reference needs no clipping.
+        // Retain the original path for unknown contigs and malformed MC.
+        if rec.getReadPairedFlag()
+            && !rec.getMateUnmappedFlag()?
+            && let Some(length) = rec.pending_mate_match_length()
+            && let Some(seq) = rec
+                .getHeader()
+                .and_then(|h| h.getSequenceByIndex(rec.getMateReferenceIndex().ok()?))
+            && rec
+                .getMateAlignmentStart()
+                .wrapping_add(length)
+                .wrapping_sub(1)
+                .wrapping_sub(seq.getSequenceLength())
+                <= 0
+        {
+            return Ok(());
+        }
         if SAMUtils::hasMateCigar(rec)?
             && let Some(old) = SAMUtils::getMateCigar(rec)?
             && let Some(cigar) = Self::createNewCigarIfMapsOffEndOfReference(
                 rec.getHeader(),
                 rec.getMateUnmappedFlag()?,
                 rec.getMateReferenceIndex()?,
-                SAMUtils::getMateAlignmentEnd(rec)?,
+                rec.getMateAlignmentStart()
+                    .wrapping_add(old.getReferenceLength())
+                    .wrapping_sub(1),
                 old.getReadLength(),
                 &old,
             )?

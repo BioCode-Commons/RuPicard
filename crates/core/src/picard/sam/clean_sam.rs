@@ -1,5 +1,5 @@
 use super::abstract_alignment_merger::AbstractAlignmentMerger;
-use crate::helpers::hts_records::{self as hts, AlignmentIo};
+use crate::helpers::hts_records::{self as hts, AlignmentIo, OnInputError};
 use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program};
 use ruhtsjdk::htsjdk::samtools::SamReader;
 use rupicard_boundary::channel::{Fault, Transport};
@@ -17,17 +17,27 @@ impl CleanSam {
         }
         let mut reader = config.reader(input)?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
-        let mut writer = io.writer(header, true, output)?;
-        let mut iter = reader.iterator()?;
-        for record in iter.by_ref() {
-            let mut rec = record?;
-            AbstractAlignmentMerger::createNewCigarsIfMapsOffEndOfReference(&mut rec)?;
-            if rec.getReadUnmappedFlag() && rec.getMappingQuality() != 0 {
-                rec.setMappingQuality(0);
-            }
-            writer.addAlignment(rec)?;
+        if config.policy == "SILENT"
+            && input.ends_with(".bam")
+            && output.ends_with(".bam")
+            && std::fs::metadata(input).is_ok_and(|m| m.is_file())
+        {
+            reader.prepare_packed_bam_scan(usize::from(hts::threads().saturating_sub(1).min(2)));
         }
-        writer.close()?;
+        let writer = io.stream_output(input, output, header);
+        let mut iter = None;
+        writer.write(OnInputError::PipelineAbandon, |emit| {
+            let scan = iter.insert(reader.iterator()?);
+            for record in scan.by_ref() {
+                let mut rec = record?;
+                AbstractAlignmentMerger::createNewCigarsIfMapsOffEndOfReference(&mut rec)?;
+                if rec.getReadUnmappedFlag() && rec.getMappingQuality() != 0 {
+                    rec.setMappingQuality(0);
+                }
+                emit(rec)?;
+            }
+            Ok(())
+        })?;
         drop(iter);
         let _ = reader.close();
         Ok(())

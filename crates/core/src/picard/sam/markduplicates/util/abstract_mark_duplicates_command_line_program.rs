@@ -171,7 +171,7 @@ impl AbstractMarkDuplicatesCommandLineProgram {
         eagerlyDecode: bool,
         owners: &'a mut InputReaders,
     ) -> NativeResult<SamHeaderAndIterator<'a>> {
-        self.open_inputs(eagerlyDecode, owners, 0)
+        self.open_inputs(eagerlyDecode, owners, 0, false)
     }
 
     pub(crate) fn open_mark_pass<'a>(
@@ -195,13 +195,22 @@ impl AbstractMarkDuplicatesCommandLineProgram {
         } else {
             0
         };
-        self.open_inputs(first, owners, workers)
+        let serial = first
+            && cpus < 3
+            && self.stringency == ValidationStringency::SILENT
+            && self.assume_sort_order.is_none()
+            && !self.assume_sorted
+            && self.inputs.len() == 1
+            && self.inputs[0].ends_with(".bam")
+            && std::fs::metadata(&self.inputs[0]).is_ok_and(|m| m.is_file());
+        self.open_inputs(first, owners, workers, serial)
     }
     fn open_inputs<'a>(
         &mut self,
         eagerlyDecode: bool,
         owners: &'a mut InputReaders,
         workers: usize,
+        serial: bool,
     ) -> NativeResult<SamHeaderAndIterator<'a>> {
         owners.readers.clear();
         owners.merger = None;
@@ -214,8 +223,8 @@ impl AbstractMarkDuplicatesCommandLineProgram {
             }
             factory.referenceSequenceNullable(self.reference.as_deref())?;
             let mut reader = factory.openResource(SamInputResource::of(input))?;
-            if workers > 0 {
-                reader.prepare_sequential_bam_scan(workers);
+            if workers > 0 || serial {
+                reader.prepare_packed_bam_scan(workers.saturating_sub(1).min(2));
             }
             headers.push(reader.getSharedFileHeader().ok_or("Missing SAM header")?);
             owners.readers.push(reader);
