@@ -1177,7 +1177,7 @@ dependencies = [
 [[package]]
 name = "ruhtsjdk"
 version = "0.1.0"
-source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=f8cd0e5ffe6462cc7352de8b949dc38e065c237a#f8cd0e5ffe6462cc7352de8b949dc38e065c237a"
+source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=6307a02af2607b62e629869e725ca04fc5ce7313#6307a02af2607b62e629869e725ca04fc5ce7313"
 dependencies = [
  "base64 0.22.1",
  "boa_engine",

@@ -165,6 +165,15 @@ impl HistogramGenerator {
                 r#"Cannot invoke "htsjdk.samtools.SAMRecord.{method}()" because "rec" is null"#
             ))
         })?;
+        self.record_qualities::<false>(rec)
+    }
+
+    // MeanQualityByCycle owns its two generators and never requests error
+    // probabilities. Other clients still get the complete public histogram.
+    pub(super) fn record_qualities<const MEAN_ONLY: bool>(
+        &mut self,
+        rec: &SAMRecord,
+    ) -> JResult<()> {
         let original;
         let quals = if self.useOriginalQualities {
             original = rec.getOriginalBaseQualities().map_err(record_error)?;
@@ -173,14 +182,18 @@ impl HistogramGenerator {
             rec.getBaseQualities()
         };
         let Some(quals) = quals else { return Ok(()) };
-        self.add(rec, quals).map_err(|e| match e {
+        self.add::<MEAN_ONLY>(rec, quals).map_err(|e| match e {
             ReadError::Record(e) => record_error(e),
             ReadError::Bounds(i, n) => bounds(i, n),
         })
     }
 
     /// Existing collectors select the quality stream before calling add.
-    pub(super) fn add(&mut self, rec: &SAMRecord, qualities: &[u8]) -> Result<(), ReadError> {
+    fn add<const MEAN_ONLY: bool>(
+        &mut self,
+        rec: &SAMRecord,
+        qualities: &[u8],
+    ) -> Result<(), ReadError> {
         self.recordsCount = self.recordsCount.wrapping_add(1);
         let len = qualities.len();
         let reverse = rec.getReadNegativeStrandFlag();
@@ -201,6 +214,30 @@ impl HistogramGenerator {
                 &mut a.firstReadCountsByCycle,
             )
         };
+        if MEAN_ONLY
+            && len < totals.len()
+            && len < probs.len()
+            && len < counts.len()
+            && qualities.iter().copied().max().unwrap_or(0) <= 100
+        {
+            // Keep sums in input order per cycle. Invalid signed quality
+            // bytes use the checked loop below, including its partial writes.
+            let sums = &mut totals[1..=len];
+            let hits = &mut counts[1..=len];
+            if reverse {
+                for (sum, &q) in sums.iter_mut().zip(qualities.iter().rev()) {
+                    *sum += f64::from(q);
+                }
+            } else {
+                for (sum, &q) in sums.iter_mut().zip(qualities) {
+                    *sum += f64::from(q);
+                }
+            }
+            for hit in hits {
+                *hit = hit.wrapping_add(1);
+            }
+            return Ok(());
+        }
         for (i, &q) in qualities.iter().enumerate() {
             let cycle = if reverse { len - i } else { i + 1 };
             let score = i32::from(q as i8);

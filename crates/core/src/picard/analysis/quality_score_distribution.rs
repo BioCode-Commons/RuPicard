@@ -113,6 +113,16 @@ impl SinglePassCollector for QualityScoreDistribution<'_> {
         let bases = rec.getReadBases().unwrap_or_default();
         let quals = rec.getBaseQualities().unwrap_or_default();
         let oq = rec.getOriginalBaseQualities()?;
+        // Select the common BAM path once per record. Keep the checked
+        // loop for short base arrays so the first failing index is unchanged.
+        if oq.is_none() && !self.INCLUDE_NO_CALLS && bases.len() >= quals.len() {
+            for (&q, &base) in quals.iter().zip(bases) {
+                if !SequenceUtil::isNoCall(base) {
+                    count(&mut self.qCounts, q)?;
+                }
+            }
+            return Ok(());
+        }
         for (i, &q) in quals.iter().enumerate() {
             if self.INCLUDE_NO_CALLS
                 || !SequenceUtil::isNoCall(

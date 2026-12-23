@@ -81,14 +81,12 @@ impl SinglePassCollector for CollectBaseDistributionByCycle<'_> {
 #[derive(Default)]
 pub struct HistogramGenerator {
     maxLengthSoFar: usize,
-    firstReadTotalsByCycle: [Vec<i64>; 5],
-    firstReadCountsByCycle: Vec<i64>,
-    secondReadTotalsByCycle: [Vec<i64>; 5],
-    secondReadCountsByCycle: Vec<i64>,
+    firstReadTotalsByCycle: Vec<[i64; 5]>,
+    secondReadTotalsByCycle: Vec<[i64; 5]>,
     seenSecondEnd: bool,
 }
 impl HistogramGenerator {
-    fn baseToInt(base: u8) -> usize {
+    const fn baseToInt(base: u8) -> usize {
         match base {
             b'A' | b'a' => 0,
             b'C' | b'c' => 1,
@@ -104,34 +102,37 @@ impl HistogramGenerator {
         let length = bases.len();
         let rc = rec.getReadNegativeStrandFlag();
         self.ensureArraysBigEnough(length + 1);
-        let (totals, counts) = if rec.getReadPairedFlag() && rec.getSecondOfPairFlag()? {
+        let totals = if rec.getReadPairedFlag() && rec.getSecondOfPairFlag()? {
             self.seenSecondEnd = true;
-            (
-                &mut self.secondReadTotalsByCycle,
-                &mut self.secondReadCountsByCycle,
-            )
+            &mut self.secondReadTotalsByCycle
         } else {
-            (
-                &mut self.firstReadTotalsByCycle,
-                &mut self.firstReadCountsByCycle,
-            )
+            &mut self.firstReadTotalsByCycle
         };
-        for (i, &base) in bases.iter().enumerate() {
-            let cycle = if rc { length - i } else { i + 1 };
-            let total = &mut totals[Self::baseToInt(base)][cycle];
-            *total = total.wrapping_add(1);
-            counts[cycle] = counts[cycle].wrapping_add(1);
+        const BASE_INDEX: [u8; 256] = {
+            let mut lookup = [0; 256];
+            let mut i = 0;
+            while i < lookup.len() {
+                lookup[i] = HistogramGenerator::baseToInt(i as u8) as u8;
+                i += 1;
+            }
+            lookup
+        };
+        let increment = |(bins, &base): (&mut [i64; 5], &u8)| {
+            let count = &mut bins[usize::from(BASE_INDEX[usize::from(base)])];
+            *count = count.wrapping_add(1);
+        };
+        let cycles = totals[1..=length].iter_mut();
+        if rc {
+            cycles.zip(bases.iter().rev()).for_each(increment);
+        } else {
+            cycles.zip(bases).for_each(increment);
         }
         Ok(())
     }
     fn ensureArraysBigEnough(&mut self, length: usize) {
         if length > self.maxLengthSoFar {
-            for i in 0..5 {
-                self.firstReadTotalsByCycle[i].resize(length, 0);
-                self.secondReadTotalsByCycle[i].resize(length, 0);
-            }
-            self.firstReadCountsByCycle.resize(length, 0);
-            self.secondReadCountsByCycle.resize(length, 0);
+            self.firstReadTotalsByCycle.resize(length, [0; 5]);
+            self.secondReadTotalsByCycle.resize(length, [0; 5]);
             self.maxLengthSoFar = length;
         }
     }
@@ -140,26 +141,21 @@ impl HistogramGenerator {
     }
     pub fn addToMetricsFile(&self, metrics: &mut MetricsFile<i32>) {
         let mut firstReadLength = 0;
-        for (end, totals, counts) in [
-            (
-                1,
-                &self.firstReadTotalsByCycle,
-                &self.firstReadCountsByCycle,
-            ),
-            (
-                2,
-                &self.secondReadTotalsByCycle,
-                &self.secondReadCountsByCycle,
-            ),
+        for (end, totals) in [
+            (1, &self.firstReadTotalsByCycle),
+            (2, &self.secondReadTotalsByCycle),
         ] {
             if end == 2 && !self.seenSecondEnd {
                 break;
             }
-            for (i, &count) in counts.iter().enumerate() {
+            for (i, bins) in totals.iter().enumerate() {
+                // Every base contributes to exactly one bin. Sum once per
+                // output cycle with Java long overflow semantics.
+                let count = bins.iter().copied().fold(0i64, i64::wrapping_add);
                 if count == 0 {
                     continue;
                 }
-                let pct = |n: usize| 100.0 * totals[n][i] as f64 / count as f64;
+                let pct = |n: usize| 100.0 * bins[n] as f64 / count as f64;
                 let metric = BaseDistributionByCycleMetricsRow {
                     READ_END: end,
                     CYCLE: if end == 1 {

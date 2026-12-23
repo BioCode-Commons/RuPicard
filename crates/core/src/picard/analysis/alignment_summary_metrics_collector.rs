@@ -491,6 +491,36 @@ impl IndividualAlignmentSummaryMetricsCollector {
         for block in record.getAlignmentBlocks().map_err(record_error)? {
             let start = block.getReadStart().wrapping_sub(1);
             let pos = block.getReferenceStart().wrapping_sub(1);
+            // Without a reference every aligned base is a non-conversion.
+            // Check the spans before updating counts. Malformed blocks retain
+            // the scalar path and its exact sequence of partial updates.
+            let width = block.getLength();
+            if seq.is_none()
+                && start >= 0
+                && width >= 0
+                && pos.checked_add(width).is_some()
+                && let Some(end) = start.checked_add(width)
+                && let Some(read) = bases.get(start as usize..end as usize)
+                && (!hq || end as usize <= quals.len())
+            {
+                let size = i64::from(width);
+                q.aligned += size;
+                q.non_bisulfite += size;
+                if hq {
+                    q.hq_aligned += size;
+                    q.hq_non_bisulfite += size;
+                    q.q20 += quals[start as usize..end as usize]
+                        .iter()
+                        .map(|&v| i64::from(v as i8 >= BASE_QUALITY_THRESHOLD))
+                        .sum::<i64>();
+                }
+                for (i, &base) in read.iter().enumerate() {
+                    if Seq::isNoCall(base) {
+                        q.bad_cycles.push(cycle(i as i32));
+                    }
+                }
+                continue;
+            }
             for i in 0..block.getLength() {
                 let r = pos.wrapping_add(i);
                 if r >= len {

@@ -60,8 +60,8 @@ impl SinglePassCollector for MeanQualityByCycle<'_> {
         if self.options.skip(rec) {
             return Ok(());
         }
-        self.q.addRecord(rec)?;
-        self.oq.addRecord(rec)?;
+        self.q.record_qualities::<true>(rec)?;
+        self.oq.record_qualities::<true>(rec)?;
         Ok(())
     }
     fn finish(&mut self) -> NativeResult<()> {
