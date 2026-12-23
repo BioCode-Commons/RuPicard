@@ -197,6 +197,31 @@ impl GroupAlignmentSummaryMetricsPerUnitMetricCollector {
             pairCollector: make(Category::PAIR),
         }
     }
+    pub(super) fn accept_borrowed(
+        &mut self,
+        record: &SAMRecord,
+        reference: Option<&ReferenceRef>,
+    ) -> JResult<()> {
+        record.getReadGroup().map_err(record_error)?;
+        let reference = reference.map(|s| s.borrow());
+        self.accept_read(record, reference.as_deref())
+    }
+
+    fn accept_read(
+        &mut self,
+        record: &SAMRecord,
+        reference: Option<&ReferenceSequence>,
+    ) -> JResult<()> {
+        if !record.getReadPairedFlag() {
+            return self.unpairedCollector.accept_read(record, reference, None);
+        }
+        let end = if record.getFirstOfPairFlag().map_err(record_error)? {
+            &mut self.firstOfPairCollector
+        } else {
+            &mut self.secondOfPairCollector
+        };
+        end.accept_read(record, reference, Some(&mut self.pairCollector))
+    }
 }
 impl PerUnitMetricCollector<SAMRecordAndReference>
     for GroupAlignmentSummaryMetricsPerUnitMetricCollector
@@ -204,16 +229,9 @@ impl PerUnitMetricCollector<SAMRecordAndReference>
     type File = MetricsFile<i32>;
     fn acceptRecord(&mut self, args: &SAMRecordAndReference) -> JResult<()> {
         let rec=args.getSamRecord().ok_or_else(||exception("java.lang.NullPointerException",r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadPairedFlag()" because the return value of "picard.metrics.SAMRecordAndReference.getSamRecord()" is null"#))?;
-        if rec.borrow().getReadPairedFlag() {
-            if rec.borrow().getFirstOfPairFlag().map_err(record_error)? {
-                self.firstOfPairCollector.acceptRecord(args)?
-            } else {
-                self.secondOfPairCollector.acceptRecord(args)?
-            }
-            self.pairCollector.acceptRecord(args)
-        } else {
-            self.unpairedCollector.acceptRecord(args)
-        }
+        let reference = args.getReferenceSequence();
+        let reference = reference.as_ref().map(|s| s.borrow());
+        self.accept_read(&rec.borrow(), reference.as_deref())
     }
     fn finish(&mut self) -> JResult<()> {
         self.unpairedCollector.finish()?;
@@ -241,6 +259,21 @@ impl PerUnitMetricCollector<SAMRecordAndReference>
         }
         Ok(())
     }
+}
+
+// A paired record contributes the same base-level observations to its
+// end and the pair. The vector allocates only on mismatches and no-calls.
+#[derive(Default)]
+struct QualityCounts {
+    hq_reads: i64,
+    aligned: i64,
+    hq_aligned: i64,
+    q20: i64,
+    non_bisulfite: i64,
+    hq_non_bisulfite: i64,
+    bad_cycles: Vec<i32>,
+    mismatches: Option<(i64, i64)>,
+    indels: i64,
 }
 
 pub struct IndividualAlignmentSummaryMetricsCollector {
@@ -382,10 +415,55 @@ impl IndividualAlignmentSummaryMetricsCollector {
         }
         Ok(())
     }
-    fn collectQualityData(
+    fn accept_read(
         &mut self,
         record: &SAMRecord,
         reference: Option<&ReferenceSequence>,
+        pair: Option<&mut Self>,
+    ) -> JResult<()> {
+        if record.isSecondaryAlignment() {
+            return Ok(());
+        }
+        self.collectReadData(record)?;
+        let mut quality = QualityCounts::default();
+        // Preserve partial updates on a malformed read. The pair collector
+        // must not see the record until its first or second end succeeds.
+        let result = self.collectQualityData(record, reference, &mut quality);
+        self.apply_quality(&quality);
+        result?;
+        if let Some(pair) = pair {
+            if !Rc::ptr_eq(&self.options, &pair.options) {
+                return pair.accept_read(record, reference, None);
+            }
+            pair.collectReadData(record)?;
+            pair.apply_quality(&quality);
+        }
+        Ok(())
+    }
+
+    fn apply_quality(&mut self, q: &QualityCounts) {
+        let m = &mut self.metrics;
+        m.PF_HQ_ALIGNED_READS += q.hq_reads;
+        m.PF_ALIGNED_BASES += q.aligned;
+        m.PF_HQ_ALIGNED_BASES += q.hq_aligned;
+        m.PF_HQ_ALIGNED_Q20_BASES += q.q20;
+        self.nonBisulfiteAlignedBases += q.non_bisulfite;
+        self.hqNonBisulfiteAlignedBases += q.hq_non_bisulfite;
+        for &cycle in &q.bad_cycles {
+            self.badCycleHistogram.increment(cycle);
+        }
+        if let Some((all, hq)) = q.mismatches {
+            self.mismatchHistogram.increment(all);
+            self.hqMismatchHistogram.increment(hq);
+        }
+        self.indels += q.indels;
+    }
+
+    fn collectQualityData(
+        &self,
+        record: &SAMRecord,
+        reference: Option<&ReferenceSequence>,
+        q: &mut QualityCounts,
     ) -> JResult<()> {
         let bases = record.getReadBases().unwrap_or_default();
         let reverse = record.getReadNegativeStrandFlag();
@@ -396,15 +474,14 @@ impl IndividualAlignmentSummaryMetricsCollector {
         {
             for (i, &base) in bases.iter().enumerate() {
                 if Seq::isNoCall(base) {
-                    self.badCycleHistogram.increment(cycle(i as i32));
+                    q.bad_cycles.push(cycle(i as i32));
                 }
             }
             return Ok(());
         }
         let hq = Self::isHighQualityMapping(record);
-        let m = &mut self.metrics;
         if hq && !record.getSupplementaryAlignmentFlag() {
-            m.PF_HQ_ALIGNED_READS += 1
+            q.hq_reads += 1
         }
         let seq = reference.map(ReferenceSequence::getBases);
         let len = seq.map_or(i32::MAX, |s| s.len() as i32);
@@ -431,27 +508,26 @@ impl IndividualAlignmentSummaryMetricsCollector {
                     mismatch = mismatch && !matches;
                 }
                 mismatchCount += i64::from(mismatch);
-                m.PF_ALIGNED_BASES += 1;
-                self.nonBisulfiteAlignedBases += i64::from(!conversion);
+                q.aligned += 1;
+                q.non_bisulfite += i64::from(!conversion);
                 if hq {
-                    m.PF_HQ_ALIGNED_BASES += 1;
-                    self.hqNonBisulfiteAlignedBases += i64::from(!conversion);
+                    q.hq_aligned += 1;
+                    q.hq_non_bisulfite += i64::from(!conversion);
                     if element(quals, k)? as i8 >= BASE_QUALITY_THRESHOLD {
-                        m.PF_HQ_ALIGNED_Q20_BASES += 1
+                        q.q20 += 1
                     }
                     hqMismatchCount += i64::from(mismatch);
                 }
                 // BAD_CYCLES restarts its offset in every alignment block.
                 if mismatch || Seq::isNoCall(element(bases, k)?) {
-                    self.badCycleHistogram.increment(cycle(i));
+                    q.bad_cycles.push(cycle(i));
                 }
             }
         }
-        self.mismatchHistogram.increment(mismatchCount);
-        self.hqMismatchHistogram.increment(hqMismatchCount);
+        q.mismatches = Some((mismatchCount, hqMismatchCount));
         for el in record.getCigar().map_err(record_error)?.getCigarElements() {
             if matches!(el.getOperator(), Op::I | Op::D) {
-                self.indels += 1
+                q.indels += 1
             }
         }
         Ok(())
@@ -485,11 +561,7 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for IndividualAlignmentSummar
         let record = rec.borrow();
         let reference = args.getReferenceSequence();
         let reference = reference.as_ref().map(|s| s.borrow());
-        if record.isSecondaryAlignment() {
-            return Ok(());
-        }
-        self.collectReadData(&record)?;
-        self.collectQualityData(&record, reference.as_deref())
+        self.accept_read(&record, reference.as_deref(), None)
     }
     fn finish(&mut self) -> JResult<()> {
         let m = &mut self.metrics;

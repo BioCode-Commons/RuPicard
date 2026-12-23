@@ -364,6 +364,31 @@ impl AlignmentIo {
     ) -> NativeResult<Box<dyn SAMFileWriter>> {
         self.choose_writer(header, presorted, output, false)
     }
+    /// Opt in only for SortSam on a fresh regular BAM. Other tools,
+    /// streams and overwrites keep the synchronous writer.
+    pub(crate) fn sort_writer(
+        &self,
+        header: SAMFileHeader,
+        output: &str,
+        workers: usize,
+    ) -> NativeResult<Box<dyn SAMFileWriter>> {
+        if workers < 2
+            || !(header.getSortOrder() == SortOrder::queryname
+                || header.getSortOrder() == SortOrder::coordinate)
+            || !output.ends_with(".bam")
+            || !std::fs::symlink_metadata(output)
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            return self.writer(header, false, output);
+        }
+        let mut writer = self
+            .open_bam(header.into(), false, output)
+            .map_err(|e| e as Box<dyn std::error::Error>)?;
+        if std::fs::symlink_metadata(output).is_ok_and(|m| m.is_file()) {
+            writer.parallel_sorted_output(workers);
+        }
+        Ok(Box::new(writer))
+    }
     fn open_bam(
         &self,
         header: std::sync::Arc<SAMFileHeader>,
@@ -533,27 +558,42 @@ impl MarkedOutput {
                     if opened.send(Ok(())).is_err() {
                         return Ok(Ok(()));
                     }
-                    while let Ok(message) = recv.recv() {
-                        let Message::Rows(mut rows) = message else {
-                            return Ok(writer.close());
-                        };
-                        for row in &mut rows {
-                            if let Err(e) = writer.addAlignmentMut(row) {
-                                if close_on_error {
-                                    let _ = writer.close();
-                                }
-                                return Err(e);
+                    // The coordinator and this writer stay on their own
+                    // threads. Keep indexed and abandon-on-error output on
+                    // the original synchronous block path.
+                    let workers = if close_on_error
+                        && !self.io.index
+                        && std::fs::symlink_metadata(&self.output).is_ok_and(|m| m.is_file())
+                    {
+                        std::thread::available_parallelism()
+                            .map_or(1, usize::from)
+                            .saturating_sub(2)
+                    } else {
+                        0
+                    };
+                    let result = writer.write_recycled_batches(workers, |submit| {
+                        while let Ok(message) = recv.recv() {
+                            let Message::Rows(mut rows) = message else {
+                                return Ok(true);
+                            };
+                            // Return each batch to the producer for reclamation.
+                            for row in &mut rows {
+                                submit(row)?;
                             }
-                            // The index has consumed this span. Free the writer's
-                            // temporary file source here, not on the reader thread.
-                            if self.io.index {
-                                row.setFileSource(None);
-                            }
+                            let _ = recycle.try_send(rows);
                         }
-                        let _ = recycle.try_send(rows);
+                        Ok(false)
+                    });
+                    match result {
+                        Ok(true) => Ok(writer.close()),
+                        Ok(false) => Ok(Ok(())),
+                        Err(e) => {
+                            if close_on_error {
+                                let _ = writer.close();
+                            }
+                            Err(e)
+                        }
                     }
-                    // No Close message means the producer abandoned this output.
-                    Ok(Ok(()))
                 });
             let Ok(worker) = worker else {
                 return self.direct(close_on_error, produce);
@@ -604,9 +644,9 @@ impl MarkedOutput {
             let _ = row.getCigar();
         }
         if row.getVariableBinaryRepresentation().is_none() {
+            // Leave unexposed sequence and quality arrays packed. The BAM
+            // writer checks their original encoding before reusing them.
             row.getReadName();
-            row.getBaseQualities();
-            row.getReadBases();
         }
     }
 }

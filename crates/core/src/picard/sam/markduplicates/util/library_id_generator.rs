@@ -91,20 +91,37 @@ impl LibraryIdGenerator {
         header: &'a SAMFileHeader,
         rec: &SAMRecord,
     ) -> Result<&'a str, SAMRecordError> {
-        Ok(rec
-            .getStringAttribute(SAMTag::RG)?
-            .and_then(|id| header.getReadGroup(id))
-            .map_or(UNKNOWN, Self::getReadGroupLibraryName))
+        Ok(Self::library_for_group(
+            header,
+            rec.getStringAttribute(SAMTag::RG)?,
+        ))
+    }
+    pub(crate) fn library_for_group<'a>(header: &'a SAMFileHeader, id: Option<&str>) -> &'a str {
+        let Some(id) = id else {
+            return UNKNOWN;
+        };
+        let groups = header.getReadGroups();
+        if let [one] = groups
+            && one.getReadGroupId() == Some(id)
+        {
+            return Self::getReadGroupLibraryName(one);
+        }
+        header
+            .getReadGroup(id)
+            .map_or(UNKNOWN, Self::getReadGroupLibraryName)
     }
     pub fn getLibraryId(&mut self, rec: &SAMRecord) -> Result<i16, SAMRecordError> {
-        let name = Self::getLibraryName(&self.header, rec)?;
+        Ok(self.id_for_group(rec.getStringAttribute(SAMTag::RG)?))
+    }
+    pub(crate) fn id_for_group(&mut self, group: Option<&str>) -> i16 {
+        let name = Self::library_for_group(&self.header, group);
         if let Some(&id) = self.ids.get(name) {
-            return Ok(id);
+            return id;
         }
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
         self.ids.insert(name.to_owned(), id);
-        Ok(id)
+        id
     }
     pub fn getMetricsByLibrary(&mut self, name: &str) -> Option<RefMut<'_, Metrics>> {
         self.metrics

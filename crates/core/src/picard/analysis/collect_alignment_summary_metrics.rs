@@ -182,10 +182,14 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
             }
             self.reference.as_ref().unwrap().clone()
         });
-        self.collector
-            .as_mut()
-            .ok_or("Collector not initialized")?
-            .acceptRecord(Rc::new(RefCell::new(rec.clone())), current)?;
+        let collector = self.collector.as_mut().ok_or("Collector not initialized")?;
+        if let Some(all) = collector.levels.only_all_reads() {
+            // The built-in alignment collector never retains the SAM record.
+            // Keep getReadGroup validation even for the all-reads route.
+            all.borrow_mut().accept_borrowed(rec, current.as_ref())?;
+        } else {
+            collector.acceptRecord(Rc::new(RefCell::new(rec.clone())), current)?;
+        }
         Ok(())
     }
     fn finish(&mut self) -> NativeResult<()> {

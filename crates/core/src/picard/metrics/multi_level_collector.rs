@@ -472,6 +472,15 @@ impl<F: CollectorFactory> MultiLevelCollector<F> {
         Ok(())
     }
 
+    /// Unlike getAllReadsCollector(), require an active, exclusive ALL_READS
+    /// route. A subsequent setup may leave an inactive collector in self.all.
+    pub(crate) fn only_all_reads(&self) -> Option<&ChildRef<F::Child>> {
+        match self.ordered.as_deref()? {
+            [Route::All(_)] => self.all.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn getAllReadsCollector(&self) -> Child<F::Child> {
         self.all.clone()
     }

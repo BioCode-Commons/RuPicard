@@ -95,6 +95,9 @@ pub(super) struct Writer {
     out: Option<BufWriter<Output>>,
     enabled: Rc<Cell<bool>>,
     failed: bool,
+    read_name: String,
+    reversed: Vec<u8>,
+    qualities: Vec<u8>,
 }
 impl Drop for Writer {
     fn drop(&mut self) {
@@ -138,6 +141,9 @@ impl Writer {
             )),
             enabled,
             failed: false,
+            read_name: String::new(),
+            reversed: Vec::new(),
+            qualities: Vec::new(),
         })
     }
     pub(super) fn write(&mut self, r: &FastqRecord) {
@@ -146,6 +152,119 @@ impl Writer {
                 .and_then(|w| w.write_all(b"\n"))
                 .is_err();
         }
+    }
+    // The standard record has an empty quality header. Preserve the
+    // encoder's line boundaries and deferred I/O failure handling, without
+    // allocating a FastqRecord or copying its four strings.
+    fn write_ascii(
+        &mut self,
+        read: &SAMRecord,
+        mate: Option<i32>,
+        reverse: bool,
+        trim: i32,
+        max_bases: Option<i32>,
+        quality: Option<i32>,
+    ) -> NativeResult<bool> {
+        let Some(bases) = read.tryGetReadBases().map_err(record_error)? else {
+            return Ok(false);
+        };
+        if bases.is_empty() || !bases.is_ascii() {
+            return Ok(false);
+        }
+        let Some(raw) = read.tryGetBaseQualities().map_err(record_error)? else {
+            return Ok(false);
+        };
+        // Exceptional qualities use getBaseQualityString to preserve the
+        // first invalid score and the Java exception class.
+        if raw.is_empty() || raw.iter().any(|&q| q > 93) {
+            return Ok(false);
+        }
+        let name = read.getReadName().unwrap_or_default();
+        let title = match mate {
+            None => name,
+            Some(n @ (1 | 2)) => {
+                self.read_name.clear();
+                self.read_name.push_str(name);
+                self.read_name.push_str(if n == 1 { "/1" } else { "/2" });
+                self.read_name.as_str()
+            }
+            _ => return Ok(false),
+        };
+        let start = trim as usize;
+        if bases.len() != raw.len()
+            || start > raw.len()
+            || max_bases.is_some_and(|n| n < 0)
+            || raw.len() > i32::MAX as usize
+        {
+            return Ok(false);
+        }
+        let mut length = raw.len() - start;
+        self.qualities.clear();
+        if let Some(q) = quality {
+            // Work on the original numeric scores, in output order. There
+            // is no need to create and then decode an intermediate string.
+            let scores = if reverse {
+                self.qualities.extend(raw[..length].iter().rev().copied());
+                &self.qualities[..]
+            } else {
+                &raw[start..]
+            };
+            length = length.min(TrimmingUtil::findQualityTrimPoint(scores, q).max(1) as usize);
+        }
+        if let Some(max) = max_bases {
+            length = length.min(max as usize);
+        }
+        let seq = if reverse {
+            // Clip in the output coordinate system, then reverse just the
+            // retained interval. This also handles an empty retained slice.
+            let end = raw.len() - start;
+            let range = end - length..end;
+            self.reversed.clear();
+            self.reversed.extend_from_slice(&bases[range.clone()]);
+            SequenceUtil::reverseComplementInPlace(&mut self.reversed);
+            if quality.is_some() {
+                self.qualities.truncate(length);
+                for q in &mut self.qualities {
+                    *q += 33;
+                }
+            } else {
+                self.qualities
+                    .extend(raw[range].iter().rev().map(|&q| q + 33));
+            }
+            self.reversed.as_slice()
+        } else {
+            let range = start..start + length;
+            self.qualities
+                .extend(raw[range.clone()].iter().map(|&q| q + 33));
+            &bases[range]
+        };
+        if let Some(out) = &mut self.out {
+            self.failed |= (|| -> io::Result<()> {
+                out.write_all(b"@")?;
+                out.write_all(title.as_bytes())?;
+                out.write_all(
+                    b"
+",
+                )?;
+                out.write_all(seq)?;
+                out.write_all(
+                    b"
+",
+                )?;
+                out.write_all(b"+")?;
+                out.write_all(
+                    b"
+",
+                )?;
+                out.write_all(&self.qualities)?;
+                out.write_all(
+                    b"
+",
+                )
+            })()
+            .is_err();
+        }
+        Ok(true)
     }
     fn close(&mut self) -> NativeResult<()> {
         let Some(out) = self.out.as_mut() else {
@@ -515,6 +634,18 @@ impl SamToFastq<'_> {
         basesToTrim: i32,
         maxBasesToWrite: Option<i32>,
     ) -> NativeResult<()> {
+        if self.CLIPPING_ATTRIBUTE.is_none()
+            && writer.write_ascii(
+                read,
+                mateNumber,
+                self.RE_REVERSE && read.getReadNegativeStrandFlag(),
+                basesToTrim,
+                maxBasesToWrite,
+                self.QUALITY,
+            )?
+        {
+            return Ok(());
+        }
         let name = header(read, mateNumber);
         let mut seq = read.getReadString().map_err(record_error)?;
         let mut qual = read

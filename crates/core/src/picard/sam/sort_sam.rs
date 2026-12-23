@@ -54,12 +54,27 @@ impl SortSam {
     ) -> NativeResult<()> {
         io.check(input, output)?;
         let mut reader = io.reader(input)?;
+        let cpus = if input.ends_with(".bam")
+            && std::fs::metadata(input).is_ok_and(|m| m.is_file() && m.len() >= 1024 * 1024)
+        {
+            std::thread::available_parallelism().map_or(1, usize::from)
+        } else {
+            1
+        };
+        // A large affinity set can put decoder and consumer on separate
+        // caches. Only pipeline coordinate reads on small processor sets.
+        if io.policy == "SILENT"
+            && cpus >= 3
+            && (cpus <= 4 || order.getSortOrder() == HeaderOrder::queryname)
+        {
+            reader.prepare_sequential_bam_scan((cpus - 1).min(3));
+        }
         let mut header = reader
             .getFileHeader()
             .ok_or("Missing SAM header")?
             .tryClone()?;
         header.setSortOrder(order.getSortOrder());
-        let mut writer = io.writer(header, false, output)?;
+        let mut writer = io.sort_writer(header, output, cpus.saturating_sub(1))?;
         for record in reader.iterator()? {
             writer.addAlignment(record?)?;
         }

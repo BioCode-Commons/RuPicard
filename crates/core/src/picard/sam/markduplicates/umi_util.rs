@@ -3,7 +3,7 @@
 
 use ruhtsjdk::htsjdk::samtools::{SAMRecord, SAMTagValue, SAMUtils, SAMUtilsError};
 use rupicard_jdk::java::lang::{j_str::JStr, throwable::ThrowableRef};
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadStrand {
@@ -40,6 +40,14 @@ impl UmiUtil {
         tag: Option<&str>,
         duplex: bool,
     ) -> Checked<Option<String>> {
+        Self::normalized_umi(record, tag, duplex).map(|value| value.map(Cow::into_owned))
+    }
+
+    pub(super) fn normalized_umi<'a>(
+        record: Option<&'a SAMRecord>,
+        tag: Option<&str>,
+        duplex: bool,
+    ) -> Checked<Option<Cow<'a, str>>> {
         let Some(tag) = tag else { return Ok(None) };
         let rec=record.ok_or_else(||null(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getStringAttribute(String)" because "record" is null"#))?;
         let Some(umi) = rec
@@ -71,10 +79,10 @@ impl UmiUtil {
                 ));
             };
             if Self::getStrand(Some(rec))? == ReadStrand::BOTTOM {
-                return Ok(Some(format!("{right}-{left}")));
+                return Ok(Some(Cow::Owned(format!("{right}-{left}"))));
             }
         }
-        Ok(Some(umi.to_owned()))
+        Ok(Some(Cow::Borrowed(umi)))
     }
     pub fn getStrand(record: Option<&SAMRecord>) -> Checked<ReadStrand> {
         let rec=record.ok_or_else(||null(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadUnmappedFlag()" because "rec" is null"#))?;

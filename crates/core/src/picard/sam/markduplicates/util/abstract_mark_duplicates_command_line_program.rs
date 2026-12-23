@@ -171,6 +171,38 @@ impl AbstractMarkDuplicatesCommandLineProgram {
         eagerlyDecode: bool,
         owners: &'a mut InputReaders,
     ) -> NativeResult<SamHeaderAndIterator<'a>> {
+        self.open_inputs(eagerlyDecode, owners, 0)
+    }
+
+    pub(crate) fn open_mark_pass<'a>(
+        &mut self,
+        first: bool,
+        owners: &'a mut InputReaders,
+    ) -> NativeResult<SamHeaderAndIterator<'a>> {
+        let cpus = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(32);
+        let workers = if cpus >= 3
+            && self.stringency == ValidationStringency::SILENT
+            && self.assume_sort_order.is_none()
+            && !self.assume_sorted
+            && self.inputs.len() == 1
+            && self.inputs[0].ends_with(".bam")
+            && std::fs::metadata(&self.inputs[0])
+                .is_ok_and(|m| m.is_file() && m.len() >= 1024 * 1024)
+        {
+            cpus - if first { 1 } else { 2 }
+        } else {
+            0
+        };
+        self.open_inputs(first, owners, workers)
+    }
+    fn open_inputs<'a>(
+        &mut self,
+        eagerlyDecode: bool,
+        owners: &'a mut InputReaders,
+        workers: usize,
+    ) -> NativeResult<SamHeaderAndIterator<'a>> {
         owners.readers.clear();
         owners.merger = None;
         let mut headers = Vec::with_capacity(self.inputs.len());
@@ -181,7 +213,10 @@ impl AbstractMarkDuplicatesCommandLineProgram {
                 factory.enable([SamReaderFactoryOption::EAGERLY_DECODE]);
             }
             factory.referenceSequenceNullable(self.reference.as_deref())?;
-            let reader = factory.openResource(SamInputResource::of(input))?;
+            let mut reader = factory.openResource(SamInputResource::of(input))?;
+            if workers > 0 {
+                reader.prepare_sequential_bam_scan(workers);
+            }
             headers.push(reader.getSharedFileHeader().ok_or("Missing SAM header")?);
             owners.readers.push(reader);
         }

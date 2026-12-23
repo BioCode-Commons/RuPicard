@@ -60,7 +60,6 @@ use ruhtsjdk::htsjdk::samtools::{
     },
 };
 pub use ruhtsjdk::htsjdk::samtools::{ScoringStrategy, ValidationStringency};
-use rupicard_jdk::java::lang::j_str::JStr;
 use std::{
     cell::RefCell,
     collections::HashSet,
@@ -146,6 +145,11 @@ impl ReadEndsMDComparator {
                 )) as i32;
             }
         }
+        Ok(Self::compare_positions(l, r, delta))
+    }
+
+    #[inline]
+    fn compare_positions(l: &Plain, r: &Plain, mut delta: i32) -> i32 {
         // Only the barcode and file-offset fields use Integer/Long.compare.
         // The coordinate fields use Java int subtraction, which can overflow.
         if delta == 0 {
@@ -180,7 +184,7 @@ impl ReadEndsMDComparator {
             delta = (l.read1_index_in_file, l.read2_index_in_file)
                 .cmp(&(r.read1_index_in_file, r.read2_index_in_file)) as i32;
         }
-        Ok(delta)
+        delta
     }
 }
 
@@ -294,6 +298,16 @@ impl MarkDuplicates {
         rec: &SAMRecord,
         use_barcodes: bool,
     ) -> JResult<Record> {
+        self.build_read_ends(header, index, rec, use_barcodes, None)
+    }
+    fn build_read_ends(
+        &mut self,
+        header: Option<&SAMFileHeader>,
+        index: i64,
+        rec: &SAMRecord,
+        use_barcodes: bool,
+        group: Option<Option<&str>>,
+    ) -> JResult<Record> {
         let mut end = Plain::new();
         end.read1_reference_index = rec.getReferenceIndex().map_err(record_error)?;
         let reverse = rec.getReadNegativeStrandFlag();
@@ -305,19 +319,30 @@ impl MarkDuplicates {
         .map_err(record_error)?;
         end.orientation = if reverse { ReadEnds::R } else { ReadEnds::F };
         end.read1_index_in_file = index;
-        end.score = self.getReadDuplicateScore(rec, None)?;
+        // Only the streaming first pass supplies projected IDs. It owns
+        // this input row and carries the score in the read end from here on.
+        end.score = match (group, self.scoring) {
+            (Some(_), Some(strategy)) => {
+                DuplicateScoringStrategy::score_for_read_end(rec, strategy).map_err(record_error)?
+            }
+            _ => self.getReadDuplicateScore(rec, None)?,
+        };
         if rec.getReadPairedFlag() && !rec.getMateUnmappedFlag().map_err(record_error)? {
             end.read2_reference_index = rec.getMateReferenceIndex().map_err(record_error)?;
         }
-        end.library_id=self.library_id_generator.as_mut().ok_or_else(||missing(r#"Cannot invoke "picard.sam.markduplicates.util.LibraryIdGenerator.getLibraryId(htsjdk.samtools.SAMRecord)" because "this.libraryIdGenerator" is null"#))?.getLibraryId(rec).map_err(record_error)?;
+        let libraries=self.library_id_generator.as_mut().ok_or_else(||missing(r#"Cannot invoke "picard.sam.markduplicates.util.LibraryIdGenerator.getLibraryId(htsjdk.samtools.SAMRecord)" because "this.libraryIdGenerator" is null"#))?;
+        let rg = match group {
+            Some(rg) => rg,
+            None => rec
+                .getStringAttribute(SAMTag::RG)
+                .map_err(|e| record_error(e.into()))?,
+        };
+        end.library_id = libraries.id_for_group(rg);
         let parser = &mut self.optical_duplicate_finder.parser;
         let name = rec.getReadName().ok_or_else(|| {
             missing(r#"Cannot invoke "String.equals(Object)" because "readName" is null"#)
         })?;
         if parser.addLocationInformation(name, &mut end)? {
-            let rg = rec
-                .getStringAttribute(SAMTag::RG)
-                .map_err(|e| record_error(e.into()))?;
             let groups=header.ok_or_else(||missing(r#"Cannot invoke "htsjdk.samtools.SAMFileHeader.getReadGroups()" because "header" is null"#))?.getReadGroups();
             end.read_group = rg.map_or(0, |id| {
                 groups
@@ -329,15 +354,16 @@ impl MarkDuplicates {
         if !use_barcodes {
             return Ok(Record::Plain(end));
         }
-        let umi = UmiUtil::getTopStrandNormalizedUmi(
-            Some(rec),
-            self.barcode_tag.as_deref(),
-            self.duplex_umi,
-        )
-        .map_err(|e| e.as_exception())?;
+        let umi = UmiUtil::normalized_umi(Some(rec), self.barcode_tag.as_deref(), self.duplex_umi)
+            .map_err(|e| e.as_exception())?;
         let mut tagged = Barcoded {
             read: end,
-            barcode: 31_i32.wrapping_add(umi.as_deref().map_or(0, |s| JStr::from(s).hashCode())),
+            // The validated UMI alphabet is ASCII. Each byte is exactly
+            // one Java char, so hash it without allocating a UTF-16 copy.
+            barcode: 31_i32.wrapping_add(umi.as_deref().map_or(0, |s| {
+                s.bytes()
+                    .fold(0_i32, |h, b| h.wrapping_mul(31).wrapping_add(i32::from(b)))
+            })),
             read_one_barcode: 0,
             read_two_barcode: 0,
         };
@@ -401,10 +427,13 @@ impl MarkDuplicates {
 }
 
 use rupicard_jdk::java::util::{comparator_tree::ComparatorTree, tim_sort};
-use std::cell::Cell;
+use std::sync::{
+    Arc as SharedFlag,
+    atomic::{AtomicBool, Ordering as AtomicOrdering},
+};
 
 type EndStream<'a> = Box<dyn Iterator<Item = Result<Record, SortingError>> + 'a>;
-type Order = Box<dyn Fn(&Record, &Record) -> i32>;
+type Order = Box<dyn Fn(&Record, &Record) -> i32 + Sync>;
 type StandardSort = SortingCollection<Record, SpillEnds, Order>;
 type DiskRun = SortingCollection<Record, SpillEnds, fn(&Record, &Record) -> i32>;
 
@@ -412,7 +441,7 @@ type DiskRun = SortingCollection<Record, SpillEnds, fn(&Record, &Record) -> i32>
 // into a signed int. Keep the ordinary sorter until the first unsafe key.
 struct EndSorter {
     standard: StandardSort,
-    replay: Rc<Cell<bool>>,
+    replay: SharedFlag<AtomicBool>,
     bounds: [(i32, i32); 6],
     overflow: Option<Box<WrappingRuns>>,
     limit: i32,
@@ -429,10 +458,10 @@ impl SpillEnds {
 }
 impl EndSorter {
     fn new(codec: SpillEnds, limit: i32, paths: &[PathBuf]) -> Result<Self, SortingError> {
-        let replay = Rc::new(Cell::new(false));
+        let replay = SharedFlag::new(AtomicBool::new(false));
         let read_back = replay.clone();
         let compare: Order = Box::new(move |a, b| {
-            if read_back.get() {
+            if read_back.load(AtomicOrdering::Relaxed) {
                 0
             } else {
                 compare_ends(a, b)
@@ -473,7 +502,7 @@ impl EndSorter {
         }
         // Equal comparisons recover the unsorted tail in insertion order.
         // Earlier complete runs were safe and remain in creation order.
-        self.replay.set(true);
+        self.replay.store(true, AtomicOrdering::Relaxed);
         let mut runs = Box::new(WrappingRuns {
             limit: self.limit,
             paths: self.paths.clone(),
@@ -499,10 +528,51 @@ impl EndSorter {
             self.standard.doneAdding().map_err(sorting_error)
         }
     }
+    // Pair decisions are already final. A fragment group containing only
+    // paired ends cannot emit a duplicate index. Equal groups must have the
+    // same read1 coordinate. Hash collisions only retain extra whole groups.
+    fn prune_paired_fragments(&mut self) {
+        if self.overflow.is_some() || self.codec.barcoded {
+            return;
+        }
+        self.standard.retain_in_memory(|rows| {
+            if rows.len() < 8192 {
+                return None;
+            }
+            let slot = |r: &Record| {
+                let p = base_end(r).read1_coordinate as u16;
+                (usize::from(p >> 6), 1_u64 << (p & 63))
+            };
+            let mut occupied = Box::new([0_u64; 1024]);
+            // Keep at least one complete group. Picard deliberately reuses
+            // the last pair chunk when the original fragment stream is empty.
+            let (i, bit) = slot(&rows[0]);
+            occupied[i] |= bit;
+            let mut singles = 0;
+            for row in rows {
+                if !base_end(row).isPaired() {
+                    singles += 1;
+                    if singles > rows.len() / 16 {
+                        return None;
+                    }
+                    let (i, bit) = slot(row);
+                    occupied[i] |= bit;
+                }
+            }
+            Some(move |r: &Record| {
+                let (i, bit) = slot(r);
+                occupied[i] & bit != 0
+            })
+        });
+    }
+
     fn iterator(&mut self) -> JResult<EndStream<'_>> {
         if let Some(runs) = &mut self.overflow {
             runs.stream()
         } else {
+            // All checked coordinate differences fit in i32. Overflow
+            // replay and the fallible Java comparison path stay sequential.
+            self.standard.parallel_stable_runs();
             Ok(Box::new(self.standard.iterator().map_err(sorting_error)?))
         }
     }
@@ -676,6 +746,14 @@ impl SortingCollectionCodec<Member> for SpillMember {
 }
 fn compare_ends(a: &Record, b: &Record) -> i32 {
     // A collection and all its runs have one fixed record representation.
+    // Plain records need neither barcode casts nor a fallible comparison.
+    if let (Record::Plain(l), Record::Plain(r)) = (a, b) {
+        return ReadEndsMDComparator::compare_positions(
+            l,
+            r,
+            i32::from(l.library_id) - i32::from(r.library_id),
+        );
+    }
     ReadEndsMDComparator::new(matches!(a, Record::Barcoded(_)))
         .compare(a, b)
         .expect("homogeneous read-end sorter")
@@ -749,6 +827,9 @@ impl MarkDuplicates {
             .frag_sort
             .take()
             .ok_or_else(|| missing("this.fragSort is null"))?;
+        if !use_barcodes && !self.flow_arguments.FLOW_MODE {
+            fragments.prune_paired_fragments();
+        }
         let (mut has_pairs, mut has_frags) = (false, false);
         let mut first_fragment = true;
         for next in fragments.iterator()? {
@@ -931,7 +1012,7 @@ impl MarkDuplicates {
         let mut pairs = EndSorter::new(codec(), limit, &self.tmp_dirs)?;
         let mut fragments = EndSorter::new(codec(), limit, &self.tmp_dirs)?;
         let mut owners = InputReaders::default();
-        let input = self.shared.openInputs(true, &mut owners)?;
+        let input = self.shared.open_mark_pass(true, &mut owners)?;
         let header = input.header;
         let order = header.getSortOrder();
         let mut memory = MemoryMap::default();
@@ -952,8 +1033,18 @@ impl MarkDuplicates {
         while records.hasNext() {
             let Some(row) = records.next() else { break };
             let rec = row?;
+            // The ordinary first pass only consults RG and PG. Short,
+            // validated scalar lists need no allocated tag nodes here.
+            let ids = if flow || barcodes {
+                None
+            } else {
+                rec.pending_group_and_program()
+            };
             if self.shared.program_record_id.is_some() {
-                let pg = rec.getStringAttribute(SAMTag::PG)?;
+                let pg = match ids {
+                    Some((_, pg)) => pg,
+                    None => rec.getStringAttribute(SAMTag::PG)?,
+                };
                 if self
                     .shared
                     .pg_ids_seen
@@ -995,14 +1086,23 @@ impl MarkDuplicates {
                         .ok_or_else(|| missing("fragmentEnd is null"))?;
                     fragments.add(Rc::unwrap_or_clone(end).into_inner())?;
                 } else {
-                    let fragment = self.buildReadEnds(Some(&header), idx, &rec, barcodes)?;
+                    let fragment = self.build_read_ends(
+                        Some(&header),
+                        idx,
+                        &rec,
+                        barcodes,
+                        ids.map(|(group, _)| group),
+                    )?;
                     let mate_ref = base_end(&fragment).read2_reference_index;
                     let mate_pos = base_end(&fragment).read1_coordinate;
                     let paired = rec.getReadPairedFlag() && !rec.getMateUnmappedFlag()?;
                     let pending = paired.then(|| fragment.clone());
                     fragments.add(fragment)?;
                     if let Some(single) = pending {
-                        let group=rec.getReadGroup()?.ok_or_else(||missing(r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getReadGroupId()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#))?;
+                        let group=match ids {
+                            Some((group,_)) => group.and_then(|id| rec.getHeader()?.getReadGroup(id)),
+                            None => rec.getReadGroup()?,
+                        }.ok_or_else(||missing(r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getReadGroupId()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#))?;
                         // Picard concatenates these without a separator. Retain the buffer
                         // on hits and transfer it to the map only for an unmatched mate.
                         let id = group.getReadGroupId().unwrap_or("null");
@@ -1017,7 +1117,16 @@ impl MarkDuplicates {
                             None => memory.remove(reference, &pair_key)?,
                         };
                         if let Some(mut ends) = mate {
-                            self.join_pair(&mut ends, &rec, idx, reference, mate_pos)?;
+                            // buildReadEnds has already scored this exact record.
+                            // Reuse that value instead of locking its transient map.
+                            self.join_pair(
+                                &mut ends,
+                                &rec,
+                                idx,
+                                reference,
+                                mate_pos,
+                                base_end(&single).score,
+                            )?;
                             pairs.add(ends)?;
                         } else {
                             let key = std::mem::take(&mut pair_key);
@@ -1045,6 +1154,7 @@ impl MarkDuplicates {
         index: i64,
         reference: i32,
         coordinate: i32,
+        score: i16,
     ) -> JResult<()> {
         let first = rec.getFirstOfPairFlag().map_err(record_error)?;
         let reverse = rec.getReadNegativeStrandFlag();
@@ -1080,7 +1190,6 @@ impl MarkDuplicates {
             e.read1_index_in_file = index;
             e.orientation = ReadEnds::getOrientationByte(reverse, negative);
         }
-        let score = self.getReadDuplicateScore(rec, Some(pair))?;
         base_end_mut(pair).score = base_end(pair).score.wrapping_add(score);
         Ok(())
     }
@@ -1231,7 +1340,7 @@ impl MarkDuplicates {
         }
         self.reportMemoryStats("After generateDuplicateIndexes");
         let mut owners = InputReaders::default();
-        let input = self.shared.openInputs(false, &mut owners)?;
+        let input = self.shared.open_mark_pass(false, &mut owners)?;
         let header = input.header;
         let mut records = input.iterator;
         let order = header.getSortOrder();
@@ -1255,6 +1364,18 @@ impl MarkDuplicates {
         let writer = self
             .io
             .marked_output(&self.shared.inputs, &self.output, output);
+        let new_pg = programs
+            .as_ref()
+            .and_then(|m| m.get(&None))
+            .map(String::as_str);
+        let direct_tags = self.clear_dt
+            && self.add_pg_tag_to_reads
+            && new_pg.is_some()
+            && self.output.ends_with(".bam")
+            && !flow
+            && !barcodes
+            && !self.tag_duplicate_set_members
+            && order == SortOrder::coordinate;
         writer.write(OnInputError::Close, |emit| {
             let mut index = 0i64;
             let mut opt = first_index(self.optical_duplicate_indexes.as_mut())?;
@@ -1290,7 +1411,21 @@ impl MarkDuplicates {
             while records.hasNext() {
                 let Some(row) = records.next() else { break };
                 let mut rec = row?;
-                let mut metrics = Shared::addReadToLibraryMetrics(&rec, &header, libs, flow)?;
+                let projected = if direct_tags {
+                    rec.pending_group_and_program()
+                        .and_then(|(rg, pg)| pg.is_none().then_some(rg))
+                } else {
+                    None
+                };
+                let can_prepare = projected.is_some();
+                let mut metrics = if let Some(rg) = projected {
+                    let name = LibraryIdGenerator::library_for_group(&header, rg);
+                    let mut counters = libs.row(name, flow);
+                    counters.addReadToLibraryMetrics(&rec)?;
+                    counters
+                } else {
+                    Shared::addReadToLibraryMetrics(&rec, &header, libs, flow)?
+                };
                 dup =
                     Self::nextIndexIfNeeded(order, index, dup, last_dup.as_deref(), &rec, indexes)?;
                 let is_duplicate = at_index(order, index, dup, &rec, last_dup.as_deref())?;
@@ -1303,19 +1438,35 @@ impl MarkDuplicates {
                         Self::nextIndexIfNeeded(order, index, opt, last_dup.as_deref(), &rec, ids)?;
                 }
                 let is_optical = at_index(order, index, opt, &rec, last_dup.as_deref())?;
-                if self.clear_dt {
-                    rec.setAttribute(DT, None)?;
-                }
-                if tag
+                let duplicate_tag = if tag
                     && is_duplicate
                     && (is_optical || self.tagging_policy.as_deref() == Some("All"))
                 {
-                    let kind = if is_optical {
-                        DuplicateType::SEQUENCING
-                    } else {
-                        DuplicateType::LIBRARY
-                    };
-                    rec.setAttribute(DT, SAMTagValue::String(kind.code().into()))?;
+                    Some(
+                        if is_optical {
+                            DuplicateType::SEQUENCING
+                        } else {
+                            DuplicateType::LIBRARY
+                        }
+                        .code(),
+                    )
+                } else {
+                    None
+                };
+                // A clean, single-operation BAM frame with no prior program
+                // or duplicate tag can be updated in one ordered pass.
+                let prepared = can_prepare
+                    && rec.try_insert_bam_strings_for_output(&[
+                        (i16::from_le_bytes(*b"PG"), new_pg),
+                        (DT, duplicate_tag),
+                    ]);
+                if !prepared {
+                    if self.clear_dt {
+                        rec.setAttribute(DT, None)?;
+                    }
+                    if let Some(code) = duplicate_tag {
+                        rec.setAttribute(DT, SAMTagValue::String(code.into()))?;
+                    }
                 }
                 if let Some(iter) = &mut members {
                     if index > i64::from(member.read_index_in_file)
@@ -1364,7 +1515,8 @@ impl MarkDuplicates {
                 {
                     continue;
                 }
-                if self.add_pg_tag_to_reads
+                if !prepared
+                    && self.add_pg_tag_to_reads
                     && let Some(pg) = &programs
                 {
                     let prior = rec.getStringAttribute(SAMTag::PG)?.map(str::to_owned);

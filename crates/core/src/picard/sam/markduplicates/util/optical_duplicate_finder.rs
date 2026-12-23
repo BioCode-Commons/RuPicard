@@ -168,8 +168,12 @@ impl OpticalDuplicateFinder {
             representative[component] = Some(k);
             component
         });
-        let indices: Vec<_> = (0..list.len()).collect();
-        for i in map_order(&indices) {
+        // For consecutive keys 0..n below 2^16 the spread hash is
+        // the key itself. The final table has at least n buckets, so
+        // traversal is already in index order, including ties.
+        let order = (list.len() > 1 << 16).then(|| map_order(&(0..list.len()).collect::<Vec<_>>()));
+        for position in 0..list.len() {
+            let i = order.as_ref().map_or(position, |o| o[position]);
             let component = find_rep_node(&mut components, i);
             let current = list[i];
             if log_progress {
