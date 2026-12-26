@@ -11,7 +11,7 @@ use crate::picard::{
 use ruhtsjdk::htsjdk::{
     io::{HtsPath, IOPath},
     samtools::{
-        SAMSequenceDictionary, SAMSequenceDictionaryCodec, SAMSequenceRecord,
+        SAMException, SAMSequenceDictionary, SAMSequenceDictionaryCodec, SAMSequenceRecord,
         reference::ReferenceSequenceFileFactory,
         util::{IOUtil, Md5CalculatingOutputStream, StringUtil},
     },
@@ -178,6 +178,16 @@ impl CreateSequenceDictionary {
         };
         let flushed = out.flush();
         if let Err(e) = result {
+            // Picard only removes the partial dictionary in its
+            // IllegalArgumentException handler. A bad sequence name, a
+            // malformed index and other read failures leave the flushed
+            // prefix in place, including any completed checksum sidecar.
+            if !e
+                .downcast_ref::<SAMException>()
+                .is_some_and(|cause| cause.getClassName() == "java.lang.IllegalArgumentException")
+            {
+                return Err(e);
+            }
             // Only remove our own incomplete output. A failed create_new never reaches this branch.
             #[cfg(unix)]
             {
@@ -189,7 +199,7 @@ impl CreateSequenceDictionary {
                     std::fs::remove_file(output)?;
                 }
             }
-            return Err(e);
+            return Err("Unknown problem. Partial dictionary file was deleted.".into());
         }
         Ok(flushed?)
     }
@@ -207,10 +217,12 @@ impl CreateSequenceDictionary {
         }
         let aliases = self.loadContigAliasesMap()?;
         self.makeWriter(output, |out| {
-            let mut it = self.getSamSequenceRecordsIterable()?;
             let mut line = Vec::new();
             SAMSequenceDictionaryCodec::new(&mut line).encodeHeaderLine(false)?;
             out.write_all(&line)?;
+            // The Java iterable is lazy. It opens the reference and reads
+            // the first sequence only after the header has been written.
+            let mut it = self.getSamSequenceRecordsIterable()?;
             let mut count = 0;
             while it.hasNext() {
                 let mut rec = it.next()?;
