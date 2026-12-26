@@ -166,20 +166,71 @@ impl Write for Report {
 #[derive(Default)]
 struct MateOrder {
     names: StringValueMap<String>,
+    // A single pending name has no relative ordering. Materialize its Java
+    // map entry only if a second distinct name arrives before the mate.
+    single: String,
+    occupied: bool,
+    // Removal only borrows the UTF-16 lookup key. Keep one buffer for
+    // successive probes without sharing any key stored in the Java map.
+    probe: Vec<u16>,
     references: Vec<i32>,
     capacity: usize,
 }
+impl MateOrder {
+    fn lookup_key(&mut self, key: &str, put: bool) -> Option<JStr> {
+        let mut units = if put {
+            Vec::with_capacity(key.len())
+        } else {
+            std::mem::take(&mut self.probe)
+        };
+        units.clear();
+        if key.is_ascii() {
+            units.extend(key.bytes().map(u16::from));
+        } else {
+            units.extend(key.encode_utf16());
+        }
+        Some(JStr::from_units(units))
+    }
+}
 impl PairInfoOrder<String> for MateOrder {
     fn update(&mut self, key: &String, put: bool) -> io::Result<()> {
-        let name = Some(JStr::from(key));
+        if self.names.is_empty() {
+            if !self.occupied {
+                if put {
+                    self.single.clone_from(key);
+                    self.occupied = true;
+                }
+                return Ok(());
+            }
+            if self.single == *key {
+                self.occupied = put;
+                return Ok(());
+            }
+            if !put {
+                return Ok(());
+            }
+            // Insert in the original order, including after clear(), which
+            // retains the previous table size and resize threshold.
+            self.occupied = false;
+            let first = std::mem::take(&mut self.single);
+            self.names.put(Some(JStr::from(&first)), first);
+        }
+        let name = self.lookup_key(key, put);
         if put {
             self.names.put(name, key.clone());
         } else {
             self.names.remove(&name);
+            if let Some(name) = name {
+                self.probe = name.into_units();
+            }
         }
         Ok(())
     }
     fn keys(&mut self, clear: bool) -> io::Result<Option<Vec<String>>> {
+        if self.occupied {
+            self.occupied = !clear;
+            return Ok(Some(vec![self.single.clone()]));
+        }
         let names = self.names.values().cloned().collect();
         if clear {
             self.names.clear();
