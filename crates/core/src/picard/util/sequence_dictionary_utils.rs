@@ -3,16 +3,29 @@ use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
     SAMSequenceDictionary, SAMSequenceDictionaryCodec, SAMSequenceRecord,
     reference::{ReferenceSequence, ReferenceSequenceFile, ReferenceSequenceFileFactory},
-    util::{IOUtil, SequenceUtil, SortingCollection, SortingCollectionCodec, StringUtil},
+    util::{
+        IOUtil, Md5CalculatingOutputStream, SequenceUtil, SortingCollection,
+        SortingCollectionCodec, StringUtil,
+    },
 };
 use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
+enum PendingSequence {
+    Whole(ReferenceSequence),
+    Indexed {
+        name: String,
+        length: i32,
+        md5: String,
+    },
+}
+
 pub struct SamSequenceRecordsIterator {
     file: Box<dyn ReferenceSequenceFile>,
-    pending: Option<ReferenceSequence>,
+    pending: Option<PendingSequence>,
+    ordinal: i32,
     assembly: Option<String>,
     uri: Option<String>,
     species: Option<String>,
@@ -20,16 +33,54 @@ pub struct SamSequenceRecordsIterator {
 #[allow(non_snake_case)]
 impl SamSequenceRecordsIterator {
     pub fn new(reference: &Path, truncate: bool) -> NativeResult<Self> {
-        let mut file =
+        let file =
             ReferenceSequenceFileFactory::getReferenceSequenceFileTruncated(reference, truncate)?;
-        let pending = file.nextSequence()?;
-        Ok(Self {
+        let mut reader = Self {
             file,
-            pending,
+            ordinal: 0,
+            pending: None,
             assembly: None,
             uri: None,
             species: None,
-        })
+        };
+        reader.pending = reader.read_pending()?;
+        Ok(reader)
+    }
+
+    fn read_pending(&mut self) -> NativeResult<Option<PendingSequence>> {
+        // A path-based indexed reader checks dictionary names, order and
+        // lengths against the index at open. Without that guarantee use
+        // the original iterator, including its name and whitespace rules.
+        if self.file.isIndexed()
+            && let Some(dict) = self.file.getSequenceDictionary()
+        {
+            let Some(rec) = dict.getSequenceByIndex(self.ordinal) else {
+                return Ok(None);
+            };
+            let name = rec.getSequenceName().unwrap_or("null").to_owned();
+            self.ordinal += 1;
+            let mut stream = Md5CalculatingOutputStream::new(io::sink(), None);
+            let mut block = Vec::new();
+            let mut length = 0;
+            let mut result = Ok(());
+            let found = self.file.visit_sequence_chunks(&name, &mut |_, bytes| {
+                if result.is_ok() {
+                    block.clear();
+                    block.extend_from_slice(bytes);
+                    StringUtil::toUpperCaseInPlace(&mut block);
+                    length += block.len() as i32;
+                    result = stream.write(&block);
+                }
+            })?;
+            if !found {
+                return Ok(None);
+            }
+            result?;
+            stream.close()?;
+            let md5 = stream.md5()?.to_owned();
+            return Ok(Some(PendingSequence::Indexed { name, length, md5 }));
+        }
+        Ok(self.file.nextSequence()?.map(PendingSequence::Whole))
     }
     pub fn setGenomeAssembly(&mut self, value: Option<&str>) {
         self.assembly = value.map(str::to_owned);
@@ -43,10 +94,20 @@ impl SamSequenceRecordsIterator {
     fn md5Hash(bytes: &[u8]) -> String {
         SequenceUtil::calculateMD5String(bytes)
     }
-    fn makeSequenceRecord(&self, mut seq: ReferenceSequence) -> NativeResult<SAMSequenceRecord> {
-        let mut rec = SAMSequenceRecord::new(seq.getName(), seq.length())?;
-        StringUtil::toUpperCaseInPlace(seq.getBasesMut());
-        rec.setMd5(Some(&Self::md5Hash(seq.getBases())));
+    fn makeSequenceRecord(&self, seq: PendingSequence) -> NativeResult<SAMSequenceRecord> {
+        // Metadata can change between hasNext and next. Apply it only
+        // when handing the record to the caller, as in the original.
+        let (mut rec, md5) = match seq {
+            PendingSequence::Whole(mut seq) => {
+                let rec = SAMSequenceRecord::new(seq.getName(), seq.length())?;
+                StringUtil::toUpperCaseInPlace(seq.getBasesMut());
+                (rec, Self::md5Hash(seq.getBases()))
+            }
+            PendingSequence::Indexed { name, length, md5 } => {
+                (SAMSequenceRecord::new(&name, length)?, md5)
+            }
+        };
+        rec.setMd5(Some(&md5));
         rec.setAssembly(self.assembly.as_deref());
         rec.setAttribute("UR", self.uri.as_deref());
         rec.setSpecies(self.species.as_deref());
@@ -64,7 +125,7 @@ impl SamSequenceRecordsIterator {
             .take()
             .ok_or("next() was called when hasNext() was false.")?;
         let record = self.makeSequenceRecord(seq)?;
-        self.pending = self.file.nextSequence()?;
+        self.pending = self.read_pending()?;
         Ok(record)
     }
 }
