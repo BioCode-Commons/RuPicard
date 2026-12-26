@@ -169,6 +169,73 @@ fn log_gamma_ratio(a: f64, b: f64) -> f64 {
         a * (ln(b) - 1.),
     )
 }
+/// Beta.logGammaSum with each reduced shape in [1, 2].
+fn log_gamma_sum(a: f64, b: f64) -> f64 {
+    let x = (a - 1.) + (b - 1.);
+    if x <= 0.5 {
+        log_gamma_1p(1. + x)
+    } else if x <= 1.5 {
+        log_gamma_1p(x) + ln1p(x)
+    } else {
+        log_gamma_1p(x - 1.) + ln(x * (1. + x))
+    }
+}
+
+/// Commons Math 3.5 Beta.logBeta, including the fractional shape
+/// reductions used by GATK's beta-binomial likelihood optimizer.
+pub fn log_beta_35(p: f64, q: f64) -> f64 {
+    if !(p > 0. && q > 0.) {
+        return f64::NAN;
+    }
+    let mut a = p.min(q);
+    let mut b = p.max(q);
+    if a >= 10. {
+        // The large-shape expansion does not require integral arguments.
+        return log_beta(a, b);
+    }
+    if a > 2. {
+        let mut pa = 1.;
+        if b > 1000. {
+            let n = (a - 1.).floor() as i32;
+            for _ in 0..n {
+                a -= 1.;
+                pa *= a / (1. + a / b);
+            }
+            return (ln(pa) - f64::from(n) * ln(b))
+                + (log_gamma(a) + log_gamma_ratio(a, b));
+        }
+        while a > 2. {
+            a -= 1.;
+            let h = a / b;
+            pa *= h / (1. + h);
+        }
+        if b >= 10. {
+            return (ln(pa) + log_gamma(a)) + log_gamma_ratio(a, b);
+        }
+        let mut pb = 1.;
+        while b > 2. {
+            b -= 1.;
+            pb *= b / (a + b);
+        }
+        return (ln(pa) + ln(pb)) + (log_gamma(a) + (log_gamma(b) - log_gamma_sum(a, b)));
+    }
+    if b >= 10. {
+        return log_gamma(a) + log_gamma_ratio(a, b);
+    }
+    if a < 1. {
+        return ln(small_gamma(a) * small_gamma(b) / small_gamma(a + b));
+    }
+    if b > 2. {
+        let mut pb = 1.;
+        while b > 2. {
+            b -= 1.;
+            pb *= b / (a + b);
+        }
+        return ln(pb) + (log_gamma(a) + (log_gamma(b) - log_gamma_sum(a, b)));
+    }
+    (log_gamma(a) + log_gamma(b)) - log_gamma_sum(a, b)
+}
+
 // Positive integral shapes only. Reduction ends at Gamma(1) or Gamma(2).
 fn log_beta(p: f64, q: f64) -> f64 {
     let mut a = p.min(q);
@@ -220,10 +287,19 @@ fn guarded(v: f64) -> f64 {
 // Modified Lentz recurrence. Keep the two divisions in this order, including
 // the positive substitution for a denominator very close to zero.
 fn fraction(initial: f64, coeff: impl Fn(i32) -> (f64, f64)) -> Result<f64, MathError> {
+    fraction_with_precision(initial, coeff, EPSILON, i32::MAX)
+}
+
+fn fraction_with_precision(
+    initial: f64,
+    coeff: impl Fn(i32) -> (f64, f64),
+    epsilon: f64,
+    max_iterations: i32,
+) -> Result<f64, MathError> {
     let mut value = guarded(initial);
     let mut c = value;
     let mut d = 0.;
-    for i in 1..i32::MAX {
+    for i in 1..max_iterations {
         let (a, b) = coeff(i);
         d = 1. / guarded(a + b * d);
         c = guarded(a + b / c);
@@ -232,12 +308,55 @@ fn fraction(initial: f64, coeff: impl Fn(i32) -> (f64, f64)) -> Result<f64, Math
         if !value.is_finite() {
             return Err(MathError::NonFinite);
         }
-        if (step - 1.).abs() < EPSILON {
+        if (step - 1.).abs() < epsilon {
             return Ok(value);
         }
     }
     Err(MathError::NoConvergence)
 }
+/// Commons Math 3.5 Gamma.regularizedGammaQ with the parameters supplied by
+/// PoissonDistribution. Its tolerance and iteration limit differ from Beta.
+pub(crate) fn regularized_gamma_q_35(
+    a: f64,
+    x: f64,
+    epsilon: f64,
+    max_iterations: i32,
+) -> Result<f64, MathError> {
+    if a.is_nan() || x.is_nan() || a <= 0.0 || x < 0.0 {
+        return Ok(f64::NAN);
+    }
+    if x == 0.0 {
+        return Ok(1.0);
+    }
+    let factor = || fast_exp_35(-x + a * fast_log_35(x) - log_gamma(a));
+    if x >= a + 1.0 {
+        let fraction = fraction_with_precision(
+            1.0 - a + x,
+            |i| {
+                let n = f64::from(i);
+                (2.0 * n + 1.0 - a + x, n * (a - n))
+            },
+            epsilon,
+            max_iterations,
+        )?;
+        return Ok(factor() * (1.0 / fraction));
+    }
+    // For x < a + 1, Q is 1 - P evaluated by the power series.
+    let mut n = 0;
+    let mut term = 1.0 / a;
+    let mut sum = term;
+    while (term / sum).abs() > epsilon && n < max_iterations && sum < f64::INFINITY {
+        n += 1;
+        term *= x / (a + f64::from(n));
+        sum += term;
+    }
+    if n >= max_iterations {
+        return Err(MathError::NoConvergence);
+    }
+    let p = if sum.is_infinite() { 1.0 } else { factor() * sum };
+    Ok(1.0 - p)
+}
+
 /// Regularized incomplete beta I_x(a,b) for positive integer shapes.
 pub fn regularized_beta(x: f64, a: u32, b: u32) -> Result<f64, MathError> {
     integer_beta(x, a, b, f64::exp)
@@ -485,7 +604,21 @@ fn log_gamma_half(df: usize) -> f64 {
     }
     s
 }
+/// ChiSquaredDistribution(1).cumulativeProbability(statistic) with
+/// GATK 4.7's Commons Math 3.5 FastMath.exp and Gamma.regularizedGammaP.
+/// The observation is unscaled. The shape is 1/2 and scale is 2.
+pub fn chi_square_one_cdf_35(statistic: f64) -> Result<f64, MathError> {
+    if statistic <= 0. {
+        return Ok(0.);
+    }
+    chi_cdf_using(1, statistic / 2., fast_exp_35)
+}
+
 pub(crate) fn chi_cdf(df: usize, x: f64) -> Result<f64, MathError> {
+    chi_cdf_using(df, x, f64::exp)
+}
+
+fn chi_cdf_using(df: usize, x: f64, exp: fn(f64) -> f64) -> Result<f64, MathError> {
     if x.is_nan() || x < 0. {
         return Ok(f64::NAN);
     }
@@ -496,7 +629,7 @@ pub(crate) fn chi_cdf(df: usize, x: f64) -> Result<f64, MathError> {
         return Err(MathError::NonFinite);
     }
     let a = (df as f64) * 0.5;
-    let factor = (-x + a * ln(x) - log_gamma_half(df)).exp();
+    let factor = exp(-x + a * ln(x) - log_gamma_half(df));
     if x >= a + 1. {
         let cf = fraction(1. - a + x, |i| {
             let n = f64::from(i);

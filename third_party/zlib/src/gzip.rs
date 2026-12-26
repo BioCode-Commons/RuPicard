@@ -83,6 +83,29 @@ impl Stored {
     }
 }
 
+/// Produce one independent, unframed JDK DEFLATE payload. The BGZF
+/// writer owns the envelope, CRC and stored-block overflow fallback.
+pub fn deflate_raw(data: &[u8], level: i32) -> io::Result<Vec<u8>> {
+    let mut bits = Bits::default();
+    match level {
+        0 => {
+            let mut chunks = data.chunks(u16::MAX as usize).peekable();
+            while let Some(chunk) = chunks.next() {
+                bits.stored(chunk, chunks.peek().is_none());
+            }
+            if data.is_empty() {
+                bits.stored(&[], true);
+            }
+        }
+        -1 | 1..=9 => {
+            let mut matcher = Matcher::new(if level == -1 { 6 } else { level as u8 });
+            matcher.feed(data, true, &mut bits);
+        }
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid compression level")),
+    }
+    Ok(bits.drain())
+}
+
 enum Encoder {
     Deflate(Box<Matcher>),
     Stored(Stored),

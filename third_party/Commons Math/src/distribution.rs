@@ -1,5 +1,5 @@
 // Adapted in Rust from Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.
-//! Binomial inverse-CDF sampling and hypergeometric log probabilities.
+//! Discrete distributions and normal density for the native callers.
 use crate::{error::MathError, random::RandomGenerator, special::regularized_beta};
 
 /// NormalDistribution.density from Apache Commons Math 3.5. The bandwidth
@@ -27,6 +27,11 @@ impl NormalDensity35 {
         let z = (x - mean) / self.sd;
         crate::special::fast_exp_35(-0.5 * z * z - self.log_sd_plus_half_log_2pi)
     }
+
+    pub fn log_density(&self, mean: f64, x: f64) -> f64 {
+        let z = (x - mean) / self.sd;
+        -0.5 * z * z - self.log_sd_plus_half_log_2pi
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +50,36 @@ impl BinomialDistribution {
         }
         Ok(Self { n, p })
     }
+    /// BinomialDistribution.logProbability in Commons Math 3.5. The
+    /// integer saddle-point expansion is shared with 3.6.1.
+    pub fn log_probability_35(&self, k: i32) -> f64 {
+        if self.n == 0 {
+            return if k == 0 { 0.0 } else { f64::NEG_INFINITY };
+        }
+        if k < 0 || k > self.n {
+            return f64::NEG_INFINITY;
+        }
+        // In getDeviancePart a zero mean or overflowing x/mu produces
+        // +infinity. Keep those cases out of the normal-number log table.
+        if k > 0 && k < self.n && (self.p == 1.0
+            || (self.p < f64::MIN_POSITIVE
+                && (f64::from(k) / (f64::from(self.n) * self.p)).is_infinite()))
+        {
+            return f64::NEG_INFINITY;
+        }
+        saddle_point_expansion::log_binomial_probability(k, self.n, self.p, 1.0 - self.p)
+    }
+
+    /// BinomialDistribution.probability, as loaded by the GATK 4.7 jar.
+    pub fn probability_35(&self, k: i32) -> f64 {
+        let log_p = self.log_probability_35(k);
+        if log_p == f64::NEG_INFINITY {
+            0.0
+        } else {
+            crate::special::fast_exp_35(log_p)
+        }
+    }
+
     pub fn cumulative_probability(&self, k: i32) -> Result<f64, MathError> {
         if k < 0 {
             return Ok(0.);
@@ -97,6 +132,69 @@ impl BinomialDistribution {
     }
     pub fn sample(&self, rng: &mut impl RandomGenerator) -> Result<i32, MathError> {
         self.inverse_cumulative_probability(rng.next_double())
+    }
+}
+
+/// Non-sampling PoissonDistribution methods from GATK 4.7's Commons Math 3.5.
+#[derive(Debug, Clone, Copy)]
+pub struct PoissonDistribution35 {
+    mean: f64,
+}
+
+impl PoissonDistribution35 {
+    pub fn new(mean: f64) -> Result<Self, MathError> {
+        if mean <= 0.0 {
+            return Err(MathError::NonPositiveSize);
+        }
+        Ok(Self { mean })
+    }
+
+    pub fn cumulative_probability(&self, k: i32) -> Result<f64, MathError> {
+        match k {
+            ..=-1 => Ok(0.0),
+            i32::MAX => Ok(1.0),
+            _ => crate::special::regularized_gamma_q_35(
+                f64::from(k) + 1.0, self.mean, 1e-12, 10_000_000,
+            ),
+        }
+    }
+
+    /// AbstractIntegerDistribution.inverseCumulativeProbability. The lower
+    /// endpoint is excluded, the upper endpoint is included.
+    pub fn inverse_cumulative_probability(&self, q: f64) -> Result<i32, MathError> {
+        if q < 0.0 || q > 1.0 {
+            return Err(MathError::Probability);
+        }
+        if q == 0.0 { return Ok(0); }
+        if q == 1.0 { return Ok(i32::MAX); }
+        let mut lo = -1;
+        let mut hi = i32::MAX;
+        let sd = self.mean.sqrt();
+        if self.mean.is_finite() && sd.is_finite() && sd != 0.0 {
+            let scale = ((1.0 - q) / q).sqrt();
+            let lower = self.mean - scale * sd;
+            if lower > f64::from(lo) {
+                lo = lower.ceil() as i32 - 1;
+            }
+            let upper = self.mean + (1.0 / scale) * sd;
+            if upper < f64::from(hi) {
+                hi = upper.ceil() as i32 - 1;
+            }
+        }
+        while lo + 1 < hi {
+            let mut mid = lo.wrapping_add(hi) / 2;
+            if mid < lo || mid > hi {
+                mid = lo + (hi - lo) / 2;
+            }
+            let p = self.cumulative_probability(mid)?;
+            if p.is_nan() { return Err(MathError::NonFinite); }
+            if p >= q {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Ok(hi)
     }
 }
 

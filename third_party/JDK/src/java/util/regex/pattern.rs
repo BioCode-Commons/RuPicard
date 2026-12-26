@@ -1186,20 +1186,30 @@ pub struct Pattern {
 }
 impl Pattern {
     pub fn compile(expr: &str) -> JResult<Self> {
+        Self::compile_with_flags(expr, 0)
+    }
+
+    /// Pattern.compile(expr, Pattern.CASE_INSENSITIVE). Set the parser
+    /// flag directly so syntax errors retain the original source and index.
+    pub fn compile_case_insensitive(expr: &str) -> JResult<Self> {
+        Self::compile_with_flags(expr, I)
+    }
+
+    fn compile_with_flags(expr: &str, flags: u8) -> JResult<Self> {
         if expr
             .bytes()
             .filter(|c| matches!(c, b'(' | b'['))
             .nth(INLINE_DEPTH)
             .is_none()
         {
-            return Self::parse(expr);
+            return Self::parse(expr, flags);
         }
         // Reserve additional virtual stack only for unusually complex patterns.
         // No worker thread survives compilation or is needed for matching.
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(64 * 1024 * 1024)
-                .spawn_scoped(scope, || Self::parse(expr))
+                .spawn_scoped(scope, || Self::parse(expr, flags))
                 .map_err(|_| {
                     JavaException::new(
                         "java.lang.OutOfMemoryError",
@@ -1210,8 +1220,9 @@ impl Pattern {
                 .unwrap_or_else(|e| std::panic::resume_unwind(e))
         })
     }
-    fn parse(expr: &str) -> JResult<Self> {
+    fn parse(expr: &str, flags: u8) -> JResult<Self> {
         let mut parser = Parser::new(expr);
+        parser.flags = flags;
         let root = parser.expr()?;
         if parser.raw().is_some() {
             return Err(parser.prior("Unmatched closing ')'"));
@@ -1377,6 +1388,48 @@ impl Pattern {
                 }
             }
         }
+    }
+
+    /// Repeated Matcher.find() for ASCII input. The callback receives
+    /// Java start() and end() offsets, with end exclusive.
+    pub fn find_all_ascii(
+        &self,
+        name: &[u8],
+        mut visit: impl FnMut(usize, usize),
+    ) -> JResult<()> {
+        if !name.is_ascii() {
+            return Err(JavaException::new(
+                "java.lang.IllegalArgumentException",
+                "find_all_ascii requires ASCII input",
+            ));
+        }
+        let input: Vec<u32> = name.iter().copied().map(u32::from).collect();
+        let mut vm = Matcher {
+            pattern: self,
+            input: &input,
+            slots: vec![NONE; self.slots],
+            undo: Vec::new(),
+            last: 0,
+            error: None,
+        };
+        let (mut last, mut start) = (0, 0);
+        while start <= input.len() {
+            vm.slots.fill(NONE);
+            vm.undo.clear();
+            vm.last = last;
+            let found = vm.run(start, false, last);
+            if let Some(error) = vm.error.take() {
+                return Err(error);
+            }
+            if found {
+                visit(start, vm.last);
+                last = vm.last;
+                start = last + usize::from(start == last);
+            } else {
+                start += 1;
+            }
+        }
+        Ok(())
     }
 
     /// Replace non-overlapping matches with a literal string. Picard uses
