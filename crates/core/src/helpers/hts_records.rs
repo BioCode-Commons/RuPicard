@@ -83,6 +83,26 @@ fn refused_member(message: &str) -> Option<Vec<u8>> {
     all.get(i).cloned()
 }
 
+/// Set the process-wide BGZF inflater for a single native CLI invocation.
+/// Picard installs Intel's factory unless USE_JDK_INFLATER is set. Keep
+/// HTSJDK's standalone default and restore any prior embedding configuration.
+pub fn native_inflater(use_jdk: bool) -> NativeResult<impl Drop> {
+    struct Restore(InflaterFactory);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = BlockGunzipper::setDefaultInflaterFactory(self.0);
+        }
+    }
+    let previous = Restore(BlockGunzipper::getDefaultInflaterFactory());
+    let factory = if use_jdk {
+        InflaterFactory::new()
+    } else {
+        InflaterFactory::forIntelCompatibility()
+    };
+    BlockGunzipper::setDefaultInflaterFactory(factory)?;
+    Ok(previous)
+}
+
 /// Stock's default inflater for BGZF is the one of the Intel GKL.
 pub(crate) fn use_intel_inflater() -> Result<(), Fault> {
     BlockGunzipper::setDefaultInflaterFactory(InflaterFactory::new().reportingActualLength(refuse))

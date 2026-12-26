@@ -123,6 +123,16 @@ impl ArgSchema {
 
     /// Parses the schema document.
     pub fn parse(bytes: &[u8]) -> Result<ArgSchema, String> {
+        Self::parse_rows(bytes, None)
+    }
+
+    /// The compiled schema is checked as a whole by the layout checks.
+    /// A command only needs its own rows. Still parse external files in full.
+    pub(crate) fn embedded_for(tool: &str) -> Result<ArgSchema, String> {
+        Self::parse_rows(crate::ARG_SCHEMA, Some(tool))
+    }
+
+    fn parse_rows(bytes: &[u8], selected: Option<&str>) -> Result<ArgSchema, String> {
         let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8".to_string())?;
         let mut schema = None;
         let mut source = None;
@@ -134,6 +144,14 @@ impl ArgSchema {
         for (n, line) in text.split_terminator('\n').enumerate() {
             let at = |e: String| format!("line {}: {e}", n + 1);
             if line.starts_with('#') {
+                continue;
+            }
+            if let Some(name) = selected
+                && let Some(args) = line.strip_prefix("arg\t")
+                && !args
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with('\t'))
+            {
                 continue;
             }
             let cells: Vec<&str> = line.split('\t').collect();

@@ -208,9 +208,9 @@ fn unknown(e: io::Error) -> String {
     format!("cannot be examined: {e}")
 }
 
-/// Follows a path link by link and refuses it if any step is under `/dev`,
-/// `/proc` or `/sys`: opening such a link would show only what it is redirected
-/// to. Returns the path without links, or None if a step does not exist.
+/// Follow links one component at a time. Ordinary shared-memory files
+/// remain subject to the regular-file and file-identity checks below.
+/// Return the path without links, or None if a step does not exist.
 fn resolve(p: &Path, cwd: Option<&Path>) -> Result<Option<PathBuf>, String> {
     let absolute = match cwd {
         _ if p.is_absolute() => p.to_path_buf(),
@@ -233,7 +233,11 @@ fn resolve(p: &Path, cwd: Option<&Path>) -> Result<Option<PathBuf>, String> {
             continue;
         }
         let next = at.join(&step);
-        if routing::SPECIAL_ROOTS.iter().any(|r| next.starts_with(r)) {
+        // Permit the /dev component only on the way to /dev/shm. Check
+        // again after every link and parent component, including escapes.
+        let entering_shm =
+            next == Path::new("/dev") && todo.last().is_some_and(|c| c == Path::new("shm"));
+        if !entering_shm && routing::is_special_root(&next) {
             return Err(format!("leads to {}", next.display()));
         }
         let m = match std::fs::symlink_metadata(&next) {
@@ -2158,4 +2162,42 @@ pub fn admit(table: &Table, inv: &Invocation<'_>, min_state: State) -> Result<Ev
         }
     }
     Ok(evaluation)
+}
+
+#[cfg(test)]
+#[test]
+fn sharing_memory_does_not_open_device_paths() {
+    for name in [
+        "/dev",
+        "/dev/null",
+        "/dev/shmX",
+        "/dev/shm/../null",
+        "/proc/self",
+        "/sys",
+    ] {
+        assert!(!routing::is_plain_path(name, None), "{name}");
+        assert!(resolve(Path::new(name), None).is_err(), "{name}");
+    }
+    assert!(routing::is_plain_path("/dev/shm/sample.bam", None));
+    assert!(routing::is_plain_path(
+        "sample.bam",
+        Some(Path::new("/dev/shm"))
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn follow_links_under_shm_but_recheck_the_target() {
+    let shm = Path::new("/dev/shm");
+    if !shm.is_dir() {
+        return;
+    }
+    let dir = shm.join(format!("rupicard-shm-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+    let result = resolve(&link, None);
+    std::fs::remove_file(link).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert!(result.is_err());
 }

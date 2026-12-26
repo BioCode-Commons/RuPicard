@@ -1,5 +1,7 @@
 //! Standalone commands. This entry point must never dispatch to the JVM.
-use crate::{ARG_SCHEMA, argschema::ArgSchema, preflight, registry::TOOLS};
+#[cfg(test)]
+use crate::ARG_SCHEMA;
+use crate::{argschema::ArgSchema, preflight, registry::TOOLS};
 use rupicard_core::helpers::hts_records::AlignmentIo;
 use rupicard_core::picard::analysis::{
     adapter_utility::DEFAULT_ADAPTER_SEQUENCE,
@@ -2425,6 +2427,27 @@ impl NativeProgram for CliProgram<'_> {
                 ..ParsedLaunch::default()
             });
         }
+        // Validate before opening any file. The legacy parser accepts the
+        // two enum defaults in ViewSam. The modern parser requires both.
+        let required: &[&str] = match tool {
+            "ViewSam" if !opts.legacy => &["INPUT", "ALIGNMENT_STATUS", "PF_STATUS"],
+            "AccumulateVariantCallingMetrics" | "MakeVcfSampleNameMap" => &["INPUT"],
+            // The legacy parser permits an empty VCF list for VcfToAdpc.
+            "VcfToAdpc" if !opts.legacy => &["VCF"],
+            _ => &[],
+        };
+        for &key in required {
+            if opts.all(key).is_empty() {
+                if opts.legacy {
+                    return Err(
+                        format!("Option '{key}' must be specified at least 1 times.").into(),
+                    );
+                }
+                return Err(
+                    format!("Argument {key} was missing: Argument '{key}' is required").into(),
+                );
+            }
+        }
         // CommandLineProgram.instanceMain constructs a StringHeader before starting any tool.
         if args.iter().any(|arg| arg.contains('\n')) {
             return Err("Supplied String contains illegal character '\n'.".into());
@@ -2506,7 +2529,7 @@ impl NativeProgram for CliProgram<'_> {
 fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
     let mut program = CliProgram {
         tool,
-        schema: Some(ArgSchema::parse(ARG_SCHEMA)?),
+        schema: Some(ArgSchema::embedded_for(tool)?),
         options: None,
     };
     let mut state = CommandLineProgram::new(tool, &program, ParserSession::environment());
@@ -2518,6 +2541,8 @@ fn run_tool(
     opts: Options,
     state: &CommandLineProgram,
 ) -> NativeResult<i32> {
+    let _inflater =
+        rupicard_core::helpers::hts_records::native_inflater(opts.flag("USE_JDK_INFLATER", false))?;
     let started = state.started.ok_or("Missing start time")?;
     let policy = state.args.policy.as_str();
     let _script_directory = matches!(
@@ -5191,7 +5216,33 @@ fn run_tool(
     }
     Ok(0)
 }
-/// Runs the native binary and returns the process exit code.
+// An invalid argument is still an argument. Match the UTF-8 Java launcher,
+// which replaces a malformed surrogate sequence with a single U+FFFD.
+fn decode_argument(arg: std::ffi::OsString) -> String {
+    arg.into_string().unwrap_or_else(|raw| {
+        let mut bytes = raw.as_encoded_bytes();
+        let mut decoded = String::with_capacity(bytes.len());
+        while let Some(i) = bytes
+            .windows(2)
+            .position(|b| b[0] == 0xed && b[1] & 0xe0 == 0xa0)
+        {
+            decoded.push_str(&String::from_utf8_lossy(&bytes[..i]));
+            decoded.push('\u{fffd}');
+            bytes = &bytes[i + 2..];
+            if bytes.first().is_some_and(|b| b & 0xc0 == 0x80) {
+                bytes = &bytes[1..];
+            }
+        }
+        decoded.push_str(&String::from_utf8_lossy(bytes));
+        decoded
+    })
+}
+
+/// Run the native binary with OS arguments and return its exit code.
+pub fn run_os(args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
+    run(args.map(decode_argument))
+}
+
 pub fn run(args: impl Iterator<Item = String>) -> i32 {
     let args: Vec<String> = args.collect();
     if matches!(args.as_slice(),[flag] if flag=="--list-tools") {
@@ -5217,6 +5268,82 @@ pub fn run(args: impl Iterator<Item = String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn embedded_cli_rows_match_the_complete_schema() {
+        let full = ArgSchema::parse(ARG_SCHEMA).unwrap();
+        for tool in TOOLS {
+            let part = ArgSchema::embedded_for(tool.name).unwrap();
+            assert_eq!(part.tool(tool.name), full.tool(tool.name), "{}", tool.name);
+            assert_eq!(part.picard_jar_sha256, full.picard_jar_sha256);
+            assert_eq!(part.source_sha256, full.source_sha256);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn argument_decoding_matches_java_utf8_replacements() {
+        use std::os::unix::ffi::OsStringExt;
+        let decode = |s: &[u8]| decode_argument(std::ffi::OsString::from_vec(s.to_vec()));
+        assert_eq!(decode(b"caf\xe9"), "caf\u{fffd}");
+        assert_eq!(decode(b"z\xed\xa0\x80y"), "z\u{fffd}y");
+        assert_eq!(decode("café".as_bytes()), "café");
+        assert_eq!(decode(b"\xe0\x80\x80"), "\u{fffd}\u{fffd}\u{fffd}");
+    }
+
+    #[test]
+    fn required_options_follow_picard_parser_selection() {
+        fn parse(tool: &str, parser: ParserKind, args: &[&str]) -> Result<bool, String> {
+            let mut cli = CliProgram {
+                tool,
+                schema: Some(ArgSchema::embedded_for(tool).unwrap()),
+                options: None,
+            };
+            let args = args.iter().copied().map(String::from).collect::<Vec<_>>();
+            cli.parse_options(parser, &args)
+                .map(|launch| launch.run)
+                .map_err(|e| e.to_string())
+        }
+        use ParserKind::{Legacy, Modern};
+        for (tool, flag) in [
+            ("AccumulateVariantCallingMetrics", "INPUT"),
+            ("MakeVcfSampleNameMap", "INPUT"),
+            ("VcfToAdpc", "VCF"),
+        ] {
+            assert!(
+                parse(tool, Modern, &["-O", "out"])
+                    .unwrap_err()
+                    .contains(flag)
+            );
+            assert_eq!(parse(tool, Modern, &["--help"]), Ok(false));
+        }
+        for tool in ["AccumulateVariantCallingMetrics", "MakeVcfSampleNameMap"] {
+            assert!(
+                parse(tool, Legacy, &["O=out"])
+                    .unwrap_err()
+                    .contains("INPUT")
+            );
+        }
+        assert!(
+            parse("ViewSam", Modern, &["-I", "input"])
+                .unwrap_err()
+                .contains("ALIGNMENT_STATUS")
+        );
+        assert!(
+            parse(
+                "ViewSam",
+                Modern,
+                &["--INPUT", "input", "--ALIGNMENT_STATUS", "All"]
+            )
+            .unwrap_err()
+            .contains("PF_STATUS")
+        );
+        assert_eq!(parse("ViewSam", Legacy, &["I=input"]), Ok(true));
+        assert_eq!(
+            parse("VcfToAdpc", Legacy, &["O=out", "SF=samples", "NMF=count"]),
+            Ok(true)
+        );
+    }
+
     #[test]
     fn native_help_documents_every_argument_once() {
         let schema = ArgSchema::parse(ARG_SCHEMA).unwrap();

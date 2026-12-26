@@ -369,16 +369,14 @@ impl PathPattern {
     }
 }
 
-fn under_special_root(p: &str) -> bool {
-    SPECIAL_ROOTS
-        .iter()
-        .any(|r| p == *r || p.strip_prefix(r).is_some_and(|rest| rest.starts_with('/')))
+pub(crate) fn is_special_root(p: &Path) -> bool {
+    SPECIAL_ROOTS.iter().any(|r| p.starts_with(r)) && !p.starts_with("/dev/shm")
 }
 
 /// A path in canonical spelling, judged without resolving it: not empty; no
 /// control character; no empty component (so no repeated or trailing slash);
 /// no `.` or `..` component; no URI scheme (`x:` in the first component); not
-/// `/dev`, `/proc` or `/sys` or below. A relative path is plain only if the
+/// under a special root (except /dev/shm). A relative path is plain only if the
 /// working directory is known and is not under those directories either.
 pub fn is_plain_path(v: &str, cwd: Option<&Path>) -> bool {
     if v.is_empty() || v.chars().any(|c| c.is_control()) {
@@ -398,10 +396,10 @@ pub fn is_plain_path(v: &str, cwd: Option<&Path>) -> bool {
         return false;
     }
     if absolute {
-        return !under_special_root(v);
+        return !is_special_root(Path::new(v));
     }
     match cwd.and_then(Path::to_str) {
-        Some(d) if d.starts_with('/') => !under_special_root(d) && d != "/",
+        Some(d) if d.starts_with('/') => !is_special_root(Path::new(d)) && d != "/",
         _ => false,
     }
 }

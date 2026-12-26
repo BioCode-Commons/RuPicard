@@ -2,5 +2,5 @@
 #![forbid(unsafe_code)]
 
 fn main() {
-    std::process::exit(rupicard::cli::run(std::env::args().skip(1)));
+    std::process::exit(rupicard::cli::run_os(std::env::args_os().skip(1)));
 }
