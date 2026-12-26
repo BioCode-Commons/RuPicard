@@ -43,7 +43,7 @@ enum Collector {
 impl Accumulator<CallingResult> for Collector {
     fn accumulate(&mut self, vc: VariantContext) -> NativeResult<()> {
         match self {
-            Self::Plain(a) => a.accumulate(vc),
+            Self::Plain(a) => a.accumulate_file_record(vc),
             Self::Gvcf(a) => a.accumulate(vc),
         }
     }

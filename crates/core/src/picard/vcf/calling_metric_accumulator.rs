@@ -270,12 +270,45 @@ impl CallingMetricAccumulator {
     }
 }
 
-impl Accumulator<CallingResult> for CallingMetricAccumulator {
-    fn accumulate(&mut self, vc: VariantContext) -> NativeResult<()> {
+impl CallingMetricAccumulator {
+    // Only the private file collector owns a codec with an unchanged header.
+    // An arbitrary lazy parser supplied to the public accumulator can fail
+    // even when its raw string resembles valid VCF.
+    pub(super) fn accumulate_file_record(&mut self, vc: VariantContext) -> NativeResult<()> {
+        self.accumulate_impl(vc, true)
+    }
+
+    fn reference_only_gt(raw: &str, count: i32) -> bool {
+        let Ok(n) = usize::try_from(count) else {
+            return false;
+        };
+        let Some(fields) = raw.as_bytes().strip_prefix(b"GT") else {
+            return false;
+        };
+        let (samples, tail) = fields.as_chunks::<4>();
+        n != 0
+            && tail.is_empty()
+            && samples.len() == n
+            && samples.iter().all(|gt| gt == b"\t0|0" || gt == b"\t0/0")
+    }
+
+    fn accumulate_impl(&mut self, vc: VariantContext, file_record: bool) -> NativeResult<()> {
         PROGRESS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .recordPosition(Some(vc.getContig()), vc.getStart());
+        if file_record && vc.isVariant() {
+            let calls = vc.getGenotypes();
+            if let Some(raw) = calls.getUnparsedGenotypeData::<String>()
+                && Self::reference_only_gt(&raw, calls.size())
+                && vc
+                    .getAlleles()
+                    .first()
+                    .is_some_and(|a| a.isReference() && !a.isNoCall() && !a.isSymbolic())
+            {
+                return Ok(());
+            }
+        }
         if Self::isVariantExcluded(&vc)? {
             return Ok(());
         }
@@ -315,7 +348,12 @@ impl Accumulator<CallingResult> for CallingMetricAccumulator {
         }
         Ok(())
     }
+}
 
+impl Accumulator<CallingResult> for CallingMetricAccumulator {
+    fn accumulate(&mut self, vc: VariantContext) -> NativeResult<()> {
+        self.accumulate_impl(vc, false)
+    }
     fn result(&mut self) -> NativeResult<CallingResult> {
         let details = self
             .sample_metrics
@@ -328,5 +366,43 @@ impl Accumulator<CallingResult> for CallingMetricAccumulator {
             .collect();
         self.summary_metric.calculateDerivedFields();
         Ok(CallingResult::new(self.summary_metric.clone(), details))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CallingMetricAccumulator as A;
+    #[test]
+    fn reference_only_checks_format_and_every_sample() {
+        assert!(A::reference_only_gt("GT\t0/0", 1));
+        assert!(A::reference_only_gt("GT\t0|0\t0/0", 2));
+        for count in [-1, 0, 1, 3, i32::MAX] {
+            assert!(!A::reference_only_gt("GT\t0|0\t0/0", count));
+        }
+        for raw in [
+            "GT",
+            "GT\t",
+            "GT:DP\t0/0:1",
+            "GT\t0/0\t",
+            "GT\t./.",
+            "GT\t0/.",
+            "GT\t1/0",
+            "GT\t0|1",
+            "GT\t0:0",
+            "GT\t0/0:",
+            "GT\t0/0\n",
+            "GT\t00/0",
+            "GT\t0",
+            "GT\t0|0|0",
+            "GT\t0/０",
+            "DP\t0/0",
+        ] {
+            assert!(!A::reference_only_gt(raw, 1), "{raw:?}");
+        }
+        let mut input = "GT".to_owned() + &"\t0/0".repeat(128);
+        assert!(A::reference_only_gt(&input, 128));
+        input.pop();
+        input.push('1');
+        assert!(!A::reference_only_gt(&input, 128));
     }
 }
