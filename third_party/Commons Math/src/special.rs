@@ -652,19 +652,66 @@ fn chi_cdf_using(df: usize, x: f64, exp: fn(f64) -> f64) -> Result<f64, MathErro
     Err(MathError::NoConvergence)
 }
 
-/// Gamma.digamma, Commons Math 3.6.1. Positive-shape branch used by
-/// multivariate Gaussian inference. Keep subtraction in recursion order.
+/// Gamma.digamma in Commons Math 3.6.1. Preserve the order of subtractions
+/// when unwinding the recurrence, including at the poles.
 pub fn digamma(x: f64) -> f64 {
-    if x <= 0.0 || x.is_nan() {
-        return f64::NAN;
+    if !x.is_finite() {
+        return x;
+    }
+    if x == 0.0 {
+        return -1.0 / x;
+    }
+    if x < 0.0 {
+        return digamma_negative(x);
     }
     if x <= 1e-5 {
         return -0.5772156649015329 - 1.0 / x;
     }
     if x >= 49.0 {
-        let r = 1.0 / (x * x);
-        return ln(x) - 0.5 / x
-            - r * (1.0 / 12.0 + r * (1.0 / 120.0 - r / 252.0));
+        return digamma_asymptotic(x);
     }
-    digamma(x + 1.0) - 1.0 / x
+
+    // At most 49 steps for positive x. Preserve every rounded addition
+    // on the way up and the original subtraction order on the way down.
+    // Reconstructing a term as (x + offset) can change its low bits.
+    let mut stack = [0.0; 49];
+    let mut depth = 0;
+    let mut current = x;
+    while current < 49.0 {
+        stack[depth] = current;
+        depth += 1;
+        current += 1.0;
+    }
+    let mut result = digamma_asymptotic(current);
+    for &argument in stack[..depth].iter().rev() {
+        result -= 1.0 / argument;
+    }
+    result
+}
+
+// Repeated additions of one from a negative non-integer to its signed
+// fractional part are exact: the binary exponent never increases. Keep
+// that last negative argument for the rounded transition across zero.
+fn digamma_negative(x: f64) -> f64 {
+    let mut argument = x.fract();
+    if argument == 0.0 {
+        // The recurrence reaches -1 + 1 = +0, regardless of the sign of x.
+        return f64::NEG_INFINITY;
+    }
+    let mut result = digamma(argument + 1.0);
+    loop {
+        let next = result - 1.0 / argument;
+        // All remaining increments have the same sign and smaller magnitude.
+        if argument == x || next == result {
+            return next;
+        }
+        argument -= 1.0;
+        result = next;
+    }
+}
+
+#[inline]
+fn digamma_asymptotic(x: f64) -> f64 {
+    let r = 1.0 / (x * x);
+    ln(x) - 0.5 / x - r * (1.0 / 12.0 + r * (1.0 / 120.0 - r / 252.0))
 }
