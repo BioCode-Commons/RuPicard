@@ -104,9 +104,15 @@ pub fn pow_two_f64(x: f64) -> f64 {
         return x.exp2();
     }
     let n = (x * 256.0).round_ties_even() as i32;
+    let r = x - f64::from(n) / 256.0;
+    pow_two_reduced(n, r)
+}
+
+/// Common final step of the normal-range Java 17 x86 pow specializations.
+#[inline]
+pub(super) fn pow_two_reduced(n: i32, r: f64) -> f64 {
     let exponent = n >> 8;
     let (base, remainder) = POW_TWO_GRID[(n & 255) as usize];
-    let r = x - f64::from(n) / 256.0;
     // Group degrees 2/3 and 4/5 separately so the small table correction
     // is applied to the linear term before either pair is accumulated.
     let square = r * r;

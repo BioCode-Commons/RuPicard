@@ -651,3 +651,20 @@ fn chi_cdf_using(df: usize, x: f64, exp: fn(f64) -> f64) -> Result<f64, MathErro
     }
     Err(MathError::NoConvergence)
 }
+
+/// Gamma.digamma, Commons Math 3.6.1. Positive-shape branch used by
+/// multivariate Gaussian inference. Keep subtraction in recursion order.
+pub fn digamma(x: f64) -> f64 {
+    if x <= 0.0 || x.is_nan() {
+        return f64::NAN;
+    }
+    if x <= 1e-5 {
+        return -0.5772156649015329 - 1.0 / x;
+    }
+    if x >= 49.0 {
+        let r = 1.0 / (x * x);
+        return ln(x) - 0.5 / x
+            - r * (1.0 / 12.0 + r * (1.0 / 120.0 - r / 252.0));
+    }
+    digamma(x + 1.0) - 1.0 / x
+}

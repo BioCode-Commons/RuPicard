@@ -329,3 +329,147 @@ impl SingularValueDecomposition {
         &self.cachedV
     }
 }
+
+/// Square dense Matrix operations as evaluated by JAMA 1.0.3.
+/// This subset deliberately uses JAMA's column and pivot order, distinct
+/// from the Commons Math SVD above. Each row has the same fixed length.
+#[derive(Clone)]
+pub struct JamaMatrix(Vec<Vec<f64>>);
+
+impl std::ops::Index<usize> for JamaMatrix {
+    type Output = [f64];
+    fn index(&self, row: usize) -> &[f64] {
+        &self.0[row]
+    }
+}
+
+impl std::ops::IndexMut<usize> for JamaMatrix {
+    fn index_mut(&mut self, row: usize) -> &mut [f64] {
+        &mut self.0[row]
+    }
+}
+
+impl JamaMatrix {
+    pub fn new(n: usize) -> Self {
+        Self(vec![vec![0.0; n]; n])
+    }
+
+    pub fn fill(&mut self, value: f64) {
+        for row in &mut self.0 {
+            row.fill(value);
+        }
+    }
+
+    pub fn timesEquals(&mut self, value: f64) {
+        for row in &mut self.0 {
+            for x in row {
+                *x *= value;
+            }
+        }
+    }
+
+    /// Matrix.times(this.transpose()) without materializing the transpose.
+    pub fn timesTranspose(&self) -> Self {
+        let n = self.0.len();
+        let mut product = Self::new(n);
+        for j in 0..n {
+            for i in 0..n {
+                let mut dot = 0.0;
+                for k in 0..n {
+                    dot += self[i][k] * self[j][k];
+                }
+                product[i][j] = dot;
+            }
+        }
+        product
+    }
+
+    /// JAMA LUDecomposition, left-looking Crout/Doolittle. Reuse the
+    /// factorization for det() and inverse() of an unchanged covariance.
+    pub fn lu(&self) -> JamaLUDecomposition {
+        let mut lu = self.clone();
+        let n = lu.0.len();
+        let mut piv: Vec<_> = (0..n).collect();
+        let mut sign = 1.0;
+        let mut col = vec![0.0; n];
+        for j in 0..n {
+            for i in 0..n {
+                col[i] = lu[i][j];
+            }
+            for i in 0..n {
+                let mut s = 0.0;
+                for k in 0..i.min(j) {
+                    s += lu[i][k] * col[k];
+                }
+                col[i] -= s;
+                lu[i][j] = col[i];
+            }
+            let mut p = j;
+            for i in j+1..n {
+                if col[i].abs() > col[p].abs() {
+                    p = i;
+                }
+            }
+            if p != j {
+                lu.0.swap(p,j);
+                piv.swap(p,j);
+                sign = -sign;
+            }
+            let pivot = lu[j][j];
+            if pivot != 0.0 {
+                for i in j+1..n {
+                    lu[i][j] /= pivot;
+                }
+            }
+        }
+        JamaLUDecomposition { lu, piv, sign }
+    }
+}
+
+pub struct JamaLUDecomposition {
+    lu: JamaMatrix,
+    piv: Vec<usize>,
+    sign: f64,
+}
+
+impl JamaLUDecomposition {
+    pub fn det(&self) -> f64 {
+        let mut d = self.sign;
+        for j in 0..self.piv.len() {
+            d *= self.lu[j][j];
+        }
+        d
+    }
+
+    /// Solve against the identity. None is JAMA's singular-matrix error.
+    pub fn inverse(&self) -> Option<JamaMatrix> {
+        let n = self.piv.len();
+        if (0..n).any(|j| self.lu[j][j] == 0.0) {
+            return None;
+        }
+        let mut x = JamaMatrix::new(n);
+        for (i, &p) in self.piv.iter().enumerate() {
+            x[i][p] = 1.0;
+        }
+        for k in 0..n {
+            for i in k+1..n {
+                for j in 0..n {
+                    let z = x[k][j] * self.lu[i][k];
+                    x[i][j] -= z;
+                }
+            }
+        }
+        for k in (0..n).rev() {
+            for j in 0..n {
+                x[k][j] /= self.lu[k][k];
+            }
+            for i in 0..k {
+                for j in 0..n {
+                    let z = x[k][j] * self.lu[i][k];
+                    x[i][j] -= z;
+                }
+            }
+        }
+        Some(x)
+    }
+}

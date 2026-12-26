@@ -84,20 +84,29 @@ pub fn log_with_reciprocal(x: f64, reciprocal: impl FnOnce(f32) -> f32) -> f64 {
 }
 
 const fn split_log10(a: i128, b: i128) -> (f64, f64) {
+    split_log(a, b, LN_10, 44)
+}
+
+// For ratios from one to the base, split log_base(a/b) after the
+// requested number of binary fractional places.
+const fn split_log(a: i128, b: i128, denominator: i128, places: u32) -> (f64, f64) {
     let mut rem = ln_ratio(a, b);
+    if rem == denominator {
+        return (1.0, 0.0);
+    }
     let mut q = 0i128;
     let mut i = 0;
     while i < PRECISION {
         rem <<= 1;
         q <<= 1;
-        if rem >= LN_10 {
-            rem -= LN_10;
+        if rem >= denominator {
+            rem -= denominator;
             q += 1;
         }
         i += 1;
     }
     // A multiple of 2^-44 keeps the leading exponent product exact.
-    let step = 1i128 << (PRECISION - 44);
+    let step = 1i128 << (PRECISION - places);
     let upper = (q + step / 2) / step * step;
     (upper as f64 / ONE as f64, (q - upper) as f64 / ONE as f64)
 }
@@ -163,4 +172,81 @@ pub fn log10_with_reciprocal(x: f64, reciprocal: impl FnOnce(f32) -> f32) -> f64
     let high = (5.667600625964639 - r * 10.892755279966737) * r + (21.5330315618641 * r) * square;
     let correction = (carry + r * 0.0016161024074997105) + tail;
     head + ((correction + high * fourth) + low * square)
+}
+
+/// Build log2(LH / b) from the exact rational b = rounded(LH / m).
+/// The reciprocal grid changes spacing at 1.0. Its normalized endpoints
+/// are LH / 2 and LH with LH = 185 / 128.
+static POW_LOG_GRID: [(f64, f64); 513] = {
+    let mut entries = [(0.0, 0.0); 513];
+    let log_two = ln_ratio(2, 1);
+    let mut i = 0;
+    while i < entries.len() {
+        let cell = i as i128;
+        entries[i] = if cell < 284 {
+            split_log(1480, 740 + cell, log_two, 24)
+        } else {
+            split_log(740, 228 + cell, log_two, 24)
+        };
+        i += 1;
+    }
+    entries
+};
+
+/// Math.pow(x, -n/2) for positive normal covariance determinants and
+/// Gaussian normalizing factors. The JDK uses sqrt for +0.5 only.
+/// Algorithm and coefficient reference: OpenJDK 17 x86 pow, main path.
+/// https://github.com/openjdk/jdk17u/blob/master/src/hotspot/cpu/x86/macroAssembler_x86_pow.cpp
+pub fn pow_negative_halves_with_reciprocal(
+    x: f64,
+    n: usize,
+    reciprocal: impl FnOnce(f32) -> f32,
+) -> f64 {
+    let y = -(n as f64) * 0.5;
+    if !x.is_normal() || x <= 0. || n == 0 || n >= 8192 {
+        return x.powf(y);
+    }
+    let bits = x.to_bits();
+    let k = (bits >> 52) as i32 - 1023;
+    let order = (k.unsigned_abs() + 1).ilog2();
+    if order + n.ilog2() >= 9 {
+        return x.powf(y);
+    }
+    let fraction = bits & ((1 << 52) - 1);
+    let m = 1.0f64.to_bits() | fraction;
+    let mantissa = f32::from_bits(1.0f32.to_bits() | ((fraction >> 29) as u32));
+    const LH: f64 = 185. / 128.;
+    let grid = (reciprocal(mantissa) * LH as f32)
+        .to_bits()
+        .wrapping_add(1 << 13)
+        >> 14;
+    let offset = grid.wrapping_sub(0x3f390000 >> 14) as usize;
+    let Some(&(lead, tail)) = POW_LOG_GRID.get(offset) else {
+        return x.powf(y);
+    };
+    let b = f32::from_bits(grid << 14) as f64;
+    let bump = if (0.96875..1.0625).contains(&x) {
+        1 << 31
+    } else {
+        0
+    };
+    let high = f64::from_bits((m + bump) >> (32 + order) << (32 + order));
+    let low = f64::from_bits(m) - high;
+    let r0 = high * b - LH;
+    let r1 = low * b;
+    let r = r0 + r1;
+    let r2 = r * r;
+    let r3 = r * r2;
+    let r4 = r2 * r2;
+    // Pair adjacent powers. The linear coefficient excludes the unit
+    // term already absorbed into the two parts of the table lookup.
+    let first = r * (-0.0018109987362847776 - r * 0.345319438275015);
+    let third = r3 * (0.15928247963676367 - r * 0.08265469213583412);
+    let fifth = r4 * (r * (0.04575048905248332 - r * 0.026378660354584978));
+    let seventh = r4 * (r3 * (0.015643869615692096 - r * 0.009470883226797375));
+    let upper = ((r0 + lead) + f64::from(k)) * y;
+    let lower = ((first + fifth) + (seventh + (third + (r1 + tail)))) * y;
+    let cell = (upper * 256.).round_ties_even() as i32;
+    let rest = lower + (upper - f64::from(cell) / 256.);
+    super::math_exp::pow_two_reduced(cell, rest)
 }
