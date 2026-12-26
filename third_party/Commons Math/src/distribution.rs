@@ -1,5 +1,5 @@
 // Adapted in Rust from Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.
-//! Binomial distribution with inverse-CDF sampling.
+//! Binomial inverse-CDF sampling and hypergeometric log probabilities.
 use crate::{error::MathError, random::RandomGenerator, special::regularized_beta};
 #[derive(Debug, Clone, Copy)]
 pub struct BinomialDistribution {
@@ -71,6 +71,318 @@ impl BinomialDistribution {
         self.inverse_cumulative_probability(rng.next_double())
     }
 }
+
+/// The deterministic part of HypergeometricDistribution used by Fisher's
+/// exact test. A normalized nonnegative 2x2 table has population at most
+/// 400. The caller handles singleton support without creating a distribution.
+#[derive(Debug, Clone, Copy)]
+pub struct HypergeometricDistribution {
+    number_of_successes: i32,
+    number_of_failures: i32,
+    sample_size: i32,
+    p: f64,
+    q: f64,
+    p3: f64,
+}
+
+impl HypergeometricDistribution {
+    pub fn new(
+        population_size: i32,
+        number_of_successes: i32,
+        sample_size: i32,
+    ) -> Result<Self, MathError> {
+        if population_size <= 0 {
+            return Err(MathError::NonPositiveSize);
+        }
+        if number_of_successes < 0 || sample_size < 0 {
+            return Err(MathError::NegativeCount);
+        }
+        if number_of_successes > population_size || sample_size > population_size {
+            return Err(MathError::SampleTooLarge);
+        }
+        // Both divisions occur in Java. Forming q as 1 - p can change a bit.
+        let p = f64::from(sample_size) / f64::from(population_size);
+        let q = f64::from(population_size - sample_size) / f64::from(population_size);
+        // The same denominator is used at every point of the support.
+        let p3 =
+            saddle_point_expansion::log_binomial_probability(sample_size, population_size, p, q);
+        Ok(Self {
+            number_of_successes,
+            number_of_failures: population_size - number_of_successes,
+            sample_size,
+            p,
+            q,
+            p3,
+        })
+    }
+
+    /// HypergeometricDistribution.logProbability, in natural logarithms.
+    pub fn log_probability(&self, x: i32) -> f64 {
+        use saddle_point_expansion::log_binomial_probability;
+        let lo = 0.max(self.sample_size - self.number_of_failures);
+        let hi = self.number_of_successes.min(self.sample_size);
+        if x < lo || x > hi {
+            return f64::NEG_INFINITY;
+        }
+        let p1 = log_binomial_probability(x, self.number_of_successes, self.p, self.q);
+        let p2 = log_binomial_probability(
+            self.sample_size - x,
+            self.number_of_failures,
+            self.p,
+            self.q,
+        );
+        p1 + p2 - self.p3
+    }
+}
+
+// Integer arguments of Commons Math 3.6.1 SaddlePointExpansion. Keep the
+// operation order of Loader's expansion, including its stopping condition.
+#[allow(clippy::excessive_precision)]
+mod saddle_point_expansion {
+    use crate::logarithm::saddle_point_log as log;
+
+    // MathUtils.TWO_PI = 2 * FastMath.PI.
+    const TWO_PI: f64 = 2.0 * (105414357.0 / 33554432.0 + 1.984187159361080883e-9);
+
+    fn get_stirling_error(n: i32) -> f64 {
+        // Only the even indices of EXACT_STIRLING_ERRORS are reachable.
+        const EXACT: [f64; 15] = [
+            0.0,
+            0.0810614667953272582196702,
+            0.0413406959554092940938221,
+            0.02767792568499833914878929,
+            0.02079067210376509311152277,
+            0.01664469118982119216319487,
+            0.01387612882307074799874573,
+            0.01189670994589177009505572,
+            0.010411265261972096497478567,
+            0.009255462182712732917728637,
+            0.008330563433362871256469318,
+            0.007573675487951840794972024,
+            0.006942840107209529865664152,
+            0.006408994188004207068439631,
+            0.005951370112758847735624416,
+        ];
+        if n < 15 {
+            return EXACT[n as usize];
+        }
+        let z = f64::from(n);
+        let z2 = z * z;
+        let t = 0.000595238095238095238095238 - 0.0008417508417508417508417508 / z2;
+        let t = 0.00079365079365079365079365 - t / z2;
+        let t = 0.00277777777777777777778 - t / z2;
+        (0.083333333333333333333 - t / z2) / z
+    }
+
+    fn get_deviance_part(x: f64, mu: f64) -> f64 {
+        let d = x - mu;
+        if d.abs() < 0.1 * (x + mu) {
+            let v = d / (x + mu);
+            let mut s1 = v * d;
+            let mut ej = 2.0 * x * v;
+            let v2 = v * v;
+            let mut j = 1;
+            loop {
+                let s = s1;
+                ej *= v2;
+                s1 = s + ej / f64::from(2 * j + 1);
+                if s1 == s {
+                    return s1;
+                }
+                j += 1;
+            }
+        } else {
+            x * log(x / mu) + mu - x
+        }
+    }
+
+    pub(super) fn log_binomial_probability(x: i32, n: i32, p: f64, q: f64) -> f64 {
+        let trials = f64::from(n);
+        if x == 0 {
+            return if p < 0.1 {
+                -get_deviance_part(trials, trials * q) - trials * p
+            } else {
+                trials * log(q)
+            };
+        }
+        if x == n {
+            return if q < 0.1 {
+                -get_deviance_part(trials, trials * p) - trials * q
+            } else {
+                trials * log(p)
+            };
+        }
+        let successes = f64::from(x);
+        let failures = f64::from(n - x);
+        let ret = get_stirling_error(n)
+            - get_stirling_error(x)
+            - get_stirling_error(n - x)
+            - get_deviance_part(successes, trials * p)
+            - get_deviance_part(failures, trials * q);
+        let f = (TWO_PI * successes * failures) / trials;
+        -0.5 * log(f) + ret
+    }
+}
+
+/// ExponentialDistribution.sample for mean one. The caller supplies the
+/// uniform stream, including the Java RandomGeneratorFactory adapter.
+pub fn sample_standard_exponential(mut uniform: impl FnMut() -> f64) -> f64 {
+    use std::f64::consts::LN_2;
+    use std::sync::OnceLock;
+    static Q: OnceLock<Vec<f64>> = OnceLock::new();
+    let thresholds = Q.get_or_init(|| {
+        let mut thresholds = Vec::with_capacity(16);
+        let (mut power, mut residual, mut sum) = (1.0_f64, 0.0, 0.0);
+        let mut factorial = 1_u64;
+        for i in 1..=20_u64 {
+            let hi = power * LN_2;
+            residual = power.mul_add(LN_2, -hi) + residual * LN_2;
+            power = hi + residual;
+            residual -= power - hi;
+            factorial *= i;
+            sum += power / factorial as f64;
+            thresholds.push(sum);
+            if sum >= 1.0 {
+                break;
+            }
+        }
+        thresholds
+    });
+    let mut a = 0.0;
+    let mut u = uniform();
+    while u < 0.5 {
+        a += thresholds[0];
+        u *= 2.0;
+    }
+    u += u - 1.0;
+    if u <= thresholds[0] {
+        return a + u;
+    }
+    let mut smallest = uniform();
+    for &q in &thresholds[1..] {
+        smallest = smallest.min(uniform());
+        if u <= q {
+            break;
+        }
+    }
+    a + smallest * thresholds[0]
+}
+
+/// TDistribution.cumulativeProbability with positive integer degrees of freedom.
+pub fn student_t_cumulative_probability(x: f64, df: i32) -> Result<f64, MathError> {
+    if df < 1 {
+        return Err(MathError::NonPositiveSize);
+    }
+    if x == 0.0 {
+        return Ok(0.5);
+    }
+    let df = f64::from(df);
+    let t = crate::special::student_beta(df / (df + x * x), df)?;
+    Ok(if x < 0.0 { 0.5 * t } else { 1.0 - 0.5 * t })
+}
+
+/// BetaDistribution.logDensity for the GATK minor-fraction prior, beta=1.
+/// Commons Math returns negative infinity for either endpoint in this domain.
+pub fn beta_log_density_unit_second_shape(x: f64, alpha: f64) -> f64 {
+    use crate::{logarithm::ln, special::log_gamma};
+    if x <= 0.0 || x >= 1.0 {
+        return f64::NEG_INFINITY;
+    }
+    let z = log_gamma(alpha) + log_gamma(1.0) - log_gamma(alpha + 1.0);
+    (alpha - 1.0) * ln(x) - z
+}
+
+/// GATK 4.7 embeds Commons Math 3.5. BetaDistribution still inherits
+/// AbstractRealDistribution.sample there, consuming one uniform draw and
+/// inverting the CDF with BrentSolver. Both posterior shapes are integers.
+pub fn inverse_beta_35(p: f64, alpha: u32, beta: u32) -> Result<f64, MathError> {
+    use crate::special::regularized_beta_35;
+    if !(0.0..=1.0).contains(&p) {
+        return Err(MathError::Probability);
+    }
+    if alpha == 0 || beta == 0 {
+        return Err(MathError::NonPositiveSize);
+    }
+    if p == 0.0 || p == 1.0 {
+        return Ok(p);
+    }
+    let objective = |x| regularized_beta_35(x, alpha, beta).map(|cdf| cdf - p);
+    let mid = objective(0.5)?;
+    if mid.abs() <= 1e-15 {
+        return Ok(0.5);
+    }
+    if p <= 1e-15 {
+        return Ok(0.0);
+    }
+    let (mut a, mut b, mut fa, mut fb): (f64, f64, f64, f64) = if mid * -p < 0.0 {
+        (0.0, 0.5, -p, mid)
+    } else {
+        if 1.0 - p <= 1e-15 {
+            return Ok(1.0);
+        }
+        (0.5, 1.0, mid, 1.0 - p)
+    };
+    let (mut c, mut fc) = (a, fa);
+    let (mut d, mut e) = (b - a, b - a);
+    for _ in 0..i32::MAX {
+        if fc.abs() < fb.abs() {
+            (a, b, c) = (b, c, b);
+            (fa, fb, fc) = (fb, fc, fb);
+        }
+        let tolerance = 2.0e-14 * b.abs() + 1e-9;
+        let m = 0.5 * (c - b);
+        if m.abs() <= tolerance || fb.abs().to_bits() <= 1 {
+            return Ok(b);
+        }
+        if e.abs() < tolerance || fa.abs() <= fb.abs() {
+            d = m;
+            e = d;
+        } else {
+            let s = fb / fa;
+            let (mut numerator, mut denominator) = if a == c {
+                (2.0 * m * s, 1.0 - s)
+            } else {
+                let q = fa / fc;
+                let r = fb / fc;
+                (
+                    s * (2.0 * m * q * (q - r) - (b - a) * (r - 1.0)),
+                    (q - 1.0) * (r - 1.0) * (s - 1.0),
+                )
+            };
+            if numerator > 0.0 {
+                denominator = -denominator;
+            } else {
+                numerator = -numerator;
+            }
+            let last = e;
+            e = d;
+            if numerator >= 1.5 * m * denominator - (tolerance * denominator).abs()
+                || numerator >= (0.5 * last * denominator).abs()
+            {
+                d = m;
+                e = d;
+            } else {
+                d = numerator / denominator;
+            }
+        }
+        (a, fa) = (b, fb);
+        if d.abs() > tolerance {
+            b += d;
+        } else if m > 0.0 {
+            b += tolerance;
+        } else {
+            b -= tolerance;
+        }
+        fb = objective(b)?;
+        if (fb > 0.0 && fc > 0.0) || (fb <= 0.0 && fc <= 0.0) {
+            (c, fc) = (a, fa);
+            d = b - a;
+            e = d;
+        }
+    }
+    Err(MathError::NoConvergence)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

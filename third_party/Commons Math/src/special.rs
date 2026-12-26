@@ -3,6 +3,128 @@
 use crate::error::MathError;
 use crate::logarithm::{ln, ln1p};
 pub use crate::logarithm::{log10, natural_log};
+
+/// Gamma.logGamma for positive real shapes, with the branch points and
+/// Lanczos coefficients of Apache Commons Math 3.6.1.
+#[allow(clippy::excessive_precision)]
+pub fn log_gamma(x: f64) -> f64 {
+    const LANCZOS: [f64; 15] = [
+        0.99999999999999709182,
+        57.156235665862923517,
+        -59.597960355475491248,
+        14.136097974741747174,
+        -0.49191381609762019978,
+        3.3994649984811888699e-5,
+        4.6523628927048575665e-5,
+        -9.8374475304879564677e-5,
+        1.5808870322491248884e-4,
+        -2.1026444172410488319e-4,
+        2.1743961811521264320e-4,
+        -1.6431810653676389022e-4,
+        8.4418223983852743293e-5,
+        -2.6190838401581408670e-5,
+        3.6899182659531622704e-6,
+    ];
+    if x.is_nan() || x <= 0.0 {
+        return f64::NAN;
+    }
+    if x < 0.5 {
+        return log_gamma_1p(x) - ln(x);
+    }
+    if x <= 2.5 {
+        return log_gamma_1p((x - 0.5) - 0.5);
+    }
+    if x <= 8.0 {
+        let n = (x - 1.5).floor() as i32;
+        let mut prod = 1.0;
+        for i in 1..=n {
+            prod *= x - f64::from(i);
+        }
+        return log_gamma_1p(x - f64::from(n + 1)) + ln(prod);
+    }
+    let mut sum = 0.0;
+    for i in (1..LANCZOS.len()).rev() {
+        sum += LANCZOS[i] / (x + i as f64);
+    }
+    let tmp = x + 607.0 / 128.0 + 0.5;
+    (x + 0.5) * ln(tmp) - tmp + 0.5 * ln(std::f64::consts::TAU) + ln((sum + LANCZOS[0]) / x)
+}
+
+/// logGamma1p via NSWC's two rational approximations to invGamma1pm1.
+/// Evaluation order matters on both sides of t=0.
+#[allow(clippy::excessive_precision)]
+fn log_gamma_1p(x: f64) -> f64 {
+    -ln1p(inv_gamma_1pm1(x))
+}
+
+#[allow(clippy::excessive_precision)]
+fn inv_gamma_1pm1(x: f64) -> f64 {
+    const B: [f64; 9] = [
+        1.0,
+        2.03610414066806987300e-1,
+        2.66205348428949217746e-2,
+        4.93944979382446875238e-4,
+        -8.51419432440314906588e-6,
+        -6.43045481779353022248e-6,
+        9.92641840672773722196e-7,
+        -6.07761895722825260739e-8,
+        1.95755836614639731882e-10,
+    ];
+    const P: [f64; 7] = [
+        6.116095104481415817861e-9,
+        6.871674113067198736152e-9,
+        6.820161668496170657918e-10,
+        4.686843322948848031080e-11,
+        1.572833027710446286995e-12,
+        -1.249441572276366213222e-13,
+        4.343529937408594255178e-15,
+    ];
+    const Q: [f64; 5] = [
+        1.0,
+        3.056961078365221025009e-1,
+        5.464213086042296536016e-2,
+        4.956830093825887312020e-3,
+        2.692369466186361192876e-4,
+    ];
+    const C: [f64; 13] = [
+        -6.55878071520253881077019515145390e-1,
+        -4.20026350340952355290039348754298e-2,
+        1.66538611382291489501700795102105e-1,
+        -4.21977345555443367482083012891874e-2,
+        -9.62197152787697356211492167234820e-3,
+        7.21894324666309954239501034044657e-3,
+        -1.16516759185906511211397108401839e-3,
+        -2.15241674114950972815729963053648e-4,
+        1.28050282388116186153198626328164e-4,
+        -2.01348547807882386556893914210218e-5,
+        -1.25049348214267065734535947383309e-6,
+        1.13302723198169588237412962033074e-6,
+        -2.05633841697760710345015413002057e-7,
+    ];
+    let t = if x <= 0.5 { x } else { (x - 0.5) - 0.5 };
+    let horner = |coefficients: &[f64], start: f64| {
+        coefficients.iter().rev().fold(start, |acc, &c| c + t * acc)
+    };
+    if t < 0.0 {
+        let a = 6.11609510448141581788e-9 + t * 6.24730830116465516210e-9;
+        let c = -0.422784335098467139393487909917598 + t * horner(&C, a / horner(&B, 0.0));
+        if x > 0.5 {
+            t * c / x
+        } else {
+            x * ((c + 0.5) + 0.5)
+        }
+    } else {
+        // Binary64 value of Commons Math's 0.577215664901532860606512090082402.
+        const C0: f64 = f64::from_bits(0x3fe2_788c_fc6f_b619);
+        let c = C0 + t * horner(&C, horner(&P, 0.0) / horner(&Q, 0.0));
+        if x > 0.5 {
+            (t / x) * ((c - 0.5) - 0.5)
+        } else {
+            x * c
+        }
+    }
+}
+
 const EPSILON: f64 = 1e-14;
 // Stirling remainder coefficients in the scaling of Apache's Beta.DELTA.
 const DELTA: [f64; 15] = [
@@ -118,6 +240,16 @@ fn fraction(initial: f64, coeff: impl Fn(i32) -> (f64, f64)) -> Result<f64, Math
 }
 /// Regularized incomplete beta I_x(a,b) for positive integer shapes.
 pub fn regularized_beta(x: f64, a: u32, b: u32) -> Result<f64, MathError> {
+    integer_beta(x, a, b, f64::exp)
+}
+
+/// GATK 4.7's bundled Commons Math 3.5 uses FastMath.exp. Keep this
+/// path separate from the existing BinomialDistribution implementation.
+pub fn regularized_beta_35(x: f64, a: u32, b: u32) -> Result<f64, MathError> {
+    integer_beta(x, a, b, fast_exp_35)
+}
+
+fn integer_beta(x: f64, a: u32, b: u32, exp: fn(f64) -> f64) -> Result<f64, MathError> {
     if a == 0 || b == 0 || !(0.0..=1.0).contains(&x) {
         return Ok(f64::NAN);
     }
@@ -126,9 +258,18 @@ pub fn regularized_beta(x: f64, a: u32, b: u32) -> Result<f64, MathError> {
     }
     let (af, bf) = (f64::from(a), f64::from(b));
     if x > (af + 1.) / (2. + bf + af) && (1. - x) <= (bf + 1.) / (2. + bf + af) {
-        return Ok(1. - regularized_beta(1. - x, b, a)?);
+        return Ok(1. - integer_beta(1. - x, b, a, exp)?);
     }
-    let (a, b) = (af, bf);
+    beta_fraction(x, af, bf, log_beta(af, bf), exp)
+}
+
+fn beta_fraction(
+    x: f64,
+    a: f64,
+    b: f64,
+    log_normalization: f64,
+    exp: fn(f64) -> f64,
+) -> Result<f64, MathError> {
     let cf = fraction(1., |i| {
         let m = f64::from(i / 2);
         let t = a + 2. * m;
@@ -139,7 +280,145 @@ pub fn regularized_beta(x: f64, a: u32, b: u32) -> Result<f64, MathError> {
         };
         (1., num)
     })?;
-    Ok((a * ln(x) + b * ln1p(-x) - ln(a) - log_beta(a, b)).exp() / cf)
+    Ok(exp(a * ln(x) + b * ln1p(-x) - ln(a) - log_normalization) / cf)
+}
+
+/// FastMath.log used by the copy-ratio likelihood cache.
+pub fn fast_log_35(x: f64) -> f64 {
+    ln(x)
+}
+
+/// FastMath.exp(x, 0, null) for the GATK 4.7 Commons Math 3.5 path.
+/// Build the split anchors once instead of importing a second literal table.
+/// Both the table high parts and the final polynomial use the original
+/// rounding points, which matter for the subsequent 1 - CDF subtraction.
+pub fn fast_exp_35(x: f64) -> f64 {
+    use std::sync::OnceLock;
+    type Pair = (f64, f64);
+    fn split((hi, lo): Pair) -> Pair {
+        let scale = if hi > 1e298 {
+            1.0 / 1073741824.0
+        } else {
+            1073741824.0
+        };
+        let part = if hi > 1e298 {
+            (hi + hi * scale - hi) / scale
+        } else {
+            (hi + hi * scale) - hi * scale
+        };
+        (part, hi - part + lo)
+    }
+    fn multiply((a, b): Pair, (c, d): Pair) -> Pair {
+        let p = a * c;
+        let err = a.mul_add(c, -p) + (a * d + b * c);
+        let sum = p + err;
+        (sum, err - (sum - p))
+    }
+    static INTEGERS: OnceLock<Vec<Pair>> = OnceLock::new();
+    static FRACTIONS: OnceLock<Vec<Pair>> = OnceLock::new();
+    if x.is_nan() {
+        return x;
+    }
+    if x < -746.0 {
+        return 0.0;
+    }
+    let mut n = x as i32;
+    if n < -709 {
+        return fast_exp_35(x + 40.19140625) / 285040095144011776.0;
+    }
+    if n == -709 {
+        return fast_exp_35(x + 1.494140625) / 4.455505956692757;
+    }
+    if n > 709 {
+        return f64::INFINITY;
+    }
+    if x < 0.0 {
+        n -= 1;
+    }
+    let integers = INTEGERS.get_or_init(|| {
+        let mut result = vec![(1.0, 0.0); 1419];
+        let mut pos = (1.0, 0.0);
+        let mut neg = (1.0, 0.0);
+        for i in 1..=709 {
+            pos = multiply(pos, (std::f64::consts::E, 1.4456468917292502e-16));
+            neg = multiply(neg, (0.36787944117144233, -1.2428753672788363e-17));
+            result[709 + i] = split(pos);
+            result[709 - i] = split(neg);
+        }
+        result
+    });
+    let fractions = FRACTIONS.get_or_init(|| {
+        (0..=1024)
+            .map(|k| {
+                // Taylor sum through 1/19!, the endpoint of FastMathCalc.slowexp.
+                // Each term is a 110-bit binary fixed-point number.
+                const ONE: i128 = 1 << 110;
+                let mut term = ONE;
+                let mut sum = ONE;
+                for i in 1..=19 {
+                    term = term * k / (1024 * i);
+                    sum += term;
+                }
+                let hi = sum as f64 / ONE as f64;
+                let lo = (sum - (hi * ONE as f64) as i128) as f64 / ONE as f64;
+                split((hi, lo))
+            })
+            .collect()
+    });
+    let k = ((x - f64::from(n)) * 1024.0) as usize;
+    let eps = x - (f64::from(n) + k as f64 / 1024.0);
+    let mut z = 0.04168701738764507;
+    for c in [
+        0.1666666505023083,
+        0.5000000000042687,
+        1.0,
+        -3.940510424527919e-20,
+    ] {
+        z = z * eps + c;
+    }
+    let (a, b) = integers[(709 + n) as usize];
+    let (c, d) = fractions[k];
+    let high = a * c;
+    let low = a * d + b * c + b * d;
+    if (high + low).is_infinite() {
+        return f64::INFINITY;
+    }
+    (high + low) * z + low + high
+}
+
+/// Gamma.gamma in the small positive domain used by Beta.logBeta when
+/// the smaller shape is one half and the larger is below ten.
+fn small_gamma(mut x: f64) -> f64 {
+    if x < 1.0 {
+        return 1.0 / (x * (1.0 + inv_gamma_1pm1(x)));
+    }
+    let mut prod = 1.0;
+    while x > 2.5 {
+        x -= 1.0;
+        prod *= x;
+    }
+    prod / (1.0 + inv_gamma_1pm1(x - 1.0))
+}
+
+/// I_x(df/2, 1/2), including the complementary continued fraction.
+pub(crate) fn student_beta(x: f64, df: f64) -> Result<f64, MathError> {
+    if !(0.0..=1.0).contains(&x) {
+        return Ok(f64::NAN);
+    }
+    if x == 0.0 || x == 1.0 {
+        return Ok(x);
+    }
+    let a = 0.5 * df;
+    let lb = if a >= 10.0 {
+        log_gamma(0.5) + log_gamma_ratio(0.5, a)
+    } else {
+        ln(small_gamma(0.5) * small_gamma(a) / small_gamma(a + 0.5))
+    };
+    if x > (a + 1.0) / (2.5 + a) && 1.0 - x <= 1.5 / (2.5 + a) {
+        Ok(1.0 - beta_fraction(1.0 - x, 0.5, a, lb, fast_exp_35)?)
+    } else {
+        beta_fraction(x, a, 0.5, lb, fast_exp_35)
+    }
 }
 // Gamma shapes from positive chi-square degrees of freedom are exact half-integers.
 fn log_gamma_half(df: usize) -> f64 {

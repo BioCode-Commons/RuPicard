@@ -15,6 +15,8 @@ module	jdk	third_party/JDK/src/java/lang/j_str.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/jls.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/long.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/math.rs	B4J
+module	jdk-private	third_party/JDK/src/java/lang/math_exp.rs	B4J
+module	jdk-private	third_party/JDK/src/java/lang/math_log10.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/object.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/throwable.rs	B4J
 module	jdk	third_party/JDK/src/java/util/arrays.rs	B4J
@@ -84,9 +86,11 @@ module	helpers	crates/core/src/helpers/hts_runfolder.rs	T33C
 module	helpers	crates/core/src/helpers/hts_batch.rs	T10
 module	math	third_party/Commons Math/src/combinatorics.rs	CommonsMath
 module	math	third_party/Commons Math/src/distribution.rs	CommonsMath
+module	inline	third_party/Commons Math/src/distribution.rs#saddle_point_expansion	CommonsMath
 module	math	third_party/Commons Math/src/error.rs	CommonsMath
 module	math	third_party/Commons Math/src/inference.rs	CommonsMath
 module	math	third_party/Commons Math/src/logarithm.rs	CommonsMath
+module	math	third_party/Commons Math/src/optim.rs	CommonsMath
 module	math	third_party/Commons Math/src/random.rs	CommonsMath
 module	math	third_party/Commons Math/src/special.rs	CommonsMath
 module	inline	third_party/JDK/src/java/lang/double.rs#rendering	B4J
@@ -106,6 +110,10 @@ module	htsjdk	third_party/HTSJDK/src/format_util.rs	HTSJDK
 module	htsjdk	third_party/HTSJDK/src/metrics_file.rs	HTSJDK
 module	htsjdk	third_party/HTSJDK/src/quality_util.rs	HTSJDK
 module	barclay	third_party/Barclay/src/help.rs	Barclay
+module	barclay	third_party/Barclay/src/argparser/command_line_argument_parser.rs	Barclay
+module	barclay	third_party/Barclay/src/argparser/command_line_exception.rs	Barclay
+module	barclay	third_party/Barclay/src/argparser/strict_boolean_converter.rs	Barclay
+module	barclay	third_party/Barclay/src/argparser/tagged_argument_parser.rs	Barclay
 module	gcs-nio	third_party/Google Cloud Storage NIO/src/path.rs	CloudStorageNIO
 module	commons-io	third_party/Commons IO/src/filename_utils.rs	CommonsIO
 module	lang	third_party/Commons Lang/src/string_utils.rs	CommonsLang

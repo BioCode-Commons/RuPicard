@@ -4,7 +4,7 @@ Each dependency reimplemented for RuPicard has one directory. The local Rust pac
 
 | Upstream dependency | Directory | Local Cargo package | Scope |
 |---|---|---|---|
-| Barclay 5.0.0 | [Barclay](Barclay/) | `rupicard-barclay` | Documentation metadata and typed callback values for Picard help |
+| Barclay 5.0.0 | [Barclay](Barclay/) | `rupicard-barclay` | Named arguments, tagged values, documentation metadata and typed callback values for Picard help |
 | Apache Commons IO | [Commons IO](Commons%20IO/) | `rupicard-commons-io` | Filename extension removal |
 | Apache Commons Lang | [Commons Lang](Commons%20Lang/) | `rupicard-commons-lang` | String emptiness and UTF-16 repetition |
 | Apache Commons Math 3.6.1 | [Commons Math](Commons%20Math/) | `commons-math` | Statistics, distributions, inference, random generation and numerical helpers |

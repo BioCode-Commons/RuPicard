@@ -8,5 +8,7 @@ mod j_str_uppercase;
 pub mod jls;
 pub mod long;
 pub mod math;
+mod math_exp;
+mod math_log10;
 pub mod object;
 pub mod throwable;

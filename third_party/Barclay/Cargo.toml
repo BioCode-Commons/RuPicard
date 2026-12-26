@@ -2,9 +2,9 @@
 name = "rupicard-barclay"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT AND BSD-3-Clause"
 publish.workspace = true
-description = "Typed Barclay documentation metadata for Picard help callbacks"
+description = "Barclay 5.0.0 named argument parsing and Picard help callbacks"
 
 [dependencies]
 rupicard-jdk = { path = "../JDK" }

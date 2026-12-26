@@ -2,4 +2,5 @@
 //! RuPicard crate `rupicard-barclay`.
 #![forbid(unsafe_code)]
 
+pub mod argparser;
 pub mod help;

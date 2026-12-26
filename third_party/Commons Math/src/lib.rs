@@ -7,5 +7,6 @@ pub mod distribution;
 pub mod error;
 pub mod inference;
 pub mod logarithm;
+pub mod optim;
 pub mod random;
 pub mod special;

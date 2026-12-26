@@ -65,7 +65,7 @@ impl Wide {
 }
 /// Use the odd series for 2*atanh((x-1)/(x+1)) where subtraction is exact.
 /// Accurate low bits matter when the normalization is repeated per base.
-pub(super) fn probability_log10(x: f64) -> f64 {
+pub fn probability_log10(x: f64) -> f64 {
     if !(0.99..=1.01).contains(&x) {
         return Log10::get_log_value(x);
     }
@@ -89,7 +89,7 @@ pub(super) fn probability_log10(x: f64) -> f64 {
 /// The grid is calculated once from ln(2). Polynomial coefficients are
 /// ln(2)^k/k! rounded to binary64, for k = 1 through 5. Powers in the
 /// subnormal and overflow regions keep the platform's special-case handling.
-pub(super) fn probability_pow10(x: f64) -> f64 {
+pub fn probability_pow10(x: f64) -> f64 {
     if x == 0. {
         return 1.;
     }

@@ -4,7 +4,7 @@
 //! `double`, `int` and `long`, `round(double)` and `sqrt`.
 //!
 //! Overloads carry the Rust type of their arguments as a suffix (`abs_i32`, `abs_f64`, ...).
-//! Transcendental functions (log, exp, pow, ...) are JVM calls and are not here.
+//! The native log10 path takes a processor-specific reciprocal estimator.
 //!
 //! NaN results (lead ruling L20): stock Java 17 returns different payloads for a signaling-NaN
 //! argument of `ceil`, `floor`, `min` and `max` depending on the execution tier (interpreter or
@@ -12,6 +12,9 @@
 //! return some NaN; vectors compare these results as "both NaN". A Picard observation of their raw
 //! bits (`Double.doubleToRawLongBits`) is audited per command.
 #![allow(non_snake_case)]
+
+pub use super::math_exp::{exp_f64, pow_two_f64};
+pub use super::math_log10::log10_with_reciprocal;
 
 /// `Math.abs(int)`: `abs(Integer.MIN_VALUE)` is `Integer.MIN_VALUE`.
 #[inline]
