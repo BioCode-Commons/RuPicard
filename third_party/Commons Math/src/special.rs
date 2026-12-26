@@ -288,6 +288,52 @@ pub fn fast_log_35(x: f64) -> f64 {
     ln(x)
 }
 
+/// Commons Math 3.5 FastMath.scalb for the scales used by hypot ([-1023, 1023]).
+/// In particular the -1023 case rounds a lost leading bit up, including at ties.
+fn scalb_for_hypot_35(d: f64, n: i32) -> f64 {
+    if n > -1023 {
+        return d * f64::from_bits(((n + 1023) as u64) << 52);
+    }
+    if d == 0.0 {
+        return d;
+    }
+    let bits = d.to_bits();
+    let sign = bits & (1u64 << 63);
+    let exponent = ((bits >> 52) & 0x7ff) as i32 + n;
+    let mantissa = bits & ((1u64 << 52) - 1);
+    if exponent > 0 {
+        return f64::from_bits(sign | ((exponent as u64) << 52) | mantissa);
+    }
+    if exponent <= -53 {
+        return f64::from_bits(sign);
+    }
+    let mantissa = mantissa | (1u64 << 52);
+    let round = (mantissa >> -exponent) & 1;
+    f64::from_bits(sign | ((mantissa >> (1 - exponent)) + round))
+}
+
+/// Preserve FastMath.hypot's two power-of-two scalings and square-root rounding.
+pub fn fast_hypot_35(x: f64, y: f64) -> f64 {
+    if x.is_infinite() || y.is_infinite() {
+        return f64::INFINITY;
+    }
+    if x.is_nan() || y.is_nan() {
+        return f64::NAN;
+    }
+    let exponent = |d: f64| ((d.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+    let (a, b) = (exponent(x), exponent(y));
+    if a > b + 27 {
+        return x.abs();
+    }
+    if b > a + 27 {
+        return y.abs();
+    }
+    let middle = (a + b) / 2;
+    let sx = scalb_for_hypot_35(x, -middle);
+    let sy = scalb_for_hypot_35(y, -middle);
+    scalb_for_hypot_35((sx * sx + sy * sy).sqrt(), middle)
+}
+
 /// FastMath.exp(x, 0, null) for the GATK 4.7 Commons Math 3.5 path.
 /// Build the split anchors once instead of importing a second literal table.
 /// Both the table high parts and the final polynomial use the original

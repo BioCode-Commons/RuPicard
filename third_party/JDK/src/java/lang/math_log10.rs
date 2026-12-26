@@ -1,6 +1,7 @@
-//! Binary64 log10 for use with an x86 reciprocal estimate. See the range
+//! Binary64 logarithms for use with an x86 reciprocal estimate. See the range
 //! reduction described in the OpenJDK 17 x86 Math.log10 algorithm notes:
 //! https://github.com/openjdk/jdk17u/blob/master/src/hotspot/cpu/x86/macroAssembler_x86_log10.cpp#L32-L46
+//! https://github.com/openjdk/jdk17u/blob/master/src/hotspot/cpu/x86/macroAssembler_x86_log.cpp#L35-L49
 //! The grid here is generated at compile time from rational arguments.
 //! The caller supplies the processor's reciprocal estimate, keeping the
 //! architecture-specific instruction outside this safe Rust crate.
@@ -25,6 +26,62 @@ const fn ln_ratio(a: i128, b: i128) -> i128 {
 }
 
 const LN_10: i128 = 3 * ln_ratio(2, 1) + ln_ratio(5, 4);
+
+// Split ln(256/k) on a 2^-43 grid. The high terms in the integer
+// exponent product and table sum then add exactly for normal inputs.
+const NATURAL: [(f64, f64); 129] = {
+    let mut entries = [(0.0, 0.0); 129];
+    let mut i = 0;
+    let step = 1i128 << (PRECISION - 43);
+    while i < entries.len() {
+        let y = ln_ratio(256, 128 + i as i128);
+        let high = (y + step / 2) / step * step;
+        entries[i] = (high as f64 / ONE as f64, (y - high) as f64 / ONE as f64);
+        i += 1;
+    }
+    entries
+};
+
+/// Math.log using the Java 17 x86-64 reciprocal grid. The input to the
+/// estimator is the truncated binary32 mantissa, always in [1, 2).
+#[inline]
+pub fn log_with_reciprocal(x: f64, reciprocal: impl FnOnce(f32) -> f32) -> f64 {
+    if x == 1.0 {
+        return 0.0;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x < 0.0 {
+        return f64::NAN;
+    }
+    if !x.is_finite() {
+        return x + x;
+    }
+    let (bits, bias) = if x < f64::MIN_POSITIVE {
+        ((x * (1u64 << 54) as f64).to_bits(), 1023 + 54)
+    } else {
+        (x.to_bits(), 1023)
+    };
+    let exponent = ((bits >> 52) as i32 - bias) as f64;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let m = f64::from_bits(1.0f64.to_bits() | fraction);
+    let short = f32::from_bits(1.0f32.to_bits() | (fraction >> 29) as u32);
+    let k = (reciprocal(short) * 256.0 + 0.5).clamp(128.0, 256.0) as usize;
+    let (hi, lo) = NATURAL[k - 128];
+    let r = m.mul_add(k as f64 / 256.0, -1.0);
+    let base = exponent * NATURAL[0].0 + hi;
+    let head = base + r;
+    let carry = (base - head) + r;
+    let tail = exponent * NATURAL[0].1 + lo;
+    // Seventh-degree log1p on the reduced interval. Keep the terms of
+    // orders 2..4 and 5..7 separate until the final compensated sum.
+    let square = r * r;
+    let fourth = square * square;
+    let low = (r * (1.0 / 3.0) - 0.5) - square * 0.25;
+    let high = (0.2 - r * 0.16666772842235003) * r + (r * (1.0 / 7.0)) * square;
+    head + (((carry + tail) + high * fourth) + low * square)
+}
 
 const fn split_log10(a: i128, b: i128) -> (f64, f64) {
     let mut rem = ln_ratio(a, b);

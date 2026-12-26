@@ -14,7 +14,7 @@
 #![allow(non_snake_case)]
 
 pub use super::math_exp::{exp_f64, pow_two_f64};
-pub use super::math_log10::log10_with_reciprocal;
+pub use super::math_log10::{log_with_reciprocal, log10_with_reciprocal};
 
 /// `Math.abs(int)`: `abs(Integer.MIN_VALUE)` is `Integer.MIN_VALUE`.
 #[inline]

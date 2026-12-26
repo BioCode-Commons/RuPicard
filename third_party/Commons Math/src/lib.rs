@@ -6,6 +6,7 @@ pub mod combinatorics;
 pub mod distribution;
 pub mod error;
 pub mod inference;
+pub mod linear;
 pub mod logarithm;
 pub mod optim;
 pub mod random;

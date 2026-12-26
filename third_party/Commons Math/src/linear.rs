@@ -1,0 +1,331 @@
+// Adapted in Rust from Apache Commons Math 3.5, SingularValueDecomposition.java.
+// See LICENSE.txt and NOTICE.txt.
+//! Compact SVD for the Commons Math 3.5 kernel approximation used in GATK.
+#![allow(non_snake_case)]
+use crate::special::fast_hypot_35 as hypot;
+
+pub struct SingularValueDecomposition {
+    singularValues: Vec<f64>,
+    cachedU: Vec<Vec<f64>>,
+    cachedV: Vec<Vec<f64>>,
+}
+
+const EPS: f64 = f64::EPSILON;
+const TINY: f64 = f64::from_bits((1023_u64 - 966) << 52);
+
+fn rotate(matrix: &mut [Vec<f64>], j: usize, k: usize, cs: f64, sn: f64) {
+    for row in matrix {
+        let t = cs * row[j] + sn * row[k];
+        row[k] = -sn * row[j] + cs * row[k];
+        row[j] = t;
+    }
+}
+
+impl SingularValueDecomposition {
+    /// Take ownership of Array2DRowRealMatrix.getData()'s private working copy.
+    pub fn new(mut a: Vec<Vec<f64>>) -> Result<Self, &'static str> {
+        let rows = a.len();
+        let columns = a.first().map_or(0, Vec::len);
+        if rows == 0 || columns == 0 {
+            return Err("Matrix must have at least one row and one column.");
+        }
+        if a.iter().any(|r| r.len() != columns) {
+            return Err("Inconsistent matrix row dimensions.");
+        }
+        let transposed = rows < columns;
+        if transposed {
+            a = (0..columns)
+                .map(|j| a.iter().map(|r| r[j]).collect())
+                .collect();
+        }
+        let (m, n) = (a.len(), a[0].len());
+        let mut s = vec![0.; n];
+        let mut u = vec![vec![0.; n]; m];
+        let mut v = vec![vec![0.; n]; n];
+        let mut e = vec![0.; n];
+        let mut work = vec![0.; m];
+        let nct = (m - 1).min(n);
+        let nrt = n.saturating_sub(2);
+
+        // Bidiagonal reduction. Accumulate each norm one entry at a time.
+        for k in 0..nct.max(nrt) {
+            if k < nct {
+                s[k] = 0.;
+                for row in &a[k..] {
+                    s[k] = hypot(s[k], row[k]);
+                }
+                if s[k] != 0. {
+                    if a[k][k] < 0. {
+                        s[k] = -s[k];
+                    }
+                    for row in &mut a[k..] {
+                        row[k] /= s[k];
+                    }
+                    a[k][k] += 1.;
+                }
+                s[k] = -s[k];
+            }
+            for j in k + 1..n {
+                if k < nct && s[k] != 0. {
+                    let mut t = 0.;
+                    for row in &a[k..] {
+                        t += row[k] * row[j];
+                    }
+                    t = -t / a[k][k];
+                    for row in &mut a[k..] {
+                        row[j] += t * row[k];
+                    }
+                }
+                e[j] = a[k][j];
+            }
+            if k < nct {
+                for i in k..m {
+                    u[i][k] = a[i][k];
+                }
+            }
+            if k < nrt {
+                e[k] = 0.;
+                for i in k + 1..n {
+                    e[k] = hypot(e[k], e[i]);
+                }
+                if e[k] != 0. {
+                    if e[k + 1] < 0. {
+                        e[k] = -e[k];
+                    }
+                    let divisor = e[k];
+                    for entry in &mut e[k + 1..] {
+                        *entry /= divisor;
+                    }
+                    e[k + 1] += 1.;
+                }
+                e[k] = -e[k];
+                if k + 1 < m && e[k] != 0. {
+                    work[k + 1..].fill(0.);
+                    for j in k + 1..n {
+                        for i in k + 1..m {
+                            work[i] += e[j] * a[i][j];
+                        }
+                    }
+                    for j in k + 1..n {
+                        let t = -e[j] / e[k + 1];
+                        for i in k + 1..m {
+                            a[i][j] += t * work[i];
+                        }
+                    }
+                }
+                for i in k + 1..n {
+                    v[i][k] = e[i];
+                }
+            }
+        }
+        let mut p = n;
+        if nct < n {
+            s[nct] = a[nct][nct];
+        }
+        if nrt + 1 < p {
+            e[nrt] = a[nrt][p - 1];
+        }
+        e[p - 1] = 0.;
+
+        for (j, row) in u.iter_mut().enumerate().take(n).skip(nct) {
+            row[j] = 1.;
+        }
+        for k in (0..nct).rev() {
+            if s[k] != 0. {
+                for j in k + 1..n {
+                    let mut t = 0.;
+                    for row in &u[k..] {
+                        t += row[k] * row[j];
+                    }
+                    t = -t / u[k][k];
+                    for row in &mut u[k..] {
+                        row[j] += t * row[k];
+                    }
+                }
+                for row in &mut u[k..] {
+                    row[k] = -row[k];
+                }
+                u[k][k] += 1.;
+                for row in &mut u[..k.saturating_sub(1)] {
+                    row[k] = 0.;
+                }
+            } else {
+                for row in &mut u {
+                    row[k] = 0.;
+                }
+                u[k][k] = 1.;
+            }
+        }
+        for k in (0..n).rev() {
+            if k < nrt && e[k] != 0. {
+                for j in k + 1..n {
+                    let mut t = 0.;
+                    for row in &v[k + 1..] {
+                        t += row[k] * row[j];
+                    }
+                    t = -t / v[k + 1][k];
+                    for row in &mut v[k + 1..] {
+                        row[j] += t * row[k];
+                    }
+                }
+            }
+            for row in &mut v {
+                row[k] = 0.;
+            }
+            v[k][k] = 1.;
+        }
+
+        let pp = p - 1;
+        while p > 0 {
+            // k is already one past the negligible superdiagonal element.
+            let mut k = p - 1;
+            while k > 0 {
+                let threshold = TINY + EPS * (s[k - 1].abs() + s[k].abs());
+                // Deliberately terminate on NaN as in MATH-947.
+                if e[k - 1].abs().partial_cmp(&threshold) != Some(std::cmp::Ordering::Greater) {
+                    e[k - 1] = 0.;
+                    break;
+                }
+                k -= 1;
+            }
+            let kase = if k == p - 1 {
+                4
+            } else {
+                let mut ks = p;
+                while ks > k {
+                    let j = ks - 1;
+                    let t = e[j].abs() + if j != k { e[j - 1].abs() } else { 0. };
+                    if s[j].abs() <= TINY + EPS * t {
+                        s[j] = 0.;
+                        break;
+                    }
+                    ks -= 1;
+                }
+                if ks == k {
+                    3
+                } else if ks == p {
+                    1
+                } else {
+                    k = ks;
+                    2
+                }
+            };
+            match kase {
+                1 => {
+                    let mut f = e[p - 2];
+                    e[p - 2] = 0.;
+                    for j in (k..p - 1).rev() {
+                        let t = hypot(s[j], f);
+                        let (cs, sn) = (s[j] / t, f / t);
+                        s[j] = t;
+                        if j != k {
+                            f = -sn * e[j - 1];
+                            e[j - 1] *= cs;
+                        }
+                        rotate(&mut v, j, p - 1, cs, sn);
+                    }
+                }
+                2 => {
+                    let mut f = e[k - 1];
+                    e[k - 1] = 0.;
+                    for j in k..p {
+                        let t = hypot(s[j], f);
+                        let (cs, sn) = (s[j] / t, f / t);
+                        s[j] = t;
+                        f = -sn * e[j];
+                        e[j] *= cs;
+                        rotate(&mut u, j, k - 1, cs, sn);
+                    }
+                }
+                3 => {
+                    let scale = s[p - 1]
+                        .abs()
+                        .max(s[p - 2].abs())
+                        .max(e[p - 2].abs())
+                        .max(s[k].abs())
+                        .max(e[k].abs());
+                    let sp = s[p - 1] / scale;
+                    let spm1 = s[p - 2] / scale;
+                    let epm1 = e[p - 2] / scale;
+                    let sk = s[k] / scale;
+                    let ek = e[k] / scale;
+                    let b = ((spm1 + sp) * (spm1 - sp) + epm1 * epm1) / 2.;
+                    let c = (sp * epm1) * (sp * epm1);
+                    let mut shift = 0.;
+                    if b != 0. || c != 0. {
+                        shift = (b * b + c).sqrt();
+                        if b < 0. {
+                            shift = -shift;
+                        }
+                        shift = c / (b + shift);
+                    }
+                    let mut f = (sk + sp) * (sk - sp) + shift;
+                    let mut g = sk * ek;
+                    for j in k..p - 1 {
+                        let t = hypot(f, g);
+                        let (cs, sn) = (f / t, g / t);
+                        if j != k {
+                            e[j - 1] = t;
+                        }
+                        f = cs * s[j] + sn * e[j];
+                        e[j] = cs * e[j] - sn * s[j];
+                        g = sn * s[j + 1];
+                        s[j + 1] *= cs;
+                        rotate(&mut v, j, j + 1, cs, sn);
+                        let t = hypot(f, g);
+                        let (cs, sn) = (f / t, g / t);
+                        s[j] = t;
+                        f = cs * e[j] + sn * s[j + 1];
+                        s[j + 1] = -sn * e[j] + cs * s[j + 1];
+                        g = sn * e[j + 1];
+                        e[j + 1] *= cs;
+                        if j < m - 1 {
+                            rotate(&mut u, j, j + 1, cs, sn);
+                        }
+                    }
+                    e[p - 2] = f;
+                }
+                _ => {
+                    if s[k] <= 0. {
+                        s[k] = if s[k] < 0. { -s[k] } else { 0. };
+                        for row in &mut v {
+                            row[k] = -row[k];
+                        }
+                    }
+                    while k < pp {
+                        if s[k] >= s[k + 1] {
+                            break;
+                        }
+                        s.swap(k, k + 1);
+                        for row in &mut v {
+                            row.swap(k, k + 1);
+                        }
+                        for row in &mut u {
+                            row.swap(k, k + 1);
+                        }
+                        k += 1;
+                    }
+                    p -= 1;
+                }
+            }
+        }
+        if transposed {
+            std::mem::swap(&mut u, &mut v);
+        }
+        Ok(Self {
+            singularValues: s,
+            cachedU: u,
+            cachedV: v,
+        })
+    }
+
+    pub fn getSingularValues(&self) -> &[f64] {
+        &self.singularValues
+    }
+    pub fn getU(&self) -> &[Vec<f64>] {
+        &self.cachedU
+    }
+    pub fn getV(&self) -> &[Vec<f64>] {
+        &self.cachedV
+    }
+}

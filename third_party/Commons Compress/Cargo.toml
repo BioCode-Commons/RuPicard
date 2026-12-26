@@ -1,0 +1,10 @@
+[package]
+name = "rupicard-commons-compress"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+description = "The Commons Compress 1.26.2 BZip2 writer used for CRAM streams"
+
+[lints]
+workspace = true

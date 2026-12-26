@@ -7,6 +7,7 @@ rupicard-jdk	third_party/JDK/Cargo.toml
 rupicard-model	crates/model/Cargo.toml
 rupicard	crates/rupicard/Cargo.toml
 rupicard-spi	crates/spi/Cargo.toml
+rupicard-commons-compress	third_party/Commons Compress/Cargo.toml
 commons-math	third_party/Commons Math/Cargo.toml
 rupicard-barclay	third_party/Barclay/Cargo.toml
 rupicard-commons-io	third_party/Commons IO/Cargo.toml

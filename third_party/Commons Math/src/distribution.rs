@@ -1,6 +1,34 @@
 // Adapted in Rust from Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.
 //! Binomial inverse-CDF sampling and hypergeometric log probabilities.
 use crate::{error::MathError, random::RandomGenerator, special::regularized_beta};
+
+/// NormalDistribution.density from Apache Commons Math 3.5. The bandwidth
+/// is shared by all pairs in a GATK kernel, while the mean varies per row.
+#[derive(Clone, Copy)]
+pub struct NormalDensity35 {
+    sd: f64,
+    log_sd_plus_half_log_2pi: f64,
+}
+
+impl NormalDensity35 {
+    pub fn new(sd: f64) -> Result<Self, &'static str> {
+        use crate::special::fast_log_35;
+        if sd <= 0. {
+            return Err("Standard deviation must be positive.");
+        }
+        Ok(Self {
+            sd,
+            log_sd_plus_half_log_2pi: fast_log_35(sd)
+                + 0.5 * fast_log_35(2. * std::f64::consts::PI),
+        })
+    }
+
+    pub fn density(&self, mean: f64, x: f64) -> f64 {
+        let z = (x - mean) / self.sd;
+        crate::special::fast_exp_35(-0.5 * z * z - self.log_sd_plus_half_log_2pi)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct BinomialDistribution {
     n: i32,

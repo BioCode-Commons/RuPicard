@@ -89,6 +89,7 @@ module	math	third_party/Commons Math/src/distribution.rs	CommonsMath
 module	inline	third_party/Commons Math/src/distribution.rs#saddle_point_expansion	CommonsMath
 module	math	third_party/Commons Math/src/error.rs	CommonsMath
 module	math	third_party/Commons Math/src/inference.rs	CommonsMath
+module	math	third_party/Commons Math/src/linear.rs	CommonsMath
 module	math	third_party/Commons Math/src/logarithm.rs	CommonsMath
 module	math	third_party/Commons Math/src/optim.rs	CommonsMath
 module	math	third_party/Commons Math/src/random.rs	CommonsMath
@@ -144,3 +145,7 @@ module	jdk	third_party/JDK/src/java/util/comparator_tree.rs	B4J
 module	jdk	third_party/JDK/src/java/util/tim_sort.rs	B4J
 macro	crates/core/src/picard/analysis/abstract_wgs_metrics_collector.rs	impl_collector	T19
 module	jdk	third_party/JDK/src/java/util/insertion_map.rs	B4J
+module	commons-compress	third_party/Commons Compress/src/block_sort.rs	CommonsCompress
+module	commons-compress	third_party/Commons Compress/src/bzip2_compressor_output_stream.rs	CommonsCompress
+module	commons-compress	third_party/Commons Compress/src/constants.rs	CommonsCompress
+module	commons-compress	third_party/Commons Compress/src/crc.rs	CommonsCompress

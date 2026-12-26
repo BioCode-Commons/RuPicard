@@ -1222,6 +1222,10 @@ name = "rupicard-boundary"
 version = "0.0.0"
 
 [[package]]
+name = "rupicard-commons-compress"
+version = "0.0.0"
+
+[[package]]
 name = "rupicard-commons-io"
 version = "0.0.0"
 

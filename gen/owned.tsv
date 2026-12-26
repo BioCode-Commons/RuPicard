@@ -560,12 +560,17 @@ third_party/Barclay/src/argparser/command_line_exception.rs	module:barclay	Barcl
 third_party/Barclay/src/argparser/strict_boolean_converter.rs	module:barclay	Barclay
 third_party/Barclay/src/argparser/tagged_argument_parser.rs	module:barclay	Barclay
 third_party/Barclay/src/help.rs	module:barclay	Barclay
+third_party/Commons Compress/src/block_sort.rs	module:commons-compress	CommonsCompress
+third_party/Commons Compress/src/bzip2_compressor_output_stream.rs	module:commons-compress	CommonsCompress
+third_party/Commons Compress/src/constants.rs	module:commons-compress	CommonsCompress
+third_party/Commons Compress/src/crc.rs	module:commons-compress	CommonsCompress
 third_party/Commons IO/src/filename_utils.rs	module:commons-io	CommonsIO
 third_party/Commons Lang/src/string_utils.rs	module:lang	CommonsLang
 third_party/Commons Math/src/combinatorics.rs	module:math	CommonsMath
 third_party/Commons Math/src/distribution.rs	module:math	CommonsMath
 third_party/Commons Math/src/error.rs	module:math	CommonsMath
 third_party/Commons Math/src/inference.rs	module:math	CommonsMath
+third_party/Commons Math/src/linear.rs	module:math	CommonsMath
 third_party/Commons Math/src/logarithm.rs	module:math	CommonsMath
 third_party/Commons Math/src/optim.rs	module:math	CommonsMath
 third_party/Commons Math/src/random.rs	module:math	CommonsMath

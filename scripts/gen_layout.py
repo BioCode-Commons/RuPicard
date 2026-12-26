@@ -74,6 +74,7 @@ MODULES = "layout/modules.tsv"
 NATIVE = "layout/native.tsv"
 CRATES = {name: "crates/" + name for name in ("boundary", "core", "model", "rupicard", "spi")}
 CRATES.update({
+    "commons-compress": "third_party/Commons Compress",
     "commons-math": "third_party/Commons Math",
     "commons-io": "third_party/Commons IO",
     "commons-lang": "third_party/Commons Lang",
@@ -90,6 +91,7 @@ REGISTRY_RS = "crates/rupicard/src/registry.rs"
 AREAS = {
     "barclay": CRATES["barclay"] + "/",
     "gcs-nio": CRATES["gcs-nio"] + "/",
+    "commons-compress": CRATES["commons-compress"] + "/",
     "commons-io": CRATES["commons-io"] + "/",
     "lang": CRATES["commons-lang"] + "/",
     "zlib": CRATES["zlib"] + "/",
@@ -471,7 +473,7 @@ def plan(model):
             if crate == "core" and mparts[0] == "picard":
                 errs.append("%s: core/src/picard/ is mirrored from file rows only" % m["where"])
                 continue
-            add_child(crate, mparts[:-1], mparts[-1], "private-file" if m["area"] in ("jdk-private", "math-private", "zlib-private") else "file", src)
+            add_child(crate, mparts[:-1], mparts[-1], "private-file" if m["area"] in ("jdk-private", "math-private", "zlib-private", "commons-compress") else "file", src)
         else:
             roots[crate].append(m["path"])
 
@@ -527,6 +529,9 @@ def plan(model):
             body = "".join(out)
             if d == "":
                 doc = "//! RuPicard crate `%s`.\n" % ("rupicard" if crate == "rupicard" else "rupicard-" + crate)
+                if crate == "commons-compress":
+                    doc = "//! BZip2 stream writer ported from Apache Commons Compress 1.26.2. See LICENSE.txt and NOTICE.txt.\n"
+                    body += "\npub use bzip2_compressor_output_stream::BZip2CompressorOutputStream;\n"
                 if crate == "commons-math":
                     doc = "//! Standalone Rust subset of Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.\n"
                 root = FORBID_UNSAFE
