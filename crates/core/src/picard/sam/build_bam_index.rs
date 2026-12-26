@@ -5,8 +5,8 @@ use std::path::Path;
 
 use ruhtsjdk::htsjdk::samtools::util::FileExtensions;
 use ruhtsjdk::htsjdk::samtools::{
-    BAMIndexer, SAMException, SamInputResource, SamReader, SamReaderError, SamReaderFactoryError,
-    SamReaderFactoryOption, SamReaderType, SortOrder, ValidationStringency,
+    BAMIndexer, FactorySamReader, SAMException, SamInputResource, SamReader, SamReaderError,
+    SamReaderFactoryError, SamReaderFactoryOption, SamReaderType, SortOrder, ValidationStringency,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -108,7 +108,7 @@ fn path_text(path: &JavaString) -> Result<String, Fault> {
 
 fn create_index<T: Transport>(
     ch: &mut Channel<T>,
-    bam: &mut dyn SamReader<'_>,
+    bam: &mut FactorySamReader<'_>,
     output: &JavaString,
 ) -> Result<(), Fault> {
     let header = bam
@@ -216,11 +216,13 @@ impl BuildBamIndex {
         let _ = bam.close();
         Ok(())
     }
-    fn index_records(bam: &mut dyn SamReader<'_>, path: &str) -> Result<(), SamReaderError> {
+    fn index_records(bam: &mut FactorySamReader<'_>, path: &str) -> Result<(), SamReaderError> {
         let header = bam.getFileHeader().expect("checked open BAM header");
         let mut indexer = BAMIndexer::fromFile(path, header)?;
-        for record in bam.iterator()? {
-            indexer.processAlignment(&record?)?;
+        // The factory supplies compact BAM rows where decoding is provably
+        // unnecessary and retains the normal decoder for all other records.
+        for row in bam.index_records()? {
+            indexer.processInput(&row?)?;
         }
         Ok(indexer.finish()?)
     }
