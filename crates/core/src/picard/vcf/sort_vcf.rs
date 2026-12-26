@@ -5,7 +5,7 @@ use crate::picard::cmdline::command_line_program::{NativeResult, check_files, lo
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMSequenceDictionary, SamReaderFactory, ValidationStringency,
-        util::{IOUtil, SortingCollection, SortingError},
+        util::{IOUtil, SortingCollection, SortingCollectionCodec, SortingError},
     },
     variant::{
         variantcontext::{
@@ -15,7 +15,15 @@ use ruhtsjdk::htsjdk::{
         vcf::{VCFFileReader, VCFHeader, VCFHeaderLineError, VCFReader, VCFRecordCodec, VCFUtils},
     },
 };
-use std::{cell::Cell, fs, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    fs,
+    io::{self, Read, Write},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 pub struct SortVcf {
     pub create_index: bool,
@@ -28,10 +36,54 @@ impl Default for SortVcf {
     }
 }
 
-type Compare = Box<dyn Fn(&VariantContext, &VariantContext) -> i32>;
+// Sort the dictionary rank and start instead of repeatedly hashing contig
+// names and moving entire VariantContexts. A missing rank is only an error
+// when the comparator actually examines the record.
+#[derive(Clone)]
+struct SortRecord {
+    key: Option<(i32, i32)>,
+    variant: Box<VariantContext>,
+}
+
+impl SortRecord {
+    fn new(variant: VariantContext, ranks: &HashMap<String, i32>) -> Self {
+        let key = ranks
+            .get(variant.getContig())
+            .map(|&rank| (rank, variant.getStart()));
+        Self {
+            key,
+            variant: Box::new(variant),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SortCodec {
+    inner: VCFRecordCodec,
+    ranks: Rc<HashMap<String, i32>>,
+}
+
+impl SortingCollectionCodec<SortRecord> for SortCodec {
+    fn setInputStream(&mut self, stream: &mut dyn Read) -> io::Result<()> {
+        self.inner.setInputStream(stream)
+    }
+
+    fn encode(&mut self, value: &SortRecord, stream: &mut dyn Write) -> io::Result<()> {
+        self.inner.encode(&value.variant, stream)
+    }
+
+    fn decode(&mut self, stream: &mut dyn Read) -> io::Result<Option<SortRecord>> {
+        Ok(self
+            .inner
+            .decode(stream)?
+            .map(|row| SortRecord::new(row, &self.ranks)))
+    }
+}
+
+type Compare = Box<dyn Fn(&SortRecord, &SortRecord) -> i32>;
 
 struct SortedOutput {
-    records: SortingCollection<VariantContext, VCFRecordCodec, Compare>,
+    records: SortingCollection<SortRecord, SortCodec, Compare>,
     failure: Rc<Cell<Option<VCFHeaderLineError>>>,
 }
 
@@ -146,15 +198,35 @@ impl SortVcf {
             SamReaderFactory::makeDefault().validationStringency() != ValidationStringency::STRICT;
         let codec = VCFRecordCodec::withMissingFields(Arc::clone(header), allow_missing)?;
         let order = header.getVCFRecordComparator()?;
+        let ranks: Rc<HashMap<_, _>> = Rc::new(
+            header
+                .getContigLines()
+                .into_iter()
+                .map(|line| (line.getID().to_owned(), line.getContigIndex()))
+                .collect(),
+        );
+        let codec = SortCodec {
+            inner: codec,
+            ranks: Rc::clone(&ranks),
+        };
         let failure = Rc::new(Cell::new(None));
         let reported = Rc::clone(&failure);
         // Equal starts remain equal. Stable in-memory runs and the spill
         // reader's run-number tie breaker preserve insertion order.
         let compare: Compare = Box::new(move |a, b| {
-            order.compare(a, b).unwrap_or_else(|error| {
-                reported.set(Some(error));
-                0
-            })
+            if let (Some((rank_a, start_a)), Some((rank_b, start_b))) = (a.key, b.key) {
+                return if rank_a == rank_b {
+                    start_a.wrapping_sub(start_b)
+                } else {
+                    rank_a.wrapping_sub(rank_b)
+                };
+            }
+            order
+                .compare(a.variant.as_ref(), b.variant.as_ref())
+                .unwrap_or_else(|error| {
+                    reported.set(Some(error));
+                    0
+                })
         });
         let directories = if tmp_dirs.is_empty() {
             vec![IOUtil::getDefaultTmpDir()]
@@ -169,7 +241,7 @@ impl SortVcf {
             SortingCollection::newInstanceFromPaths(codec, compare, max_records, directories)?;
         for mut reader in readers {
             for row in reader.iterator()? {
-                checked(&failure, records.add(row?))?;
+                checked(&failure, records.add(SortRecord::new(row?, &ranks)))?;
             }
             reader.close()?;
         }
@@ -196,7 +268,7 @@ impl SortVcf {
         // Java does this only after opening the output and writing its header.
         let rows = checked(&sorted.failure, sorted.records.iterator())?;
         for row in rows {
-            writer.add(checked(&sorted.failure, row)?)?;
+            writer.add(*checked(&sorted.failure, row)?.variant)?;
         }
         writer.close()?;
         Ok(())

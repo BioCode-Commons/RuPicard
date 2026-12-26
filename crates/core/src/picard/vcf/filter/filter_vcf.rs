@@ -99,7 +99,7 @@ impl FilterVcf {
                 writer.writeHeader(&header)?;
                 let mut rows = FilterApplyingVariantIterator::new(cursor, filters, gt_filters);
                 while rows.hasNext() {
-                    writer.add(rows.next()?)?;
+                    writer.add(rows.nextForWriter(script.is_none())?)?;
                 }
                 Ok(())
             })();
