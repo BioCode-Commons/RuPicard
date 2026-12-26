@@ -12,7 +12,7 @@ use crate::picard::{
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SortOrder,
     reference::ReferenceSequenceFileFactory,
-    util::{Interval, IntervalList, SequenceUtil, StringUtil},
+    util::{Interval, IntervalList, SequenceUtil},
 };
 use rupicard_boundary::{
     channel::{Fault, Transport},
@@ -144,19 +144,42 @@ impl ScatterIntervalsByNs {
         let mut runs = Vec::new();
         for record in header.getSequenceDictionary().getSequences() {
             let chr = record.getSequenceName().ok_or("sequence name")?;
-            let mut seq = reference.getSequence(chr)?.ok_or("missing sequence")?;
-            let bases = seq.getBasesMut();
-            StringUtil::toUpperCaseInPlace(bases);
-            let mut is_n = SequenceUtil::isNoCall(*bases.first().ok_or("empty sequence")?);
             let mut start = 0;
-            for (i, &base) in bases.iter().enumerate() {
-                if is_n != SequenceUtil::isNoCall(base) {
-                    add_run(&mut runs, chr, start, i as i32, is_n, limit)?;
-                    start = i as i32;
-                    is_n = !is_n;
+            let mut offset = 0;
+            let mut is_n = false;
+            let mut status = Ok(());
+            // Carry the current run across read boundaries. isNoCall accepts
+            // both cases of N and a dot, so uppercasing the bytes is redundant.
+            let found = reference.visit_sequence_chunks(chr, &mut |_, bases| {
+                if status.is_err() || bases.is_empty() {
+                    return;
                 }
+                if offset == 0 {
+                    is_n = SequenceUtil::isNoCall(bases[0]);
+                }
+                for (i, &base) in bases.iter().enumerate() {
+                    if is_n != SequenceUtil::isNoCall(base) {
+                        let end = offset + i as i32;
+                        if let Err(e) = add_run(&mut runs, chr, start, end, is_n, limit) {
+                            status = Err(e);
+                            return;
+                        }
+                        start = end;
+                        is_n = !is_n;
+                    }
+                }
+                offset += bases.len() as i32;
+            })?;
+            // As in getSequence, a read error takes precedence over an error
+            // while constructing the intervals. No output is written yet.
+            if !found {
+                return Err("missing sequence".into());
             }
-            add_run(&mut runs, chr, start, bases.len() as i32, is_n, limit)?;
+            status?;
+            if offset == 0 {
+                return Err("empty sequence".into());
+            }
+            add_run(&mut runs, chr, start, offset, is_n, limit)?;
         }
         let mut out = IntervalList::new(header);
         for run in runs {

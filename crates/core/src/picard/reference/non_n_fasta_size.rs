@@ -44,6 +44,34 @@ impl NonNFastaSize {
             let name = record
                 .getSequenceName()
                 .ok_or("Reference name is missing")?;
+            if selected.is_none() && reference.isIndexed() {
+                // The whole-genome mask includes exactly the prefix up to the
+                // dictionary length. Keep one query, including its buffer state.
+                let mut offset = 0usize;
+                let mut invalid_index = None;
+                let found = reference.visit_sequence_chunks(name, &mut |index, bytes| {
+                    if index < 0 && !bytes.is_empty() {
+                        invalid_index = Some(index);
+                        return;
+                    }
+                    let length = dict
+                        .getSequenceByIndex(index)
+                        .map_or(0, |entry| entry.getSequenceLength().max(0) as usize);
+                    let take = bytes.len().min(length.saturating_sub(offset));
+                    count += bytes[..take]
+                        .iter()
+                        .filter(|b| !b.eq_ignore_ascii_case(&b'N'))
+                        .count() as i64;
+                    offset += bytes.len();
+                })?;
+                if !found {
+                    return Err(format!("Missing reference sequence {name}").into());
+                }
+                if let Some(index) = invalid_index {
+                    whole.get(index, 1)?;
+                }
+                continue;
+            }
             let seq = reference
                 .getSequence(name)?
                 .ok_or_else(|| format!("Missing reference sequence {name}"))?;
