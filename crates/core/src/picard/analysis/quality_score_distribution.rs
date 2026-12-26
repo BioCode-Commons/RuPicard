@@ -24,6 +24,7 @@
 
 #![allow(non_snake_case)]
 use super::single_pass_sam_program::{CycleOutput, SinglePassCollector};
+use crate::picard::analysis::single_pass_sam_program::MetricsRead;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, reference::ReferenceSequence};
 use ruhtsjdk::htsjdk::samtools::{
@@ -107,15 +108,46 @@ impl SinglePassCollector for QualityScoreDistribution<'_> {
         rec: &SAMRecord,
         _reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
+        self.accept_cached(&MetricsRead::new(rec), _reference)
+    }
+    fn accept_cached(
+        &mut self,
+        read: &MetricsRead<'_>,
+        _reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
+        let rec = read.record;
         if self.options.skip(rec) {
             return Ok(());
         }
-        let bases = rec.getReadBases().unwrap_or_default();
-        let quals = rec.getBaseQualities().unwrap_or_default();
-        let oq = rec.getOriginalBaseQualities()?;
+        let tags = read.tags_with_bases();
+        let bases = tags
+            .and_then(|t| t.bases)
+            .or_else(|| rec.getReadBases())
+            .unwrap_or_default();
+        let quals = tags
+            .and_then(|t| t.qualities)
+            .or_else(|| rec.getBaseQualities())
+            .unwrap_or_default();
+        let oq = if tags.is_none() {
+            rec.getOriginalBaseQualities()?
+        } else {
+            None
+        };
         // Select the common BAM path once per record. Keep the checked
         // loop for short base arrays so the first failing index is unchanged.
         if oq.is_none() && !self.INCLUDE_NO_CALLS && bases.len() >= quals.len() {
+            // Reject any signed negative quality or no-call before touching
+            // counters. On a clean read the index is always in 0..128.
+            let checked = quals.iter().zip(bases).fold(false, |slow, (&q, &base)| {
+                slow | (q >= 128) | SequenceUtil::isNoCall(base)
+            });
+            if !checked {
+                for &q in quals {
+                    let bin = &mut self.qCounts[usize::from(q & 127)];
+                    *bin = bin.wrapping_add(1);
+                }
+                return Ok(());
+            }
             for (&q, &base) in quals.iter().zip(bases) {
                 if !SequenceUtil::isNoCall(base) {
                     count(&mut self.qCounts, q)?;
@@ -172,5 +204,39 @@ impl SinglePassCollector for QualityScoreDistribution<'_> {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_call_masks_invalid_quality_and_failure_preserves_earlier_counts() {
+        let options = CycleOutput {
+            input: "input",
+            output: "output",
+            chart: None,
+            aligned_only: false,
+            pf_only: false,
+            headers: MetricsFile::new(),
+        };
+        let mut collector = QualityScoreDistribution::new(options, false);
+        let mut record = SAMRecord::new(None);
+        record.setReadBases(b"ACGT".to_vec());
+        record.setBaseQualities(vec![0, 20, 30, 127]);
+        collector.acceptRead(&record, None).unwrap();
+        record.setReadBases(b"ANn.CGT".to_vec());
+        record.setBaseQualities(vec![20, 128, 255, 254, 30, 128, 127]);
+        let error = collector.acceptRead(&record, None).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Index -128 out of bounds for length 128")
+        );
+        assert_eq!(collector.qCounts[20], 2);
+        assert_eq!(collector.qCounts[30], 2);
+        assert_eq!(collector.qCounts[127], 1);
+        assert_eq!(collector.qCounts.iter().sum::<i64>(), 6);
     }
 }

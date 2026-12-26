@@ -25,6 +25,7 @@
 #![allow(non_snake_case)]
 use super::histogram_generator::HistogramGenerator;
 use super::single_pass_sam_program::{CycleOutput, SinglePassCollector};
+use crate::picard::analysis::single_pass_sam_program::MetricsRead;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, reference::ReferenceSequence};
 
@@ -57,11 +58,23 @@ impl SinglePassCollector for MeanQualityByCycle<'_> {
         rec: &SAMRecord,
         _reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
+        self.accept_cached(&MetricsRead::new(rec), _reference)
+    }
+    fn accept_cached(
+        &mut self,
+        read: &MetricsRead<'_>,
+        _reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
+        let rec = read.record;
         if self.options.skip(rec) {
             return Ok(());
         }
-        self.q.record_qualities::<true>(rec)?;
-        self.oq.record_qualities::<true>(rec)?;
+        let tags = read.tags();
+        self.q
+            .record_qualities::<true>(rec, tags.and_then(|t| t.qualities))?;
+        if tags.is_none() {
+            self.oq.record_qualities::<true>(rec, None)?;
+        }
         Ok(())
     }
     fn finish(&mut self) -> NativeResult<()> {

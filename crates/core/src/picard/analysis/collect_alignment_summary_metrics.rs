@@ -31,6 +31,7 @@ use super::{
     metric_accumulation_level::MetricAccumulationLevel,
     single_pass_sam_program::SinglePassCollector,
 };
+use crate::picard::analysis::single_pass_sam_program::MetricsRead;
 use crate::picard::{
     cmdline::{
         argumentcollections::reference_argument_collection::ReferenceArgumentCollection,
@@ -164,6 +165,14 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
         rec: &SAMRecord,
         reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
+        self.accept_cached(&MetricsRead::new(rec), reference)
+    }
+    fn accept_cached(
+        &mut self,
+        read: &MetricsRead<'_>,
+        reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
+        let rec = read.record;
         if rec.isSecondaryOrSupplementary() {
             return Ok(());
         }
@@ -186,7 +195,7 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
         if let Some(all) = collector.levels.only_all_reads() {
             // The built-in alignment collector never retains the SAM record.
             // Keep getReadGroup validation even for the all-reads route.
-            all.borrow_mut().accept_borrowed(rec, current.as_ref())?;
+            all.borrow_mut().accept_borrowed(read, current.as_ref())?;
         } else {
             collector.acceptRecord(Rc::new(RefCell::new(rec.clone())), current)?;
         }

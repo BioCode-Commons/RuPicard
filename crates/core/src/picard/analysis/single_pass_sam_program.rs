@@ -2,7 +2,178 @@
 //!
 //! Native collectors share one pass over an alignment stream.
 
-use ruhtsjdk::htsjdk::samtools::{SAMRecord, SAMRecordError, SamReader, SortOrder};
+use ruhtsjdk::htsjdk::samtools::{
+    PairOrientation, SAMRecord, SAMRecordError, SamReader, SortOrder,
+};
+
+/// One input record with a lazy, read-only tag cache shared across collectors.
+#[doc(hidden)]
+pub struct MetricsRead<'a> {
+    pub(super) record: &'a SAMRecord,
+    tags: std::cell::OnceCell<Option<PendingMetrics<'a>>>,
+    fresh: std::cell::Cell<bool>,
+    scratch: std::cell::Cell<Option<&'a mut Vec<[u8; 2]>>>,
+}
+
+impl<'a> MetricsRead<'a> {
+    pub(super) fn new(record: &'a SAMRecord) -> Self {
+        Self {
+            record,
+            tags: std::cell::OnceCell::new(),
+            fresh: std::cell::Cell::new(false),
+            scratch: std::cell::Cell::new(None),
+        }
+    }
+
+    // Only the single-pass reader owns the unexposed input. A public
+    // caller may already have edited the shared sequence buffers.
+    fn from_reader(record: &'a SAMRecord, scratch: &'a mut Vec<[u8; 2]>) -> Self {
+        Self {
+            fresh: std::cell::Cell::new(true),
+            scratch: std::cell::Cell::new(Some(scratch)),
+            ..Self::new(record)
+        }
+    }
+
+    pub(super) fn tags(&self) -> Option<PendingMetrics<'a>> {
+        self.pending(false)
+    }
+
+    pub(super) fn tags_with_bases(&self) -> Option<PendingMetrics<'a>> {
+        self.pending(true)
+    }
+
+    fn pending(&self, with_bases: bool) -> Option<PendingMetrics<'a>> {
+        let mut tags = (*self.tags.get_or_init(|| {
+            let scratch = if with_bases && self.fresh.get() {
+                self.scratch.take()
+            } else {
+                None
+            };
+            PendingMetrics::inspect(self.record, scratch)
+        }))?;
+        if !self.fresh.get() {
+            tags.qualities = None;
+            tags.bases = None;
+        }
+        Some(tags)
+    }
+}
+
+// A borrowed view for the common, fully checked BAM scalar list. Reuse
+// the HTSJDK check for a positive MC:Z:<n>M, a string RG if present,
+// distinct tags, no CG, no validation callback and SILENT stringency.
+// The checked accessors handle every other case (including OQ, SA and XN).
+#[derive(Clone, Copy)]
+pub(super) struct PendingMetrics<'a> {
+    pub(super) qualities: Option<&'a [u8]>,
+    pub(super) bases: Option<&'a [u8]>,
+    mate_length: i32,
+    pub(super) mate_quality: Option<i32>,
+}
+
+impl<'a> PendingMetrics<'a> {
+    fn inspect(record: &'a SAMRecord, scratch: Option<&'a mut Vec<[u8; 2]>>) -> Option<Self> {
+        let mate_length = record.pending_mate_match_length()?;
+        let raw = record.getVariableBinaryRepresentation()?;
+        let n = usize::try_from(record.getAttributesBinarySize()).ok()?;
+        let (prefix, mut bytes) = raw.split_at_checked(raw.len().checked_sub(n)?)?;
+        // BAM stores one byte per quality immediately before the tags.
+        // A leading 0xff denotes the same empty array as SAMRecord.
+        let length = usize::try_from(record.getReadLength()).ok()?;
+        let values = prefix.get(prefix.len().checked_sub(length)?..)?;
+        let qualities = if values.first() == Some(&0xff) {
+            &[]
+        } else {
+            values
+        };
+        let mut mate_quality = None;
+        while !bytes.is_empty() {
+            let [a, b, kind, rest @ ..] = bytes else {
+                return None;
+            };
+            match [*a, *b] {
+                [b'X', b'N'] | [b'S', b'A'] | [b'O', b'Q'] => return None,
+                [b'M', b'Q'] => {
+                    mate_quality = Some(match kind {
+                        b'c' => i32::from(*rest.first()? as i8),
+                        b'C' => i32::from(*rest.first()?),
+                        _ => return None,
+                    })
+                }
+                _ => {}
+            }
+            bytes = match kind {
+                b'Z' => rest.get(rest.iter().position(|b| *b == 0)? + 1..)?,
+                b'c' | b'C' => rest.get(1..)?,
+                _ => return None,
+            };
+        }
+        // Expand the two nibbles per byte into the walker's reusable buffer.
+        // Other collectors and publicly supplied records use SAMRecord.
+        let bases = if let Some(output) = scratch
+            && !record.getReadUnmappedFlag()
+            && record.getMappingQuality() != 0
+        {
+            let end = prefix.len().checked_sub(length)?;
+            let packed = prefix.get(end.checked_sub(length.div_ceil(2))?..end)?;
+            Some(unpack_bases(packed, length, output))
+        } else {
+            None
+        };
+        Some(Self {
+            bases,
+            qualities: Some(qualities),
+            mate_length,
+            mate_quality,
+        })
+    }
+
+    // Called only for a mapped pair. For the opposite strands of a
+    // forward read, SamPairUtil uses the mate CIGAR, not the template size.
+    pub(super) fn orientation(&self, record: &SAMRecord) -> Option<PairOrientation> {
+        if record.getReferenceIndex().ok()? != record.getMateReferenceIndex().ok()? {
+            return None;
+        }
+        let reverse = record.getReadNegativeStrandFlag();
+        if reverse == record.getMateNegativeStrandFlag().ok()? {
+            return Some(PairOrientation::TANDEM);
+        }
+        let (forward_start, reverse_end) = if reverse {
+            (
+                record.getMateAlignmentStart(),
+                record.getAlignmentEnd().ok()?,
+            )
+        } else {
+            let end = record
+                .getMateAlignmentStart()
+                .wrapping_add(self.mate_length)
+                .wrapping_sub(1);
+            (record.getAlignmentStart(), end)
+        };
+        Some(if forward_start <= reverse_end {
+            PairOrientation::FR
+        } else {
+            PairOrientation::RF
+        })
+    }
+}
+
+fn unpack_bases<'a>(packed: &[u8], length: usize, output: &'a mut Vec<[u8; 2]>) -> &'a [u8] {
+    const PAIRS: [[u8; 2]; 256] = {
+        let alphabet = b"=ACMGRSVTWYHKDBN";
+        let mut pairs = [[0; 2]; 256];
+        let mut i = 0;
+        while i < 256 {
+            pairs[i] = [alphabet[i >> 4], alphabet[i & 15]];
+            i += 1;
+        }
+        pairs
+    };
+    output.clear();
+    output.extend(packed.iter().map(|&b| PAIRS[usize::from(b)]));
+    &output.as_flattened()[..length]
+}
 
 /// Keep the successful per-record path entirely in Rust.
 pub(super) enum ReadError {
@@ -131,6 +302,18 @@ pub trait SinglePassCollector {
         record: &SAMRecord,
         reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()>;
+    // Existing and custom collectors keep receiving the original SAM record.
+    #[doc(hidden)]
+    fn accept_cached(
+        &mut self,
+        read: &MetricsRead<'_>,
+        reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
+        // A custom collector can retain or edit shared bases or qualities.
+        // Subsequent collectors must observe those edits.
+        read.fresh.set(false);
+        self.acceptRead(read.record, reference)
+    }
     fn finish(&mut self) -> NativeResult<()>;
 }
 
@@ -184,6 +367,7 @@ impl SinglePassSamProgram<'_> {
             collector.setup(&header, self.input)?;
             all_records |= collector.usesNoRefReads();
         }
+        let mut scratch = Vec::new();
         for (index, item) in reader.iterator()?.enumerate() {
             let record = item?;
             let reference = if let Some(w) = walker.as_mut() {
@@ -196,8 +380,9 @@ impl SinglePassSamProgram<'_> {
             } else {
                 None
             };
+            let read = MetricsRead::from_reader(&record, &mut scratch);
             for collector in collectors.iter_mut() {
-                collector.acceptRead(&record, reference)?;
+                collector.accept_cached(&read, reference)?;
             }
             if self.stop_after > 0 && (index as i64) + 1 >= self.stop_after {
                 break;
@@ -213,5 +398,74 @@ impl SinglePassSamProgram<'_> {
             collector.finish()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_reads_reuse_storage_and_drop_the_odd_padding_nibble() {
+        use ruhtsjdk::htsjdk::samtools::SAMUtils;
+        let packed: Vec<_> = (0..=255).collect();
+        let mut scratch = Vec::new();
+        for length in [512_usize, 511, 257, 256, 151, 3, 1, 0] {
+            let bytes = &packed[..length.div_ceil(2)];
+            let expected = SAMUtils::compressedBasesToBytes(length as i32, bytes, 0).unwrap();
+            assert_eq!(unpack_bases(bytes, length, &mut scratch), expected);
+        }
+    }
+
+    #[test]
+    fn custom_collector_receives_the_original_record_and_reference() {
+        struct Observer<'a>(&'a SAMRecord, &'a ReferenceSequence, usize);
+        impl SinglePassCollector for Observer<'_> {
+            fn setup(&mut self, _: &SAMFileHeader, _: &str) -> NativeResult<()> {
+                Ok(())
+            }
+
+            fn acceptRead(
+                &mut self,
+                record: &SAMRecord,
+                reference: Option<&ReferenceSequence>,
+            ) -> NativeResult<()> {
+                assert!(std::ptr::eq(self.0, record));
+                assert!(std::ptr::eq(self.1, reference.unwrap()));
+                if let Some(mut buffer) = record.getBaseQualitiesBuffer() {
+                    buffer.edit()[0] = 30;
+                }
+                self.2 += 1;
+                Ok(())
+            }
+
+            fn finish(&mut self) -> NativeResult<()> {
+                Ok(())
+            }
+        }
+        let mut record = SAMRecord::new(None);
+        record.setBaseQualities(vec![12]);
+        let reference = ReferenceSequence::new("ref", 0, b"ACGT".to_vec());
+        let mut observer = Observer(&record, &reference, 0);
+        let collector: &mut dyn SinglePassCollector = &mut observer;
+        let cached = PendingMetrics {
+            bases: Some(b"A"),
+            mate_length: 1,
+            mate_quality: Some(30),
+            qualities: Some(&[12]),
+        };
+        let external = MetricsRead::new(&record);
+        assert!(external.tags.set(Some(cached)).is_ok());
+        assert!(external.tags().unwrap().qualities.is_none());
+
+        let mut scratch = Vec::new();
+        let input = MetricsRead::from_reader(&record, &mut scratch);
+        assert!(input.tags.set(Some(cached)).is_ok());
+        assert_eq!(input.tags().unwrap().qualities, Some(&[12][..]));
+        collector.accept_cached(&input, Some(&reference)).unwrap();
+        assert_eq!(observer.2, 1);
+        assert!(input.tags().unwrap().qualities.is_none());
+        assert!(input.tags_with_bases().unwrap().bases.is_none());
+        assert_eq!(record.getBaseQualities(), Some(&[30][..]));
     }
 }

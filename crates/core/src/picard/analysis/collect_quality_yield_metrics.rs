@@ -1,5 +1,6 @@
 //! Per-read quality yield and the mergeable Picard metrics row.
 use super::single_pass_sam_program::SinglePassCollector;
+use crate::picard::analysis::single_pass_sam_program::MetricsRead;
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SAMRecord,
@@ -137,6 +138,10 @@ impl QualityYieldMetricsCollector {
         record: &SAMRecord,
         _reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
+        self.accept_cached(&MetricsRead::new(record))
+    }
+    fn accept_cached(&mut self, read: &MetricsRead<'_>) -> NativeResult<()> {
+        let record = read.record;
         if (!self.secondary && record.isSecondaryAlignment())
             || (!self.supplementary && record.getSupplementaryAlignmentFlag())
         {
@@ -144,21 +149,31 @@ impl QualityYieldMetricsCollector {
         }
         let length = i64::from(record.getReadLength());
         let passes = !record.getReadFailsVendorQualityCheckFlag();
-        let oq = if self.metrics.original {
+        let tags = read.tags();
+        let oq = if self.metrics.original && tags.is_none() {
             record.getOriginalBaseQualities()?
         } else {
             None
         };
         let quals = oq
             .as_deref()
+            .or_else(|| tags.and_then(|t| t.qualities))
             .or_else(|| record.getBaseQualities())
             .unwrap_or_default();
         let (mut q20, mut q30, mut sum) = (0i64, 0i64, 0i64);
-        for &b in quals {
-            let q = b as i8;
-            sum += i64::from(q);
-            q20 += i64::from(q >= 20);
-            q30 += i64::from(q >= 30);
+        // Even all -128 or all 127 scores fit in an i16 over 255
+        // positions. Both threshold counters fit in a u8 over this span.
+        for chunk in quals.chunks(255) {
+            let (mut high20, mut high30, mut total) = (0_u8, 0_u8, 0_i16);
+            for &b in chunk {
+                let q = b as i8;
+                total += i16::from(q);
+                high20 += u8::from(q >= 20);
+                high30 += u8::from(q >= 30);
+            }
+            sum += i64::from(total);
+            q20 += i64::from(high20);
+            q30 += i64::from(high30);
         }
         // SEQ determines read length even if QUAL is missing or OQ has a different length.
         let values = &mut self.metrics.values;
@@ -211,10 +226,17 @@ impl SinglePassCollector for CollectQualityYieldMetrics<'_> {
         record: &SAMRecord,
         reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
+        self.accept_cached(&MetricsRead::new(record), reference)
+    }
+    fn accept_cached(
+        &mut self,
+        read: &MetricsRead<'_>,
+        _reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
         self.collector
             .as_mut()
             .ok_or("Collector not initialized")?
-            .acceptRecord(record, reference)
+            .accept_cached(read)
     }
     fn finish(&mut self) -> NativeResult<()> {
         let collector = self.collector.as_mut().ok_or("Collector not initialized")?;
@@ -227,6 +249,30 @@ impl SinglePassCollector for CollectQualityYieldMetrics<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_quality_sums_across_byte_counter_boundaries() {
+        for len in [0, 1, 254, 255, 256, 509, 510, 511, 1024] {
+            for score in [0_u8, 19, 20, 29, 30, 127, 128, 255] {
+                let mut record = SAMRecord::new(None);
+                record.setReadBases(vec![b'A'; len]);
+                record.setBaseQualities(vec![score; len]);
+                let mut collector = QualityYieldMetricsCollector::new(false, false, false);
+                collector.acceptRecord(&record, None).unwrap();
+                let n = len as i64;
+                let signed = score as i8;
+                assert_eq!(
+                    collector.metrics.values[5],
+                    if signed >= 20 { n } else { 0 }
+                );
+                assert_eq!(
+                    collector.metrics.values[7],
+                    if signed >= 30 { n } else { 0 }
+                );
+                assert_eq!(collector.metrics.values[9], n * i64::from(signed));
+            }
+        }
+    }
+
     #[test]
     fn merge_recomputes_mean_and_sums_finished_yields() {
         let mut a = QualityYieldMetricsCollector::new(false, false, false);

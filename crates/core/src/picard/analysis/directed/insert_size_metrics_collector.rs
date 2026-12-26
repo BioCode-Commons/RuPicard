@@ -1,6 +1,7 @@
 //! Port of `picard/analysis/directed/InsertSizeMetricsCollector.java` (owner: T10).
 
 #![allow(non_snake_case)]
+use crate::picard::analysis::single_pass_sam_program::MetricsRead;
 use ruhtsjdk::htsjdk::samtools::{PairOrientation, SAMRecord, SamPairUtil, util::Histogram};
 
 #[derive(Default)]
@@ -161,6 +162,11 @@ impl InsertSizeMetricsCollector {
         record: &SAMRecord,
         _refSeq: Option<&ReferenceSequence>,
     ) -> JResult<()> {
+        self.accept_cached(&MetricsRead::new(record))
+    }
+
+    pub(crate) fn accept_cached(&mut self, read: &MetricsRead<'_>) -> JResult<()> {
+        let record = read.record;
         if !record.getReadPairedFlag()
             || record.getReadUnmappedFlag()
             || record.getMateUnmappedFlag().map_err(record_error)?
@@ -172,8 +178,22 @@ impl InsertSizeMetricsCollector {
         {
             return Ok(());
         }
-        // This collector never consults the reference. MultiLevelCollector keeps
-        // an Rc for callback identity and reads the group for each active level.
+        // The all-reads child consumes only the insert size and orientation.
+        // Keep makeArg before read-group validation, as in MultiLevelCollector,
+        // without cloning a record and its already decoded alignment tags.
+        if let Some(all) = self.levels.only_all_reads() {
+            let args = if let Some(orientation) = read.tags().and_then(|t| t.orientation(record)) {
+                InsertSizeCollectorArgs::new(
+                    record.getInferredInsertSize().wrapping_abs(),
+                    orientation,
+                )
+            } else {
+                let args = Self::makeArg(record, None)?;
+                record.getReadGroup().map_err(record_error)?;
+                args
+            };
+            return all.borrow_mut().acceptRecord(&args);
+        }
         self.levels
             .acceptRecord(Some(Rc::new(RefCell::new(record.clone()))), None)
     }

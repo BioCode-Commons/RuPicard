@@ -165,7 +165,7 @@ impl HistogramGenerator {
                 r#"Cannot invoke "htsjdk.samtools.SAMRecord.{method}()" because "rec" is null"#
             ))
         })?;
-        self.record_qualities::<false>(rec)
+        self.record_qualities::<false>(rec, None)
     }
 
     // MeanQualityByCycle owns its two generators and never requests error
@@ -173,13 +173,14 @@ impl HistogramGenerator {
     pub(super) fn record_qualities<const MEAN_ONLY: bool>(
         &mut self,
         rec: &SAMRecord,
+        borrowed: Option<&[u8]>,
     ) -> JResult<()> {
         let original;
         let quals = if self.useOriginalQualities {
             original = rec.getOriginalBaseQualities().map_err(record_error)?;
             original.as_deref()
         } else {
-            rec.getBaseQualities()
+            borrowed.or_else(|| rec.getBaseQualities())
         };
         let Some(quals) = quals else { return Ok(()) };
         self.add::<MEAN_ONLY>(rec, quals).map_err(|e| match e {

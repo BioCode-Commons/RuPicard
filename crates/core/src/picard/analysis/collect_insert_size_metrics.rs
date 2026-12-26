@@ -28,6 +28,7 @@ use super::{
     metric_accumulation_level::MetricAccumulationLevel,
     single_pass_sam_program::SinglePassCollector,
 };
+use crate::picard::analysis::single_pass_sam_program::MetricsRead;
 use crate::picard::{cmdline::command_line_program::NativeResult, util::r_executor::RExecutor};
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SAMRecord, metrics::MetricsFile, reference::ReferenceSequence, util::IOUtil,
@@ -119,10 +120,17 @@ impl SinglePassCollector for CollectInsertSizeMetrics<'_> {
         record: &SAMRecord,
         reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
+        self.accept_cached(&MetricsRead::new(record), reference)
+    }
+    fn accept_cached(
+        &mut self,
+        read: &MetricsRead<'_>,
+        _reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
         self.multiCollector
             .as_mut()
             .ok_or("Collector not initialized")?
-            .acceptRecord(record, reference)?;
+            .accept_cached(read)?;
         Ok(())
     }
     fn finish(&mut self) -> NativeResult<()> {

@@ -7,6 +7,7 @@ use super::{
     chimera_util::{ChimeraUtil, OrientationSet},
     metric_accumulation_level::MetricAccumulationLevel,
 };
+use crate::picard::analysis::single_pass_sam_program::MetricsRead;
 use crate::picard::{
     metrics::{
         multi_level_collector::{ChildRef, CollectorFactory, MultiLevelCollector},
@@ -18,12 +19,14 @@ use crate::picard::{
     util::math_util::divide,
 };
 use ruhtsjdk::htsjdk::samtools::util::{CoordMath, Histogram, SequenceUtil as Seq};
+use ruhtsjdk::htsjdk::samtools::{AlignmentBlock, CigarOperator as Op, SAMRecord, SAMTagValue};
 use ruhtsjdk::htsjdk::samtools::{
     Cigar, SAMReadGroupRecord, SAMRecordError, metrics::MetricsFile, reference::ReferenceSequence,
 };
-use ruhtsjdk::htsjdk::samtools::{CigarOperator as Op, SAMRecord, SAMTagValue};
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{cell::RefCell, rc::Rc};
+
+use super::single_pass_sam_program::PendingMetrics;
 
 const MAPPING_QUALITY_THRESHOLD: i32 = 20;
 const BASE_QUALITY_THRESHOLD: i8 = 20;
@@ -199,28 +202,35 @@ impl GroupAlignmentSummaryMetricsPerUnitMetricCollector {
     }
     pub(super) fn accept_borrowed(
         &mut self,
-        record: &SAMRecord,
+        read: &MetricsRead<'_>,
         reference: Option<&ReferenceRef>,
     ) -> JResult<()> {
-        record.getReadGroup().map_err(record_error)?;
+        let record = read.record;
+        let tags = read.tags_with_bases();
+        if tags.is_none() {
+            record.getReadGroup().map_err(record_error)?;
+        }
         let reference = reference.map(|s| s.borrow());
-        self.accept_read(record, reference.as_deref())
+        self.accept_read(record, reference.as_deref(), tags)
     }
 
     fn accept_read(
         &mut self,
         record: &SAMRecord,
         reference: Option<&ReferenceSequence>,
+        tags: Option<PendingMetrics<'_>>,
     ) -> JResult<()> {
         if !record.getReadPairedFlag() {
-            return self.unpairedCollector.accept_read(record, reference, None);
+            return self
+                .unpairedCollector
+                .accept_read(record, reference, None, tags);
         }
         let end = if record.getFirstOfPairFlag().map_err(record_error)? {
             &mut self.firstOfPairCollector
         } else {
             &mut self.secondOfPairCollector
         };
-        end.accept_read(record, reference, Some(&mut self.pairCollector))
+        end.accept_read(record, reference, Some(&mut self.pairCollector), tags)
     }
 }
 impl PerUnitMetricCollector<SAMRecordAndReference>
@@ -231,7 +241,7 @@ impl PerUnitMetricCollector<SAMRecordAndReference>
         let rec=args.getSamRecord().ok_or_else(||exception("java.lang.NullPointerException",r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadPairedFlag()" because the return value of "picard.metrics.SAMRecordAndReference.getSamRecord()" is null"#))?;
         let reference = args.getReferenceSequence();
         let reference = reference.as_ref().map(|s| s.borrow());
-        self.accept_read(&rec.borrow(), reference.as_deref())
+        self.accept_read(&rec.borrow(), reference.as_deref(), None)
     }
     fn finish(&mut self) -> JResult<()> {
         self.unpairedCollector.finish()?;
@@ -259,6 +269,28 @@ impl PerUnitMetricCollector<SAMRecordAndReference>
         }
         Ok(())
     }
+}
+
+// Keep read-level observations on the stack so the pair collector can
+// reuse the end's CIGAR, adapter, and chimera checks after it succeeds.
+#[derive(Default)]
+struct ReadCounts {
+    total: bool,
+    pass: bool,
+    noise: bool,
+    length: Option<i32>,
+    unclipped: Option<i32>,
+    single_alignment: Option<AlignmentBlock>,
+    adapter: bool,
+    hard: i32,
+    soft: i32,
+    three_prime: i32,
+    aligned: bool,
+    improper: bool,
+    positive: bool,
+    in_pair: bool,
+    chimera_candidate: bool,
+    chimeric: bool,
 }
 
 // A paired record contributes the same base-level observations to its
@@ -338,104 +370,153 @@ impl IndividualAlignmentSummaryMetricsCollector {
             .map(|el| el.getLength())
             .fold(0, i32::wrapping_add)
     }
-    fn collectReadData(&mut self, record: &SAMRecord) -> JResult<()> {
+    fn collectReadData(
+        &self,
+        record: &SAMRecord,
+        read: &mut ReadCounts,
+        tags: Option<PendingMetrics<'_>>,
+    ) -> JResult<()> {
         if record.getSupplementaryAlignmentFlag() {
             return Ok(());
         }
-        let m = &mut self.metrics;
-        m.TOTAL_READS += 1;
+        read.total = true;
         if record.getReadFailsVendorQualityCheckFlag() {
             return Ok(());
         }
-        m.PF_READS += 1;
-        if Self::isNoiseRead(record)? {
-            m.PF_NOISE_READS += 1;
-        }
-        self.readLengthHistogram
-            .increment(record.getReadBases().unwrap_or_default().len() as i32);
+        read.pass = true;
+        read.noise = tags.is_none() && Self::isNoiseRead(record)?;
+        let bases = tags.and_then(|t| t.bases).or_else(|| record.getReadBases());
+        read.length = Some(bases.unwrap_or_default().len() as i32);
         let cigar = record.getCigar().map_err(record_error)?;
-        self.alignedReadLengthHistogram
-            .increment(Self::getUnclippedBaseCount(cigar));
-        if self.options.adapterUtility.isAdapter(Some(record))? {
-            self.adapterReads += 1
-        }
-        self.numHardClipped +=
-            i64::from(AlignmentSummaryMetricsCollector::getTotalCigarOperatorCount(cigar, Op::H));
-        if record.getReadUnmappedFlag() {
-            return Ok(());
-        }
-        self.numSoftClipped +=
-            i64::from(AlignmentSummaryMetricsCollector::getTotalCigarOperatorCount(cigar, Op::S));
-        let three = AlignmentSummaryMetricsCollector::get3PrimeSoftClippedBases(
-            cigar,
-            record.getReadNegativeStrandFlag(),
-        );
-        if three > 0 {
-            self.num3PrimeSoftClippedBases += i64::from(three);
-            self.numReadsWith3PrimeSoftClips += 1
+        // A lone M, = or X consumes both sequences and has no indels or
+        // clips. Keep its block on the stack instead of building a Vec.
+        if let [element] = cigar.getCigarElements()
+            && element.getOperator().isAlignment()
+        {
+            read.unclipped = Some(element.getLength());
+            read.adapter = self.options.adapterUtility.isAdapter(Some(record))?;
+            if record.getReadUnmappedFlag() {
+                return Ok(());
+            }
+            read.single_alignment = Some(AlignmentBlock::new(
+                1,
+                record.getAlignmentStart(),
+                element.getLength(),
+            ));
+        } else {
+            read.unclipped = Some(Self::getUnclippedBaseCount(cigar));
+            read.adapter = self.options.adapterUtility.isAdapter(Some(record))?;
+            read.hard = AlignmentSummaryMetricsCollector::getTotalCigarOperatorCount(cigar, Op::H);
+            if record.getReadUnmappedFlag() {
+                return Ok(());
+            }
+            read.soft = AlignmentSummaryMetricsCollector::getTotalCigarOperatorCount(cigar, Op::S);
+            let three = AlignmentSummaryMetricsCollector::get3PrimeSoftClippedBases(
+                cigar,
+                record.getReadNegativeStrandFlag(),
+            );
+            if three > 0 {
+                read.three_prime = three;
+            }
         }
         if !self.options.doRefMetrics {
             return Ok(());
         }
-        m.PF_READS_ALIGNED += 1;
-        if record.getReadPairedFlag() && !record.getProperPairFlag().map_err(record_error)? {
-            m.PF_READS_IMPROPER_PAIRS += 1;
-        }
-        if !record.getReadNegativeStrandFlag() {
-            self.numPositiveStrand += 1
-        }
+        read.aligned = true;
+        read.improper =
+            record.getReadPairedFlag() && !record.getProperPairFlag().map_err(record_error)?;
+        read.positive = !record.getReadNegativeStrandFlag();
         if record.getReadPairedFlag() && !record.getMateUnmappedFlag().map_err(record_error)? {
-            m.READS_ALIGNED_IN_PAIRS += 1;
-            let mate = record
-                .getIntegerAttribute("MQ")
-                .map_err(|e| record_error(e.into()))?;
+            read.in_pair = true;
+            let mate = match tags {
+                Some(tags) => tags.mate_quality,
+                None => record
+                    .getIntegerAttribute("MQ")
+                    .map_err(|e| record_error(e.into()))?,
+            };
             // A missing mate MQ bypasses both quality tests in the stock expression.
             if mate.is_none_or(|mq| {
                 mq >= MAPPING_QUALITY_THRESHOLD
                     && record.getMappingQuality() >= MAPPING_QUALITY_THRESHOLD
             }) {
-                self.chimerasDenominator += 1;
-                if ChimeraUtil::isChimeric(
-                    Some(record),
-                    self.options.maxInsertSize,
-                    Some(&self.options.expectedOrientations),
-                )? {
-                    self.chimeras += 1
-                }
+                read.chimera_candidate = true;
+                read.chimeric = if let Some(orientation) = tags.and_then(|t| t.orientation(record))
+                {
+                    record.getInferredInsertSize().wrapping_abs() > self.options.maxInsertSize
+                        || !self.options.expectedOrientations.contains(&orientation)
+                } else {
+                    ChimeraUtil::isChimeric(
+                        Some(record),
+                        self.options.maxInsertSize,
+                        Some(&self.options.expectedOrientations),
+                    )?
+                };
             }
         } else if record.getMappingQuality() >= MAPPING_QUALITY_THRESHOLD {
-            self.chimerasDenominator += 1;
-            if record
-                .getAttribute("SA")
-                .map_err(|e| record_error(e.into()))?
-                .is_some()
-            {
-                self.chimeras += 1
-            }
+            read.chimera_candidate = true;
+            read.chimeric = tags.is_none()
+                && record
+                    .getAttribute("SA")
+                    .map_err(|e| record_error(e.into()))?
+                    .is_some();
         }
         Ok(())
     }
+    fn apply_read(&mut self, read: &ReadCounts) {
+        let m = &mut self.metrics;
+        m.TOTAL_READS += i64::from(read.total);
+        m.PF_READS += i64::from(read.pass);
+        m.PF_NOISE_READS += i64::from(read.noise);
+        if let Some(length) = read.length {
+            self.readLengthHistogram.increment(length);
+        }
+        if let Some(length) = read.unclipped {
+            self.alignedReadLengthHistogram.increment(length);
+        }
+        self.adapterReads += i64::from(read.adapter);
+        self.numHardClipped += i64::from(read.hard);
+        self.numSoftClipped += i64::from(read.soft);
+        self.num3PrimeSoftClippedBases += i64::from(read.three_prime);
+        self.numReadsWith3PrimeSoftClips += i64::from(read.three_prime > 0);
+        m.PF_READS_ALIGNED += i64::from(read.aligned);
+        m.PF_READS_IMPROPER_PAIRS += i64::from(read.improper);
+        self.numPositiveStrand += i64::from(read.positive);
+        m.READS_ALIGNED_IN_PAIRS += i64::from(read.in_pair);
+        self.chimerasDenominator += i64::from(read.chimera_candidate);
+        self.chimeras += i64::from(read.chimeric);
+    }
+
     fn accept_read(
         &mut self,
         record: &SAMRecord,
         reference: Option<&ReferenceSequence>,
         pair: Option<&mut Self>,
+        tags: Option<PendingMetrics<'_>>,
     ) -> JResult<()> {
         if record.isSecondaryAlignment() {
             return Ok(());
         }
-        self.collectReadData(record)?;
+        let mut read = ReadCounts::default();
+        let result = self.collectReadData(record, &mut read, tags);
+        self.apply_read(&read);
+        result?;
         let mut quality = QualityCounts::default();
         // Preserve partial updates on a malformed read. The pair collector
         // must not see the record until its first or second end succeeds.
-        let result = self.collectQualityData(record, reference, &mut quality);
+        let result = self.collectQualityData(
+            record,
+            reference,
+            read.single_alignment.as_ref(),
+            tags,
+            &mut quality,
+        );
         self.apply_quality(&quality);
         result?;
         if let Some(pair) = pair {
             if !Rc::ptr_eq(&self.options, &pair.options) {
-                return pair.accept_read(record, reference, None);
+                return pair.accept_read(record, reference, None, tags);
             }
-            pair.collectReadData(record)?;
+            pair.apply_read(&read);
             pair.apply_quality(&quality);
         }
         Ok(())
@@ -463,20 +544,35 @@ impl IndividualAlignmentSummaryMetricsCollector {
         &self,
         record: &SAMRecord,
         reference: Option<&ReferenceSequence>,
+        single_alignment: Option<&AlignmentBlock>,
+        tags: Option<PendingMetrics<'_>>,
         q: &mut QualityCounts,
     ) -> JResult<()> {
-        let bases = record.getReadBases().unwrap_or_default();
+        let bases = tags
+            .and_then(|t| t.bases)
+            .or_else(|| record.getReadBases())
+            .unwrap_or_default();
         let reverse = record.getReadNegativeStrandFlag();
         let cycle = |i| CoordMath::getCycle(reverse, bases.len() as i32, i);
+        // The branch-free reduction can be vectorized. Preserve the cycle
+        // order and block-local indexes when a no-call is present.
+        let no_calls = |read: &[u8], bad: &mut Vec<i32>| {
+            if read
+                .iter()
+                .fold(false, |seen, &base| seen | Seq::isNoCall(base))
+            {
+                for (i, &base) in read.iter().enumerate() {
+                    if Seq::isNoCall(base) {
+                        bad.push(cycle(i as i32));
+                    }
+                }
+            }
+        };
         if record.getReadUnmappedFlag()
             || record.getReadFailsVendorQualityCheckFlag()
             || !self.options.doRefMetrics
         {
-            for (i, &base) in bases.iter().enumerate() {
-                if Seq::isNoCall(base) {
-                    q.bad_cycles.push(cycle(i as i32));
-                }
-            }
+            no_calls(bases, &mut q.bad_cycles);
             return Ok(());
         }
         let hq = Self::isHighQualityMapping(record);
@@ -485,10 +581,17 @@ impl IndividualAlignmentSummaryMetricsCollector {
         }
         let seq = reference.map(ReferenceSequence::getBases);
         let len = seq.map_or(i32::MAX, |s| s.len() as i32);
-        let quals = record.getBaseQualities().unwrap_or_default();
+        let quals = tags
+            .and_then(|t| t.qualities)
+            .or_else(|| record.getBaseQualities())
+            .unwrap_or_default();
         let mut mismatchCount = 0i64;
         let mut hqMismatchCount = 0i64;
-        for block in record.getAlignmentBlocks().map_err(record_error)? {
+        let blocks = match single_alignment {
+            Some(block) => std::slice::from_ref(block),
+            None => record.getAlignmentBlocks().map_err(record_error)?,
+        };
+        for block in blocks {
             let start = block.getReadStart().wrapping_sub(1);
             let pos = block.getReferenceStart().wrapping_sub(1);
             // Without a reference every aligned base is a non-conversion.
@@ -509,16 +612,18 @@ impl IndividualAlignmentSummaryMetricsCollector {
                 if hq {
                     q.hq_aligned += size;
                     q.hq_non_bisulfite += size;
-                    q.q20 += quals[start as usize..end as usize]
-                        .iter()
-                        .map(|&v| i64::from(v as i8 >= BASE_QUALITY_THRESHOLD))
-                        .sum::<i64>();
-                }
-                for (i, &base) in read.iter().enumerate() {
-                    if Seq::isNoCall(base) {
-                        q.bad_cycles.push(cycle(i as i32));
+                    // A count over at most 255 bytes fits in one byte.
+                    // Widen once per chunk instead of once per observation.
+                    for chunk in quals[start as usize..end as usize].chunks(255) {
+                        q.q20 += i64::from(
+                            chunk
+                                .iter()
+                                .map(|&v| u8::from(v as i8 >= BASE_QUALITY_THRESHOLD))
+                                .sum::<u8>(),
+                        );
                     }
                 }
+                no_calls(read, &mut q.bad_cycles);
                 continue;
             }
             for i in 0..block.getLength() {
@@ -555,9 +660,11 @@ impl IndividualAlignmentSummaryMetricsCollector {
             }
         }
         q.mismatches = Some((mismatchCount, hqMismatchCount));
-        for el in record.getCigar().map_err(record_error)?.getCigarElements() {
-            if matches!(el.getOperator(), Op::I | Op::D) {
-                q.indels += 1
+        if single_alignment.is_none() {
+            for el in record.getCigar().map_err(record_error)?.getCigarElements() {
+                if matches!(el.getOperator(), Op::I | Op::D) {
+                    q.indels += 1
+                }
             }
         }
         Ok(())
@@ -591,7 +698,7 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for IndividualAlignmentSummar
         let record = rec.borrow();
         let reference = args.getReferenceSequence();
         let reference = reference.as_ref().map(|s| s.borrow());
-        self.accept_read(&record, reference.as_deref(), None)
+        self.accept_read(&record, reference.as_deref(), None, None)
     }
     fn finish(&mut self) -> JResult<()> {
         let m = &mut self.metrics;

@@ -24,7 +24,7 @@
 
 #![allow(non_snake_case)]
 use super::base_distribution_by_cycle_metrics::BaseDistributionByCycleMetricsRow;
-use super::single_pass_sam_program::{CycleOutput, SinglePassCollector};
+use super::single_pass_sam_program::{CycleOutput, MetricsRead, SinglePassCollector};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use crate::picard::metrics::multilevel_metrics::MetricBean;
 use ruhtsjdk::htsjdk::samtools::metrics::MetricsFile;
@@ -63,6 +63,19 @@ impl SinglePassCollector for CollectBaseDistributionByCycle<'_> {
         }
         self.hist.addRecord(rec)
     }
+    fn accept_cached(
+        &mut self,
+        read: &MetricsRead<'_>,
+        _reference: Option<&ReferenceSequence>,
+    ) -> NativeResult<()> {
+        if self.options.skip(read.record) {
+            return Ok(());
+        }
+        if let Some(bases) = read.tags_with_bases().and_then(|t| t.bases) {
+            return self.hist.add_bases(read.record, bases);
+        }
+        self.hist.addRecord(read.record)
+    }
     fn finish(&mut self) -> NativeResult<()> {
         self.hist.addToMetricsFile(&mut self.options.headers);
         self.options.headers.writeFile(self.options.output)?;
@@ -99,6 +112,9 @@ impl HistogramGenerator {
         let Some(bases) = rec.getReadBases() else {
             return Ok(());
         };
+        self.add_bases(rec, bases)
+    }
+    fn add_bases(&mut self, rec: &SAMRecord, bases: &[u8]) -> NativeResult<()> {
         let length = bases.len();
         let rc = rec.getReadNegativeStrandFlag();
         self.ensureArraysBigEnough(length + 1);
