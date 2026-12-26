@@ -1,6 +1,6 @@
 //! Gather complete inputs in order, keeping the first header.
 use crate::helpers::hts_records::AlignmentIo;
-use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files, check_output_alias};
 use ruhtsjdk::htsjdk::samtools::{
     BamFileIoUtils, SamReader, SamReaderFactory, ValidationStringency, util::IOUtil,
 };
@@ -18,16 +18,19 @@ impl GatherBamFiles {
             .map(|p| p.to_str().ok_or("Non-UTF8 input path"))
             .collect::<Result<Vec<_>, _>>()?;
         check_files(&names, Some(output))?;
-        if io.md5 {
-            check_files(&names, Some(&format!("{output}.md5")))?;
-        }
         if Self::determineBlockCopyingStatus(&files) {
+            if io.md5 {
+                check_output_alias(&names, &format!("{output}.md5"))?;
+            }
             if io.index {
                 let index = Path::new(output).with_extension("bai");
-                check_files(&names, Some(index.to_str().ok_or("Non-UTF8 index path")?))?;
+                check_output_alias(&names, index.to_str().ok_or("Non-UTF8 index path")?)?;
             }
             BamFileIoUtils::gatherWithBlockCopying(&files, output, io.index, io.md5)?;
         } else {
+            if io.md5 {
+                check_files(&names, Some(&format!("{output}.md5")))?;
+            }
             Self::gatherNormally(&names, output, io)?;
         }
         Ok(())

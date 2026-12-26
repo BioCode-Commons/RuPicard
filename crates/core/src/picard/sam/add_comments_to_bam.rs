@@ -1,6 +1,8 @@
 //! Add header comments without decoding and re-encoding the alignment records.
 use crate::helpers::hts_records as hts;
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program, check_files};
+use crate::picard::cmdline::command_line_program::{
+    Clp, NativeResult, Program, check_files, check_output_alias,
+};
 use ruhtsjdk::htsjdk::samtools::{
     BamFileIoUtils, SamReaderFactory, ValidationStringency, util::BlockCompressedOutputStream,
 };
@@ -32,10 +34,10 @@ impl AddCommentsToBam {
             return Err("SAM files are not supported".into());
         }
         if md5 {
-            check_files(&inputs, Some(&format!("{output}.md5")))?;
+            check_output_alias(&inputs, &format!("{output}.md5"))?;
         }
         if index {
-            check_files(&inputs, Some(&format!("{output}.bai")))?;
+            check_output_alias(&inputs, &format!("{output}.bai"))?;
         }
         let mut factory = SamReaderFactory::makeDefault();
         factory.setValidationStringency(ValidationStringency::valueOf(policy)?);

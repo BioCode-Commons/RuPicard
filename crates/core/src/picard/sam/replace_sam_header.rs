@@ -1,6 +1,6 @@
 //! Replace the header using Picard's distinct BAM and record-copy paths.
 use crate::helpers::hts_records::AlignmentIo;
-use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files, check_output_alias};
 use ruhtsjdk::htsjdk::samtools::{
     BamFileIoUtils, SAMFileHeader, SamReader, SamReaderFactory, SamReaderType,
     ValidationStringency,
@@ -15,13 +15,19 @@ pub struct ReplaceSamHeader;
 impl ReplaceSamHeader {
     pub fn doWork(input: &str, source: &str, output: &str, io: &AlignmentIo) -> NativeResult<()> {
         check_files(&[input, source], Some(output))?;
+        let block_copy = BamFileIoUtils::isBamFile(Some(Path::new(input)));
         if io.md5 {
-            check_files(&[input, source], Some(&format!("{output}.md5")))?;
+            let digest = format!("{output}.md5");
+            if block_copy {
+                check_output_alias(&[input, source], &digest)?;
+            } else {
+                check_files(&[input, source], Some(&digest))?;
+            }
         }
         let header = Self::getHeaderFromFile(source, io)?;
-        if BamFileIoUtils::isBamFile(Some(Path::new(input))) {
+        if block_copy {
             if io.index {
-                check_files(&[input, source], Some(&format!("{output}.bai")))?;
+                check_output_alias(&[input, source], &format!("{output}.bai"))?;
             }
             Self::blockCopyReheader(input, output, io, &header)
         } else {

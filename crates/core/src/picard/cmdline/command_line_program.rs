@@ -867,18 +867,25 @@ pub fn local_path(raw: &str) -> NativeResult<std::path::PathBuf> {
 /// relative path, a hard link or a symlink.
 pub fn check_files(inputs: &[&str], output: Option<&str>) -> NativeResult<()> {
     use ruhtsjdk::htsjdk::samtools::util::IOUtil;
-    use std::os::unix::fs::MetadataExt;
     for path in inputs {
         IOUtil::assertFileIsReadable(path)?;
     }
     if let Some(path) = output {
         IOUtil::assertFileIsWritable(path)?;
-        if let Ok(out) = std::fs::metadata(path) {
-            for input in inputs {
-                let src = std::fs::metadata(input)?;
-                if (out.dev(), out.ino()) == (src.dev(), src.ino()) {
-                    return Err("Input and output cannot be the same file.".into());
-                }
+        check_output_alias(inputs, path)?;
+    }
+    Ok(())
+}
+
+// Block copying opens sidecars during the copy, not before the BAM.
+// Keep input alias protection independent of the writer's error timing.
+pub(crate) fn check_output_alias(inputs: &[&str], path: &str) -> NativeResult<()> {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(out) = std::fs::metadata(path) {
+        for input in inputs {
+            let src = std::fs::metadata(input)?;
+            if (out.dev(), out.ino()) == (src.dev(), src.ino()) {
+                return Err("Input and output cannot be the same file.".into());
             }
         }
     }
