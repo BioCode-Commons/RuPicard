@@ -51,6 +51,23 @@ impl<'a> ArgumentSpec<'a> {
         self
     }
 
+    // Missing operands are reported by jopt-simple, before Barclay validates
+    // repeated values. It sorts single UTF-16 units first, then each group
+    // by Java String order. Equal aliases are retained (verbosity/verbosity).
+    fn missing_operand_name(&self) -> String {
+        if self.short.is_empty() {
+            return self.name.into();
+        }
+        let mut names = [self.short, self.name];
+        let long = |s: &str| s.encode_utf16().count() != 1;
+        names.sort_unstable_by(|a, b| {
+            long(a)
+                .cmp(&long(b))
+                .then_with(|| a.encode_utf16().cmp(b.encode_utf16()))
+        });
+        names.join("/")
+    }
+
     fn display(&self) -> String {
         if self.short.is_empty() {
             self.name.into()
@@ -198,9 +215,12 @@ impl<'a> CommandLineArgumentParser<'a> {
                     None => (None, None),
                 }
             } else {
-                let operand = rest
-                    .next()
-                    .ok_or_else(|| Error::new(format!("Option {alias} requires an argument")))?;
+                let operand = rest.next().ok_or_else(|| {
+                    Error::new(format!(
+                        "Option {} requires an argument",
+                        spec.missing_operand_name()
+                    ))
+                })?;
                 (Some(operand), Some(operand))
             };
             let field = result.fields.entry(name).or_insert_with(|| {
