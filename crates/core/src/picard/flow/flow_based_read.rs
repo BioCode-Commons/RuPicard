@@ -21,6 +21,24 @@ fn bounds(i: usize, n: usize) -> String {
     format!("ArrayIndexOutOfBoundsException: Index {i} out of bounds for length {n}")
 }
 
+// Keep the same signed-byte probability table. Each call only needs the
+// bases with a nonzero delta or the two neighbors of a zero-length flow.
+#[derive(Clone, Copy)]
+struct QualityView<'a> {
+    bytes: &'a [u8],
+    table: &'static [f64; 256],
+}
+impl QualityView<'_> {
+    #[inline]
+    fn get(self, i: usize) -> NativeResult<f64> {
+        let byte = self
+            .bytes
+            .get(i)
+            .ok_or_else(|| bounds(i, self.bytes.len()))?;
+        Ok(self.table[usize::from(*byte)])
+    }
+}
+
 pub struct FlowBasedRead<'a> {
     record: &'a SAMRecord,
     key: Vec<i32>,
@@ -135,7 +153,8 @@ impl<'a> FlowBasedRead<'a> {
         // Picard decodes t0 even if the ignore flag is true. Its length check compares to tp.
         let t0 = SAMUtils::fastqToPhred(self.record.getStringAttribute("t0")?)?
             .filter(|_| !self.args.ignore_t0_tag);
-        let mut zero = Vec::new();
+        let table = &*PROB;
+        let mut zero = None;
         if let Some(t) = &t0 {
             if t.len() != tp.len() {
                 return Err(format!(
@@ -147,16 +166,23 @@ impl<'a> FlowBasedRead<'a> {
             if t.len() < quals.len() {
                 return Err(bounds(t.len(), t.len()).into());
             }
-            zero.extend(t[..quals.len()].iter().map(|&q| PROB[q as usize]));
+            zero = Some(QualityView {
+                bytes: &t[..quals.len()],
+                table,
+            });
         }
-        let probs: Vec<_> = quals.iter().map(|&q| PROB[q as usize]).collect();
+        let probs = QualityView {
+            bytes: quals,
+            table,
+        };
         let mut offset = 0;
+        let mut needs_clip = false;
         for i in 0..self.key.len() {
             let run = self.key[i] as usize;
             if run > 0 {
-                self.parseSingleHmer(&probs, &tp, i, run, offset)?;
-            } else if t0.is_some() {
-                self.parseZeroQuals(&zero, i, offset, floor)?;
+                needs_clip |= self.parseSingleHmer(probs, &tp, i, run, offset)?;
+            } else if let Some(zero) = zero {
+                self.parseZeroQuals(zero, i, offset, floor)?;
             }
             if rows == 0 {
                 return Err(bounds(0, 0).into());
@@ -170,17 +196,24 @@ impl<'a> FlowBasedRead<'a> {
             self.matrix[start + run.min(max)] = java_max(Self::MINIMAL_CALL_PROB, 1. - error);
             offset += run;
         }
-        self.applyFilteringFlowMatrix();
+        // Untouched cells start at the floor. Zero-length flows apply
+        // java_max, and clipProbs excludes the called class and last column.
+        // Only an explicit alternative can lower a cell. Delay any clipping
+        // until after summation and replacement of the called probability.
+        if needs_clip {
+            self.applyFilteringFlowMatrix();
+        }
         Ok(())
     }
     fn parseSingleHmer(
         &mut self,
-        probs: &[f64],
+        probs: QualityView<'_>,
         tp: &[u8],
         flow: usize,
         call: usize,
         offset: usize,
-    ) -> NativeResult<()> {
+    ) -> NativeResult<bool> {
+        let mut needs_clip = false;
         for i in offset..offset + call {
             let delta = *tp.get(i).ok_or_else(|| bounds(i, tp.len()))? as i8;
             if delta == 0 {
@@ -194,33 +227,27 @@ impl<'a> FlowBasedRead<'a> {
                 return Err(bounds(0, 0).into());
             }
             let idx = flow * self.width() + loc;
-            let p = *probs.get(i).ok_or_else(|| bounds(i, probs.len()))?;
+            let p = probs.get(i)?;
+            needs_clip |= p < self.minimum;
             if self.matrix[idx] == self.minimum {
                 self.matrix[idx] = p;
             } else {
                 self.matrix[idx] += p;
             }
         }
-        Ok(())
+        Ok(needs_clip)
     }
     fn parseZeroQuals(
         &mut self,
-        probs: &[f64],
+        probs: QualityView<'_>,
         flow: usize,
         offset: usize,
         floor: f64,
     ) -> NativeResult<()> {
-        if offset == 0 || offset == probs.len() {
+        if offset == 0 || offset == probs.bytes.len() {
             return Ok(());
         }
-        let p = probs
-            .get(offset - 1)
-            .ok_or_else(|| bounds(offset - 1, probs.len()))?
-            .min(
-                *probs
-                    .get(offset)
-                    .ok_or_else(|| bounds(offset, probs.len()))?,
-            );
+        let p = probs.get(offset - 1)?.min(probs.get(offset)?);
         if self.max_hmer < 1 {
             return Err(bounds(1, (self.max_hmer + 1) as usize).into());
         }
@@ -257,6 +284,16 @@ impl<'a> FlowBasedRead<'a> {
     pub fn isValid(&self) -> bool {
         self.valid_key
     }
+    // The collector consumes all classes in order. Borrow one complete row
+    // so the bounds checks stay outside its inner summation loop.
+    pub(crate) fn probability_row(&self, flow: i32) -> NativeResult<&[f64]> {
+        if flow < 0 || flow >= self.getNFlows() || self.max_hmer < 0 {
+            return Err("ArrayIndexOutOfBoundsException: flow matrix".into());
+        }
+        let width = self.width();
+        let start = flow as usize * width;
+        Ok(&self.matrix[start..start + width])
+    }
     pub fn getProb(&self, flow: i32, hmer: i32) -> NativeResult<f64> {
         let hmer = hmer.min(self.max_hmer);
         if hmer < 0 || flow < 0 || flow >= self.getNFlows() {
@@ -292,5 +329,66 @@ impl<'a> FlowBasedRead<'a> {
     }
     pub fn getReadName(&self) -> Option<&str> {
         self.record.getReadName()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lazy_quality_values_and_bounds_match_eager_table() {
+        let bytes: Vec<_> = (0..=255u8).collect();
+        let vec: Vec<_> = bytes.iter().map(|&b| PROB[b as usize]).collect();
+        for n in [0, 1, 2, 31, 128, 255, 256] {
+            let view = QualityView {
+                bytes: &bytes[..n],
+                table: &PROB,
+            };
+            for (i, &p) in vec[..n].iter().enumerate() {
+                assert_eq!(view.get(i).unwrap().to_bits(), p.to_bits());
+            }
+            for i in [n, n + 1] {
+                assert_eq!(view.get(i).unwrap_err().to_string(), bounds(i, n));
+            }
+        }
+    }
+
+    #[test]
+    fn skip_clip_only_when_full_scan_has_no_effect() {
+        let rec = SAMRecord::new(None);
+        let bytes: Vec<_> = (0..=255u8).collect();
+        let view = QualityView {
+            bytes: &bytes,
+            table: &PROB,
+        };
+        for min in [-1.0, -0.0, 0.0, 1e-15, 1e-4, 1.0, f64::INFINITY, f64::NAN] {
+            for delta in [0, 1, 2, 255, 128] {
+                for i in 0..bytes.len() {
+                    let mut read = FlowBasedRead {
+                        record: &rec,
+                        key: vec![1],
+                        max_hmer: 3,
+                        minimum: min,
+                        matrix: vec![min; 4],
+                        valid_key: false,
+                        args: FlowBasedArgumentCollection::default(),
+                    };
+                    let tp = [delta; 256];
+                    let needed = read.parseSingleHmer(view, &tp, 0, 1, i).unwrap();
+                    let original = read.matrix.clone();
+                    read.applyFilteringFlowMatrix();
+                    if !needed {
+                        assert!(
+                            read.matrix
+                                .iter()
+                                .zip(&original)
+                                .all(|(a, b)| a.to_bits() == b.to_bits())
+                        );
+                    }
+                    assert_eq!(needed, delta != 0 && PROB[i] < min);
+                }
+            }
+        }
     }
 }

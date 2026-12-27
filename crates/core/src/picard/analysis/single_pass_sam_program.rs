@@ -335,6 +335,19 @@ impl SinglePassSamProgram<'_> {
         self.makeItSo(&mut [collector])
     }
     pub fn makeItSo(&self, collectors: &mut [&mut dyn SinglePassCollector]) -> NativeResult<()> {
+        self.run_input(collectors, false)
+    }
+    pub(super) fn run_disposable(
+        &self,
+        collector: &mut dyn SinglePassCollector,
+    ) -> NativeResult<()> {
+        self.run_input(&mut [collector], true)
+    }
+    fn run_input(
+        &self,
+        collectors: &mut [&mut dyn SinglePassCollector],
+        disposable: bool,
+    ) -> NativeResult<()> {
         IOUtil::assertFileIsReadable(self.input)?;
         let mut reader = self.io.reader(self.input)?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
@@ -368,7 +381,15 @@ impl SinglePassSamProgram<'_> {
             all_records |= collector.usesNoRefReads();
         }
         let mut scratch = Vec::new();
-        for (index, item) in reader.iterator()?.enumerate() {
+        let records = if disposable
+            && self.input.ends_with(".bam")
+            && std::path::Path::new(self.input).is_file()
+        {
+            reader.final_bam_tag_iterator()?
+        } else {
+            reader.iterator()?
+        };
+        for (index, item) in records.enumerate() {
             let record = item?;
             let reference = if let Some(w) = walker.as_mut() {
                 let i = record.getReferenceIndex()?;

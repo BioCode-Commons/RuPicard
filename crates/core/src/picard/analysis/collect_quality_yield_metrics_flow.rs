@@ -67,15 +67,71 @@ impl QualityYieldMetricsFlow {
     }
 }
 struct FlowHistogram {
-    bins: Histogram<i32>,
+    counts: Box<[f64; 101]>,
     cycles: Vec<SeriesStats>,
 }
+impl FlowHistogram {
+    fn new() -> Self {
+        Self {
+            counts: Box::new([0.; 101]),
+            cycles: Vec::new(),
+        }
+    }
+    #[inline]
+    fn add_quality(&mut self, q: u8) {
+        // getFlowQualities clamps every result to the inclusive range 0..=100.
+        self.counts[usize::from(q)] += 1.0;
+    }
+    fn bins(&self) -> Histogram<i32> {
+        let mut bins = Histogram::withLabels("KEY", "QUAL_COUNT");
+        for (q, &n) in self.counts.iter().enumerate() {
+            if n > 0.0 {
+                bins.incrementBy(q as i32, n);
+            }
+        }
+        bins
+    }
+}
+// The same probability recurs across many flows. Only reuse a score
+// for an identical binary64 input. A collision just replaces one entry.
+struct FlowScoreCache {
+    bits: [u64; 128],
+    scores: [u8; 128],
+}
+
+impl FlowScoreCache {
+    fn new() -> Self {
+        // Empty slots encode the correct answer for positive zero.
+        Self {
+            bits: [0; 128],
+            scores: [100; 128],
+        }
+    }
+
+    #[inline]
+    fn score(&mut self, p: f64) -> u8 {
+        let bits = p.to_bits();
+        let i = (((bits >> 41) ^ (bits >> 50) ^ (bits >> 32)) & 127) as usize;
+        if self.bits[i] != bits {
+            let score = if p == 0. {
+                100
+            } else {
+                round_f64(-10. * p.log10()).clamp(0, 100) as u8
+            };
+            self.bits[i] = bits;
+            self.scores[i] = score;
+        }
+        self.scores[i]
+    }
+}
+
 pub struct QualityYieldMetricsCollectorFlow {
     secondary: bool,
     supplementary: bool,
     args: FlowBasedArgumentCollection,
     metrics: QualityYieldMetricsFlow,
     hist: Option<FlowHistogram>,
+    scores: Box<FlowScoreCache>,
 }
 #[allow(non_snake_case)]
 impl QualityYieldMetricsCollectorFlow {
@@ -86,6 +142,7 @@ impl QualityYieldMetricsCollectorFlow {
             args,
             metrics: QualityYieldMetricsFlow::new(),
             hist: None,
+            scores: Box::new(FlowScoreCache::new()),
         }
     }
     pub fn acceptRecord(
@@ -115,7 +172,7 @@ impl QualityYieldMetricsCollectorFlow {
         let read = FlowBasedRead::new(rec, info.flow_order.as_deref(), info.max_class, self.args)?;
         m.pf_reads = m.pf_reads.wrapping_add(1);
         m.pf_flows = m.pf_flows.wrapping_add(i64::from(read.getNFlows()));
-        let quals = Self::getFlowQualities(&read)?;
+        let quals = Self::getFlowQualities(&read, &mut self.scores)?;
         for &q in &quals {
             m.pf_q20_equivalent_yield = m.pf_q20_equivalent_yield.wrapping_add(i64::from(q));
             m.pf_q20_flows = m.pf_q20_flows.wrapping_add(i64::from(q >= 20));
@@ -134,7 +191,7 @@ impl QualityYieldMetricsCollectorFlow {
                 let scores = &quals[start..(start + CYCLE_LENGTH).min(quals.len())];
                 let mut sum = 0i32;
                 for &q in scores {
-                    hist.bins.incrementBy(i32::from(q), 1.0);
+                    hist.add_quality(q);
                     sum += i32::from(q);
                 }
                 let id = if rec.getReadNegativeStrandFlag() {
@@ -147,34 +204,37 @@ impl QualityYieldMetricsCollectorFlow {
         }
         Ok(())
     }
-    fn getFlowQualities(read: &FlowBasedRead<'_>) -> NativeResult<Vec<u8>> {
+    fn getFlowQualities(
+        read: &FlowBasedRead<'_>,
+        scores: &mut FlowScoreCache,
+    ) -> NativeResult<Vec<u8>> {
         Ok(Self::computeErrorProb(read)?
             .into_iter()
-            .map(|p| {
-                if p == 0. {
-                    100
-                } else {
-                    round_f64(-10. * p.log10()).clamp(0, 100) as u8
-                }
-            })
+            .map(|p| scores.score(p))
             .collect())
     }
     fn computeErrorProb(read: &FlowBasedRead<'_>) -> NativeResult<Vec<f64>> {
         let mut result = Vec::with_capacity(read.getKey().len());
         for (i, &key) in read.getKey().iter().enumerate() {
-            let mut sum = 0.;
-            let mut called = 0.;
-            let call = key.min(read.getMaxHmer());
-            for j in 0..=read.getMaxHmer() {
-                let p = read.getProb(i as i32, j)?;
-                sum += p;
-                if j == call {
-                    called = p;
-                }
-            }
-            result.push(1. - called / sum);
+            let row = read.probability_row(i as i32)?;
+            result.push(Self::row_error(row, key));
         }
         Ok(result)
+    }
+    #[inline]
+    fn row_error(row: &[f64], key: i32) -> f64 {
+        // Deliberately preserve getProb's NaN handling and ascending order.
+        let clip = |p: f64| if p <= 1.0 { p } else { 1.0 };
+        let called = if key < 0 {
+            0.0
+        } else {
+            clip(row[(key as usize).min(row.len() - 1)])
+        };
+        let mut sum = 0.0;
+        for &p in row {
+            sum += clip(p);
+        }
+        1.0 - called / sum
     }
     pub fn finish(&mut self) {
         self.metrics.pf_q20_equivalent_yield /= 20;
@@ -244,10 +304,7 @@ impl SinglePassCollector for CollectQualityYieldMetricsFlow<'_> {
         let mut c =
             QualityYieldMetricsCollectorFlow::new(self.secondary, self.supplementary, self.args);
         if self.histogram {
-            c.hist = Some(FlowHistogram {
-                bins: Histogram::withLabels("KEY", "QUAL_COUNT"),
-                cycles: Vec::new(),
-            });
+            c.hist = Some(FlowHistogram::new());
         }
         self.collector = Some(c);
         Ok(())
@@ -267,9 +324,116 @@ impl SinglePassCollector for CollectQualityYieldMetricsFlow<'_> {
         c.finish();
         c.addMetricsToFile(&mut self.headers);
         if let Some(hist) = &c.hist {
-            self.headers.addHistogram(hist.bins.clone());
+            self.headers.addHistogram(hist.bins());
             c.addHistograms(&mut self.headers);
         }
         Ok(self.headers.writeFile(self.output)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FlowHistogram, FlowScoreCache, round_f64};
+
+    #[test]
+    fn cached_flow_scores_are_exact_for_repeated_and_colliding_values() {
+        let mut cache = FlowScoreCache::new();
+        let mut check = |p: f64| {
+            let expected = if p == 0. {
+                100
+            } else {
+                round_f64(-10. * p.log10()).clamp(0, 100) as u8
+            };
+            assert_eq!(cache.score(p), expected);
+            assert_eq!(cache.score(p), expected);
+        };
+        for p in [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            f64::from_bits(1),
+        ] {
+            check(p);
+        }
+        for q in 0..=120 {
+            let center = 10f64.powf(-(f64::from(q) + 0.5) / 10.);
+            for v in [center.next_down(), center, center.next_up()] {
+                check(v);
+            }
+        }
+        for i in 0..=65536 {
+            check(f64::from(i) / 65536.);
+        }
+        check(0.0);
+    }
+
+    use ruhtsjdk::htsjdk::samtools::util::Histogram;
+
+    #[test]
+    fn sparse_flow_quality_counts_match_histogram() {
+        let mut hist = FlowHistogram::new();
+        let mut expected = Histogram::withLabels("KEY", "QUAL_COUNT");
+        assert!(hist.bins().isEmpty());
+        for range in [
+            vec![0, 100, 0, 75, 25, 100],
+            (0..=100).cycle().take(1030).collect(),
+        ] {
+            for q in range {
+                hist.add_quality(q);
+                expected.incrementBy(i32::from(q), 1.);
+            }
+            let actual = hist.bins();
+            assert_eq!(actual.getValueLabel(), expected.getValueLabel());
+            assert!(actual.keySet().eq(expected.keySet()));
+            for key in actual.keySet() {
+                assert_eq!(
+                    actual.get(key).unwrap().getValue(),
+                    expected.get(key).unwrap().getValue()
+                );
+            }
+        }
+    }
+    use super::QualityYieldMetricsCollectorFlow as Collector;
+    #[test]
+    fn flow_error_rows_keep_clipping_and_sum_order() {
+        let numbers = [
+            0.0,
+            -0.0,
+            1e-22,
+            1e-12,
+            0.05,
+            0.1,
+            0.6,
+            1.0,
+            1.1,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for width in [1, 2, 5, 12, 13, 14, 17, 32, 65] {
+            for first in 0..numbers.len() {
+                let row: Vec<_> = (0..width)
+                    .map(|i| numbers[(first + i) % numbers.len()])
+                    .collect();
+                for key in -1..=width as i32 + 1 {
+                    let mut called = 0.0;
+                    let mut sum = 0.0;
+                    for (i, &raw) in row.iter().enumerate() {
+                        let prob = if raw <= 1.0 { raw } else { 1.0 };
+                        sum += prob;
+                        if i as i32 == key.min(width as i32 - 1) {
+                            called = prob;
+                        }
+                    }
+                    let want = 1.0 - called / sum;
+                    let got = Collector::row_error(&row, key);
+                    assert!(got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()));
+                }
+            }
+        }
     }
 }

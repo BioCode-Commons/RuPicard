@@ -3614,7 +3614,7 @@ fn run_tool(
                 histogram: opts.flag("INCLUDE_BQ_HISTOGRAM", false),
                 collector: None,
             };
-            scan.doWork(&mut collector)?;
+            collector.run_single_pass(&scan)?;
         }
         "CollectQualityYieldMetricsFlow" => {
             let mut scan = SinglePassSamProgram {
