@@ -322,11 +322,44 @@ pub(crate) fn regularized_gamma_q_35(
     epsilon: f64,
     max_iterations: i32,
 ) -> Result<f64, MathError> {
+    regularized_gamma_35(a, x, epsilon, max_iterations, true)
+}
+
+/// Commons Math 3.5 ChiSquaredDistribution.cumulativeProbability for
+/// positive integral degrees of freedom. Its GammaDistribution divides
+/// the input by scale 2 and calls Gamma.regularizedGammaP with the default
+/// tolerance (1e-14) and iteration limit (Integer.MAX_VALUE).
+pub fn chi_square_cdf_35(degrees_of_freedom: usize, statistic: f64) -> Result<f64, MathError> {
+    if degrees_of_freedom == 0 {
+        return Err(MathError::NonPositiveSize);
+    }
+    if statistic <= 0.0 {
+        return Ok(0.0);
+    }
+    regularized_gamma_35(
+        degrees_of_freedom as f64 / 2.0,
+        statistic / 2.0,
+        EPSILON,
+        i32::MAX,
+        false,
+    )
+}
+
+// At x = a + 1, the P power series switches to the Q continued
+// fraction. Keep the complement
+// at the original step to preserve rounding in callers of 1 - P.
+fn regularized_gamma_35(
+    a: f64,
+    x: f64,
+    epsilon: f64,
+    max_iterations: i32,
+    upper: bool,
+) -> Result<f64, MathError> {
     if a.is_nan() || x.is_nan() || a <= 0.0 || x < 0.0 {
         return Ok(f64::NAN);
     }
     if x == 0.0 {
-        return Ok(1.0);
+        return Ok(if upper { 1.0 } else { 0.0 });
     }
     let factor = || fast_exp_35(-x + a * fast_log_35(x) - log_gamma(a));
     if x >= a + 1.0 {
@@ -339,7 +372,8 @@ pub(crate) fn regularized_gamma_q_35(
             epsilon,
             max_iterations,
         )?;
-        return Ok(factor() * (1.0 / fraction));
+        let q = factor() * (1.0 / fraction);
+        return Ok(if upper { q } else { 1.0 - q });
     }
     // For x < a + 1, Q is 1 - P evaluated by the power series.
     let mut n = 0;
@@ -354,7 +388,7 @@ pub(crate) fn regularized_gamma_q_35(
         return Err(MathError::NoConvergence);
     }
     let p = if sum.is_infinite() { 1.0 } else { factor() * sum };
-    Ok(1.0 - p)
+    Ok(if upper { 1.0 - p } else { p })
 }
 
 /// Regularized incomplete beta I_x(a,b) for positive integer shapes.
@@ -453,11 +487,74 @@ pub fn fast_hypot_35(x: f64, y: f64) -> f64 {
     scalb_for_hypot_35((sx * sx + sy * sy).sqrt(), middle)
 }
 
+/// Commons Math 3.5 Erf.erf uses P directly for small arguments.
+/// Evaluating 1-Q on that branch would lose low bits in the central CDF.
+pub fn erf_35(x: f64) -> Result<f64, MathError> {
+    if x.is_nan() {
+        return Ok(f64::NAN);
+    }
+    if x.abs() > 40. {
+        return Ok(if x > 0. { 1. } else { -1. });
+    }
+    let z = x * x;
+    if z == 0. {
+        return Ok(0.);
+    }
+    let p = if z >= 1.5 {
+        1. - regularized_gamma_q_35(0.5, z, 1e-15, 10_000)?
+    } else {
+        let mut n = 0;
+        let mut term = 2.;
+        let mut sum: f64 = term;
+        while (term / sum).abs() > 1e-15 && n < 10_000 {
+            n += 1;
+            term *= z / (0.5 + f64::from(n));
+            sum += term;
+        }
+        if n >= 10_000 {
+            return Err(MathError::NoConvergence);
+        }
+        fast_exp_35(-z + 0.5 * fast_log_35(z) - log_gamma(0.5)) * sum
+    };
+    Ok(if x < 0. { -p } else { p })
+}
+
 /// FastMath.exp(x, 0, null) for the GATK 4.7 Commons Math 3.5 path.
 /// Build the split anchors once instead of importing a second literal table.
 /// Both the table high parts and the final polynomial use the original
 /// rounding points, which matter for the subsequent 1 - CDF subtraction.
 pub fn fast_exp_35(x: f64) -> f64 {
+    exp_with_offset_35(x, false)
+}
+
+// Taylor sum through 1/19!, the endpoint of FastMathCalc.slowexp.
+// Each term is a 110-bit binary fixed-point number. The same split
+// table for k/1024 in [0,1] feeds both exp and expm1.
+fn exp_fraction_35(k: usize) -> (f64, f64) {
+    use std::sync::OnceLock;
+    static FRACTIONS: OnceLock<Vec<(f64, f64)>> = OnceLock::new();
+    FRACTIONS.get_or_init(|| {
+        (0..=1024)
+            .map(|k| {
+                const ONE: i128 = 1 << 110;
+                let mut term = ONE;
+                let mut sum = ONE;
+                for i in 1..=19 {
+                    term = term * k / (1024 * i);
+                    sum += term;
+                }
+                let hi = sum as f64 / ONE as f64;
+                let lo = (sum - (hi * ONE as f64) as i128) as f64 / ONE as f64;
+                let part = (hi + hi * 1073741824.) - hi * 1073741824.;
+                (part, hi - part + lo)
+            })
+            .collect()
+    })[k]
+}
+
+// FastMath.expm1(x>=1) takes one from the high part before adding the
+// correction. Preserve the original FastMath.exp order for all callers.
+fn exp_with_offset_35(x: f64, subtract_one: bool) -> f64 {
     use std::sync::OnceLock;
     type Pair = (f64, f64);
     fn split((hi, lo): Pair) -> Pair {
@@ -480,7 +577,6 @@ pub fn fast_exp_35(x: f64) -> f64 {
         (sum, err - (sum - p))
     }
     static INTEGERS: OnceLock<Vec<Pair>> = OnceLock::new();
-    static FRACTIONS: OnceLock<Vec<Pair>> = OnceLock::new();
     if x.is_nan() {
         return x;
     }
@@ -512,24 +608,6 @@ pub fn fast_exp_35(x: f64) -> f64 {
         }
         result
     });
-    let fractions = FRACTIONS.get_or_init(|| {
-        (0..=1024)
-            .map(|k| {
-                // Taylor sum through 1/19!, the endpoint of FastMathCalc.slowexp.
-                // Each term is a 110-bit binary fixed-point number.
-                const ONE: i128 = 1 << 110;
-                let mut term = ONE;
-                let mut sum = ONE;
-                for i in 1..=19 {
-                    term = term * k / (1024 * i);
-                    sum += term;
-                }
-                let hi = sum as f64 / ONE as f64;
-                let lo = (sum - (hi * ONE as f64) as i128) as f64 / ONE as f64;
-                split((hi, lo))
-            })
-            .collect()
-    });
     let k = ((x - f64::from(n)) * 1024.0) as usize;
     let eps = x - (f64::from(n) + k as f64 / 1024.0);
     let mut z = 0.04168701738764507;
@@ -542,13 +620,62 @@ pub fn fast_exp_35(x: f64) -> f64 {
         z = z * eps + c;
     }
     let (a, b) = integers[(709 + n) as usize];
-    let (c, d) = fractions[k];
+    let (c, d) = exp_fraction_35(k);
     let high = a * c;
     let low = a * d + b * c + b * d;
     if (high + low).is_infinite() {
         return f64::INFINITY;
     }
-    (high + low) * z + low + high
+    if subtract_one {
+        (high - 1.) + ((high + low) * z + low)
+    } else {
+        (high + low) * z + low + high
+    }
+}
+
+/// The nonnegative half of FastMath.expm1 needed for shape squared in
+/// LogNormalDistribution. Retain the original split and correction order.
+pub(crate) fn expm1_nonnegative_35(x: f64) -> f64 {
+    if x.is_nan() || x == 0. {
+        return x;
+    }
+    if x >= 1. {
+        return exp_with_offset_35(x, true);
+    }
+    fn split_sum(a: f64, b: f64) -> (f64, f64) {
+        let s = a + b;
+        let err = -((s - a) - b);
+        let scaled = s * 1073741824.;
+        let high = (s + scaled) - scaled;
+        (high, err + (s - high))
+    }
+    let k = (x * 1024.) as usize;
+    let (hi, lo) = exp_fraction_35(k);
+    let (a, b) = split_sum(hi - 1., lo);
+    let e = x - k as f64 / 1024.;
+    let mut z = 0.008336750013465571;
+    for coefficient in [
+        0.041666663879186654, 0.16666666666745392, 0.49999999999999994,
+    ] {
+        z = z * e + coefficient;
+    }
+    let (c, d) = split_sum(e, z * e * e);
+    let mut sum = c * a;
+    let mut low = 0.;
+    for addend in [c * b, d * a, d * b] {
+        let next = sum + addend;
+        low -= (next - sum) - addend;
+        sum = next;
+    }
+    let next = sum + a;
+    low -= (next - a) - sum;
+    sum = next;
+    for addend in [c, b, d] {
+        let next = sum + addend;
+        low -= (next - sum) - addend;
+        sum = next;
+    }
+    sum + low
 }
 
 /// Gamma.gamma in the small positive domain used by Beta.logBeta when
@@ -714,4 +841,80 @@ fn digamma_negative(x: f64) -> f64 {
 fn digamma_asymptotic(x: f64) -> f64 {
     let r = 1.0 / (x * x);
     ln(x) - 0.5 / x - r * (1.0 / 12.0 + r * (1.0 / 120.0 - r / 252.0))
+}
+
+/// Erf.erfInv from Commons Math 3.6.1 (Mike Giles' piecewise approximation).
+/// Keep the two factors and Horner steps separate to preserve binary64 rounding.
+#[allow(clippy::excessive_precision)]
+pub fn erf_inv(x: f64) -> f64 {
+    let w = -crate::logarithm::erf_inv_log((1.0 - x) * (1.0 + x));
+    let p = if w < 6.25 {
+        let w = w - 3.125;
+        let mut p = -3.6444120640178196996e-21;
+        p = -1.685059138182016589e-19 + p * w;
+        p = 1.2858480715256400167e-18 + p * w;
+        p = 1.115787767802518096e-17 + p * w;
+        p = -1.333171662854620906e-16 + p * w;
+        p = 2.0972767875968561637e-17 + p * w;
+        p = 6.6376381343583238325e-15 + p * w;
+        p = -4.0545662729752068639e-14 + p * w;
+        p = -8.1519341976054721522e-14 + p * w;
+        p = 2.6335093153082322977e-12 + p * w;
+        p = -1.2975133253453532498e-11 + p * w;
+        p = -5.4154120542946279317e-11 + p * w;
+        p = 1.051212273321532285e-09 + p * w;
+        p = -4.1126339803469836976e-09 + p * w;
+        p = -2.9070369957882005086e-08 + p * w;
+        p = 4.2347877827932403518e-07 + p * w;
+        p = -1.3654692000834678645e-06 + p * w;
+        p = -1.3882523362786468719e-05 + p * w;
+        p = 0.0001867342080340571352 + p * w;
+        p = -0.00074070253416626697512 + p * w;
+        p = -0.0060336708714301490533 + p * w;
+        p = 0.24015818242558961693 + p * w;
+        1.6536545626831027356 + p * w
+    } else if w < 16.0 {
+        let w = w.sqrt() - 3.25;
+        let mut p = 2.2137376921775787049e-09;
+        p = 9.0756561938885390979e-08 + p * w;
+        p = -2.7517406297064545428e-07 + p * w;
+        p = 1.8239629214389227755e-08 + p * w;
+        p = 1.5027403968909827627e-06 + p * w;
+        p = -4.013867526981545969e-06 + p * w;
+        p = 2.9234449089955446044e-06 + p * w;
+        p = 1.2475304481671778723e-05 + p * w;
+        p = -4.7318229009055733981e-05 + p * w;
+        p = 6.8284851459573175448e-05 + p * w;
+        p = 2.4031110387097893999e-05 + p * w;
+        p = -0.0003550375203628474796 + p * w;
+        p = 0.00095328937973738049703 + p * w;
+        p = -0.0016882755560235047313 + p * w;
+        p = 0.0024914420961078508066 + p * w;
+        p = -0.0037512085075692412107 + p * w;
+        p = 0.005370914553590063617 + p * w;
+        p = 1.0052589676941592334 + p * w;
+        3.0838856104922207635 + p * w
+    } else if !w.is_infinite() {
+        let w = w.sqrt() - 5.0;
+        let mut p = -2.7109920616438573243e-11;
+        p = -2.5556418169965252055e-10 + p * w;
+        p = 1.5076572693500548083e-09 + p * w;
+        p = -3.7894654401267369937e-09 + p * w;
+        p = 7.6157012080783393804e-09 + p * w;
+        p = -1.4960026627149240478e-08 + p * w;
+        p = 2.9147953450901080826e-08 + p * w;
+        p = -6.7711997758452339498e-08 + p * w;
+        p = 2.2900482228026654717e-07 + p * w;
+        p = -9.9298272942317002539e-07 + p * w;
+        p = 4.5260625972231537039e-06 + p * w;
+        p = -1.9681778105531670567e-05 + p * w;
+        p = 7.5995277030017761139e-05 + p * w;
+        p = -0.00021503011930044477347 + p * w;
+        p = -0.00013871931833623122026 + p * w;
+        p = 1.0103004648645343977 + p * w;
+        4.8499064014085844221 + p * w
+    } else {
+        f64::INFINITY
+    };
+    p * x
 }

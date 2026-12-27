@@ -104,6 +104,43 @@ pub(crate) fn saddle_point_log(x: f64) -> f64 {
     hi + lo
 }
 
+/// FastMath.log(x, null) for (1 - t) * (1 + t) in Erf.erfInv.
+/// For |t| < 1 every nonzero product is a normal binary64 value. The
+/// nearby-one polynomial is specific to the ordinary (uncompensated) API.
+#[allow(clippy::excessive_precision)]
+pub(crate) fn erf_inv_log(x: f64) -> f64 {
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x < 0.0 || x.is_nan() {
+        return f64::NAN;
+    }
+    if x <= 0.99 {
+        let (hi, lo) = log_parts_normal(x, false, &LN_MANT);
+        return hi + lo;
+    }
+    const LN_QUICK_COEF: [(f64, f64); 9] = [
+        (1.0, 5.669184079525E-24),
+        (-0.25, -0.25),
+        (0.3333333134651184, 1.986821492305628E-8),
+        (-0.25, -6.663542893624021E-14),
+        (0.19999998807907104, 1.1921056801463227E-8),
+        (-0.1666666567325592, -7.800414592973399E-9),
+        (0.1428571343421936, 5.650007086920087E-9),
+        (-0.12502530217170715, -7.44321345601866E-11),
+        (0.11113807559013367, 9.219544613762692E-9),
+    ];
+    let (xa, xb) = split(x - 1.0, 0.0);
+    let multiply = |(ya, yb): (f64, f64)| split(ya * xa, ya * xb + yb * xa + yb * xb);
+    let mut y = LN_QUICK_COEF[8];
+    for &(a, b) in LN_QUICK_COEF[..8].iter().rev() {
+        let (ya, yb) = multiply(y);
+        y = split(ya + a, yb + b);
+    }
+    let (ya, yb) = multiply(y);
+    ya + yb
+}
+
 pub(crate) fn ln(x: f64) -> f64 {
     if (0.99..=1.01).contains(&x) {
         return x.ln();

@@ -328,6 +328,68 @@ impl SingularValueDecomposition {
     pub fn getV(&self) -> &[Vec<f64>] {
         &self.cachedV
     }
+
+    /// Commons Math solves by scaling the rows of U^T before multiplication.
+    /// Retain that evaluation order even for very small singular values.
+    pub fn getSolver(&self) -> Solver {
+        let m = self.cachedU.len();
+        let n = self.cachedV.len();
+        let rank_bound = self.singularValues.len();
+        let tol = (m.max(n) as f64 * self.singularValues[0] * EPS)
+            .max(f64::MIN_POSITIVE.sqrt());
+        let mut scaled = vec![vec![0.0; m]; rank_bound];
+        for (k, (&s, row)) in self.singularValues.iter().zip(&mut scaled).enumerate() {
+            let inverse = if s > tol { 1.0 / s } else { 0.0 };
+            for (element, u) in row.iter_mut().zip(&self.cachedU) {
+                *element = u[k] * inverse;
+            }
+        }
+        // MatrixUtils.createRealMatrix uses BlockRealMatrix above 4096
+        // entries. Its generic multiply groups inner products in blocks
+        // of 52 when the right operand is an Array2DRowRealMatrix.
+        let blocked = n * rank_bound > 4096;
+        let mut pseudo_inverse = vec![vec![0.0; m]; n];
+        let mut partial = if blocked { vec![0.0; m] } else { Vec::new() };
+        for (v, output) in self.cachedV.iter().zip(&mut pseudo_inverse) {
+            if blocked {
+                for (columns, rows) in v.chunks(52).zip(scaled.chunks(52)) {
+                    partial.fill(0.0);
+                    accumulate(&mut partial, columns, rows);
+                    for (sum, &part) in output.iter_mut().zip(&partial) {
+                        *sum += part;
+                    }
+                }
+            } else {
+                accumulate(output, v, &scaled);
+            }
+        }
+        Solver { pseudo_inverse }
+    }
+
+    /// Move the compact factors to the caller without a second matrix copy.
+    pub fn into_factors(self) -> SvdFactors {
+        (self.cachedU, self.singularValues, self.cachedV)
+    }
+}
+
+fn accumulate(output: &mut [f64], v: &[f64], rows: &[Vec<f64>]) {
+    for (&factor, row) in v.iter().zip(rows) {
+        for (sum, &entry) in output.iter_mut().zip(row) {
+            *sum += factor * entry;
+        }
+    }
+}
+
+pub type SvdFactors = (Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>);
+
+pub struct Solver {
+    pseudo_inverse: Vec<Vec<f64>>,
+}
+
+impl Solver {
+    pub fn getInverse(self) -> Vec<Vec<f64>> {
+        self.pseudo_inverse
+    }
 }
 
 /// Square dense Matrix operations as evaluated by JAMA 1.0.3.

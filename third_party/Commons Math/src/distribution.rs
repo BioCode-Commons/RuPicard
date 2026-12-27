@@ -1,6 +1,36 @@
 // Adapted in Rust from Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.
-//! Discrete distributions and normal density for the native callers.
+//! Discrete distributions and normal statistics for the native callers.
 use crate::{error::MathError, random::RandomGenerator, special::regularized_beta};
+
+/// Inverse probability calculation from Commons Math 3.6.1.
+#[derive(Debug, Clone, Copy)]
+pub struct NormalDistribution {
+    mean: f64,
+    standard_deviation: f64,
+}
+
+impl NormalDistribution {
+    pub const fn standard() -> Self {
+        Self { mean: 0.0, standard_deviation: 1.0 }
+    }
+
+    pub fn new(mean: f64, standard_deviation: f64) -> Result<Self, &'static str> {
+        if standard_deviation <= 0.0 {
+            return Err("Standard deviation must be positive.");
+        }
+        Ok(Self { mean, standard_deviation })
+    }
+
+    pub fn inverse_cumulative_probability(&self, p: f64) -> Result<f64, MathError> {
+        // The Java comparisons reject out-of-range numbers but allow NaN.
+        if !p.is_nan() && !(0.0..=1.0).contains(&p) {
+            return Err(MathError::Probability);
+        }
+        Ok(self.mean
+            + self.standard_deviation * std::f64::consts::SQRT_2
+                * crate::special::erf_inv(2.0 * p - 1.0))
+    }
+}
 
 /// NormalDistribution.density from Apache Commons Math 3.5. The bandwidth
 /// is shared by all pairs in a GATK kernel, while the mean varies per row.
@@ -31,6 +61,55 @@ impl NormalDensity35 {
     pub fn log_density(&self, mean: f64, x: f64) -> f64 {
         let z = (x - mean) / self.sd;
         -0.5 * z * z - self.log_sd_plus_half_log_2pi
+    }
+
+    /// NormalDistribution.cumulativeProbability, Commons Math 3.5.
+    pub fn cumulative_probability(&self, mean: f64, x: f64) -> Result<f64, MathError> {
+        let dev = x - mean;
+        if dev.abs() > 40.0 * self.sd {
+            return Ok(if dev < 0.0 { 0.0 } else { 1.0 });
+        }
+        let z = dev / (self.sd * std::f64::consts::SQRT_2);
+        Ok(0.5 * (1.0 + crate::special::erf_35(z)?))
+    }
+}
+
+/// LogNormalDistribution, Commons Math 3.5. The argument is the mean
+/// and standard deviation of the logarithm, not the original variable.
+#[derive(Clone, Copy)]
+pub struct LogNormalDistribution35 {
+    scale: f64,
+    shape: f64,
+}
+
+impl LogNormalDistribution35 {
+    pub fn new(scale: f64, shape: f64) -> Result<Self, &'static str> {
+        if shape <= 0.0 {
+            return Err("Shape must be positive.");
+        }
+        Ok(Self { scale, shape })
+    }
+
+    pub fn cumulative_probability(&self, x: f64) -> Result<f64, MathError> {
+        if x <= 0.0 {
+            return Ok(0.0);
+        }
+        let dev = crate::special::fast_log_35(x) - self.scale;
+        if dev.abs() > 40.0 * self.shape {
+            return Ok(if dev < 0.0 { 0.0 } else { 1.0 });
+        }
+        let z = dev / (self.shape * std::f64::consts::SQRT_2);
+        Ok(0.5 + 0.5 * crate::special::erf_35(z)?)
+    }
+
+    pub fn numerical_mean(&self) -> f64 {
+        crate::special::fast_exp_35(self.scale + self.shape * self.shape / 2.0)
+    }
+
+    pub fn numerical_variance(&self) -> f64 {
+        let square = self.shape * self.shape;
+        crate::special::expm1_nonnegative_35(square)
+            * crate::special::fast_exp_35(2.0 * self.scale + square)
     }
 }
 

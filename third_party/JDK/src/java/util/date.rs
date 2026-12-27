@@ -23,6 +23,14 @@ pub fn now_string() -> String {
     date_string(instant, env::var("TZ").ok().as_deref())
 }
 
+/// Offset east of UTC in effect at the requested instant, in seconds.
+/// Look up the supplied instant so a predicted end time can cross a DST transition.
+pub fn local_offset_seconds(instant: i64) -> i32 {
+    local_zone(env::var("TZ").ok().as_deref(), instant)
+        .map(|(offset, _)| offset)
+        .unwrap_or(0)
+}
+
 fn date_string(instant: i64, tz: Option<&str>) -> String {
     let (offset, name) = local_zone(tz, instant).unwrap_or_else(|| (0, "GMT".to_owned()));
     let seconds = instant + i64::from(offset);
