@@ -89,6 +89,34 @@ impl Write for FinishOnClose {
     }
 }
 
+const BFQ_FILTER_KEYS: [i16; 2] = [i16::from_le_bytes(*b"XN"), i16::from_le_bytes(*b"XT")];
+
+// FilteringSamIterator deliberately reads ahead before applying its filter.
+// Keep that order, including failures, and skip tag materialization only
+// when both reserved tags are provably absent.
+struct BfqFilter<'a> {
+    ordinary: AggregateFilter<'a>,
+    include_non_pf: bool,
+}
+
+impl SamRecordFilter for BfqFilter<'_> {
+    fn filterOut(&mut self, record: &SAMRecord) -> Result<bool, SAMRecordError> {
+        if record.pending_bam_tags_absent(&BFQ_FILTER_KEYS) {
+            Ok(!self.include_non_pf && record.getReadFailsVendorQualityCheckFlag())
+        } else {
+            self.ordinary.filterOut(record)
+        }
+    }
+
+    fn filterOutPair(
+        &mut self,
+        first: &SAMRecord,
+        second: &SAMRecord,
+    ) -> Result<bool, SAMRecordError> {
+        self.ordinary.filterOutPair(first, second)
+    }
+}
+
 pub struct SamToBfqWriter {
     sam_file: PathBuf,
     output_prefix: String,
@@ -175,9 +203,15 @@ impl SamToBfqWriter {
         let mut reader = SamReaderFactory::makeDefault()
             .open(&self.sam_file)
             .map_err(|e| java_error(e.className(), e.getMessage()))?;
-        let iter = reader
-            .iterator()
-            .map_err(|e| java_error(e.className(), e.getMessage()))?;
+        // This is an owned, single-pass local reader. Keep normal validation,
+        // but allow already checked fields to remain packed until needed.
+        let iter = if self.sam_file.is_file() {
+            reader.prepare_packed_bam_scan(0);
+            reader.final_bam_tag_iterator()
+        } else {
+            reader.iterator()
+        }
+        .map_err(|e| java_error(e.className(), e.getMessage()))?;
         let tag = TagFilter::new(ReservedTagConstants::XN, SAMTagValue::Integer(1));
         let quality = FailsVendorReadQualityFilter::new();
         let clipped = WholeReadClippedFilter::new();
@@ -210,6 +244,7 @@ impl SamToBfqWriter {
         mut quality: FailsVendorReadQualityFilter,
         mut clipped: WholeReadClippedFilter,
     ) -> NativeResult<()> {
+        let mut name_buffer = String::new();
         let mut index = 0i32;
         self.initializeNextBfqFiles(index)?;
         let mut records = 0i32;
@@ -235,14 +270,17 @@ impl SamToBfqWriter {
                 )
                 .into());
             }
-            if tag.filterOutPair(&first, &second).map_err(record_error)?
+            let untagged = first.pending_bam_tags_absent(&BFQ_FILTER_KEYS)
+                && second.pending_bam_tags_absent(&BFQ_FILTER_KEYS);
+            if (!untagged && tag.filterOutPair(&first, &second).map_err(record_error)?)
                 || (!self.include_non_pf_reads
                     && quality
                         .filterOutPair(&first, &second)
                         .map_err(record_error)?)
-                || clipped
-                    .filterOutPair(&first, &second)
-                    .map_err(record_error)?
+                || (!untagged
+                    && clipped
+                        .filterOutPair(&first, &second)
+                        .map_err(record_error)?)
             {
                 continue;
             }
@@ -254,11 +292,13 @@ impl SamToBfqWriter {
                     first.getFirstOfPairFlag().map_err(record_error)?,
                     first,
                     "/1",
+                    &mut name_buffer,
                 )?;
                 self.writeFastqRecord(
                     second.getFirstOfPairFlag().map_err(record_error)?,
                     second,
                     "/2",
+                    &mut name_buffer,
                 )?;
                 self.wrote_record(&mut index)?;
             }
@@ -270,9 +310,14 @@ impl SamToBfqWriter {
         iter: SamReadIterator<'_>,
         filters: AggregateFilter<'_>,
     ) -> NativeResult<()> {
+        let mut name_buffer = String::new();
         let mut index = 0i32;
         self.initializeNextBfqFiles(index)?;
         let mut records = 0i32;
+        let filters = BfqFilter {
+            ordinary: filters,
+            include_non_pf: self.include_non_pf_reads,
+        };
         let mut filtered = FilteringSamIterator::fromReader(iter, filters, false)
             .map_err(|e| java_error(e.className(), e.getMessage()))?;
         while filtered.hasNext() {
@@ -281,7 +326,7 @@ impl SamToBfqWriter {
                 .map_err(|e| java_error(e.className(), e.getMessage()))?;
             records = records.wrapping_add(1);
             if records.wrapping_rem(self.increment) == 0 {
-                self.writeFastqRecord(true, record, "/1")?;
+                self.writeFastqRecord(true, record, "/1", &mut name_buffer)?;
                 self.wrote_record(&mut index)?;
             }
         }
@@ -318,24 +363,73 @@ impl SamToBfqWriter {
     fn writeFastqRecord(
         &mut self,
         first_stream: bool,
-        mut record: SAMRecord,
+        record: SAMRecord,
         suffix: &str,
+        name_buffer: &mut String,
     ) -> NativeResult<()> {
         let codec = if first_stream {
             &mut self.codec1
         } else {
             &mut self.codec2
         };
-        let name = format!("{}{suffix}", record.getReadName().unwrap_or("null"));
-        record.setReadName(name.as_str());
+        // Strip the prefix after appending the suffix, including prefixes
+        // which extend across the original name. Reuse storage within the pass.
+        name_buffer.clear();
+        name_buffer.push_str(record.getReadName().unwrap_or("null"));
+        name_buffer.push_str(suffix);
+        // The record is consumed here. Only the emitted name needs the
+        // suffix, so leave the original BAM and its pending tags untouched.
         let name = self
             .name_prefix
             .as_deref()
-            .and_then(|p| name.strip_prefix(p))
-            .unwrap_or(&name);
+            .and_then(|p| name_buffer.strip_prefix(p))
+            .unwrap_or(name_buffer.as_str());
         // Keep the write order for errors: the name, and sometimes the length,
         // are already in the file when sequence encoding throws.
         codec.writeString(name, true, true).map_err(codec_error)?;
+        // Ordinary short reads have one Phred byte and one ASCII byte per
+        // base. Avoid constructing two Java strings only to undo the offset.
+        // Keep the original path for sentinels, clipping and malformed input.
+        if self.bases_to_write.is_none() {
+            // This record is consumed by the writer. Decode ordinary short
+            // BAM reads into reusable stack space, without allocating a
+            // shared bases array. Keep getter order for all other records.
+            let mut decoded = [0u8; 512];
+            let pair = match record.pending_bam_bases_and_qualities(&mut decoded) {
+                Some(pair) => Some(pair),
+                None => {
+                    let raw_scores = record.pending_bam_qualities();
+                    if let Some(bases) = record.tryGetReadBases().map_err(record_error)?
+                        && !bases.is_empty()
+                        && bases.len() <= 512
+                        && let Some(scores) = match raw_scores {
+                            Some(q) => Some(q),
+                            None => record.tryGetBaseQualities().map_err(record_error)?,
+                        }
+                        && bases.len() == scores.len()
+                    {
+                        Some((bases, scores))
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some((bases, scores)) = pair {
+                let mut buf = [0u8; 512];
+                let dst = &mut buf[..bases.len()];
+                if pack_standard_read(bases, scores, dst)
+                    && (!self.clip_adapters
+                        || record.pending_bam_tags_absent(&BFQ_FILTER_KEYS[1..])
+                        || record
+                            .getIntegerAttribute(ReservedTagConstants::XT)
+                            .map_err(|e| record_error(e.into()))?
+                            .is_none())
+                {
+                    codec.writeInt(dst.len() as i32).map_err(codec_error)?;
+                    return codec.writeBytes(dst).map_err(|e| codec_error(e).into());
+                }
+            }
+        }
         let seqs = record.getReadString().map_err(record_error)?;
         let quals=record.getBaseQualityString().map_err(record_error)?
             .ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.toCharArray()" because the return value of "htsjdk.samtools.SAMRecord.getBaseQualityString()" is null"#)?;
@@ -498,5 +592,74 @@ impl SamToBfqWriter {
         let path = Path::new(&format!("{output_prefix}{index}.{read}.bfq")).to_owned();
         IOUtil::assertFileIsWritable(&path).map_err(file_error)?;
         Ok(path)
+    }
+}
+
+// Invalid scores anywhere in the read must take the original error path,
+// including scores for no-calls that would normally be overwritten.
+fn pack_standard_read(bases: &[u8], scores: &[u8], dst: &mut [u8]) -> bool {
+    const BITS: [u8; 256] = {
+        let mut t = [255; 256];
+        t[b'A' as usize] = 0;
+        t[b'a' as usize] = 0;
+        t[b'C' as usize] = 64;
+        t[b'c' as usize] = 64;
+        t[b'G' as usize] = 128;
+        t[b'g' as usize] = 128;
+        t[b'T' as usize] = 192;
+        t[b't' as usize] = 192;
+        t[b'N' as usize] = 1;
+        t[b'n' as usize] = 1;
+        t[b'.' as usize] = 1;
+        t
+    };
+    debug_assert_eq!(bases.len(), scores.len());
+    debug_assert_eq!(bases.len(), dst.len());
+    let mut fixes = 0;
+    for (i, ((&base, &score), out)) in bases.iter().zip(scores).zip(dst).enumerate() {
+        if score > 93 {
+            return false;
+        }
+        *out = match BITS[usize::from(base)] {
+            255 => return false,
+            1 if i >= SEED_REGION_LENGTH as usize => 1,
+            1 if fixes < MAX_SEED_REGION_NOCALL_FIXES => {
+                fixes += 1;
+                1
+            }
+            1 => 0,
+            bits => bits | score.min(63),
+        };
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_scores_match_java_string_path_including_no_calls() {
+        for len in [1, 2, 3, 27, 28, 29, 93, 151, 512] {
+            let alphabet = b"nN.ACGTacgt";
+            let bases: Vec<_> = alphabet.iter().copied().cycle().take(len).collect();
+            let mut dst = vec![0; len];
+            for q in 0..=93 {
+                let scores = vec![q; len];
+                assert!(pack_standard_read(&bases, &scores, &mut dst));
+                let qualities = char::from(q + 33).to_string().repeat(len);
+                let text = std::str::from_utf8(&bases).unwrap();
+                let expected =
+                    SamToBfqWriter::encodeSeqsAndQuals(text, &qualities, len as i32, len as i32)
+                        .unwrap();
+                assert_eq!(dst, expected);
+            }
+        }
+        for bad in [b'R', b'*', b'=', 0, 255] {
+            assert!(!pack_standard_read(&[bad], &[20], &mut [0]));
+        }
+        for bad in [94, 128, 255] {
+            assert!(!pack_standard_read(b"NNN", &[1, 2, bad], &mut [0; 3]));
+        }
     }
 }
