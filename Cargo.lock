@@ -1256,6 +1256,13 @@ name = "rupicard-gcs-nio"
 version = "0.0.0"
 
 [[package]]
+name = "rupicard-hipparchus"
+version = "0.1.0"
+dependencies = [
+ "commons-math",
+]
+
+[[package]]
 name = "rupicard-htsjdk"
 version = "0.0.0"
 dependencies = [

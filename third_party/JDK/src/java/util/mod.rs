@@ -2,6 +2,7 @@
 pub mod arrays;
 pub mod comparator_tree;
 pub mod date;
+pub mod formatter;
 mod gaussian;
 pub mod hash_map;
 pub mod hash_set;

@@ -1,0 +1,14 @@
+[package]
+name = "rupicard-hipparchus"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Selected Hipparchus 2.0 routines used in GATK variant annotation"
+
+[dependencies]
+commons-math = { path = "../Commons Math" }
+
+
+[lints]
+workspace = true

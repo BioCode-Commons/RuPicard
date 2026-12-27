@@ -21,6 +21,7 @@ module	jdk	third_party/JDK/src/java/lang/object.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/throwable.rs	B4J
 module	jdk	third_party/JDK/src/java/util/arrays.rs	B4J
 module	jdk	third_party/JDK/src/java/util/date.rs	B4J
+module	jdk	third_party/JDK/src/java/util/formatter.rs	JavaFormatter
 module	jdk	third_party/JDK/src/java/util/hash_map.rs	B4J
 module	jdk	third_party/JDK/src/java/util/hash_set.rs	B4J
 module	jdk	third_party/JDK/src/java/util/linked_hash_map.rs	B4J
@@ -149,3 +150,10 @@ module	commons-compress	third_party/Commons Compress/src/block_sort.rs	CommonsCo
 module	commons-compress	third_party/Commons Compress/src/bzip2_compressor_output_stream.rs	CommonsCompress
 module	commons-compress	third_party/Commons Compress/src/constants.rs	CommonsCompress
 module	commons-compress	third_party/Commons Compress/src/crc.rs	CommonsCompress
+module	hipparchus	third_party/Hipparchus/src/org/hipparchus/distribution/continuous/NormalDistribution.rs	Hipparchus
+module	hipparchus	third_party/Hipparchus/src/org/hipparchus/special/Erf.rs	Hipparchus
+module	hipparchus	third_party/Hipparchus/src/org/hipparchus/special/Gamma.rs	Hipparchus
+module	hipparchus	third_party/Hipparchus/src/org/hipparchus/stat/descriptive/StreamingStatistics.rs	Hipparchus
+module	hipparchus	third_party/Hipparchus/src/org/hipparchus/stat/fitting/EmpiricalDistribution.rs	Hipparchus
+module	hipparchus	third_party/Hipparchus/src/org/hipparchus/util/ContinuedFraction.rs	Hipparchus
+macro	third_party/JDK/src/java/util/formatter.rs	fail	JavaFormatter

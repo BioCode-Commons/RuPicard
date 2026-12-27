@@ -81,6 +81,7 @@ CRATES.update({
     "barclay": "third_party/Barclay",
     "gcs-nio": "third_party/Google Cloud Storage NIO",
     "htsjdk": "third_party/HTSJDK",
+    "hipparchus": "third_party/Hipparchus",
     "jdk": "third_party/JDK",
     "zlib": "third_party/zlib",
 })
@@ -101,6 +102,7 @@ AREAS = {
     "boundary": "crates/boundary/",
     "spi": "crates/spi/",
     "htsjdk": CRATES["htsjdk"] + "/",
+    "hipparchus": CRATES["hipparchus"] + "/",
     "jdk": CRATES["jdk"] + "/",
     # L25.1: a jdk module that its parent declares as private (`mod x;`, not `pub mod x;`)
     "jdk-private": CRATES["jdk"] + "/",
@@ -535,6 +537,17 @@ def plan(model):
                 if crate == "commons-math":
                     doc = "//! Standalone Rust subset of Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.\n"
                 root = FORBID_UNSAFE
+                if crate == "hipparchus":
+                    doc = "//! Hipparchus 2.0 calibration distribution. See LICENSE.txt and NOTICE.txt.\n"
+                    root += "#![allow(non_snake_case)] // Mirrors Hipparchus class and method names.\n"
+                    body += (
+                        "\npub use commons_math::error::MathError;\n"
+                        "pub(crate) use org::hipparchus::distribution::continuous::NormalDistribution as normal;\n"
+                        "pub(crate) use org::hipparchus::special::{Erf as erf, Gamma as gamma};\n"
+                        "pub(crate) use org::hipparchus::stat::descriptive::StreamingStatistics as statistics;\n"
+                        "pub use org::hipparchus::stat::fitting::EmpiricalDistribution::EmpiricalDistribution;\n"
+                        "pub(crate) use org::hipparchus::util::ContinuedFraction as fraction;\n"
+                    )
                 gen[base + "/lib.rs"] = HEADER + doc + root + ("\n" + body if body else "")
             else:
                 gen[base + "/" + d + "/mod.rs"] = HEADER + body
