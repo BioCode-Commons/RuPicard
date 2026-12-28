@@ -5,8 +5,8 @@ This snapshot targets the production sources of Picard 3.5.0 at
 declarations. The [22 unmapped declarations](#unmapped-declarations)
 all belong to BaitDesigner.
 
-Of the 496 mapped files, 475 have passed individual differential checks.
-The remaining 21 are under review. Individual results do not cover every
+Of the 496 mapped files, 476 have passed individual differential checks.
+The remaining 20 are under review. Individual results do not cover every
 combination of commands.
 
 CheckIlluminaDirectory now rebinds empty DATA_TYPES fields to the shared
@@ -25,6 +25,21 @@ for authenticated requests. The differential tests used a local Storage API
 fixture, including missing objects, directories, and service errors.
 The pinned RuHTSJDK also adds an IteratorError::RuntimeException variant
 for CRAM removal errors. Exhaustive matches may need an additional arm.
+
+## Primary alignment keys
+
+The acceptance criteria for PrimaryAlignmentKey cover equality, ordering,
+key lookups, hash differences between names with the same pairing status,
+and downstream reports. Across eight hosts and three rounds, all 72 direct
+groups matched these criteria, including 3,007,848 pair comparisons.
+All 1,392 CompareSAMs runs matched on exit status, standard output and
+metrics after excluding the start time. These included 408 nonzero exits.
+
+Absolute hash values differed in 4,859,208 observations. The Java enum
+identity contribution can vary across JVM instances with different
+initialization orders. The Rust implementation keeps a process-local
+contribution. Neither implementation provides persistent identifiers.
+The tests supplied no JVM identity values to Rust.
 
 ## Temporary directory permissions
 
@@ -305,6 +320,6 @@ on separate CPU sets. The cause of this slowdown remains open.
 | [sam/markduplicates/util/MarkQueue.java](./crates/core/src/picard/sam/markduplicates/util/mark_queue.rs) | Passed | Integrated eight-host Mate CIGAR checks passed. |
 | [sam/markduplicates/util/PhysicalLocationForMateCigarSet.java](./crates/core/src/picard/sam/markduplicates/util/physical_location_for_mate_cigar_set.rs) | Passed with order checks | Membership in optical duplicate groups can differ even with matching aggregate counts. |
 | [sam/markduplicates/util/ReadEndsForMateCigar.java](./crates/core/src/picard/sam/markduplicates/util/read_ends_for_mate_cigar.rs) | Passed with order checks | Membership in optical duplicate groups can differ even with matching aggregate counts. |
-| [sam/util/PrimaryAlignmentKey.java](./crates/core/src/picard/sam/util/primary_alignment_key.rs) | Under review | The enum identity hash is specific to a JVM instance. |
+| [sam/util/PrimaryAlignmentKey.java](./crates/core/src/picard/sam/util/primary_alignment_key.rs) | Passed with hash qualification | [Logical key behavior and downstream reports](#primary-alignment-keys) match. Absolute hash values are process-specific. |
 | [util/AdapterMarker.java](./crates/core/src/picard/util/adapter_marker.rs) | Under review | Equal counts and colliding adapter keys can change the XT clipping tag. |
 | [vcf/filter/FilterVcf.java](./crates/core/src/picard/vcf/filter/filter_vcf.rs) | Passed | JavaScript filtering and index lookups verified. See the performance regression above. |
