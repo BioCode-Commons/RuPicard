@@ -836,6 +836,14 @@ pub type NativeResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Common runtime settings applied by Picard before the selected tool runs.
 pub fn configure_native(policy: &str, compression: i32) -> NativeResult<()> {
+    configure_native_options(policy, compression, false)
+}
+
+fn configure_native_options(
+    policy: &str,
+    compression: i32,
+    install_intel_inflater: bool,
+) -> NativeResult<()> {
     use ruhtsjdk::htsjdk::samtools::{
         SamReaderFactory, ValidationStringency,
         util::{BlockCompressedOutputStream, IOUtil},
@@ -849,8 +857,15 @@ pub fn configure_native(policy: &str, compression: i32) -> NativeResult<()> {
     if policy != "STRICT" {
         VariantContextWriterBuilder::setDefaultOption(Options::ALLOW_MISSING_FIELDS_IN_HEADER);
     }
-    // Picard leaves the VCF option set on subsequent invocations.
-    SamReaderFactory::setDefaultValidationStringency(ValidationStringency::valueOf(policy)?);
+    // Rebuilding the default reader captures the current inflater. Like
+    // Picard, USE_JDK_INFLATER skips installation and leaves any factory
+    // installed by an earlier command in this process in place.
+    let policy = ValidationStringency::valueOf(policy)?;
+    if install_intel_inflater {
+        use ruhtsjdk::htsjdk::samtools::util::{BlockGunzipper, zip::InflaterFactory};
+        BlockGunzipper::setDefaultInflaterFactory(InflaterFactory::forIntelCompatibility())?;
+    }
+    SamReaderFactory::setDefaultValidationStringency(policy);
     Ok(())
 }
 
@@ -1043,6 +1058,10 @@ pub trait NativeProgram {
     fn requiresReference(&self) -> bool {
         false
     }
+    /// Return the parsed USE_JDK_INFLATER option before configuring SAM readers.
+    fn use_jdk_inflater(&self) -> bool {
+        false
+    }
     fn parse_options(&mut self, parser: ParserKind, argv: &[String]) -> NativeResult<ParsedLaunch>;
     fn customCommandLineValidation(
         &mut self,
@@ -1143,7 +1162,11 @@ impl CommandLineProgram {
         )?;
         self.headers.extend_from_slice(headers.getHeaders());
         Log::setGlobalLogLevel(LogLevel::valueOf(&self.args.level)?);
-        configure_native(&self.args.policy, self.args.compression)?;
+        configure_native_options(
+            &self.args.policy,
+            self.args.compression,
+            !program.use_jdk_inflater(),
+        )?;
         if let Some(n) = self.args.max_records {
             SAMFileWriterImpl::setDefaultMaxRecordsInRam(n)
         }

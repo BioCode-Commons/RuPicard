@@ -2402,6 +2402,11 @@ struct CliProgram<'a> {
 }
 #[allow(non_snake_case)]
 impl NativeProgram for CliProgram<'_> {
+    fn use_jdk_inflater(&self) -> bool {
+        self.options
+            .as_ref()
+            .is_some_and(|opts| opts.flag("USE_JDK_INFLATER", false))
+    }
     fn requiresReference(&self) -> bool {
         self.tool == "ExtractSequences" && ExtractSequences::requiresReference()
     }
@@ -2541,8 +2546,6 @@ fn run_tool(
     opts: Options,
     state: &CommandLineProgram,
 ) -> NativeResult<i32> {
-    let _inflater =
-        rupicard_core::helpers::hts_records::native_inflater(opts.flag("USE_JDK_INFLATER", false))?;
     let started = state.started.ok_or("Missing start time")?;
     let policy = state.args.policy.as_str();
     let _script_directory = matches!(
