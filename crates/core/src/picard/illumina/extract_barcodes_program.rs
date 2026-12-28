@@ -19,7 +19,7 @@ use crate::picard::{
     },
 };
 use ruhtsjdk::htsjdk::samtools::metrics::MetricsFile;
-use rupicard_jdk::java::lang::j_str::JStr;
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JavaException};
 use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
 pub const BARCODE_COLUMN: &str = "barcode";
@@ -86,7 +86,8 @@ pub struct ExtractBarcodesProgram {
     pub MAX_NO_CALLS: i32,
     pub MINIMUM_BASE_QUALITY: i32,
     pub MINIMUM_QUALITY: i32,
-    pub LANE: Vec<i32>,
+    /// Java leaves the field null until argument parsing creates a list.
+    pub LANE: Option<Vec<i32>>,
     pub READ_STRUCTURE: Option<String>,
     pub COMPRESS_OUTPUTS: bool,
     pub BASECALLS_DIR: Option<String>,
@@ -109,7 +110,7 @@ impl Default for ExtractBarcodesProgram {
             MAX_NO_CALLS: 2,
             MINIMUM_BASE_QUALITY: 0,
             MINIMUM_QUALITY: min,
-            LANE: Vec::new(),
+            LANE: None,
             READ_STRUCTURE: None,
             COMPRESS_OUTPUTS: false,
             BASECALLS_DIR: None,
@@ -125,6 +126,24 @@ impl Default for ExtractBarcodesProgram {
 }
 
 impl ExtractBarcodesProgram {
+    pub(super) fn lanes_for_iteration(&self) -> Result<&[i32], JavaException> {
+        self.LANE.as_deref().ok_or_else(|| JavaException {
+            class: "java.lang.NullPointerException",
+            message: Some(
+                r#"Cannot invoke "java.util.List.iterator()" because "this.LANE" is null"#.into(),
+            ),
+        })
+    }
+
+    pub(super) fn lanes_for_stream(&self) -> Result<&[i32], JavaException> {
+        self.LANE.as_deref().ok_or_else(|| JavaException {
+            class: "java.lang.NullPointerException",
+            message: Some(
+                r#"Cannot invoke "java.util.List.stream()" because "this.LANE" is null"#.into(),
+            ),
+        })
+    }
+
     pub fn createBarcodeExtractor(&mut self) -> NativeResult<BarcodeExtractor> {
         let structure=self.inputReadStructure.as_ref().ok_or(r#"java.lang.NullPointerException: Cannot read field "sampleBarcodes" because "this.inputReadStructure" is null"#)?;
         let parts = structure
@@ -344,5 +363,27 @@ impl ExtractBarcodesProgram {
         }
         p.close();
         Ok((metrics, messages))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lanes_are_null_until_the_list_is_assigned() {
+        let mut command = ExtractBarcodesProgram::default();
+        assert!(command.LANE.is_none());
+        let iteration = command.lanes_for_iteration().unwrap_err();
+        let stream = command.lanes_for_stream().unwrap_err();
+        assert_eq!(iteration.class, "java.lang.NullPointerException");
+        assert_eq!(stream.class, "java.lang.NullPointerException");
+        assert!(iteration.to_string().contains("List.iterator()"));
+        assert!(stream.to_string().contains("List.stream()"));
+        command.LANE = Some(Vec::new());
+        assert!(command.lanes_for_iteration().unwrap().is_empty());
+        assert!(command.lanes_for_stream().unwrap().is_empty());
+        command.LANE = Some(vec![2, 1, 2]);
+        assert_eq!(command.lanes_for_stream().unwrap(), [2, 1, 2]);
     }
 }

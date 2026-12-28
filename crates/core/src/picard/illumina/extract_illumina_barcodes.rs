@@ -1,6 +1,6 @@
 //! Port of `picard/illumina/ExtractIlluminaBarcodes.java` (owner: T33C).
 
-use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+use ruhtsjdk::htsjdk::samtools::util::{IOUtil, IOUtilError};
 use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::JavaString;
@@ -35,6 +35,13 @@ use crate::picard::{
 use ruhtsjdk::htsjdk::samtools::util::StringUtil;
 use rupicard_jdk::java::lang::{j_str::JStr, throwable::JavaException};
 use std::{cell::RefCell, collections::HashSet, path::PathBuf, rc::Rc};
+
+fn output_error(e: IOUtilError) -> JavaException {
+    JavaException {
+        class: e.className(),
+        message: Some(e.getMessage().into()),
+    }
+}
 
 fn provider_error(e: CbclFailure) -> Box<dyn std::error::Error> {
     match e {
@@ -129,12 +136,12 @@ impl ExtractIlluminaBarcodes {
 
     pub fn doWork(&mut self) -> NativeResult<i32> {
         IOUtil::assertFileIsWritableNullable(self.base.METRICS_FILE.as_deref().map(Path::new))
-            .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
+            .map_err(output_error)?;
         if self.OUTPUT_DIR.is_none() {
             self.OUTPUT_DIR = self.base.BASECALLS_DIR.clone();
         }
         IOUtil::assertDirectoryIsWritableNullable(self.OUTPUT_DIR.as_deref().map(Path::new))
-            .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
+            .map_err(output_error)?;
         let processors = if self.NUM_PROCESSORS > 0 {
             self.NUM_PROCESSORS
         } else {
@@ -157,7 +164,7 @@ impl ExtractIlluminaBarcodes {
             types.push(Some(IlluminaDataType::QualityScores));
         }
         let mut jobs = Vec::new();
-        for &lane in &self.base.LANE {
+        for &lane in self.base.lanes_for_iteration()? {
             let factory = Rc::new(IlluminaDataProviderFactory::new(
                 self.base.BASECALLS_DIR.as_deref().map(Path::new),
                 lane,
@@ -594,5 +601,32 @@ impl<T: Transport> Program<T> for ExtractIlluminaBarcodes {
             "",
         )?;
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metrics_check_precedes_output_and_lane_checks() {
+        let mut command = ExtractIlluminaBarcodes::new();
+        command.base.LANE = Some(vec![-1]);
+        command.base.BASECALLS_DIR = Some(".".into());
+        let error = command.doWork().unwrap_err();
+        let exception = error.downcast_ref::<JavaException>().unwrap();
+        assert_eq!(exception.class, "java.lang.IllegalArgumentException");
+        assert!(error.source().is_none());
+        assert!(command.OUTPUT_DIR.is_none());
+    }
+
+    #[test]
+    fn directory_as_metrics_preserves_sam_exception() {
+        let mut command = ExtractIlluminaBarcodes::new();
+        command.base.METRICS_FILE = Some(".".into());
+        let error = command.doWork().unwrap_err();
+        let exception = error.downcast_ref::<JavaException>().unwrap();
+        assert_eq!(exception.class, "htsjdk.samtools.SAMException");
+        assert!(error.source().is_none());
     }
 }

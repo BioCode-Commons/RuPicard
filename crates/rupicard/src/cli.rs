@@ -3824,11 +3824,13 @@ fn run_tool(
             base.METRICS_FILE = opts.opt("METRICS_FILE").map(str::to_owned);
             base.INPUT_PARAMS_FILE = opts.opt("INPUT_PARAMS_FILE").map(str::to_owned);
             base.READ_STRUCTURE = opts.opt("READ_STRUCTURE").map(str::to_owned);
-            base.LANE = opts
-                .all("LANE")
-                .iter()
-                .map(|v| v.parse::<i32>())
-                .collect::<Result<Vec<_>, _>>()?;
+            base.LANE = Some(
+                opts
+                    .all("LANE")
+                    .iter()
+                    .map(|v| v.parse::<i32>())
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
             base.COMPRESS_OUTPUTS = opts.flag("COMPRESS_OUTPUTS", false);
             base.MAX_MISMATCHES = opts.int("MAX_MISMATCHES", 1)?;
             base.MIN_MISMATCH_DELTA = opts.int("MIN_MISMATCH_DELTA", 1)?;

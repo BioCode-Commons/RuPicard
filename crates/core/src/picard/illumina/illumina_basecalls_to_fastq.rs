@@ -233,7 +233,7 @@ impl IlluminaBasecallsToFastq {
         }
         let mut builder = BasecallsConverterBuilder::new(
             self.args.BASECALLS_DIR.as_deref().map(Path::new),
-            Some(&self.args.LANE),
+            Some(self.args.lanes_for_stream()?),
             self.args.inputReadStructure.as_ref(),
             Some(self.writers.clone()),
         );

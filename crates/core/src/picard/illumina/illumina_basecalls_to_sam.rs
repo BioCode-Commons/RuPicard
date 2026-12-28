@@ -428,7 +428,7 @@ impl IlluminaBasecallsToSam {
                 &run.encode_utf16().take(5).collect::<Vec<_>>(),
             ));
         }
-        for &lane in &self.base.LANE {
+        for &lane in self.base.lanes_for_iteration()? {
             self.laneToReadGroupId.borrow_mut().insert(
                 lane,
                 format!("{}.{lane}", self.READ_GROUP_ID.as_deref().unwrap()),
@@ -453,7 +453,8 @@ impl IlluminaBasecallsToSam {
         let mut unit = format!(
             "{}.{}",
             self.RUN_BARCODE.as_deref().unwrap_or("null"),
-            self.LANE
+            self.base
+                .lanes_for_stream()?
                 .iter()
                 .map(i32::to_string)
                 .collect::<Vec<_>>()
@@ -500,7 +501,7 @@ impl IlluminaBasecallsToSam {
         } else {
             SortOrder::unsorted
         });
-        for lane in &self.base.LANE {
+        for lane in self.base.lanes_for_stream()? {
             let mut rg = SAMReadGroupRecord::new(format!(
                 "{}.{lane}",
                 self.READ_GROUP_ID.as_deref().unwrap_or("null")
@@ -735,7 +736,7 @@ impl IlluminaBasecallsToSam {
         let demux = structure.has_sample_barcode();
         let mut b = BasecallsConverterBuilder::new(
             dir.as_deref(),
-            Some(&self.base.LANE),
+            Some(self.base.lanes_for_stream()?),
             Some(structure),
             Some(self.barcodeSamWriterMap.clone()),
         );
