@@ -2,7 +2,8 @@
 
 This snapshot targets the production sources of Picard 3.5.0 at
 `a53d7ebd`. Of 497 source files, 496 have Rust mappings covering 3,768
-declarations. BaitDesigner accounts for the remaining 22 declarations.
+declarations. The [22 unmapped declarations](#unmapped-declarations)
+all belong to BaitDesigner.
 
 Of the 496 mapped files, 473 have passed individual differential checks.
 The remaining 23 are under review. We reopened CheckIlluminaDirectory
@@ -13,6 +14,60 @@ The two basecalls export commands and BaitDesigner have no standalone
 entry point. Some other commands are available with known limitations.
 RuHTSJDK is pinned to `d5ec2fa5c0678603eb8ef8859619fad76f9fdff2`.
 The RunInfo.xml reader uses roxmltree 0.21.3.
+
+## Unmapped declarations
+
+Picard 3.5.0 at `a53d7ebd` has 22 declarations without a verified Rust
+counterpart, all in `util/BaitDesigner.java`. The list includes one
+constructor, 20 concrete methods and one abstract method. The Rust file
+`crates/core/src/picard/util/bait_designer.rs` exists. Its presence
+does not establish a verified mapping or a standalone command.
+
+**Scope** — The synthetic probe design feature is excluded from this porting
+pass. Supporting methods are listed with the excluded feature, including
+ordinary accessors. No mapping or test result is claimed for them. A row
+marked *Abstract* is a declaration with no Java implementation body.
+Methods in other files with unresolved behavior are tracked separately.
+
+| Java lines | Declaring type | Member | Kind | Rust mapping |
+| ---: | --- | --- | --- | --- |
+| 78–80 | `BaitDesigner.Bait` | `Bait` | Constructor | Unmapped |
+| 83–92 | `BaitDesigner.Bait` | `addBases` | Method | Unmapped |
+| 94–96 | `BaitDesigner.Bait` | `getMaskedBaseCount` | Method | Unmapped |
+| 98–104 | `BaitDesigner.Bait` | `toString` | Method | Unmapped |
+| 106 | `BaitDesigner.Bait` | `setBases` | Method | Unmapped |
+| 108 | `BaitDesigner.Bait` | `getBases` | Method | Unmapped |
+| 117–161 | `BaitDesigner.DesignStrategy (anonymous class 1)` | `design` | Method | Unmapped |
+| 169–237 | `BaitDesigner.DesignStrategy (anonymous class 2)` | `design` | Method | Unmapped |
+| 245–264 | `BaitDesigner.DesignStrategy (anonymous class 3)` | `design` | Method | Unmapped |
+| 268 | `BaitDesigner.DesignStrategy` | `design` | Abstract | Unmapped |
+| 339–342 | `BaitDesigner` | `requiresReference` | Method | Unmapped |
+| 345–353 | `BaitDesigner` | `makeBaitName` | Method | Unmapped |
+| 356–364 | `BaitDesigner` | `getMaskedBaseCount` | Method | Unmapped |
+| 366–381 | `BaitDesigner` | `customCommandLineValidation` | Method | Unmapped |
+| 383–386 | `BaitDesigner` | `estimateBaits` | Method | Unmapped |
+| 388–498 | `BaitDesigner` | `doWork` | Method | Unmapped |
+| 501–525 | `BaitDesigner` | `calculateStatistics` | Method | Unmapped |
+| 528–551 | `BaitDesigner` | `writeParametersFile` | Method | Unmapped |
+| 553–559 | `BaitDesigner` | `writeDesignFastaFile` | Method | Unmapped |
+| 562–575 | `BaitDesigner` | `writeBaitFasta` | Method | Unmapped |
+| 578–585 | `BaitDesigner` | `getBaitSequence` | Method | Unmapped |
+| 594–640 | `BaitDesigner` | `writePoolFiles` | Method | Unmapped |
+
+## Default alignment filtering and sparse cycle lookup
+
+The default implementation of AlignmentProvider.ignoreAlignment now keeps
+all records. SamAlignmentMerger retains its own override. The comparison
+used the original ten-record input and a 500,000-record replay, with three
+runs on each of eight hosts. For each record it checked the filter result,
+the flags and preservation of the name.
+
+TileMetricsUtil now constructs the phasing file lookup with Java Integer
+key ordering for crowded buckets. The comparison covered 17 API cases and
+two CLI cases on eight hosts, each repeated three times. Both CLI entry
+points produced the same lane and phasing metrics as Picard for the real
+and sparse fixtures. The public iteration order of other tile collections
+remains under review.
 
 ## Verification with RuHTSJDK 5a61804
 
