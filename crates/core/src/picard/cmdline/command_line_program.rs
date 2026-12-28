@@ -1169,6 +1169,31 @@ impl CommandLineProgram {
         };
         program.doWork(self)
     }
+    /// File.mkdirs, setReadable(true, false), and setWritable(true, false).
+    /// Picard also updates existing targets. Only the leaf is changed, and
+    /// each failed operation is ignored until a later use of the path.
+    fn prepare_tmp_dir(path: &std::path::Path) {
+        if !path.exists() {
+            let _ = std::fs::create_dir_all(path);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for bits in [0o444, 0o222] {
+                if let Ok(metadata) = std::fs::metadata(path) {
+                    let mut permissions = metadata.permissions();
+                    permissions.set_mode(permissions.mode() | bits);
+                    let _ = std::fs::set_permissions(path, permissions);
+                }
+            }
+        }
+        #[cfg(windows)]
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(false);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
+    }
     pub fn parseArgs(
         &mut self,
         program: &mut impl NativeProgram,
@@ -1202,9 +1227,7 @@ impl CommandLineProgram {
             self.args.tmp.push(IOUtil::getDefaultTmpDir());
         }
         for p in &self.args.tmp {
-            if !p.exists() {
-                let _ = std::fs::create_dir_all(p);
-            }
+            Self::prepare_tmp_dir(p);
             self.temp_dir = Some(std::path::absolute(p)?);
         }
         if let Some(errors) = program.customCommandLineValidation(self)? {
@@ -1329,5 +1352,40 @@ impl CommandLineProgram {
             Err(e) if e.class() == "htsjdk.samtools.SAMException" => Ok(false),
             Err(e) => Err(e.class().into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::CommandLineProgram;
+    #[cfg(unix)]
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+    #[test]
+    #[cfg(unix)]
+    fn tmp_dir_changes_only_the_final_target() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("rupicard-tmp-test-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let leaf = root.join("leaf");
+        CommandLineProgram::prepare_tmp_dir(&leaf);
+        assert_eq!(mode(&leaf) & 0o666, 0o666);
+        fs::set_permissions(&leaf, fs::Permissions::from_mode(0o1710))?;
+        let link = root.join("link");
+        symlink(&leaf, &link)?;
+        CommandLineProgram::prepare_tmp_dir(&link);
+        assert_eq!(mode(&leaf), 0o1776);
+        assert_eq!(mode(&root), 0o700);
+        let file = root.join("ordinary-file");
+        fs::write(&file, b"unchanged")?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o400))?;
+        CommandLineProgram::prepare_tmp_dir(&file);
+        assert_eq!(mode(&file), 0o666);
+        CommandLineProgram::prepare_tmp_dir(&file.join("child"));
+        assert_eq!(fs::read(file)?, b"unchanged");
+        fs::remove_dir_all(root)
     }
 }

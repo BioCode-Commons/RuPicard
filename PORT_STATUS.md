@@ -5,8 +5,8 @@ This snapshot targets the production sources of Picard 3.5.0 at
 declarations. The [22 unmapped declarations](#unmapped-declarations)
 all belong to BaitDesigner.
 
-Of the 496 mapped files, 474 have passed individual differential checks.
-The remaining 22 are under review. Individual results do not cover every
+Of the 496 mapped files, 475 have passed individual differential checks.
+The remaining 21 are under review. Individual results do not cover every
 combination of commands.
 
 CheckIlluminaDirectory now rebinds empty DATA_TYPES fields to the shared
@@ -25,6 +25,15 @@ for authenticated requests. The differential tests used a local Storage API
 fixture, including missing objects, directories, and service errors.
 The pinned RuHTSJDK also adds an IteratorError::RuntimeException variant
 for CRAM removal errors. Exhaustive matches may need an additional arm.
+
+## Temporary directory permissions
+
+As in Picard, the command line setup requests read and write permissions
+for everyone on each TMP_DIR target, including existing targets. Symbolic
+links resolve to the target. Use a private parent for sensitive data.
+The tests ran under private parents. With umask 077, all 2,304 observed
+temporary subdirectories had mode 0766 in both programs. The tests also
+covered existing files, symbolic links, nested paths and failed creation.
 
 ## Unmapped declarations
 
@@ -259,7 +268,7 @@ on separate CPU sets. The cause of this slowdown remains open.
 | [analysis/replicates/CollectIndependentReplicateMetrics.java](./crates/core/src/picard/analysis/replicates/collect_independent_replicate_metrics.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [annotation/GeneAnnotationReader.java](./crates/core/src/picard/annotation/gene_annotation_reader.rs) | Passed with order checks | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
 | [annotation/RefFlatReader.java](./crates/core/src/picard/annotation/ref_flat_reader.rs) | Passed with order checks | Transcripts with the same name and bounds can share coverage across genes. Traversal can change the reported strand bias or cause a Java exception. |
-| [cmdline/CommandLineProgram.java](./crates/core/src/picard/cmdline/command_line_program.rs) | Under review | The directory mode differs under umask 077. Picard produced 0766 and the Rust program produced 0700. Temporary path selection also needs review. |
+| [cmdline/CommandLineProgram.java](./crates/core/src/picard/cmdline/command_line_program.rs) | Passed | All 2,520 process comparisons and 168 permission cases matched on eight Linux hosts. |
 | [fingerprint/CalculateFingerprintMetrics.java](./crates/core/src/picard/fingerprint/calculate_fingerprint_metrics.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [fingerprint/CheckFingerprint.java](./crates/core/src/picard/fingerprint/check_fingerprint.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [fingerprint/ClusterCrosscheckMetrics.java](./crates/core/src/picard/fingerprint/cluster_crosscheck_metrics.rs) | Passed separately | Repeat the checks in the integrated build. |
