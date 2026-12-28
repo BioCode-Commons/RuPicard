@@ -670,7 +670,7 @@ def target_errors(p, member_dir, real_root, scripts_allow, layout_rows, seen_scr
 
 # L468. This is a closed subgraph, not another registry allowlist. Keep all
 # identities in the pinned checker, including the build-only dependencies.
-RU_REV = "924fbb4f0d0745194e4305b79f7b8e297ac8c3df"
+RU_REV = "49911bb54575f5186f772c07c253d545dfbe299d"
 RU_GIT = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=" + RU_REV
 RU_SOURCE = RU_GIT + "#" + RU_REV
 RU_CRATES = {

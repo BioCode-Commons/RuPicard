@@ -16,7 +16,7 @@ handle to see later updates. A borrowed slice is an immutable snapshot.
 
 The two basecalls export commands and BaitDesigner have no standalone
 entry point. Some other commands are available with known limitations.
-RuHTSJDK is pinned to `924fbb4f0d0745194e4305b79f7b8e297ac8c3df`.
+RuHTSJDK is pinned to `49911bb54575f5186f772c07c253d545dfbe299d`.
 The RunInfo.xml reader uses roxmltree 0.21.3.
 
 PicardHtsPath.isOther uses RuHTSJDK to query GCS attributes. The default
