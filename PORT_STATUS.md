@@ -12,8 +12,15 @@ Individual results do not cover every combination of commands.
 
 The two basecalls export commands and BaitDesigner have no standalone
 entry point. Some other commands are available with known limitations.
-RuHTSJDK is pinned to `d5ec2fa5c0678603eb8ef8859619fad76f9fdff2`.
+RuHTSJDK is pinned to `924fbb4f0d0745194e4305b79f7b8e297ac8c3df`.
 The RunInfo.xml reader uses roxmltree 0.21.3.
+
+PicardHtsPath.isOther uses RuHTSJDK to query GCS attributes. The default
+transport makes anonymous requests. Callers can supply an HTTP transport
+for authenticated requests. The differential tests used a local Storage API
+fixture, including missing objects, directories, and service errors.
+The pinned RuHTSJDK also adds an IteratorError::RuntimeException variant
+for CRAM removal errors. Exhaustive matches may need an additional arm.
 
 ## Unmapped declarations
 

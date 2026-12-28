@@ -3,7 +3,7 @@
 #![allow(non_snake_case)]
 use ruhtsjdk::htsjdk::{
     io::{HtsPath, HtsPathError, IOPath},
-    samtools::util::IOUtil,
+    samtools::util::{HttpTransport, IOUtil, NativeHttpTransport},
 };
 use rupicard_boundary::wire::JavaString;
 use rupicard_jdk::java::{
@@ -227,13 +227,37 @@ impl PicardHtsPath {
         Self::from_raw(Some(&uri))
     }
     pub fn isOther(path: Option<&Self>) -> Result<bool> {
-        Self::is_other_with(path, |_, _| {
-            Err(err(
-                "java.lang.UnsupportedOperationException",
-                "GCS attributes require a metadata provider",
-            ))
+        Self::is_other_with_transport(path, &NativeHttpTransport)
+    }
+
+    /// Use the same provider behavior with a caller-supplied HTTP transport.
+    /// The default transport does not discover or send cloud credentials.
+    pub fn is_other_with_transport(
+        path: Option<&Self>,
+        transport: &dyn HttpTransport,
+    ) -> Result<bool> {
+        Self::is_other_with(path, |bucket, key| {
+            HtsPath::readGcsAttributes(bucket, key, transport)
+                .map(|attrs| attrs.isOther())
+                .map_err(|e| {
+                    let class = e.className();
+                    let message = e.getMessage().to_owned();
+                    match class {
+                        "java.nio.file.NoSuchFileException" => wrapped(err(class, message)),
+                        "com.google.cloud.storage.StorageException" => ThrowableRef::with_cause(
+                            class,
+                            Some(Arc::new(message.clone().into())),
+                            Some(err(
+                                "com.google.api.client.googleapis.json.GoogleJsonResponseException",
+                                message,
+                            )),
+                        ),
+                        _ => err(class, message),
+                    }
+                })
         })
     }
+
     pub fn is_other_with(
         path: Option<&Self>,
         gcs: impl FnOnce(&str, &str) -> Result<bool>,
@@ -245,7 +269,12 @@ impl PicardHtsPath {
         if !h.getScheme().eq_ignore_ascii_case("gs") && !h.isPath() {
             return Ok(true);
         }
-        let path = p.toPath()?;
+        // A rejected GCS authority is not a Path. Picard checks isPath()
+        // before requesting attributes, so no metadata lookup occurs.
+        let path = match p.toPath() {
+            Err(_) if h.getScheme().eq_ignore_ascii_case("gs") => return Ok(true),
+            result => result?,
+        };
         match &path{
             ResolvedPath::Gcs{bucket,path}=>gcs(bucket,path),
             ResolvedPath::Local(file)=>std::fs::metadata(file).map(|m|!m.is_dir()&&!m.is_file()&&!m.is_symlink()).map_err(|e|{
@@ -414,6 +443,20 @@ mod tests {
         let p = PicardHtsPath::from_raw(Some("file:///items/alpha.txt%2F")).unwrap();
         assert_eq!(p.toPath().unwrap().to_string(), "/items/alpha.txt/");
     }
+    #[test]
+    fn gcs_non_paths_and_roots_do_not_contact_storage() {
+        for (uri, other) in [
+            ("gs://demo-bucket/", false),
+            ("gs://demo-bucket/..", false),
+            ("gs://a/a", true),
+            ("gs://demo-bucket/file#fragment", true),
+            ("gs://demo-bucket:8080/a", true),
+        ] {
+            let p = PicardHtsPath::from_raw(Some(uri)).unwrap();
+            assert_eq!(PicardHtsPath::isOther(Some(&p)).unwrap(), other);
+        }
+    }
+
     #[test]
     fn metadata_only_gcs() {
         let f = PicardHtsPath::from_raw(Some("gs://bucket/a//b%23c")).unwrap();
