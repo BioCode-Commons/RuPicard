@@ -25,19 +25,142 @@ use std::{
     sync::Arc,
 };
 
-pub const DATA_TYPES_WITH_BARCODE: [Option<Data>; 5] = [
-    Some(Data::BaseCalls),
-    Some(Data::QualityScores),
-    Some(Data::Position),
-    Some(Data::PF),
-    Some(Data::Barcodes),
+// Java rebinds an empty DATA_TYPES field to a shared static set. A handle
+// stays live after another check mutates the set, even across worker threads.
+use std::{
+    collections::BTreeSet,
+    ops::Deref,
+    sync::{
+        LazyLock, OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
+};
+
+const REQUEST_ORDER: [Data; 5] = [
+    Data::BaseCalls,
+    Data::QualityScores,
+    Data::Position,
+    Data::PF,
+    Data::Barcodes,
 ];
-pub const DATA_TYPES_WITHOUT_BARCODE: [Option<Data>; 4] = [
-    Some(Data::BaseCalls),
-    Some(Data::QualityScores),
-    Some(Data::Position),
-    Some(Data::PF),
-];
+const _: () = assert!(Data::VALUES.len() == REQUEST_ORDER.len() && Data::VALUES.len() <= 8);
+
+fn bit(data: Data) -> u8 {
+    1 << data.ordinal()
+}
+
+// A borrowed view cannot change under its caller. Cache at most 32 immutable
+// views. Each subsequent dereference of a saved handle sees the latest mask.
+struct TypeView {
+    sorted: BTreeSet<Data>,
+    requested: Vec<Option<Data>>,
+}
+static VIEWS: [OnceLock<TypeView>; 1 << Data::VALUES.len()] =
+    [const { OnceLock::new() }; 1 << Data::VALUES.len()];
+
+/// A shared set handle. Cloning preserves identity. Default creates a private
+/// empty set until CheckIlluminaDirectory.doWork selects the global default.
+#[derive(Debug, Clone, Default)]
+pub struct DirectoryDataTypes(Arc<AtomicU8>);
+
+impl DirectoryDataTypes {
+    fn view(&self) -> &'static TypeView {
+        let mask = self.0.load(Ordering::SeqCst);
+        VIEWS[usize::from(mask)].get_or_init(|| {
+            let sorted: BTreeSet<_> = REQUEST_ORDER
+                .into_iter()
+                .filter(|&d| mask & bit(d) != 0)
+                .collect();
+            let requested = REQUEST_ORDER
+                .into_iter()
+                .filter(|d| sorted.contains(d))
+                .map(Some)
+                .collect();
+            TypeView { sorted, requested }
+        })
+    }
+    pub fn insert(&self, value: Data) -> bool {
+        let mask = bit(value);
+        self.0.fetch_or(mask, Ordering::SeqCst) & mask == 0
+    }
+    pub fn remove(&self, value: &Data) -> bool {
+        let mask = bit(*value);
+        self.0.fetch_and(!mask, Ordering::SeqCst) & mask != 0
+    }
+    pub fn clear(&self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
+}
+impl Deref for DirectoryDataTypes {
+    type Target = BTreeSet<Data>;
+    fn deref(&self) -> &Self::Target {
+        &self.view().sorted
+    }
+}
+impl FromIterator<Data> for DirectoryDataTypes {
+    fn from_iter<I: IntoIterator<Item = Data>>(values: I) -> Self {
+        let mask = values.into_iter().fold(0, |mask, d| mask | bit(d));
+        Self(Arc::new(AtomicU8::new(mask)))
+    }
+}
+impl From<BTreeSet<Data>> for DirectoryDataTypes {
+    fn from(values: BTreeSet<Data>) -> Self {
+        values.into_iter().collect()
+    }
+}
+impl Extend<Data> for DirectoryDataTypes {
+    fn extend<I: IntoIterator<Item = Data>>(&mut self, values: I) {
+        for d in values {
+            self.insert(d);
+        }
+    }
+}
+
+/// Live handle to a BasecallsConverter default. Borrow it as a slice only
+/// while consuming a request. Retain the handle to observe later changes.
+#[derive(Debug, Clone, Copy)]
+pub struct DefaultDataTypes(&'static LazyLock<DirectoryDataTypes>);
+
+static WITH_BARCODE: LazyLock<DirectoryDataTypes> =
+    LazyLock::new(|| REQUEST_ORDER.into_iter().collect());
+static WITHOUT_BARCODE: LazyLock<DirectoryDataTypes> = LazyLock::new(|| {
+    REQUEST_ORDER
+        .into_iter()
+        .filter(|d| *d != Data::Barcodes)
+        .collect()
+});
+pub static DATA_TYPES_WITH_BARCODE: DefaultDataTypes = DefaultDataTypes(&WITH_BARCODE);
+pub static DATA_TYPES_WITHOUT_BARCODE: DefaultDataTypes = DefaultDataTypes(&WITHOUT_BARCODE);
+
+impl DefaultDataTypes {
+    pub fn insert(self, value: Data) -> bool {
+        self.0.insert(value)
+    }
+    pub fn remove(self, value: &Data) -> bool {
+        self.0.remove(value)
+    }
+    pub fn clear(self) {
+        self.0.clear();
+    }
+}
+impl From<DefaultDataTypes> for DirectoryDataTypes {
+    fn from(value: DefaultDataTypes) -> Self {
+        DirectoryDataTypes::clone(value.0)
+    }
+}
+impl Deref for DefaultDataTypes {
+    type Target = [Option<Data>];
+    fn deref(&self) -> &Self::Target {
+        &self.0.view().requested
+    }
+}
+impl IntoIterator for DefaultDataTypes {
+    type Item = Option<Data>;
+    type IntoIter = std::iter::Copied<std::slice::Iter<'static, Self::Item>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.view().requested.iter().copied()
+    }
+}
 
 fn fail(class: &'static str, message: impl Into<JStr>) -> JavaException {
     JavaException {
@@ -174,7 +297,7 @@ impl<O> BasecallsConverter<O> {
         structure: Option<&ReadStructure>,
         demultiplex: bool,
         barcodesDir: Option<&Path>,
-    ) -> JResult<&'static [Option<Data>]> {
+    ) -> JResult<&'static DefaultDataTypes> {
         let r=structure.ok_or_else(||npe(r#"Cannot invoke "picard.illumina.parser.ReadStructure.hasSampleBarcode()" because "readStructure" is null"#))?;
         Ok(
             if r.has_sample_barcode() && demultiplex && barcodesDir.is_some() {
@@ -320,5 +443,45 @@ fn mergeCounters(to: &MetricRef, from: Option<&MetricRef>) -> JResult<()> {
     } else {
         let source = from.map(|v| v.borrow());
         to.borrow_mut().merge(source.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_handles_are_live_but_captured_slices_remain_safe() {
+        static TYPES: LazyLock<DirectoryDataTypes> =
+            LazyLock::new(|| [Data::BaseCalls, Data::PF].into_iter().collect());
+        let default = DefaultDataTypes(&TYPES);
+        let saved = default;
+        let field = DirectoryDataTypes::from(default);
+        let frozen: &[Option<Data>] = &saved;
+        assert!(field.insert(Data::Barcodes));
+        assert!(!field.insert(Data::Barcodes));
+        assert!(saved.contains(&Some(Data::Barcodes)));
+        assert!(saved.remove(&Data::PF));
+        assert!(!field.contains(&Data::PF));
+        default.clear();
+        assert!(field.is_empty());
+        assert_eq!(frozen, &[Some(Data::BaseCalls), Some(Data::PF)]);
+        std::thread::spawn(move || field.insert(Data::Position))
+            .join()
+            .unwrap();
+        assert_eq!(
+            saved.iter().copied().collect::<Vec<_>>(),
+            vec![Some(Data::Position)]
+        );
+    }
+
+    #[test]
+    fn explicit_data_types_keep_their_own_set_identity() {
+        let types: DirectoryDataTypes = BTreeSet::from([Data::Position]).into();
+        let other = DirectoryDataTypes::default();
+        let saved = types.clone();
+        saved.insert(Data::Barcodes);
+        assert!(types.contains(&Data::Barcodes));
+        assert!(other.is_empty());
     }
 }

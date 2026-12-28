@@ -5,10 +5,14 @@ This snapshot targets the production sources of Picard 3.5.0 at
 declarations. The [22 unmapped declarations](#unmapped-declarations)
 all belong to BaitDesigner.
 
-Of the 496 mapped files, 473 have passed individual differential checks.
-The remaining 23 are under review. We reopened CheckIlluminaDirectory
-after testing how changes to shared default values affect later callers.
-Individual results do not cover every combination of commands.
+Of the 496 mapped files, 474 have passed individual differential checks.
+The remaining 22 are under review. Individual results do not cover every
+combination of commands.
+
+CheckIlluminaDirectory now rebinds empty DATA_TYPES fields to the shared
+defaults used by BasecallsConverter. Existing Rust callers can use
+BTreeSet::new().into() to construct a private set. Retain the returned
+handle to see later updates. A borrowed slice is an immutable snapshot.
 
 The two basecalls export commands and BaitDesigner have no standalone
 entry point. Some other commands are available with known limitations.
@@ -267,7 +271,7 @@ on separate CPU sets. The cause of this slowdown remains open.
 | [illumina/BarcodeExtractor.java](./crates/core/src/picard/illumina/barcode_extractor.rs) | Under review | Tied, colliding barcode keys can change assignments with permissive matching settings. |
 | [illumina/BasecallsConverter.java](./crates/core/src/picard/illumina/basecalls_converter.rs) | Under review | Direct comparisons passed. Parser behavior and barcode ties remain open. |
 | [illumina/BasecallsConverterBuilder.java](./crates/core/src/picard/illumina/basecalls_converter_builder.rs) | Under review | Callbacks can run on a different thread than in Java even when record output matches. |
-| [illumina/CheckIlluminaDirectory.java](./crates/core/src/picard/illumina/check_illumina_directory.rs) | Under review | Changes to shared default data types are not visible to all later callers. |
+| [illumina/CheckIlluminaDirectory.java](./crates/core/src/picard/illumina/check_illumina_directory.rs) | Passed | 744 comparisons across eight hosts covered shared defaults, retained references, command reuse, and both CLI forms. |
 | [illumina/ClusterDataToSamConverter.java](./crates/core/src/picard/illumina/cluster_data_to_sam_converter.rs) | Under review | The converter still copies the caller’s arrays. [RuHTSJDK #53](https://github.com/BioCode-Commons/RuHTSJDK/issues/53) added a shared buffer API after the pinned revision. |
 | [illumina/CollectIlluminaBasecallingMetrics.java](./crates/core/src/picard/illumina/collect_illumina_basecalling_metrics.rs) | Under review | Malformed tile data can change the first parser error or shift a record between tiles. |
 | [illumina/CollectIlluminaLaneMetrics.java](./crates/core/src/picard/illumina/collect_illumina_lane_metrics.rs) | Passed | CLI and direct tests passed, including mixed metric classes. |

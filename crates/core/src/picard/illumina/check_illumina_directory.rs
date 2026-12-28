@@ -2,7 +2,7 @@
 // Copyright (c) 2011 The Broad Institute. See licenses/picard-LICENSE.txt.
 #![allow(non_snake_case)]
 use super::{
-    basecalls_converter::DATA_TYPES_WITHOUT_BARCODE,
+    basecalls_converter::{DATA_TYPES_WITHOUT_BARCODE, DirectoryDataTypes},
     parser::{
         base_illumina_data_provider::BaseIlluminaDataProvider,
         illumina_data_provider_factory::IlluminaDataProviderFactory as Factory,
@@ -81,7 +81,7 @@ fn matches(path: &Path, pattern: &str) -> JResult<Vec<PathBuf>> {
 
 pub struct CheckIlluminaDirectory {
     pub BASECALLS_DIR: PathBuf,
-    pub DATA_TYPES: BTreeSet<Data>,
+    pub DATA_TYPES: DirectoryDataTypes,
     pub READ_STRUCTURE: String,
     pub LANES: Vec<i32>,
     pub TILE_NUMBERS: Vec<i32>,
@@ -92,8 +92,7 @@ impl CheckIlluminaDirectory {
     pub fn doWork(&mut self) -> JResult<i32> {
         let readStructure = ReadStructure::parse(Some(&self.READ_STRUCTURE))?;
         if self.DATA_TYPES.is_empty() {
-            self.DATA_TYPES
-                .extend(DATA_TYPES_WITHOUT_BARCODE.into_iter().flatten());
+            self.DATA_TYPES = DATA_TYPES_WITHOUT_BARCODE.into();
         }
         let mapping = OutputMapping::new(Some(&readStructure))?;
         let cycles = mapping.get_output_cycles()?;
