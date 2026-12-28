@@ -1,5 +1,5 @@
 //! Householder reduction of the square Gram matrix and recovery of U.
-use crate::dgesdd::EPS;
+use crate::{dgesdd::EPS, dlapy2::dlapy2};
 
 fn dnrm2(x: &[f64]) -> f64 {
     // IEEE binary64 constants from the three-accumulator BLAS DNRM2.
@@ -32,14 +32,6 @@ fn dnrm2(x: &[f64]) -> f64 {
     let hi = a.max(b);
     let ratio = a.min(b) / hi;
     (hi * hi * (1.0 + ratio * ratio)).sqrt()
-}
-
-fn dlapy2(a: f64, b: f64) -> f64 {
-    let hi = a.abs().max(b.abs());
-    let lo = a.abs().min(b.abs());
-    if lo == 0.0 || hi.is_infinite() { return hi; }
-    let q = lo / hi;
-    hi * (1.0 + q * q).sqrt()
 }
 
 fn dlarfg(v: &mut [f64]) -> f64 {

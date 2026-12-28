@@ -542,8 +542,13 @@ def plan(model):
                     doc = "//! Standalone Rust subset of Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.\n"
                 root = FORBID_UNSAFE
                 if crate == "lapack":
-                    doc = "//! Real square left singular vectors for LAPACK 3.12.1. See LICENSE.txt.\n"
+                    doc = "//! LAPACK 3.12.1 square left singular vectors, bidiagonal leaves and deflation. See LICENSE.txt.\n"
                     body += "\npub use dgesdd::{SMLSIZ, dgesdd_left};\n"
+                    body += "pub use dlamrg::dlamrg;\n"
+                    body += "pub use dlasd0::dlasd0_leaves;\n"
+                    body += "pub use dlasd2::dlasd2;\n"
+                    body += "pub use dlasdq::dlasdq;\n"
+                    body += "pub use dlasdt::{DlasdNode, DlasdTree, dlasdt};\n"
                 if crate == "ojalgo":
                     doc = "//! Real compact SVD and pseudoinverse for ojAlgo 44.0.0. See LICENSE.txt.\n"
                     root += "#![allow(non_snake_case)] // Mirrors ojAlgo method names.\n"

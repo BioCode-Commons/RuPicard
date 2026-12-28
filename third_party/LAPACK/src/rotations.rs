@@ -4,6 +4,12 @@ use crate::dgesdd::EPS;
 fn sign(x: f64) -> f64 { 1.0_f64.copysign(x) }
 fn sq(x: f64) -> f64 { x * x }
 
+/// One DROT pair. The second result uses the original first element.
+#[inline]
+pub(super) fn drot(x: f64, y: f64, c: f64, s: f64) -> (f64, f64) {
+    (c * x + s * y, c * y - s * x)
+}
+
 pub(super) fn dlartg(f: f64, g: f64) -> (f64, f64, f64) {
     if g == 0.0 { return (1.0, 0.0, f); }
     if f == 0.0 { return (0.0, sign(g), g.abs()); }
@@ -13,12 +19,19 @@ pub(super) fn dlartg(f: f64, g: f64) -> (f64, f64, f64) {
     let rtmax = (safmax / 2.0).sqrt();
     let low = f.abs().min(g.abs());
     let high = f.abs().max(g.abs());
-    let u = if low > rtmin && high < rtmax { 1.0 } else { high.clamp(safmin, safmax) };
+    if low > rtmin && high < rtmax {
+        let d = (f * f + g * g).sqrt();
+        let c = f.abs() / d;
+        let r = d.copysign(f);
+        return (c, g / r, r);
+    }
+    let u = high.clamp(safmin, safmax);
     let fs = f / u;
     let gs = g / u;
     let d = (fs * fs + gs * gs).sqrt();
+    let c = fs.abs() / d;
     let r = d.copysign(f);
-    (fs.abs() / d, gs / r, r * u)
+    (c, gs / r, r * u)
 }
 
 /// Only the smaller singular value of [f,g;0,h] enters the QR shift.
@@ -41,8 +54,8 @@ pub(super) fn dlas2(f: f64, g: f64, h: f64) -> f64 {
     }
 }
 
-/// Return signed singular values (max, min) and the left rotation.
-pub(super) fn dlasv2(f: f64, g: f64, h: f64) -> (f64, f64, f64, f64) {
+/// Signed singular values (max, min), then left and right (cos, sin).
+pub(super) fn dlasv2(f: f64, g: f64, h: f64) -> (f64, f64, f64, f64, f64, f64) {
     let swap = h.abs() > f.abs();
     let (ft, ht) = if swap { (h, f) } else { (f, h) };
     let (fa, ha, ga) = (ft.abs(), ht.abs(), g.abs());
@@ -79,5 +92,5 @@ pub(super) fn dlasv2(f: f64, g: f64, h: f64) -> (f64, f64, f64, f64) {
     } else {
         sign(cr) * sign(cl) * sign(f)
     };
-    (large.copysign(orientation), small.copysign(orientation * sign(f) * sign(h)), cl, sl)
+    (large.copysign(orientation), small.copysign(orientation * sign(f) * sign(h)), cl, sl, cr, sr)
 }
