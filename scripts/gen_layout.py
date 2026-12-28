@@ -548,6 +548,7 @@ def plan(model):
                     body += "pub use dlamrg::dlamrg;\n"
                     body += "pub use dlasd0::dlasd0_leaves;\n"
                     body += "pub use dlasd2::dlasd2;\n"
+                    body += "pub use dlasd3::dlasd3;\n"
                     body += "pub use dlasd4::dlasd4;\n"
                     body += "pub use dlasd5::dlasd5;\n"
                     body += "pub use dlasdq::dlasdq;\n"

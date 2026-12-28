@@ -1,7 +1,7 @@
 //! Householder reduction of the square Gram matrix and recovery of U.
 use crate::{dgesdd::EPS, dlapy2::dlapy2};
 
-fn dnrm2(x: &[f64]) -> f64 {
+pub(super) fn dnrm2(x: &[f64]) -> f64 {
     // IEEE binary64 constants from the three-accumulator BLAS DNRM2.
     const fn power(e: i32) -> f64 {
         f64::from_bits(((1023 + e) as u64) << 52)
