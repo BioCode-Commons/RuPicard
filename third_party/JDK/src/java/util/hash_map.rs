@@ -29,8 +29,9 @@
 //! - The table is allocated by the first put-style or compute-style call (even one that inserts
 //!   nothing), never by lookups, `remove` or `clear`.
 //!
-//! # Tree bins: a strict failure (L19.2)
-//! Order inside a tree bin depends on red-black tree structure that is not modelled. When an
+//! # Tree bins for arbitrary objects: a strict failure (L19.2)
+//! The specialized maps below also model tree bins for string and integer keys.
+//! Other object types can require an identity tie-breaker. When an
 //! insertion would treeify a bin of a `HashMap` or `HashSet` (the bucket rules above with
 //! `n >= 64`), that operation returns [`JdkUnsupported::Treeify`] and the map is failed for good:
 //! every later operation on it (lookups, insertions, removals, `clear()`, iteration and views)
@@ -235,25 +236,26 @@ impl<K, V> Table<K, V> {
         self.threshold = newThr;
         let mut newTab = vec![NIL; newCap];
         if oldCap > 0 {
-            let mut tails = vec![NIL; newCap];
-            let mask = newCap - 1;
             let old = std::mem::take(&mut self.table);
-            for &headIdx in &old {
+            for (bucket, &headIdx) in old.iter().enumerate() {
+                // Doubling adds one hash bit. Only this bucket can feed
+                // either of its two successors, so two local tails suffice.
+                let mut tails = [NIL; 2];
                 let mut e = headIdx;
                 while e != NIL {
                     let (h, next) = {
                         let n = self.node(e);
                         (n.hash, n.next)
                     };
-                    let b = spread(h) as usize & mask;
+                    let bit = spread(h) as usize & oldCap;
+                    let tail = &mut tails[usize::from(bit != 0)];
                     self.node_mut(e).next = NIL;
-                    if tails[b] == NIL {
-                        newTab[b] = e;
+                    if *tail == NIL {
+                        newTab[bucket + bit] = e;
                     } else {
-                        let t = tails[b];
-                        self.node_mut(t).next = e;
+                        self.node_mut(*tail).next = e;
                     }
-                    tails[b] = e;
+                    *tail = e;
                     e = next;
                 }
             }
@@ -283,6 +285,9 @@ impl<K, V> Table<K, V> {
     }
 
     fn link_last(&mut self, i: u32) {
+        if self.order == LinkOrder::Hash {
+            return;
+        }
         let t = self.tail;
         {
             let n = self.node_mut(i);
@@ -298,6 +303,9 @@ impl<K, V> Table<K, V> {
     }
 
     fn unlink_order(&mut self, i: u32) {
+        if self.order == LinkOrder::Hash {
+            return;
+        }
         let (b, a) = {
             let n = self.node(i);
             (n.before, n.after)
@@ -413,7 +421,7 @@ impl<K, V> Table<K, V> {
             cur,
             left: self.size,
         };
-        if self.order == LinkOrder::Hash {
+        if self.order == LinkOrder::Hash && self.size != 0 {
             it.advance_bucket();
         }
         it
@@ -733,7 +741,9 @@ impl<'a, K, V> Iterator for Iter<'a, K, V> {
         let n = self.map.node(self.cur);
         if self.map.order == LinkOrder::Hash {
             self.cur = n.next;
-            self.advance_bucket();
+            if self.left > 1 {
+                self.advance_bucket();
+            }
         } else {
             self.cur = n.after;
         }
@@ -898,13 +908,18 @@ impl<V> StringValueMap<V> {
             let compare = |a, b| string_compare(&self.slots, a, b);
             let mut next = Vec::new();
             next.resize_with(n * 2, StringBin::default);
-            for (j, bin) in self.bins.drain(..).enumerate() {
+            for (j, mut bin) in self.bins.drain(..).enumerate() {
                 let Some(&first) = bin.order.first() else {
                     continue;
                 };
                 let side = |i: usize| n & (self.slots[i].as_ref().unwrap().hash as usize);
                 let bit = side(first);
                 if bin.order.iter().all(|&i| side(i) == bit) {
+                    // A singleton is moved directly, even if an iterator
+                    // left it as the final member of a tree bin.
+                    if (2..=6).contains(&bin.order.len()) {
+                        bin.tree = None;
+                    }
                     next[j + bit] = bin;
                     continue;
                 }
@@ -944,24 +959,321 @@ impl<V> StringValueMap<V> {
         let mask = self.bins.len() - 1;
         let slot = self.slots[i].take().unwrap();
         self.free.push(i);
-        let bin = &mut self.bins[(slot.hash as usize) & mask];
-        bin.order.retain(|&id| id != i);
-        if bin.order.is_empty() {
-            bin.tree = None;
-        } else if let Some(tree) = &mut bin.tree {
+        self.bins[(slot.hash as usize) & mask].remove_node(i, movable);
+        Some(slot.value)
+    }
+}
+
+// Only admit keys with a known JDK order for distinct keys of equal hash.
+mod comparable_key {
+    use super::{JavaEq, JavaHash};
+    use std::cmp::Ordering;
+
+    pub trait Key: JavaHash + JavaEq {
+        fn compare_key(&self, other: &Self) -> Ordering;
+    }
+
+    impl Key for i32 {
+        fn compare_key(&self, other: &Self) -> Ordering {
+            self.cmp(other)
+        }
+    }
+
+    impl Key for Option<&str> {
+        fn compare_key(&self, other: &Self) -> Ordering {
+            match (self, other) {
+                (Some(x), Some(y)) => x.encode_utf16().cmp(y.encode_utf16()),
+                _ => self.cmp(other),
+            }
+        }
+    }
+}
+
+/// The common case uses Table's compact chains. Only tree bins need
+/// additional links to reproduce the JDK's root changes and iteration order.
+pub struct ComparableHashMap<K, V> {
+    table: Table<K, V>,
+    trees: std::collections::BTreeMap<usize, StringBin>,
+}
+
+/// Borrow the original names, including nulls, without allocating JStr keys.
+pub type BorrowedStringValueMap<'a, V> = ComparableHashMap<Option<&'a str>, V>;
+
+/// Exclusive key traversal. Java Iterator.remove changes neither the
+/// remaining chain order nor the bucket array. Keep the successor index
+/// before unlinking the current entry, without a snapshot of the keys.
+pub struct KeyIterator<'a, K, V> {
+    map: &'a mut ComparableHashMap<K, V>,
+    current: Option<Found>,
+    bucket: usize,
+    next: u32,
+    previous: u32,
+    remaining: usize,
+}
+
+impl<K: comparable_key::Key + Copy, V> Iterator for KeyIterator<'_, K, V> {
+    type Item = K;
+
+    fn next(&mut self) -> Option<K> {
+        if self.remaining == 0 {
+            // An unsuccessful next leaves the last returned key removable.
+            return None;
+        }
+        while self.next == NIL {
+            self.next = self.map.table.table[self.bucket];
+            self.bucket += 1;
+            self.previous = NIL;
+        }
+        let id = self.next;
+        let node = self.map.table.node(id);
+        self.current = Some(Found {
+            bucket: self.bucket - 1,
+            prev: self.previous,
+            node: id,
+            // count is only used for insertion.
+            count: 0,
+        });
+        self.next = node.next;
+        self.previous = id;
+        self.remaining -= 1;
+        Some(node.key)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl<K: comparable_key::Key + Copy, V> ExactSizeIterator for KeyIterator<'_, K, V> {}
+impl<K: comparable_key::Key + Copy, V> std::iter::FusedIterator for KeyIterator<'_, K, V> {}
+
+impl<K: comparable_key::Key, V> KeyIterator<'_, K, V> {
+    /// None corresponds to Iterator.remove without an intervening next.
+    pub fn remove(&mut self) -> Option<V> {
+        let f = self.current.take()?;
+        self.previous = f.prev;
+        Some(self.map.unlink(&f, false))
+    }
+}
+
+impl<K: comparable_key::Key, V> Default for ComparableHashMap<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
+    pub fn new() -> Self {
+        Self {
+            table: Table::new(LinkOrder::Hash),
+            trees: Default::default(),
+        }
+    }
+
+    pub fn withCapacity(initialCapacity: i32) -> Result<Self, IllegalArgumentException> {
+        Ok(Self {
+            table: Table::withCapacity(initialCapacity, LinkOrder::Hash)?,
+            trees: Default::default(),
+        })
+    }
+
+    pub fn size(&self) -> usize {
+        self.table.size()
+    }
+
+    pub fn entrySet(&self) -> Iter<'_, K, V> {
+        self.table.iter()
+    }
+
+    pub fn keySet(&self) -> impl ExactSizeIterator<Item = &K> {
+        self.table.iter().map(|(key, _)| key)
+    }
+
+    pub fn keyIterator(&mut self) -> KeyIterator<'_, K, V>
+    where
+        K: Copy,
+    {
+        KeyIterator {
+            remaining: self.size(),
+            map: self,
+            current: None,
+            bucket: 0,
+            next: NIL,
+            previous: NIL,
+        }
+    }
+
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &V> {
+        self.table.iter().map(|(_, value)| value)
+    }
+
+    pub fn containsKey(&self, key: &K) -> bool {
+        self.table.containsKey(key)
+    }
+
+    pub fn get(&self, key: &K) -> Option<&V> {
+        self.table.get(key)
+    }
+
+    pub fn getMut(&mut self, key: &K) -> Option<&mut V> {
+        self.table.getMut(key)
+    }
+
+    fn unlink(&mut self, f: &Found, movable: bool) -> V {
+        let (_, old) = self.table.unlinkFound(f);
+        let b = f.bucket;
+        if let Some(bin) = self.trees.get_mut(&b) {
+            bin.remove_node(f.node as usize, movable);
+            if bin.tree.is_none() {
+                // unlinkFound already removed the entry from the chain.
+                self.trees.remove(&b);
+            } else if movable && self.table.table[b] as usize != bin.order[0] {
+                Self::relink(&mut self.table, b, bin);
+            }
+        }
+        old
+    }
+
+    pub fn remove(&mut self, key: &K) -> Option<V> {
+        let f = self.table.find(key.java_hash(), key)?;
+        (f.node != NIL).then(|| self.unlink(&f, true))
+    }
+
+    pub fn remove_from_iterator(&mut self, key: &K) -> Option<V> {
+        let f = self.table.find(key.java_hash(), key)?;
+        (f.node != NIL).then(|| self.unlink(&f, false))
+    }
+
+    pub fn clear(&mut self) {
+        self.table.clear();
+        self.trees.clear();
+    }
+
+    pub fn put(&mut self, key: K, value: V) -> Option<V> {
+        self.update(key, value, false)
+    }
+
+    /// Remove a present mapping, or put a new value if absent. This is the
+    /// non-null-value case of a remove followed by a put on a miss. Do the
+    /// hash and chain lookup once, with the insertion rules of putVal.
+    pub fn removeOrPut(&mut self, key: K, value: V) -> Option<V> {
+        self.update(key, value, true)
+    }
+
+    fn update(&mut self, key: K, value: V, remove_if_present: bool) -> Option<V> {
+        let hash = key.java_hash();
+        if self.table.table.is_empty() {
+            self.table.resize();
+        }
+        let f = self.table.find(hash, &key).expect("table allocated above");
+        let b = f.bucket;
+        if f.node != NIL {
+            return Some(if remove_if_present {
+                self.unlink(&f, true)
+            } else {
+                std::mem::replace(&mut self.table.node_mut(f.node).value, value)
+            });
+        }
+        let id = self.table.insertTail(&f, hash, key, value);
+        if let Some(bin) = self.trees.get_mut(&b) {
+            let table = &self.table;
+            bin.add_to_tree(id as usize, &|a, b| Self::compare(table, a, b));
+            Self::relink(&mut self.table, b, bin);
+        } else if f.count >= TREEIFY_EXISTING_PUT {
+            if self.table.table.len() < MIN_TREEIFY_CAPACITY {
+                self.grow();
+            } else {
+                let mut bin = StringBin::default();
+                let mut node = self.table.table[b];
+                while node != NIL {
+                    bin.order.push(node as usize);
+                    node = self.table.node(node).next;
+                }
+                self.install_tree(b, bin);
+            }
+        }
+        self.table.size += 1;
+        if self.table.size as i64 > self.table.threshold as i64 {
+            self.grow();
+        }
+        None
+    }
+
+    fn compare(table: &Table<K, V>, a: usize, b: usize) -> std::cmp::Ordering {
+        let left = table.node(a as u32);
+        let right = table.node(b as u32);
+        let h = spread(left.hash) as i32;
+        h.cmp(&(spread(right.hash) as i32))
+            .then_with(|| left.key.compare_key(&right.key))
+    }
+
+    fn relink(table: &mut Table<K, V>, b: usize, bin: &StringBin) {
+        let mut next = NIL;
+        for &id in bin.order.iter().rev() {
+            table.node_mut(id as u32).next = next;
+            next = id as u32;
+        }
+        table.table[b] = next;
+    }
+
+    fn install_tree(&mut self, b: usize, mut bin: StringBin) {
+        bin.build_tree(&|a, b| Self::compare(&self.table, a, b));
+        Self::relink(&mut self.table, b, &bin);
+        self.trees.insert(b, bin);
+    }
+
+    fn grow(&mut self) {
+        let old = self.table.table.len();
+        self.table.resize();
+        if old == self.table.table.len() || self.trees.is_empty() {
+            return;
+        }
+        // Table::resize has already split each chain in encounter order.
+        // A tree that stayed on one side keeps its old shape. When both
+        // sides are populated, rebuild only those with more than six keys.
+        for (b, bin) in std::mem::take(&mut self.trees) {
+            let low = self.table.table[b] != NIL;
+            let high = self.table.table[b + old] != NIL;
+            if !low || !high {
+                // Only chains with two or more nodes go through split.
+                if bin.order.len() == 1 || bin.order.len() > 6 {
+                    self.trees.insert(if low { b } else { b + old }, bin);
+                }
+                continue;
+            }
+            for slot in [b, b + old] {
+                let mut next = StringBin::default();
+                let mut node = self.table.table[slot];
+                while node != NIL {
+                    next.order.push(node as usize);
+                    node = self.table.node(node).next;
+                }
+                if next.order.len() > 6 {
+                    self.install_tree(slot, next);
+                }
+            }
+        }
+    }
+}
+
+impl StringBin {
+    fn remove_node(&mut self, i: usize, movable: bool) {
+        self.order.retain(|&id| id != i);
+        if self.order.is_empty() {
+            self.tree = None;
+        } else if let Some(tree) = &mut self.tree {
             let [left, right] = tree.links[tree.root].children;
             if movable
                 && (right.is_none() || left.and_then(|n| tree.links[n].children[0]).is_none())
             {
-                bin.tree = None;
+                self.tree = None;
             } else {
                 tree.unlink(i);
                 if movable {
-                    bin.promote_root();
+                    self.promote_root();
                 }
             }
         }
-        Some(slot.value)
     }
 }
 

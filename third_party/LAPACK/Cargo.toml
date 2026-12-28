@@ -1,0 +1,10 @@
+[package]
+name = "rupicard-lapack"
+version = "0.1.0"
+edition = "2024"
+license-file = "LICENSE.txt"
+publish = false
+description = "Real square left singular vectors for Spark RowMatrix"
+
+[lints]
+workspace = true

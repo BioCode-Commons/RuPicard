@@ -570,6 +570,7 @@ third_party/Commons Math/src/combinatorics.rs	module:math	CommonsMath
 third_party/Commons Math/src/distribution.rs	module:math	CommonsMath
 third_party/Commons Math/src/error.rs	module:math	CommonsMath
 third_party/Commons Math/src/inference.rs	module:math	CommonsMath
+third_party/Commons Math/src/integration.rs	module:math	CommonsMath
 third_party/Commons Math/src/linear.rs	module:math	CommonsMath
 third_party/Commons Math/src/logarithm.rs	module:math	CommonsMath
 third_party/Commons Math/src/optim.rs	module:math	CommonsMath
@@ -617,6 +618,20 @@ third_party/JDK/src/java/util/regex/pattern_data.rs	module:jdk-private	B4J
 third_party/JDK/src/java/util/tim_sort.rs	module:jdk	B4J
 third_party/JDK/src/java/util/tree_map.rs	module:jdk	B4J
 third_party/JDK/src/java/util/tree_set.rs	module:jdk	U-FP
+third_party/LAPACK/src/dbdsqr.rs	module:lapack	LAPACK
+third_party/LAPACK/src/dgebd2.rs	module:lapack	LAPACK
+third_party/LAPACK/src/dgesdd.rs	module:lapack	LAPACK
+third_party/LAPACK/src/dlamrg.rs	module:lapack	LAPACK
+third_party/LAPACK/src/dlapy2.rs	module:lapack	LAPACK
+third_party/LAPACK/src/dlasd0.rs	module:lapack	LAPACK
+third_party/LAPACK/src/dlasd2.rs	module:lapack	LAPACK
+third_party/LAPACK/src/dlasdq.rs	module:lapack	LAPACK
+third_party/LAPACK/src/dlasdt.rs	module:lapack	LAPACK
+third_party/LAPACK/src/rotations.rs	module:lapack	LAPACK
+third_party/ojAlgo/src/diagonal.rs	module:ojalgo	ojAlgo
+third_party/ojAlgo/src/primitive.rs	module:ojalgo	ojAlgo
+third_party/ojAlgo/src/raw_singular_value.rs	module:ojalgo	ojAlgo
+third_party/ojAlgo/src/singular_value.rs	module:ojalgo	ojAlgo
 third_party/zlib/src/gzip.rs	module:zlib	T04
 third_party/zlib/src/gzip_input.rs	module:zlib	T04
 third_party/zlib/src/huffman.rs	module:zlib-private	T04

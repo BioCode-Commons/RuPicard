@@ -1,0 +1,10 @@
+[package]
+name = "rupicard-ojalgo"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Real compact SVD and pseudoinverse used by GATK's ojAlgo adapter"
+
+[lints]
+workspace = true

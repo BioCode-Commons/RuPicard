@@ -83,6 +83,8 @@ CRATES.update({
     "htsjdk": "third_party/HTSJDK",
     "hipparchus": "third_party/Hipparchus",
     "jdk": "third_party/JDK",
+    "lapack": "third_party/LAPACK",
+    "ojalgo": "third_party/ojAlgo",
     "zlib": "third_party/zlib",
 })
 PICARD = "crates/core/src/picard"
@@ -104,6 +106,8 @@ AREAS = {
     "htsjdk": CRATES["htsjdk"] + "/",
     "hipparchus": CRATES["hipparchus"] + "/",
     "jdk": CRATES["jdk"] + "/",
+    "lapack": CRATES["lapack"] + "/",
+    "ojalgo": CRATES["ojalgo"] + "/",
     # L25.1: a jdk module that its parent declares as private (`mod x;`, not `pub mod x;`)
     "jdk-private": CRATES["jdk"] + "/",
     "model": "crates/model/",
@@ -475,7 +479,7 @@ def plan(model):
             if crate == "core" and mparts[0] == "picard":
                 errs.append("%s: core/src/picard/ is mirrored from file rows only" % m["where"])
                 continue
-            add_child(crate, mparts[:-1], mparts[-1], "private-file" if m["area"] in ("jdk-private", "math-private", "zlib-private", "commons-compress") else "file", src)
+            add_child(crate, mparts[:-1], mparts[-1], "private-file" if m["area"] in ("jdk-private", "math-private", "zlib-private", "commons-compress", "ojalgo", "lapack") else "file", src)
         else:
             roots[crate].append(m["path"])
 
@@ -537,6 +541,18 @@ def plan(model):
                 if crate == "commons-math":
                     doc = "//! Standalone Rust subset of Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.\n"
                 root = FORBID_UNSAFE
+                if crate == "lapack":
+                    doc = "//! LAPACK 3.12.1 square left singular vectors, bidiagonal leaves and deflation. See LICENSE.txt.\n"
+                    body += "\npub use dgesdd::{SMLSIZ, dgesdd_left};\n"
+                    body += "pub use dlamrg::dlamrg;\n"
+                    body += "pub use dlasd0::dlasd0_leaves;\n"
+                    body += "pub use dlasd2::dlasd2;\n"
+                    body += "pub use dlasdq::dlasdq;\n"
+                    body += "pub use dlasdt::{DlasdNode, DlasdTree, dlasdt};\n"
+                if crate == "ojalgo":
+                    doc = "//! Real compact SVD and pseudoinverse for ojAlgo 44.0.0. See LICENSE.txt.\n"
+                    root += "#![allow(non_snake_case)] // Mirrors ojAlgo method names.\n"
+                    body += "\npub(crate) use singular_value::Bidiagonal;\npub use singular_value::SingularValue;\n"
                 if crate == "hipparchus":
                     doc = "//! Hipparchus 2.0 calibration distribution. See LICENSE.txt and NOTICE.txt.\n"
                     root += "#![allow(non_snake_case)] // Mirrors Hipparchus class and method names.\n"

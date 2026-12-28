@@ -11,6 +11,8 @@ Each dependency reimplemented for RuPicard has one directory. The local Rust pac
 | Google Cloud Storage NIO | [Google Cloud Storage NIO](Google%20Cloud%20Storage%20NIO/) | `rupicard-gcs-nio` | Bucket and object path metadata for reference arguments |
 | HTSJDK | [HTSJDK](HTSJDK/) | `rupicard-htsjdk` | Phred rounding and analysis metrics table formatting |
 | Java SE 17 class library | [JDK](JDK/) | `rupicard-jdk` | Java-compatible primitive values, strings, exceptions, math, collections and Linux file URI rendering |
+| LAPACK 3.12.1 | [LAPACK](LAPACK/) | `rupicard-lapack` | Square real left singular vectors, up to 25 columns |
+| ojAlgo 44.0.0 | [ojAlgo](ojAlgo/) | `rupicard-ojalgo` | Compact real singular value decomposition and pseudoinverse for GATK |
 | zlib compression behavior | [zlib](zlib/) | `rupicard-zlib` | Streaming DEFLATE and gzip, including the bytes left after an interrupted BFQ write |
 
 Use the directory's license and notices when reusing a port. The JDK directory includes the [RuGATK import record](JDK/IMPORT.md). The [Commons Math notice](Commons%20Math/NOTICE.txt) accompanies its Apache-2.0 license.
