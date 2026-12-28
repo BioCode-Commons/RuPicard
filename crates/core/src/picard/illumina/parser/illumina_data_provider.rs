@@ -614,7 +614,7 @@ mod tests {
         let cluster = p.next().unwrap();
         let read = cluster.get_read(0).unwrap().unwrap();
         let row = read.borrow().get_bases().unwrap();
-        assert!(Rc::ptr_eq(&original, &row));
+        assert!(std::ptr::eq(original.borrow(), row.borrow()));
         assert!(read.borrow().get_qualities().is_none());
     }
 }

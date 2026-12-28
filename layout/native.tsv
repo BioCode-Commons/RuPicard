@@ -73,6 +73,8 @@ native	GatherVcfs	T05
 native	GenotypeConcordance	T26
 native	GtcToVcf	T32B
 native	IdentifyContaminant	T25
+native	IlluminaBasecallsToFastq	T33C
+native	IlluminaBasecallsToSam	T33C
 native	IntervalListToBed	T06
 native	IntervalListTools	T06
 native	LiftOverHaplotypeMap	T25

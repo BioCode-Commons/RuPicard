@@ -1,8 +1,5 @@
 //! Port of `picard/util/SingleBarcodeDistanceMetric.java` (owner: T33C).
 
-use std::cell::{Ref, RefCell};
-use std::rc::Rc;
-
 pub use crate::picard::illumina::parser::read_data::SharedBytes;
 use ruhtsjdk::htsjdk::samtools::util::SequenceUtil;
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
@@ -31,7 +28,7 @@ fn bounds(index: usize, length: usize) -> JavaException {
     )
 }
 
-fn required<'a>(bases: Option<&'a SharedBytes>, name: &str) -> JResult<Ref<'a, Vec<u8>>> {
+fn required<'a>(bases: Option<&'a SharedBytes>, name: &str) -> JResult<&'a [u8]> {
     bases.map(|array| array.borrow()).ok_or_else(|| {
         exception(
             "java.lang.NullPointerException",
@@ -128,18 +125,18 @@ impl SingleBarcodeDistanceMetric {
         minimum_base_quality: i32,
     ) -> JResult<Option<SharedBytes>> {
         let scores = read_qualities.map(|q| q.borrow());
-        let values = scores.as_ref().map(|q| q.as_slice());
+        let values = scores;
         if !Self::any_smaller(values, minimum_base_quality) {
             return Ok(read_bases.cloned());
         }
-        let mut masked = required(read_bases, "readBases")?.clone();
+        let mut masked = required(read_bases, "readBases")?.to_vec();
         let length = masked.len();
         for (i, &q) in values.unwrap_or_default().iter().enumerate() {
             if i32::from(q as i8) < minimum_base_quality {
                 *masked.get_mut(i).ok_or_else(|| bounds(i, length))? = b'.';
             }
         }
-        Ok(Some(Rc::new(RefCell::new(masked))))
+        Ok(Some(SharedBytes::new(masked)))
     }
 
     /// Banded edit distance with free initial gaps on the reversed inputs.

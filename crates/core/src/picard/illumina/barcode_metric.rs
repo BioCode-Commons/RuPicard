@@ -88,9 +88,9 @@ impl BarcodeMetric {
             .iter()
             .map(|s| {
                 s.map(|value| {
-                    Rc::new(RefCell::new(
+                    crate::picard::illumina::parser::read_data::SharedBytes::new(
                         value.as_units().iter().map(|&unit| unit as u8).collect(),
-                    ))
+                    )
                 })
             })
             .collect();
@@ -301,7 +301,7 @@ mod tests {
         let rows = original.barcodeBytes.as_ref().unwrap();
         assert!(Rc::ptr_eq(rows, copy.barcodeBytes.as_ref().unwrap()));
         assert_eq!(
-            &*rows.borrow()[0].as_ref().unwrap().borrow(),
+            rows.borrow()[0].as_ref().unwrap().borrow(),
             &[225, 178, 45, 60, 59]
         );
         assert!(rows.borrow()[1].is_none());
@@ -325,7 +325,7 @@ mod tests {
         };
         assert_eq!(text, "?A?");
         assert_eq!(
-            &*copy.barcodeBytes.unwrap().borrow()[0]
+            copy.barcodeBytes.unwrap().borrow()[0]
                 .as_ref()
                 .unwrap()
                 .borrow(),

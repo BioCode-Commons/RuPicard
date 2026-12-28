@@ -34,7 +34,7 @@ fn byte_array(length: i32) -> JResult<SharedBytes> {
     })?;
     let mut bytes = reserve_array(n)?;
     bytes.resize(n, 0);
-    Ok(Rc::new(RefCell::new(bytes)))
+    Ok(crate::picard::illumina::parser::read_data::SharedBytes::new(bytes))
 }
 
 impl BclData {

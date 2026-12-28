@@ -979,6 +979,14 @@ mod comparable_key {
         }
     }
 
+    // Owned Java strings compare the original UTF-16 units, including lone
+    // surrogates. The null entry follows the same ordering as borrowed keys.
+    impl Key for Option<super::JStr> {
+        fn compare_key(&self, other: &Self) -> Ordering {
+            self.cmp(other)
+        }
+    }
+
     impl Key for Option<&str> {
         fn compare_key(&self, other: &Self) -> Ordering {
             match (self, other) {

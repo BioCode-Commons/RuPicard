@@ -15,6 +15,7 @@ use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{any::Any, cell::RefCell, cmp::Ordering, collections::HashMap, rc::Rc};
 
 use rupicard_jdk::java::lang::j_str::JStr;
+use rupicard_jdk::java::util::hash_map::ComparableHashMap;
 pub type MetricRef = Rc<RefCell<BarcodeMetric>>;
 type MetricEntry = (Option<JStr>, Option<MetricRef>);
 type Lookup = HashMap<i32, Vec<(ByteString, Rc<BarcodeMatch>)>>;
@@ -29,49 +30,36 @@ fn null(text: &str) -> JavaException {
     error("java.lang.NullPointerException", text)
 }
 
-/// The exposed metrics map retains references to the caller's metric objects.
-/// Preserve key insertion slots across replacement and expose JDK iteration order.
-#[derive(Default, Debug)]
+/// HashMap retains the old bucket count and tree shape after removal.
+/// Keep that state in the same table as the caller's metric references.
+#[derive(Default)]
 pub struct MetricMap {
-    index: HashMap<Option<JStr>, usize>,
-    entries: Vec<Option<MetricEntry>>,
-    capacity: usize,
+    entries: ComparableHashMap<Option<JStr>, Option<MetricRef>>,
 }
+
+impl std::fmt::Debug for MetricMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.entries.entrySet()).finish()
+    }
+}
+
 impl MetricMap {
     pub fn new() -> Self {
         Self::default()
     }
     pub fn get(&self, key: Option<&JStr>) -> Option<MetricRef> {
-        self.entries[*self.index.get(&key.cloned())?]
-            .as_ref()?
-            .1
-            .clone()
+        self.entries.get(&key.cloned()).cloned().flatten()
     }
     pub fn put(&mut self, key: Option<JStr>, value: Option<MetricRef>) -> Option<MetricRef> {
-        if let Some(&i) = self.index.get(&key) {
-            return std::mem::replace(&mut self.entries[i].as_mut().unwrap().1, value);
-        }
-        self.index.insert(key.clone(), self.entries.len());
-        self.entries.push(Some((key, value)));
-        None
+        self.entries.put(key, value).flatten()
     }
     pub fn remove(&mut self, key: Option<&JStr>) -> Option<MetricRef> {
-        let i = self.index.remove(&key.cloned())?;
-        self.capacity = self.capacity.max(16);
-        while self.index.len() + 1 > self.capacity * 3 / 4 {
-            self.capacity *= 2;
-        }
-        self.entries[i].take()?.1
+        self.entries.remove(&key.cloned()).flatten()
     }
     pub fn entrySet(&self) -> Vec<MetricEntry> {
-        let current = self.entries.iter().flatten().collect::<Vec<_>>();
-        let keys = current
-            .iter()
-            .map(|(key, _)| key.as_ref())
-            .collect::<Vec<_>>();
-        map_order_with_capacity(&keys, self.capacity.max(16))
-            .into_iter()
-            .map(|i| current[i].clone())
+        self.entries
+            .entrySet()
+            .map(|(key, value)| (key.clone(), value.clone()))
             .collect()
     }
 }
@@ -157,7 +145,7 @@ impl ByteString {
     pub fn toString(&self) -> String {
         let mut s = String::new();
         for row in self.bytes.borrow().iter().flatten() {
-            append_utf8(&mut s, &row.borrow());
+            append_utf8(&mut s, row.borrow());
         }
         s
     }
@@ -216,7 +204,12 @@ impl BarcodeExtractor {
             .flatten()
         {
             if d.read_type == Some(ReadType::Barcode) {
-                perfect[index] = Some(Rc::new(RefCell::new(vec![60; d.length as usize])));
+                perfect[index] =
+                    Some(
+                        crate::picard::illumina::parser::read_data::SharedBytes::new(
+                            vec![60; d.length as usize],
+                        ),
+                    );
                 index += 1;
             }
         }
@@ -630,7 +623,9 @@ mod tests {
         Rc::new(RefCell::new(
             parts
                 .iter()
-                .map(|b| Some(Rc::new(RefCell::new(b.to_vec()))))
+                .map(|b| {
+                    Some(crate::picard::illumina::parser::read_data::SharedBytes::new(b.to_vec()))
+                })
                 .collect(),
         ))
     }
@@ -657,6 +652,30 @@ mod tests {
     }
 
     #[test]
+    fn metric_map_keeps_table_growth_across_removal_and_reinsertion() {
+        // Distinct hashes in one bucket. The ninth and tenth puts grow the table,
+        // so the next insert into this bin promotes its tree root.
+        let keys = [
+            "0000001e", "000000b6", "000000d8", "0000011d", "0000013f",
+            "000001b5", "000001d7", "000001f9", "0000021c", "0000023e",
+        ]
+        .map(JStr::from);
+        let mut map = MetricMap::new();
+        let item = metric("AA");
+        for key in &keys {
+            map.put(Some(key.clone()), Some(item.clone()));
+        }
+        let removed = map.remove(Some(&keys[0])).unwrap();
+        assert!(Rc::ptr_eq(&item, &removed));
+        map.put(Some(keys[0].clone()), Some(removed));
+        let observed: Vec<_> = map.entrySet().into_iter().map(|(k, _)| k.unwrap()).collect();
+        assert_eq!(observed, [2, 1, 3, 4, 5, 6, 7, 8, 9, 0].map(|i| keys[i].clone()));
+        map.put(None, None);
+        assert!(map.remove(None).is_none());
+        assert_eq!(map.entrySet().len(), keys.len());
+    }
+
+    #[test]
     fn byte_string_copies_only_outer_references_and_freezes_its_hash() {
         let table = rows(&[b"Aa"]);
         let key = ByteString::new(Some(&table)).unwrap();
@@ -666,7 +685,7 @@ mod tests {
         assert!(!key.equals(Some(&1)));
         assert!(!key.equals(None));
         assert!(!key.equals(Some(&ByteString::new(Some(&rows(&[b"A", b"a"]))).unwrap())));
-        let row = table.borrow()[0].clone().unwrap();
+        let mut row = table.borrow()[0].clone().unwrap();
         table.borrow_mut()[0] = None;
         row.borrow_mut()[0] = b'C';
         assert_eq!(key.toString(), "Ca");

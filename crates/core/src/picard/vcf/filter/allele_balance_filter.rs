@@ -46,7 +46,10 @@ impl VariantFilter for AlleleBalanceFilter {
 
         // Java groups by the full ordered allele list, even for unphased
         // genotypes. A polyploid call contributes only its first two depths.
-        let mut groups: HashMap<&[Allele], Counts> = HashMap::new();
+        // Display bases are immutable snapshots even when another handle edits the array.
+        type AlleleKey<'a> = (bool, &'a [u8]);
+        let mut groups: HashMap<Vec<AlleleKey<'_>>, Counts> = HashMap::new();
+        let mut key = Vec::new();
         for gt in ctx
             .getGenotypesOrderedByName()
             .map_err(|e| format!("{}: {e}", e.className()))?
@@ -56,7 +59,16 @@ impl VariantFilter for AlleleBalanceFilter {
             }
             let Some(ad) = gt.getAD() else { continue };
             let alleles = gt.getAlleles();
-            let counts = groups.entry(alleles).or_default();
+            key.clear();
+            key.extend(
+                alleles
+                    .iter()
+                    .map(|a| (a.isReference(), a.getDisplayBases())),
+            );
+            let counts = match groups.get_mut(&key) {
+                Some(counts) => counts,
+                None => groups.entry(std::mem::take(&mut key)).or_default(),
+            };
             let depth = |allele: &Allele| {
                 let index = ctx.getAlleleIndex(allele);
                 ad.get(index as usize).copied().ok_or_else(|| {

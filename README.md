@@ -8,14 +8,16 @@ An incremental Rust rewrite of [Picard](https://github.com/broadinstitute/picard
 Build with `cargo build --release --locked -p rupicard --bin rupicard`.
 Run `target/release/rupicard --list-tools` to check availability. The default
 binary and `rupicard-native` use the same Rust dispatcher. Of the 121
-commands listed by the upstream help, 118 have a standalone entry point.
-The other three return status 69 without invoking Java.
+commands listed by upstream help, 120 have a standalone entry point.
+BaitDesigner remains unavailable and returns status 69. See the
+[basecalls export checks](PORT_STATUS.md#basecalls-export-commands) for
+limitations of the SAM and FASTQ commands.
 
 For parity with Picard, TMP_DIR setup can add read and write permissions
 for all users, even for existing paths. See [temporary directory permissions](PORT_STATUS.md#temporary-directory-permissions).
 
 **This is a development snapshot.** The [verification status](PORT_STATUS.md)
-lists the 46 newly integrated source files, including 20 under review.
+lists the 46 newly integrated source files, including 8 under review.
 A native entry point indicates availability only. Check the open differences
 before relying on a command for analysis.
 

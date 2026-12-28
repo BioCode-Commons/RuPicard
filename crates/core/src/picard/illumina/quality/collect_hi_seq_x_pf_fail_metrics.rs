@@ -161,41 +161,49 @@ impl CollectHiSeqXPfFailMetrics {
                 )
             })
             .collect();
-        let mut jobs = Vec::with_capacity(slots.len());
-        for (tile, (s, d)) in factory.getAvailableTiles().iter().zip(&mut slots) {
-            jobs.push(PerTilePFMetricsExtractor::new(
-                tile,
-                s,
-                d,
-                &factory,
-                self.PROB_EXPLICIT_READS,
-            )?);
-        }
-        for group in jobs.chunks_mut(count as usize) {
-            if group.len() == 1 {
-                group[0].run()
-            } else if PerTilePFMetricsExtractor::run_group(group).is_err() {
-                return Ok(2);
+        // Java inserts a tile into both maps before constructing its extractor.
+        // If construction fails, a subsequent doWork still sees that empty tile
+        // and the previously initialized prefix in their original positions.
+        let mut initialized = 0;
+        let outcome = (|| -> NativeResult<i32> {
+            let mut jobs = Vec::with_capacity(slots.len());
+            for (tile, (s, d)) in factory.getAvailableTiles().iter().zip(&mut slots) {
+                initialized += 1;
+                jobs.push(PerTilePFMetricsExtractor::new(
+                    tile,
+                    s,
+                    d,
+                    &factory,
+                    self.PROB_EXPLICIT_READS,
+                )?);
             }
-        }
-        let mut failed = false;
-        for job in &jobs {
-            if let Some(e) = job.getException() {
-                eprintln!("{e}");
-                failed = true;
+            for group in jobs.chunks_mut(count as usize) {
+                if group.len() == 1 {
+                    group[0].run()
+                } else if PerTilePFMetricsExtractor::run_group(group).is_err() {
+                    return Ok(2);
+                }
             }
-        }
-        drop(jobs);
+            let mut failed = false;
+            for job in &jobs {
+                if let Some(e) = job.getException() {
+                    eprintln!("{e}");
+                    failed = true;
+                }
+            }
+            Ok(if failed { 4 } else { 0 })
+        })();
         // LinkedHashMap replaces an existing tile without moving its first slot.
-        for pair in slots {
+        for pair in slots.into_iter().take(initialized) {
             if let Some(old) = self.tiles.iter_mut().find(|p| p.0.TILE == pair.0.TILE) {
                 *old = pair
             } else {
                 self.tiles.push(pair)
             }
         }
-        if failed {
-            return Ok(4);
+        let status = outcome?;
+        if status != 0 {
+            return Ok(status);
         }
         let metrics = || {
             let mut out = MetricsFile::<i32>::new();
@@ -382,7 +390,7 @@ impl<'a> PerTilePFMetricsExtractor<'a> {
                 let (bases, qualities) =
                     ReadClassifier::arrays(read.as_ref().map(|x| x.borrow()).as_deref())?;
                 if let Some(reason) =
-                    classify(c.get_x(), c.get_y(), &bases.borrow(), &qualities.borrow())
+                    classify(c.get_x(), c.get_y(), bases.borrow(), qualities.borrow())
                 {
                     increment(m, reason);
                 }
@@ -443,7 +451,7 @@ pub struct ReadClassifier {
 impl ReadClassifier {
     pub fn new(read: Option<&ReadData>) -> JResult<Self> {
         let (bases, qualities) = Self::arrays(read)?;
-        Ok(Self::from_arrays(&bases.borrow(), &qualities.borrow()))
+        Ok(Self::from_arrays(bases.borrow(), qualities.borrow()))
     }
     fn arrays(read: Option<&ReadData>) -> JResult<(SharedBytes, SharedBytes)> {
         let read=read.ok_or_else(||npe(r#"Cannot invoke "picard.illumina.parser.ReadData.getBases()" because "read" is null"#))?;

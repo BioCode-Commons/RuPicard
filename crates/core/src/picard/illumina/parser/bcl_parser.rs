@@ -156,7 +156,7 @@ impl BclParser {
                 if bases[i as usize] == b'G' {
                     numGs += 1;
                     i -= 1;
-                } else if let Some(skip) = Self::skipBy(i, numGs, exceptions, Some(&bases))? {
+                } else if let Some(skip) = Self::skipBy(i, numGs, exceptions, Some(bases))? {
                     exceptions += skip;
                     numGs += skip;
                     // Count the G itself on the next pass.
@@ -170,7 +170,7 @@ impl BclParser {
             }
             // A caller can pass the same array for both parameters. All
             // reads finish before the first write, including a longer tail.
-            drop(bases);
+            let mut qualities = qualities.clone();
             qualities.borrow_mut()[indexOfMax..].fill(Self::MASKING_QUALITY);
         }
         Ok(())
@@ -312,7 +312,7 @@ impl CycleFilesParser for BclDataCycleFileParser {
 mod tests {
     use super::*;
     fn bytes(data: &[u8]) -> SharedBytes {
-        Rc::new(RefCell::new(data.to_vec()))
+        SharedBytes::new(data.to_vec())
     }
 
     #[test]
@@ -320,11 +320,8 @@ mod tests {
         let bases = bytes(b"ACTGGGGTA");
         let qualities = bytes(&[32, 32, 16, 15, 8, 10, 32, 2, 2, 255]);
         BclParser::runEamssForReadInPlace(Some(&bases), Some(&qualities)).unwrap();
-        assert_eq!(
-            qualities.borrow().as_slice(),
-            &[32, 32, 2, 2, 2, 2, 2, 2, 2, 2]
-        );
-        assert_eq!(bases.borrow().as_slice(), b"ACTGGGGTA");
+        assert_eq!(qualities.borrow(), &[32, 32, 2, 2, 2, 2, 2, 2, 2, 2]);
+        assert_eq!(bases.borrow(), b"ACTGGGGTA");
     }
 
     #[test]
@@ -355,11 +352,11 @@ mod tests {
     fn unsigned_quality_alias_and_short_quality_array() {
         let shared = bytes(&[255, 128, 20, 14]);
         BclParser::runEamssForReadInPlace(Some(&shared), Some(&shared)).unwrap();
-        assert_eq!(shared.borrow().as_slice(), &[255, 128, 2, 2]);
+        assert_eq!(shared.borrow(), &[255, 128, 2, 2]);
         let short = bytes(&[7, 11]);
         let err = BclParser::runEamssForReadInPlace(Some(&shared), Some(&short)).unwrap_err();
         assert_eq!(err, bounds(3, 2));
-        assert_eq!(short.borrow().as_slice(), &[7, 11]);
+        assert_eq!(short.borrow(), &[7, 11]);
         BclParser::runEamssForReadInPlace(Some(&bytes(b"")), None).unwrap();
     }
 }

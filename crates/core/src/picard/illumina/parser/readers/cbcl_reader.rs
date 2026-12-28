@@ -262,7 +262,7 @@ impl CbclReader {
                     bases,
                     qualities,
                     nbins,
-                    Some(Rc::new(RefCell::new(bins))),
+                    Some(crate::picard::illumina::parser::read_data::SharedBytes::new(bins)),
                     ntiles,
                     selected,
                     excluded,

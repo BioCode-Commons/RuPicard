@@ -223,7 +223,11 @@ impl LiftoverUtils {
                 allele_list(original_alleles), allele_list(new_alleles)
             ).into());
         }
-        let mapping: HashMap<_, _> = original_alleles.iter().zip(new_alleles).collect();
+        // Freeze the same two fields used by Allele equality and hashing.
+        fn key(a: &Allele) -> (bool, &[u8]) {
+            (a.isReference(), a.getDisplayBases())
+        }
+        let mapping: HashMap<_, _> = original_alleles.iter().map(key).zip(new_alleles).collect();
         let mut fixed = GenotypesContext::withCapacity(originals.size())?;
         for gt in originals
             .iterator()
@@ -235,7 +239,7 @@ impl LiftoverUtils {
                     if allele.isNoCall() {
                         allele
                     } else {
-                        mapping.get(allele).copied().ok_or_else(|| format!(
+                        mapping.get(&key(allele)).copied().ok_or_else(|| format!(
                         "java.lang.IllegalStateException: Allele not found: {allele}, {}/ {}",
                         allele_list(original_alleles), allele_list(new_alleles)
                     ))?

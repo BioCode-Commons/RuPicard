@@ -240,6 +240,8 @@ struct Options {
     supplied: BTreeMap<String, Vec<String>>,
     options_files: Vec<String>,
     legacy: bool,
+    // Carry the validated HiSeq command through the two phases of instanceMain.
+    hiseq: Option<Box<CollectHiSeqXPfFailMetrics>>,
 }
 
 struct Argument<'a> {
@@ -263,6 +265,17 @@ const SAM_ERROR: &str = "CollectSamErrorMetrics";
 use rupicard_core::picard::illumina::{
     distance_metric::DistanceMetric, extract_illumina_barcodes::ExtractIlluminaBarcodes,
 };
+use rupicard_core::picard::{
+    illumina::{
+        cluster_data_to_sam_converter::PopulateBarcode,
+        extract_barcodes_program::ExtractBarcodesProgram,
+        illumina_basecalls_to_fastq::{IlluminaBasecallsToFastq, ReadNameFormat},
+        illumina_basecalls_to_sam::IlluminaBasecallsToSam,
+    },
+    util::{clipping_utility::AdapterRef, illumina_util::IlluminaAdapterId},
+};
+const BCL_FASTQ: &str = "IlluminaBasecallsToFastq";
+const BCL_SAM: &str = "IlluminaBasecallsToSam";
 const EXTRACT_COMMAND: &str = "ExtractIlluminaBarcodes";
 const HISEQ_COMMAND: &str = "CollectHiSeqXPfFailMetrics";
 const ELC: &str = "EstimateLibraryComplexity";
@@ -597,6 +610,7 @@ fn legacy_arguments<'a>(
     Ok(result)
 }
 fn modern_arguments<'a>(
+    tool: &str,
     fields: &[&'a ArgDef],
     args: &[String],
     host: Host,
@@ -627,7 +641,10 @@ fn modern_arguments<'a>(
                     format!("Can't parse option name containing an embedded '=' ({name})").into(),
                 );
             }
-            let display = if sam_files.is_some() || host == Host::Gatk {
+            let display = if sam_files.is_some()
+                || host == Host::Gatk
+                || (matches!(tool, BCL_FASTQ | BCL_SAM) && token.starts_with("--"))
+            {
                 name
             } else {
                 token
@@ -744,6 +761,7 @@ fn modern_arguments<'a>(
                             || to_fastq(&d.tool)
                             || mate_command(&d.tool)
                             || extraction_command(&d.tool)
+                            || matches!(d.tool.as_str(), BCL_FASTQ | BCL_SAM)
                     })
                 {
                     return Err(format!("Illegal argument value: Positional arguments were provided ',{}}}' but no positional argument is defined for this tool.", positional.iter().map(|s|s.as_str()).collect::<Vec<_>>().join(",")).into());
@@ -797,6 +815,14 @@ impl Options {
                     .into_iter()
                     .map(|v| v.name().to_owned())
                     .collect(),
+            );
+        }
+        if tool == BCL_SAM {
+            parsed.values.insert(
+                "ADAPTERS_TO_CHECK".into(),
+                ["INDEXED", "DUAL_INDEXED", "NEXTERA_V2", "FLUIDIGM"]
+                    .map(str::to_owned)
+                    .into(),
             );
         }
         if tool == SAM_ERROR {
@@ -896,7 +922,7 @@ impl Options {
         let arguments = if legacy {
             legacy_arguments(&fields, args, &mut parsed.options_files)?
         } else {
-            modern_arguments(&fields, args, host)?
+            modern_arguments(tool, &fields, args, host)?
         };
         let mut explicit = HashSet::new();
         for Argument {
@@ -1030,7 +1056,7 @@ impl Options {
                         .map_err(|_| mate_number_error(key, "Double", &raw, legacy))?;
                 }
             }
-            if tool == EXTRACT_COMMAND {
+            if matches!(tool, EXTRACT_COMMAND | BCL_FASTQ | BCL_SAM) {
                 let alias = field.aliases.first().map_or(key.as_str(), String::as_str);
                 let label = if legacy {
                     args.iter()
@@ -1046,7 +1072,79 @@ impl Options {
                         format!("Option '{label}' cannot be specified more than once.").into(),
                     );
                 }
+                if !legacy && tool == BCL_FASTQ && key == "LANE" && raw == "null" {
+                    return Err(r#"Non "null" value must be provided for 'L/LANE'"#.into());
+                }
                 if raw == "null" && !field.collection {
+                    if tool == BCL_FASTQ {
+                        let required = matches!(
+                            key.as_str(),
+                            "OUTPUT_PREFIX"
+                                | "MULTIPLEX_PARAMS"
+                                | "RUN_BARCODE"
+                                | "READ_STRUCTURE"
+                                | "BASECALLS_DIR"
+                        );
+                        if legacy && required {
+                            return Err(
+                                format!("non-null value must be provided for '{label}'.").into()
+                            );
+                        }
+                        if required
+                            || matches!(
+                                key.as_str(),
+                                "NUM_PROCESSORS"
+                                    | "READ_NAME_FORMAT"
+                                    | "SORT"
+                                    | "MATCH_BARCODES_INLINE"
+                                    | "FORCE_GC"
+                                    | "MIN_TRIMMED_LENGTH"
+                                    | "MAX_RECORDS_IN_RAM"
+                            )
+                        {
+                            explicit.insert(key);
+                            parsed.values.remove(key);
+                            parsed
+                                .supplied
+                                .insert(key.clone(), if legacy { vec![raw] } else { vec![] });
+                            continue;
+                        }
+                        if legacy && key == "CREATE_MD5_FILE" {
+                            return Err("java.lang.IllegalArgumentException: Can not set boolean field picard.cmdline.CommandLineProgram.CREATE_MD5_FILE to null value".into());
+                        }
+                    }
+                    if tool == BCL_SAM {
+                        let required = matches!(
+                            key.as_str(),
+                            "RUN_BARCODE"
+                                | "SEQUENCING_CENTER"
+                                | "OUTPUT"
+                                | "SAMPLE_ALIAS"
+                                | "LIBRARY_PARAMS"
+                                | "BARCODE_PARAMS"
+                        );
+                        if legacy && required {
+                            return Err(
+                                format!("non-null value must be provided for '{label}'.").into()
+                            );
+                        }
+                        if required
+                            || matches!(
+                                key.as_str(),
+                                "BARCODE_POPULATION_STRATEGY"
+                                    | "NUM_PROCESSORS"
+                                    | "SORT"
+                                    | "MATCH_BARCODES_INLINE"
+                            )
+                        {
+                            explicit.insert(key);
+                            parsed.values.remove(key);
+                            parsed
+                                .supplied
+                                .insert(key.clone(), if legacy { vec![raw] } else { vec![] });
+                            continue;
+                        }
+                    }
                     if legacy && key == "BARCODE_FILE" {
                         return Err(
                             format!("non-null value must be provided for '{label}'.").into()
@@ -1063,16 +1161,28 @@ impl Options {
                         )
                         .into());
                     }
-                    if matches!(
-                        key.as_str(),
-                        "NUM_PROCESSORS"
-                            | "MINIMUM_QUALITY"
-                            | "MAX_MISMATCHES"
-                            | "MIN_MISMATCH_DELTA"
-                            | "MAX_NO_CALLS"
-                            | "MINIMUM_BASE_QUALITY"
-                            | "COMPRESS_OUTPUTS"
-                    ) {
+                    let export_primitive = matches!(tool, BCL_FASTQ | BCL_SAM)
+                        && matches!(
+                            key.as_str(),
+                            "INCLUDE_BC_IN_RG_TAG"
+                                | "APPLY_EAMSS_FILTER"
+                                | "INCLUDE_NON_PF_READS"
+                                | "IGNORE_UNEXPECTED_BARCODES"
+                                | "INCLUDE_BARCODE_QUALITY"
+                                | "MAX_READS_IN_RAM_PER_TILE"
+                        );
+                    if export_primitive
+                        || matches!(
+                            key.as_str(),
+                            "NUM_PROCESSORS"
+                                | "MINIMUM_QUALITY"
+                                | "MAX_MISMATCHES"
+                                | "MIN_MISMATCH_DELTA"
+                                | "MAX_NO_CALLS"
+                                | "MINIMUM_BASE_QUALITY"
+                                | "COMPRESS_OUTPUTS"
+                        )
+                    {
                         if !legacy {
                             let name = if alias == key {
                                 key.clone()
@@ -1082,8 +1192,8 @@ impl Options {
                             return Err(format!("Illegal argument value: Argument '{name}' is not a nullable argument type.").into());
                         }
                         let kind = if field.flag { "boolean" } else { "int" };
-                        let owner = if key == "NUM_PROCESSORS" {
-                            "ExtractIlluminaBarcodes"
+                        let owner = if export_primitive || key == "NUM_PROCESSORS" {
+                            tool
                         } else {
                             "ExtractBarcodesProgram"
                         };
@@ -1178,6 +1288,8 @@ impl Options {
                                 | "CheckIlluminaDirectory"
                                 | ADAPTER_COMMAND
                                 | EXTRACT_COMMAND
+                                | BCL_FASTQ
+                                | BCL_SAM
                                 | HISEQ_COMMAND
                                 | SAM_ERROR
                         )
@@ -1451,6 +1563,16 @@ impl Options {
                     }
                     parsed.values.remove(key);
                     parsed.supplied.insert(key.clone(), Vec::new());
+                } else if tool == BCL_SAM
+                    && matches!(
+                        key.as_str(),
+                        "PLATFORM" | "MOLECULAR_INDEX_TAG" | "MOLECULAR_INDEX_BASE_QUALITY_TAG"
+                    )
+                {
+                    parsed.values.remove(key);
+                    parsed
+                        .supplied
+                        .insert(key.clone(), if legacy { vec![raw] } else { vec![] });
                 } else if field.has_default {
                     if tool == "CompareSAMs"
                         && (key.starts_with("LENIENT_")
@@ -1480,8 +1602,8 @@ impl Options {
                 raw.parse::<i32>()
                     .map_err(|e|match (tool,legacy){
                         (SIMPLE_MATE | MATE_CIGAR | UMI_MATE | ELC | TILE_SAMPLE | TO_FASTQ | TO_TAGS | "CollectIlluminaBasecallingMetrics" | "ExtractFingerprint" | "IdentifyContaminant", _) => mate_number_error(key, "Integer", &raw, legacy),
-                        ("CompareSAMs" | "CheckIlluminaDirectory" | ADAPTER_COMMAND | EXTRACT_COMMAND | HISEQ_COMMAND | SAM_ERROR,true)=>format!("Problem constructing Integer from the string '{raw}'."),
-                        ("CompareSAMs" | "CheckIlluminaDirectory" | ADAPTER_COMMAND | EXTRACT_COMMAND | HISEQ_COMMAND | SAM_ERROR,false)=>format!("Argument {key} has a bad value: {raw}. Failure constructing 'Integer' from the string '{raw}'."),
+                        ("CompareSAMs" | "CheckIlluminaDirectory" | ADAPTER_COMMAND | EXTRACT_COMMAND | BCL_FASTQ | BCL_SAM | HISEQ_COMMAND | SAM_ERROR,true)=>format!("Problem constructing Integer from the string '{raw}'."),
+                        ("CompareSAMs" | "CheckIlluminaDirectory" | ADAPTER_COMMAND | EXTRACT_COMMAND | BCL_FASTQ | BCL_SAM | HISEQ_COMMAND | SAM_ERROR,false)=>format!("Argument {key} has a bad value: {raw}. Failure constructing 'Integer' from the string '{raw}'."),
                         (_, false) if host == Host::Gatk => mate_number_error(key, "Integer", &raw, false),
                         _=>format!("Invalid integer for {key}: {e}")
                     })?
@@ -1817,15 +1939,32 @@ impl Options {
             let error = format!("'{raw}' is not a valid value for IlluminaDataType.");
             return Err(if self.legacy{error}else{format!("Argument DATA_TYPES has a bad value: {raw}. {error} Allowed values are Possible values: {{Position, BaseCalls, QualityScores, PF, Barcodes}} ")}.into());
         }
-        if tool == ADAPTER_COMMAND
-            && field.long == "ADAPTERS"
+        if tool == BCL_FASTQ
+            && field.long == "READ_NAME_FORMAT"
+            && !matches!(raw, "ILLUMINA" | "CASAVA_1_8")
+        {
+            let error = format!("'{raw}' is not a valid value for ReadNameFormat.");
+            return Err(if self.legacy{error}else{format!("Argument READ_NAME_FORMAT has a bad value: {raw}. {error} Allowed values are Possible values: {{CASAVA_1_8, ILLUMINA}} ")}.into());
+        }
+        if tool == BCL_SAM
+            && field.long == "BARCODE_POPULATION_STRATEGY"
+            && !BARCODE_STRATEGIES.iter().any(|(name, _)| *name == raw)
+        {
+            let error = format!("'{raw}' is not a valid value for PopulateBarcode.");
+            let choices = BARCODE_STRATEGIES
+                .map(|(name, v)| format!("{name} ({})", v.getHelpDoc()))
+                .join("\n");
+            return Err(if self.legacy{error}else{format!("Argument BARCODE_POPULATION_STRATEGY has a bad value: {raw}. {error} Allowed values are {choices}")}.into());
+        }
+        if ((tool == ADAPTER_COMMAND && field.long == "ADAPTERS")
+            || (matches!(tool, BCL_FASTQ | BCL_SAM) && field.long == "ADAPTERS_TO_CHECK"))
             && !IlluminaAdapterPair::values()
                 .iter()
                 .any(|v| v.name() == raw)
         {
             let error = format!("'{raw}' is not a valid value for IlluminaAdapterPair.");
             let choices = IlluminaAdapterPair::values().map(|x| x.name()).join(", ");
-            return Err(if self.legacy{error}else{format!("Argument ADAPTERS has a bad value: {raw}. {error} Allowed values are Possible values: {{{choices}}} ")}.into());
+            return Err(if self.legacy{error}else{format!("Argument {} has a bad value: {raw}. {error} Allowed values are Possible values: {{{choices}}} ",field.long)}.into());
         }
         let value = if raw.is_empty() && field.java_type.ends_with("HtsPath") {
             String::from(".")
@@ -1840,6 +1979,8 @@ impl Options {
                     | "CheckIlluminaDirectory"
                     | ADAPTER_COMMAND
                     | EXTRACT_COMMAND
+                    | BCL_FASTQ
+                    | BCL_SAM
                     | HISEQ_COMMAND
                     | SAM_ERROR
             ) || mate_command(tool))
@@ -1886,7 +2027,9 @@ impl Options {
         for d in schema.tool(tool) {
             let key = d.long.as_str();
             let label = if legacy { legacy_name(key) } else { key };
-            if tool == ADAPTER_COMMAND && key == "ADAPTERS" {
+            if (tool == ADAPTER_COMMAND && key == "ADAPTERS")
+                || (tool == BCL_SAM && key == "ADAPTERS_TO_CHECK")
+            {
                 let values = self.all(key);
                 let dest = if self.supplied.contains_key(key) {
                     &mut supplied
@@ -1894,11 +2037,11 @@ impl Options {
                     &mut defaults
                 };
                 if legacy {
-                    dest.push(format!("ADAPTERS=[{}]", values.join(", ")))
+                    dest.push(format!("{key}=[{}]", values.join(", ")))
                 } else if values.is_empty() {
                     dest.push(String::new())
                 } else {
-                    dest.extend(values.iter().map(|v| format!("--ADAPTERS {v}")))
+                    dest.extend(values.iter().map(|v| format!("--{key} {v}")))
                 }
                 continue;
             }
@@ -1920,6 +2063,8 @@ impl Options {
                                         | TILE_SAMPLE
                                         | HISEQ_COMMAND
                                         | EXTRACT_COMMAND
+                                        | BCL_FASTQ
+                                        | BCL_SAM
                                         | SAM_ERROR
                                         | ADAPTER_COMMAND
                                         | "CollectIlluminaBasecallingMetrics"
@@ -2122,14 +2267,37 @@ impl Options {
                     "PROGRESS_STEP_INTERVAL" if tool == SAM_ERROR => "100000",
                     "FILE_EXTENSION" if tool == SAM_ERROR => "",
                     "MAX_LOCI" if tool == SAM_ERROR => "0",
+                    "NUM_PROCESSORS" if matches!(tool, BCL_SAM | BCL_FASTQ) => "0",
+                    "APPLY_EAMSS_FILTER" | "FORCE_GC" | "SORT" | "INCLUDE_NON_PF_READS"
+                        if matches!(tool, BCL_SAM | BCL_FASTQ) =>
+                    {
+                        "true"
+                    }
+                    "MAX_READS_IN_RAM_PER_TILE" if matches!(tool, BCL_SAM | BCL_FASTQ) => "-1",
+                    "READ_NAME_FORMAT" if tool == BCL_FASTQ => "CASAVA_1_8",
+                    "MIN_TRIMMED_LENGTH" if tool == BCL_FASTQ => "20",
+                    "PLATFORM" if tool == BCL_SAM => "ILLUMINA",
+                    "MOLECULAR_INDEX_TAG" if tool == BCL_SAM => "RX",
+                    "MOLECULAR_INDEX_BASE_QUALITY_TAG" if tool == BCL_SAM => "QX",
+                    "BARCODE_POPULATION_STRATEGY" if tool == BCL_SAM => "ORPHANS_ONLY",
                     "NUM_PROCESSORS" | "MAX_MISMATCHES" | "MIN_MISMATCH_DELTA"
-                        if tool == EXTRACT_COMMAND =>
+                        if matches!(tool, EXTRACT_COMMAND | BCL_SAM | BCL_FASTQ) =>
                     {
                         "1"
                     }
-                    "MINIMUM_BASE_QUALITY" if tool == EXTRACT_COMMAND => "0",
-                    "MINIMUM_QUALITY" | "MAX_NO_CALLS" if tool == EXTRACT_COMMAND => "2",
-                    "DISTANCE_MODE" if tool == EXTRACT_COMMAND => "HAMMING",
+                    "MINIMUM_BASE_QUALITY"
+                        if matches!(tool, EXTRACT_COMMAND | BCL_SAM | BCL_FASTQ) =>
+                    {
+                        "0"
+                    }
+                    "MINIMUM_QUALITY" | "MAX_NO_CALLS"
+                        if matches!(tool, EXTRACT_COMMAND | BCL_SAM | BCL_FASTQ) =>
+                    {
+                        "2"
+                    }
+                    "DISTANCE_MODE" if matches!(tool, EXTRACT_COMMAND | BCL_SAM | BCL_FASTQ) => {
+                        "HAMMING"
+                    }
                     "PROB_EXPLICIT_READS" if tool == HISEQ_COMMAND => "0.0",
                     "N_CYCLES" if tool == HISEQ_COMMAND => "24",
                     "NUM_PROCESSORS" if tool == HISEQ_COMMAND => "1",
@@ -2620,10 +2788,425 @@ fn command_help_for(
     Ok(out)
 }
 
+fn configure_barcodes(opts: &Options, base: &mut ExtractBarcodesProgram) -> NativeResult<()> {
+    base.BASECALLS_DIR = opts.opt("BASECALLS_DIR").map(str::to_owned);
+    base.METRICS_FILE = opts.opt("METRICS_FILE").map(str::to_owned);
+    base.INPUT_PARAMS_FILE = opts.opt("INPUT_PARAMS_FILE").map(str::to_owned);
+    base.READ_STRUCTURE = opts.opt("READ_STRUCTURE").map(str::to_owned);
+    base.LANE = Some(
+        opts
+            .all("LANE")
+            .iter()
+            .map(|v| v.parse::<i32>())
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    base.COMPRESS_OUTPUTS = opts.flag("COMPRESS_OUTPUTS", false);
+    base.MAX_MISMATCHES = opts.int("MAX_MISMATCHES", 1)?;
+    base.MIN_MISMATCH_DELTA = opts.int("MIN_MISMATCH_DELTA", 1)?;
+    base.MAX_NO_CALLS = opts.int("MAX_NO_CALLS", 2)?;
+    base.MINIMUM_BASE_QUALITY = opts.int("MINIMUM_BASE_QUALITY", 0)?;
+    base.MINIMUM_QUALITY = opts.int("MINIMUM_QUALITY", 2)?;
+    if opts.supplied.contains_key("DISTANCE_MODE") {
+        base.DISTANCE_MODE = DistanceMetric::VALUES
+            .into_iter()
+            .find(|m| Some(m.name()) == opts.opt("DISTANCE_MODE"));
+    }
+    Ok(())
+}
+fn check_export_args(opts: &Options, sam: bool) -> NativeResult<()> {
+    let provided = |k: &str| opts.supplied.contains_key(k);
+    let require = |k: &str, alternatives: &[&str], required: bool| -> NativeResult<()> {
+        let mut hits = alternatives
+            .iter()
+            .copied()
+            .filter(|p| provided(p))
+            .collect::<Vec<_>>();
+        if provided(k) && !hits.is_empty() {
+            if sam && opts.legacy {
+                hits.reverse();
+            }
+            let others = hits.join(" ");
+            return Err(if opts.legacy {
+                format!("Option '{k}' cannot be used in conjunction with option(s) {others}")
+            } else {
+                format!("Argument '{k}' cannot be used in conjunction with argument(s) {others}")
+            }
+            .into());
+        }
+        let explicit_null = !opts.legacy
+            && provided(k)
+            && if sam {
+                matches!(
+                    k,
+                    "RUN_BARCODE" | "SEQUENCING_CENTER" | "OUTPUT" | "SAMPLE_ALIAS"
+                )
+            } else {
+                matches!(
+                    k,
+                    "RUN_BARCODE" | "OUTPUT_PREFIX" | "BASECALLS_DIR" | "READ_STRUCTURE"
+                )
+            };
+        if required && !explicit_null && opts.all(k).is_empty() && hits.is_empty() {
+            let mut msg = if opts.legacy {
+                format!("Option '{k}' is required")
+            } else {
+                format!("Argument {k} was missing: Argument '{k}' is required")
+            };
+            if !alternatives.is_empty() {
+                if opts.legacy {
+                    let names = alternatives
+                        .iter()
+                        .rev()
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    msg.push_str(&format!(" unless any of [{names}] are specified"));
+                } else {
+                    let names = alternatives.join(", ");
+                    msg.push_str(&format!(" unless one of {{[{names}]}} are provided"));
+                }
+            }
+            if opts.legacy {
+                msg.push('.')
+            }
+            return Err(msg.into());
+        }
+        Ok(())
+    };
+    if sam {
+        let libs = ["BARCODE_PARAMS", "LIBRARY_PARAMS"];
+        require("OUTPUT", &libs, true)?;
+        require("RUN_BARCODE", &[], true)?;
+        require("SAMPLE_ALIAS", &libs, true)?;
+        require("LIBRARY_NAME", &libs, false)?;
+        require("SEQUENCING_CENTER", &[], true)?;
+        require("BARCODE_PARAMS", &["LIBRARY_PARAMS"], false)?;
+        require("FIRST_TILE", &["PROCESS_SINGLE_TILE"], false)?;
+    } else {
+        require("OUTPUT_PREFIX", &["MULTIPLEX_PARAMS"], true)?;
+        require("RUN_BARCODE", &[], true)?;
+    }
+    if !opts.legacy {
+        require("LANE", &[], true)?;
+    }
+    require("READ_STRUCTURE", &[], true)?;
+    require("BASECALLS_DIR", &[], true)
+}
+
+fn export_adapters(opts: &Options) -> NativeResult<Vec<IlluminaAdapterId>> {
+    opts.all("ADAPTERS_TO_CHECK")
+        .iter()
+        .map(|name| {
+            IlluminaAdapterPair::values()
+                .into_iter()
+                .find(|a| a.name() == name)
+                .ok_or_else(|| {
+                    format!("'{name}' is not a valid value for IlluminaAdapterPair.").into()
+                })
+        })
+        .collect()
+}
+
+fn parse_basecalls_fastq(
+    opts: &Options,
+    launch: &ParsedLaunch,
+) -> NativeResult<IlluminaBasecallsToFastq> {
+    check_export_args(opts, false)?;
+    let mut c = IlluminaBasecallsToFastq::default();
+    c.set_null_arguments(|k| opts.supplied.contains_key(k) && opts.opt(k).is_none());
+    configure_barcodes(opts, &mut c.args)?;
+    c.BARCODES_DIR = opts.opt("BARCODES_DIR").map(Into::into);
+    c.OUTPUT_PREFIX = opts.opt("OUTPUT_PREFIX").map(Into::into);
+    c.RUN_BARCODE = opts.opt("RUN_BARCODE").map(str::to_owned);
+    c.MACHINE_NAME = opts.opt("MACHINE_NAME").map(str::to_owned);
+    c.FLOWCELL_BARCODE = opts.opt("FLOWCELL_BARCODE").map(str::to_owned);
+    c.MULTIPLEX_PARAMS = opts.opt("MULTIPLEX_PARAMS").map(str::to_owned);
+    c.ADAPTERS_TO_CHECK = Some(
+        export_adapters(opts)?
+            .into_iter()
+            .map(|a| Some(AdapterRef::Illumina(a)))
+            .collect(),
+    );
+    c.FIVE_PRIME_ADAPTER = opts.opt("FIVE_PRIME_ADAPTER").map(str::to_owned);
+    c.THREE_PRIME_ADAPTER = opts.opt("THREE_PRIME_ADAPTER").map(str::to_owned);
+    c.NUM_PROCESSORS = opts.int("NUM_PROCESSORS", c.NUM_PROCESSORS)?;
+    c.FIRST_TILE = opts.opt("FIRST_TILE").map(str::parse).transpose()?;
+    c.TILE_LIMIT = opts.opt("TILE_LIMIT").map(str::parse).transpose()?;
+    c.APPLY_EAMSS_FILTER = opts.flag("APPLY_EAMSS_FILTER", c.APPLY_EAMSS_FILTER);
+    c.FORCE_GC = opts.flag("FORCE_GC", c.FORCE_GC);
+    c.SORT = opts.flag("SORT", c.SORT);
+    c.MAX_READS_IN_RAM_PER_TILE =
+        opts.int("MAX_READS_IN_RAM_PER_TILE", c.MAX_READS_IN_RAM_PER_TILE)?;
+    c.INCLUDE_NON_PF_READS = opts.flag("INCLUDE_NON_PF_READS", c.INCLUDE_NON_PF_READS);
+    c.IGNORE_UNEXPECTED_BARCODES =
+        opts.flag("IGNORE_UNEXPECTED_BARCODES", c.IGNORE_UNEXPECTED_BARCODES);
+    c.READ_NAME_FORMAT = match opts.opt("READ_NAME_FORMAT") {
+        Some("ILLUMINA") => ReadNameFormat::ILLUMINA,
+        Some("CASAVA_1_8") | None => ReadNameFormat::CASAVA_1_8,
+        Some(v) => return Err(format!("'{v}' is not a valid value for ReadNameFormat.").into()),
+    };
+    c.MATCH_BARCODES_INLINE = opts.flag("MATCH_BARCODES_INLINE", c.MATCH_BARCODES_INLINE);
+    c.TRIMMING_QUALITY = opts.opt("TRIMMING_QUALITY").map(str::parse).transpose()?;
+    c.MIN_TRIMMED_LENGTH = opts.int("MIN_TRIMMED_LENGTH", c.MIN_TRIMMED_LENGTH)?;
+    c.CREATE_MD5_FILE = launch.md5;
+    c.COMPRESSION_LEVEL = launch.compression;
+    if let Some(n) = launch.max_records {
+        c.MAX_RECORDS_IN_RAM = n;
+    }
+    Ok(c)
+}
+
+const BARCODE_STRATEGIES: [(&str, PopulateBarcode); 3] = [
+    ("ORPHANS_ONLY", PopulateBarcode::ORPHANS_ONLY),
+    ("INEXACT_MATCH", PopulateBarcode::INEXACT_MATCH),
+    ("ALWAYS", PopulateBarcode::ALWAYS),
+];
+
+fn parse_basecalls_sam(
+    opts: &Options,
+    launch: &ParsedLaunch,
+) -> NativeResult<IlluminaBasecallsToSam> {
+    let date = opts
+        .opt("RUN_START_DATE")
+        .map(|v| {
+            parse_run_start(v)
+                .ok_or_else(|| mate_number_error("RUN_START_DATE", "Date", v, opts.legacy))
+        })
+        .transpose()?;
+    check_export_args(opts, true)?;
+    let mut c = IlluminaBasecallsToSam::default();
+    let is_null = |k: &str| opts.supplied.contains_key(k) && opts.opt(k).is_none();
+    c.set_null_arguments(
+        is_null("NUM_PROCESSORS"),
+        is_null("SORT"),
+        is_null("MATCH_BARCODES_INLINE"),
+    );
+    configure_barcodes(opts, &mut c.base)?;
+    c.BARCODES_DIR = opts.opt("BARCODES_DIR").map(Into::into);
+    c.OUTPUT = opts.opt("OUTPUT").map(Into::into);
+    c.RUN_BARCODE = opts.opt("RUN_BARCODE").map(str::to_owned);
+    c.SAMPLE_ALIAS = opts.opt("SAMPLE_ALIAS").map(str::to_owned);
+    c.READ_GROUP_ID = opts.opt("READ_GROUP_ID").map(str::to_owned);
+    c.LIBRARY_NAME = opts.opt("LIBRARY_NAME").map(str::to_owned);
+    c.SEQUENCING_CENTER = opts.opt("SEQUENCING_CENTER").map(str::to_owned);
+    c.RUN_START_DATE = date;
+    c.INCLUDE_BC_IN_RG_TAG = opts.flag("INCLUDE_BC_IN_RG_TAG", c.INCLUDE_BC_IN_RG_TAG);
+    c.BARCODE_PARAMS = opts.opt("BARCODE_PARAMS").map(str::to_owned);
+    c.LIBRARY_PARAMS = opts.opt("LIBRARY_PARAMS").map(str::to_owned);
+    c.ADAPTERS_TO_CHECK = export_adapters(opts)?;
+    c.FIVE_PRIME_ADAPTER = opts.opt("FIVE_PRIME_ADAPTER").map(str::to_owned);
+    c.THREE_PRIME_ADAPTER = opts.opt("THREE_PRIME_ADAPTER").map(str::to_owned);
+    c.NUM_PROCESSORS = opts.int("NUM_PROCESSORS", c.NUM_PROCESSORS)?;
+    c.FIRST_TILE = opts.opt("FIRST_TILE").map(str::parse).transpose()?;
+    c.TILE_LIMIT = opts.opt("TILE_LIMIT").map(str::parse).transpose()?;
+    c.PROCESS_SINGLE_TILE = opts
+        .opt("PROCESS_SINGLE_TILE")
+        .map(str::parse)
+        .transpose()?;
+    c.APPLY_EAMSS_FILTER = opts.flag("APPLY_EAMSS_FILTER", c.APPLY_EAMSS_FILTER);
+    c.MAX_READS_IN_RAM_PER_TILE =
+        opts.int("MAX_READS_IN_RAM_PER_TILE", c.MAX_READS_IN_RAM_PER_TILE)?;
+    c.INCLUDE_NON_PF_READS = opts.flag("INCLUDE_NON_PF_READS", c.INCLUDE_NON_PF_READS);
+    c.IGNORE_UNEXPECTED_BARCODES =
+        opts.flag("IGNORE_UNEXPECTED_BARCODES", c.IGNORE_UNEXPECTED_BARCODES);
+    for (key, field) in [
+        ("PLATFORM", &mut c.PLATFORM),
+        ("MOLECULAR_INDEX_TAG", &mut c.MOLECULAR_INDEX_TAG),
+        (
+            "MOLECULAR_INDEX_BASE_QUALITY_TAG",
+            &mut c.MOLECULAR_INDEX_BASE_QUALITY_TAG,
+        ),
+    ] {
+        if opts.supplied.contains_key(key) {
+            *field = opts.opt(key).map(str::to_owned);
+        }
+    }
+    c.TAG_PER_MOLECULAR_INDEX.borrow_mut().extend(
+        opts.all("TAG_PER_MOLECULAR_INDEX")
+            .iter()
+            .cloned()
+            .map(Some),
+    );
+    if opts.supplied.contains_key("BARCODE_POPULATION_STRATEGY") {
+        c.BARCODE_POPULATION_STRATEGY = BARCODE_STRATEGIES
+            .into_iter()
+            .find(|(v, _)| Some(*v) == opts.opt("BARCODE_POPULATION_STRATEGY"))
+            .map(|x| x.1);
+    }
+    c.INCLUDE_BARCODE_QUALITY = opts.flag("INCLUDE_BARCODE_QUALITY", c.INCLUDE_BARCODE_QUALITY);
+    c.SORT = opts.flag("SORT", c.SORT);
+    c.MATCH_BARCODES_INLINE = opts.flag("MATCH_BARCODES_INLINE", c.MATCH_BARCODES_INLINE);
+    if let Some(n) = launch.max_records {
+        c.MAX_RECORDS_IN_RAM = n;
+    }
+    Ok(c)
+}
+
+// This argument has type java.util.Date. The legacy string constructor
+// accepts slash dates and named months, and rejects ISO-8601 input.
+fn parse_run_start(v: &str) -> Option<i64> {
+    let mut cleaned = v.replace(',', " ");
+    // Accept day-month-name notation, but not a numeric ISO date.
+    if let Some(date) = cleaned.split_whitespace().next()
+        && date
+            .split('-')
+            .nth(1)
+            .is_some_and(|m| m.as_bytes().first().is_some_and(u8::is_ascii_alphabetic))
+    {
+        cleaned = cleaned.replacen(date, &date.replace('-', " "), 1);
+    }
+    let mut parts = cleaned.split_whitespace().peekable();
+    let mut first = parts.next()?;
+    let weekday = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    if weekday
+        .iter()
+        .any(|d| first.to_ascii_lowercase().starts_with(d))
+    {
+        first = parts.next()?;
+    }
+    let months = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    let month_num = |word: &str| {
+        months
+            .iter()
+            .position(|m| word.len() >= 3 && m.starts_with(&word.to_ascii_lowercase()))
+            .map(|i| i as i32 + 1)
+    };
+    let (mut year, month, day): (i32, i32, i32) = if first.contains('/') {
+        let vals = first
+            .split('/')
+            .map(str::parse::<i32>)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let [a, b, c] = vals.as_slice() else {
+            return None;
+        };
+        if *a >= 70 { (*a, *b, *c) } else { (*c, *a, *b) }
+    } else {
+        let second = parts.next()?;
+        let (m, d) = if let Some(m) = month_num(first) {
+            (m, second.parse().ok()?)
+        } else {
+            (month_num(second)?, first.parse().ok()?)
+        };
+        // Date.toString() places the year after the time and zone.
+        if parts.peek().is_some_and(|t| t.contains(':')) {
+            (parts.next_back()?.parse().ok()?, m, d)
+        } else {
+            (parts.next()?.parse().ok()?, m, d)
+        }
+    };
+    if (0..100).contains(&year) {
+        let current = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        let mut y = 1970;
+        let mut days = current / 86400;
+        loop {
+            let n = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+                366
+            } else {
+                365
+            };
+            if days < n {
+                break;
+            }
+            days -= n;
+            y += 1;
+        }
+        let start = y - 80;
+        year += start / 100 * 100;
+        if year < start {
+            year += 100;
+        }
+    }
+    let (mut hour, mut minute, mut second) = (0_i32, 0_i32, 0_i32);
+    if parts.peek().is_some_and(|p| p.contains(':')) {
+        let mut t = parts.next()?.split(':');
+        hour = t.next()?.parse().ok()?;
+        minute = t.next()?.parse().ok()?;
+        if let Some(s) = t.next() {
+            second = s.parse().ok()?
+        }
+        if t.next().is_some() {
+            return None;
+        }
+    }
+    if let Some(am_pm) = parts
+        .peek()
+        .filter(|s| s.eq_ignore_ascii_case("pm") || s.eq_ignore_ascii_case("am"))
+    {
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12
+            + if am_pm.eq_ignore_ascii_case("pm") {
+                12
+            } else {
+                0
+            };
+        parts.next();
+    }
+    let mut offset = None;
+    if let Some(tz) = parts.next() {
+        let zone = tz.to_ascii_uppercase();
+        let tz = zone
+            .strip_prefix("GMT")
+            .filter(|t| t.starts_with(['+', '-']))
+            .unwrap_or(&zone);
+        offset = Some(match tz {
+            "UTC" | "GMT" | "UT" => 0,
+            "PST" => -480,
+            "PDT" | "MST" => -420,
+            "MDT" | "CST" => -360,
+            "CDT" | "EST" => -300,
+            "EDT" => -240,
+            _ if tz.starts_with(['+', '-']) => {
+                let t = tz.parse::<i32>().ok()? as i64;
+                if t.abs() < 24 {
+                    t * 60
+                } else {
+                    t / 100 * 60 + t % 100
+                }
+            }
+            _ => return None,
+        });
+    }
+    if parts.next().is_some() || !(100..=9999).contains(&year) {
+        return None;
+    }
+    let iso = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z");
+    let millis = FastqToSam::parse_date(&iso).ok()?.getTime();
+    match offset {
+        Some(minutes) => millis.checked_sub(minutes * 60000),
+        None => Some(IlluminaBasecallsToSam::local_run_date(millis)),
+    }
+}
+
+// Barclay parses typed arguments and checks required fields before Picard
+// sets up temporary directories. Tool-specific validation follows setup.
+enum Prepared {
+    Fastq(Box<IlluminaBasecallsToFastq>),
+    Sam(Box<IlluminaBasecallsToSam>),
+}
 struct CliProgram<'a> {
     tool: &'a str,
     schema: Option<ArgSchema>,
     options: Option<Options>,
+    prepared: Option<Prepared>,
 }
 impl CliProgram<'_> {
     fn launch(&mut self, host: Host, opts: Options, args: &[String]) -> NativeResult<ParsedLaunch> {
@@ -2651,6 +3234,19 @@ impl CliProgram<'_> {
                 ..ParsedLaunch::default()
             });
         }
+        // Missing required arguments stop parsing before TMP_DIR is prepared.
+        if tool == HISEQ_COMMAND {
+            for key in ["BASECALLS_DIR", "OUTPUT", "LANE"] {
+                if opts.opt(key).is_none() {
+                    return Err(if opts.legacy {
+                        format!("Option '{key}' is required.")
+                    } else {
+                        format!("Argument {key} was missing: Argument '{key}' is required")
+                    }
+                    .into());
+                }
+            }
+        }
         // Validate before opening any file. The legacy parser accepts the
         // two enum defaults in ViewSam. The modern parser requires both.
         let required: &[&str] = match tool {
@@ -2673,7 +3269,7 @@ impl CliProgram<'_> {
             }
         }
         // CommandLineProgram.instanceMain constructs a StringHeader before starting any tool.
-        if args.iter().any(|arg| arg.contains('\n')) {
+        if tool != HISEQ_COMMAND && args.iter().any(|arg| arg.contains('\n')) {
             return Err("Supplied String contains illegal character '\n'.".into());
         }
         if mate_command(tool) || tool == TILE_SAMPLE || to_fastq(tool) {
@@ -2711,7 +3307,8 @@ impl CliProgram<'_> {
             ParsedLaunch::default().max_records
         };
         let compression = opts.int("COMPRESSION_LEVEL", 5)?;
-        if tool == EXTRACT_COMMAND && !(0..=9).contains(&compression) {
+        if matches!(tool, EXTRACT_COMMAND | BCL_FASTQ | BCL_SAM) && !(0..=9).contains(&compression)
+        {
             return Err(format!(
                 "java.lang.IllegalArgumentException: Invalid compression level: {compression}"
             )
@@ -2738,6 +3335,15 @@ impl CliProgram<'_> {
             index: opts.flag("CREATE_INDEX", false),
             md5: opts.flag("CREATE_MD5_FILE", false),
         };
+        self.prepared = match tool {
+            BCL_FASTQ => Some(Prepared::Fastq(Box::new(parse_basecalls_fastq(
+                &opts, &launch,
+            )?))),
+            BCL_SAM => Some(Prepared::Sam(Box::new(parse_basecalls_sam(
+                &opts, &launch,
+            )?))),
+            _ => None,
+        };
         self.options = Some(opts);
         Ok(launch)
     }
@@ -2758,7 +3364,56 @@ impl NativeProgram for CliProgram<'_> {
         let opts = Options::parse_with(schema, self.tool, args, parser == ParserKind::Legacy)?;
         self.launch(Host::Picard, opts, args)
     }
+    fn customCommandLineValidation(
+        &mut self,
+        state: &CommandLineProgram,
+    ) -> NativeResult<Option<Vec<String>>> {
+        if self.tool == HISEQ_COMMAND {
+            let opts = self.options.as_mut().ok_or("Missing parsed arguments")?;
+            let mut command = Box::<CollectHiSeqXPfFailMetrics>::default();
+            command.BASECALLS_DIR = opts.req("BASECALLS_DIR")?.to_owned();
+            command.OUTPUT = opts.req("OUTPUT")?.to_owned();
+            command.LANE = Some(opts.req("LANE")?.parse()?);
+            command.PROB_EXPLICIT_READS =
+                parse_native_double(opts.opt("PROB_EXPLICIT_READS").unwrap_or("0"))?;
+            command.NUM_PROCESSORS = opts.int("NUM_PROCESSORS", 1)?;
+            command.N_CYCLES = opts.int("N_CYCLES", 24)?;
+            if let Some(errors) = command.customCommandLineValidation() {
+                return Ok(Some(errors));
+            }
+            // The Java StringHeader rejects line feeds after custom validation.
+            if state.args.command.contains('\n') {
+                return Err("java.lang.IllegalArgumentException: Supplied String contains illegal character '\n'.".into());
+            }
+            opts.hiseq = Some(command);
+        }
+        Ok(None)
+    }
     fn doWork(&mut self, state: &CommandLineProgram) -> NativeResult<i32> {
+        if let Some(prepared) = self.prepared.take() {
+            return match prepared {
+                Prepared::Fastq(mut c) => {
+                    use rupicard_core::picard::illumina::illumina_basecalls_to_fastq::command_error;
+                    c.TMP_DIR.clone_from(&state.args.tmp);
+                    if let Some(messages) =
+                        c.customCommandLineValidation().map_err(command_error)?
+                    {
+                        return Err(messages.join("\n").into());
+                    }
+                    c.args.headers = state.getMetricsFile();
+                    c.doWork().map_err(command_error)
+                }
+                Prepared::Sam(mut c) => {
+                    c.TMP_DIR.clone_from(&state.args.tmp);
+                    c.REFERENCE_SEQUENCE.clone_from(&state.reference_file);
+                    if let Some(messages) = c.customCommandLineValidation()? {
+                        return Err(messages.join("\n").into());
+                    }
+                    c.base.headers = state.getMetricsFile();
+                    c.doWork()
+                }
+            };
+        }
         run_tool(
             self.tool,
             self.schema.take().ok_or("Missing argument schema")?,
@@ -2811,6 +3466,13 @@ where
         }
     }
 
+    fn customCommandLineValidation(
+        &mut self,
+        state: &CommandLineProgram,
+    ) -> NativeResult<Option<Vec<String>>> {
+        self.cli.customCommandLineValidation(state)
+    }
+
     fn doWork(&mut self, state: &CommandLineProgram) -> NativeResult<i32> {
         let options = self
             .cli
@@ -2849,6 +3511,7 @@ pub fn run_gatk_with_encoder(
             tool,
             schema: Some(ArgSchema::embedded_for(tool)?),
             options: None,
+            prepared: None,
         },
         encoder: Some(encoder),
     };
@@ -2864,6 +3527,7 @@ fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
         tool,
         schema: Some(ArgSchema::embedded_for(tool)?),
         options: None,
+        prepared: None,
     };
     let mut state = CommandLineProgram::new(tool, &program, ParserSession::environment());
     state.instanceMain(&mut program, args)
@@ -4143,29 +4807,7 @@ fn run_tool(
             cmd.BARCODE = barcodes.to_vec();
             cmd.NUM_PROCESSORS = opts.int("NUM_PROCESSORS", 1)?;
             cmd.OUTPUT_DIR = opts.opt("OUTPUT_DIR").map(str::to_owned);
-            let base = &mut cmd.base;
-            base.BASECALLS_DIR = opts.opt("BASECALLS_DIR").map(str::to_owned);
-            base.METRICS_FILE = opts.opt("METRICS_FILE").map(str::to_owned);
-            base.INPUT_PARAMS_FILE = opts.opt("INPUT_PARAMS_FILE").map(str::to_owned);
-            base.READ_STRUCTURE = opts.opt("READ_STRUCTURE").map(str::to_owned);
-            base.LANE = Some(
-                opts
-                    .all("LANE")
-                    .iter()
-                    .map(|v| v.parse::<i32>())
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-            base.COMPRESS_OUTPUTS = opts.flag("COMPRESS_OUTPUTS", false);
-            base.MAX_MISMATCHES = opts.int("MAX_MISMATCHES", 1)?;
-            base.MIN_MISMATCH_DELTA = opts.int("MIN_MISMATCH_DELTA", 1)?;
-            base.MAX_NO_CALLS = opts.int("MAX_NO_CALLS", 2)?;
-            base.MINIMUM_BASE_QUALITY = opts.int("MINIMUM_BASE_QUALITY", 0)?;
-            base.MINIMUM_QUALITY = opts.int("MINIMUM_QUALITY", 2)?;
-            if opts.supplied.contains_key("DISTANCE_MODE") {
-                base.DISTANCE_MODE = DistanceMetric::VALUES
-                    .into_iter()
-                    .find(|m| Some(m.name()) == opts.opt("DISTANCE_MODE"));
-            }
+            configure_barcodes(&opts, &mut cmd.base)?;
             if let Some(messages) = cmd.customCommandLineValidation()? {
                 return Err(messages.join("\n").into());
             }
@@ -4173,27 +4815,7 @@ fn run_tool(
             return cmd.doWork();
         }
         HISEQ_COMMAND => {
-            for key in ["BASECALLS_DIR", "OUTPUT", "LANE"] {
-                if opts.opt(key).is_none() {
-                    return Err(if opts.legacy {
-                        format!("Option '{key}' is required.")
-                    } else {
-                        format!("Argument {key} was missing: Argument '{key}' is required")
-                    }
-                    .into());
-                }
-            }
-            let mut command = CollectHiSeqXPfFailMetrics::default();
-            command.BASECALLS_DIR = opts.req("BASECALLS_DIR")?.to_owned();
-            command.OUTPUT = opts.req("OUTPUT")?.to_owned();
-            command.LANE = Some(opts.req("LANE")?.parse()?);
-            command.PROB_EXPLICIT_READS =
-                parse_native_double(opts.opt("PROB_EXPLICIT_READS").unwrap_or("0"))?;
-            command.NUM_PROCESSORS = opts.int("NUM_PROCESSORS", 1)?;
-            command.N_CYCLES = opts.int("N_CYCLES", 24)?;
-            if let Some(messages) = command.customCommandLineValidation() {
-                return Err(messages.join("\n").into());
-            }
+            let mut command = opts.hiseq.ok_or("Missing validated HiSeq arguments")?;
             command.headers = state.getMetricsFile();
             return command.doWork();
         }
@@ -5620,6 +6242,124 @@ mod tests {
         assert_eq!(decode(b"\xe0\x80\x80"), "\u{fffd}\u{fffd}\u{fffd}");
     }
 
+    fn parse_export(tool: &str, parser: ParserKind, args: &[&str]) -> Result<Prepared, String> {
+        let mut cli = CliProgram {
+            tool,
+            schema: Some(ArgSchema::embedded_for(tool).unwrap()),
+            options: None,
+            prepared: None,
+        };
+        let args = args.iter().copied().map(String::from).collect::<Vec<_>>();
+        cli.parse_options(parser, &args)
+            .map_err(|e| e.to_string())?;
+        cli.prepared
+            .ok_or_else(|| "missing prepared export".to_owned())
+    }
+
+    #[test]
+    fn basecalls_fastq_preserves_lane_order_and_explicit_nulls() {
+        let args = [
+            "-B",
+            "basecalls",
+            "-L",
+            "3",
+            "-L",
+            "1",
+            "-RS",
+            "10T",
+            "-O",
+            "out",
+            "--RUN_BARCODE",
+            "null",
+            "--ADAPTERS_TO_CHECK",
+            "null",
+        ];
+        let Prepared::Fastq(export) = parse_export(BCL_FASTQ, ParserKind::Modern, &args).unwrap()
+        else {
+            panic!("wrong export")
+        };
+        assert_eq!(export.args.LANE, Some(vec![3, 1]));
+        assert_eq!(export.args.READ_STRUCTURE.as_deref(), Some("10T"));
+        assert!(export.RUN_BARCODE.is_none());
+        assert!(export.ADAPTERS_TO_CHECK.as_ref().unwrap().is_empty());
+    }
+
+    #[test]
+    fn basecalls_export_rejects_conflicting_outputs_before_reading_files() {
+        let args = [
+            "B=basecalls",
+            "L=1",
+            "RS=10T",
+            "RUN_BARCODE=run",
+            "O=out",
+            "MULTIPLEX_PARAMS=params",
+        ];
+        let err = parse_export(BCL_FASTQ, ParserKind::Legacy, &args)
+            .err()
+            .unwrap();
+        assert!(
+            err.contains("OUTPUT_PREFIX") && err.contains("MULTIPLEX_PARAMS"),
+            "{err}"
+        );
+        let args = [
+            "--OUTPUT",
+            "out.sam",
+            "--LIBRARY_PARAMS",
+            "libraries",
+            "-B",
+            "basecalls",
+            "-L",
+            "1",
+            "-RS",
+            "10T",
+            "--RUN_BARCODE",
+            "run",
+            "--SEQUENCING_CENTER",
+            "center",
+        ];
+        let err = parse_export(BCL_SAM, ParserKind::Modern, &args)
+            .err()
+            .unwrap();
+        assert!(
+            err.contains("OUTPUT") && err.contains("LIBRARY_PARAMS"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn basecalls_sam_preserves_default_and_cleared_platform() {
+        let mut args = vec![
+            "B=basecalls",
+            "L=1",
+            "RS=10T",
+            "O=out.sam",
+            "RUN_BARCODE=run",
+            "ALIAS=sample",
+            "SEQUENCING_CENTER=center",
+        ];
+        let Prepared::Sam(export) = parse_export(BCL_SAM, ParserKind::Legacy, &args).unwrap()
+        else {
+            panic!("wrong export")
+        };
+        assert_eq!(export.PLATFORM.as_deref(), Some("ILLUMINA"));
+        args.push("PLATFORM=null");
+        let Prepared::Sam(export) = parse_export(BCL_SAM, ParserKind::Legacy, &args).unwrap()
+        else {
+            panic!("wrong export")
+        };
+        assert!(export.PLATFORM.is_none());
+    }
+
+    #[test]
+    fn basecalls_run_start_uses_legacy_java_date_syntax() {
+        assert_eq!(parse_run_start("Jan 1 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(parse_run_start("01/01/1970 10:00 +1000"), Some(0));
+        assert_eq!(parse_run_start("Wed Dec 31 16:00:00 PST 1969"), Some(0));
+        assert_eq!(parse_run_start("01-Jan-1970 12:00 am UTC"), Some(0));
+        assert_eq!(parse_run_start("1970-01-01T00:00:00Z"), None);
+        assert_eq!(parse_run_start("1970-01-01"), None);
+    }
+
     #[test]
     fn required_options_follow_picard_parser_selection() {
         fn parse(tool: &str, parser: ParserKind, args: &[&str]) -> Result<bool, String> {
@@ -5627,6 +6367,7 @@ mod tests {
                 tool,
                 schema: Some(ArgSchema::embedded_for(tool).unwrap()),
                 options: None,
+                prepared: None,
             };
             let args = args.iter().copied().map(String::from).collect::<Vec<_>>();
             cli.parse_options(parser, &args)
@@ -5671,6 +6412,81 @@ mod tests {
         assert_eq!(
             parse("VcfToAdpc", Legacy, &["O=out", "SF=samples", "NMF=count"]),
             Ok(true)
+        );
+    }
+
+    #[test]
+    fn hiseq_checks_required_fields_before_temporary_directory_setup() {
+        for (kind, args, expected) in [
+            (
+                ParserKind::Legacy,
+                ["B=absent", "O=out", "TMP_DIR=unused", "N_CYCLES=-1"],
+                "Option 'LANE' is required.",
+            ),
+            (
+                ParserKind::Modern,
+                ["--OUTPUT", "out", "--TMP_DIR", "unused"],
+                "Argument BASECALLS_DIR was missing: Argument 'BASECALLS_DIR' is required",
+            ),
+        ] {
+            let mut cli = CliProgram {
+                tool: HISEQ_COMMAND,
+                schema: Some(ArgSchema::embedded_for(HISEQ_COMMAND).unwrap()),
+                options: None,
+                prepared: None,
+            };
+            let err = cli
+                .parse_options(kind, &args.map(String::from))
+                .err()
+                .unwrap();
+            assert_eq!(err.to_string(), expected);
+            assert!(cli.options.is_none());
+        }
+    }
+
+    #[test]
+    fn hiseq_validation_precedes_header_and_compression_setup() {
+        let mut cli = CliProgram {
+            tool: HISEQ_COMMAND,
+            schema: Some(ArgSchema::embedded_for(HISEQ_COMMAND).unwrap()),
+            options: None,
+            prepared: None,
+        };
+        let state = CommandLineProgram::new(HISEQ_COMMAND, &cli, ParserSession::environment());
+        let args = [
+            "B=bad\npath",
+            "O=out",
+            "L=1",
+            "P=2",
+            "N_CYCLES=-1",
+            "COMPRESSION_LEVEL=10",
+        ];
+        let launch = cli
+            .parse_options(ParserKind::Legacy, &args.map(String::from))
+            .unwrap();
+        assert!(launch.run);
+        let errors = cli.customCommandLineValidation(&state).unwrap().unwrap();
+        assert_eq!(
+            errors,
+            [
+                "Number of Cycles to look at must be greater than 0",
+                "PROB_EXPLICIT_READS must be a probability, i.e., 0 <= PROB_EXPLICIT_READS <= 1"
+            ]
+        );
+
+        fn unused_encoder(
+            _: bool,
+            _: &mut dyn FnMut() -> Result<i32, String>,
+        ) -> Result<i32, String> {
+            panic!("invalid options must stop before encoding")
+        }
+        let mut gatk = GatkProgram {
+            cli,
+            encoder: Some(unused_encoder),
+        };
+        assert_eq!(
+            gatk.customCommandLineValidation(&state).unwrap(),
+            Some(errors)
         );
     }
 

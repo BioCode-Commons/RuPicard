@@ -73,8 +73,8 @@ GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	native
 GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26	native
 GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	native
 IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality Control	T25	native
-IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C	pending
-IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	pending
+IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C	native
+IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	native
 IntervalListToBed	util/IntervalListToBed.java	Intervals Manipulation	T06	native
 IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06	native
 LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25	native

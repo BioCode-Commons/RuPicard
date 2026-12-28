@@ -9,7 +9,9 @@ use super::{
     custom_adapter_pair::CustomAdapterPair,
     extract_barcodes_program::ExtractBarcodesProgram,
     parser::{
-        cluster_data::ClusterData, read_data::ReadData, read_structure::ReadStructure,
+        cluster_data::ClusterData,
+        read_data::{ReadData, SharedBytes},
+        read_structure::ReadStructure,
         read_type::ReadType,
     },
     sorted_basecalls_converter::CodecPrototype,
@@ -80,6 +82,14 @@ pub struct IlluminaBasecallsToFastq {
     pub CREATE_MD5_FILE: bool,
     pub MAX_RECORDS_IN_RAM: i32,
     pub COMPRESSION_LEVEL: i32,
+    // A supplied null is different from a default. Keep the public value
+    // fields stable and defer the error until Java would unbox the argument.
+    null_processors: bool,
+    null_format: bool,
+    null_inline: bool,
+    null_sort: bool,
+    null_minimum: bool,
+    null_max_records: bool,
     writers: WriterMap<Record>,
     converter: Option<BuiltBasecallsConverter<Record>>,
     encoder: Option<Rc<dyn ReadNameEncoder>>,
@@ -117,6 +127,12 @@ impl Default for IlluminaBasecallsToFastq {
             CREATE_MD5_FILE: false,
             MAX_RECORDS_IN_RAM: 500000,
             COMPRESSION_LEVEL: 5,
+            null_processors: false,
+            null_format: false,
+            null_inline: false,
+            null_sort: false,
+            null_minimum: false,
+            null_max_records: false,
             writers: Default::default(),
             converter: None,
             encoder: None,
@@ -126,7 +142,34 @@ impl Default for IlluminaBasecallsToFastq {
         }
     }
 }
+/// Keep the original error type on the command line. The low-level
+/// writer and file APIs display just the message when called directly.
+pub fn command_error(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    if let Some(e) = error.downcast_ref::<WriterError>() {
+        return e.qualifiedMessage().into();
+    }
+    if let Some(e) = error.downcast_ref::<ruhtsjdk::htsjdk::samtools::util::IOUtilError>() {
+        return format!("{}: {}", e.className(), e.getMessage()).into();
+    }
+    error
+}
 impl IlluminaBasecallsToFastq {
+    #[doc(hidden)]
+    pub fn set_null_arguments(&mut self, is_null: impl Fn(&str) -> bool) {
+        self.null_processors = is_null("NUM_PROCESSORS");
+        self.null_format = is_null("READ_NAME_FORMAT");
+        self.null_inline = is_null("MATCH_BARCODES_INLINE");
+        self.null_sort = is_null("SORT");
+        self.null_minimum = is_null("MIN_TRIMMED_LENGTH");
+        self.null_max_records = is_null("MAX_RECORDS_IN_RAM");
+    }
+
+    fn max_records(&self) -> NativeResult<i32> {
+        if self.null_max_records {
+            return Err(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because "this.MAX_RECORDS_IN_RAM" is null"#.into());
+        }
+        Ok(self.MAX_RECORDS_IN_RAM)
+    }
     pub fn doWork(&mut self) -> NativeResult<i32> {
         self.initialize()?;
         let keys: Vec<_> = self.writers.borrow().iter().map(|x| x.0.clone()).collect();
@@ -166,6 +209,9 @@ impl IlluminaBasecallsToFastq {
         if let Some(p) = &self.BARCODES_DIR {
             IOUtil::assertDirectoryIsReadable(p)?;
         }
+        if self.null_processors {
+            return Err(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because "this.NUM_PROCESSORS" is null"#.into());
+        }
         if self.NUM_PROCESSORS <= 0 {
             self.NUM_PROCESSORS = self
                 .NUM_PROCESSORS
@@ -175,11 +221,14 @@ impl IlluminaBasecallsToFastq {
             self.NUM_PROCESSORS,
         )?)));
         if self.MAX_READS_IN_RAM_PER_TILE != -1 {
+            // The deprecated option replaces even an explicitly null limit
+            // before Java unboxes the value for the first writer.
+            self.null_max_records = false;
             self.MAX_RECORDS_IN_RAM = self
                 .MAX_READS_IN_RAM_PER_TILE
                 .wrapping_mul(self.NUM_PROCESSORS);
         }
-        if self.READ_NAME_FORMAT == ReadNameFormat::CASAVA_1_8 {
+        if !self.null_format && self.READ_NAME_FORMAT == ReadNameFormat::CASAVA_1_8 {
             if self.MACHINE_NAME.is_none() {
                 errors.push(
                     "MACHINE_NAME is required when using Casava1.8-style read name headers."
@@ -206,6 +255,9 @@ impl IlluminaBasecallsToFastq {
                 CustomAdapterPair::new(Some(JStr::from(a.as_str())), Some(JStr::from(b.as_str())))?;
             self.adapters
                 .push(Some(AdapterRef::Other(Rc::new(RefCell::new(custom)))));
+        }
+        if self.null_format {
+            return Err(r#"java.lang.NullPointerException: Cannot invoke "picard.illumina.IlluminaBasecallsToFastq$ReadNameFormat.ordinal()" because "this.READ_NAME_FORMAT" is null"#.into());
         }
         let encoder: Rc<dyn ReadNameEncoder> = match self.READ_NAME_FORMAT {
             ReadNameFormat::CASAVA_1_8 => Rc::new(Casava18ReadNameEncoder::new(
@@ -243,12 +295,15 @@ impl IlluminaBasecallsToFastq {
             .numProcessors(self.NUM_PROCESSORS)
             .firstTile(self.FIRST_TILE)
             .tileLimit(self.TILE_LIMIT)
-            .withMaxRecordsInRam(self.MAX_RECORDS_IN_RAM)?
+            .withMaxRecordsInRam(self.max_records()?)?
             .withApplyEamssFiltering(self.APPLY_EAMSS_FILTER)
             .withIncludeNonPfReads(self.INCLUDE_NON_PF_READS)
             .withIgnoreUnexpectedBarcodes(self.IGNORE_UNEXPECTED_BARCODES)
             .withBclQualityEvaluationStrategy(Some(self.args.bclQualityEvaluationStrategy.clone()))
             .withAsyncWriterPool(self.pool.clone());
+        if self.null_inline {
+            return Err(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()" because "this.MATCH_BARCODES_INLINE" is null"#.into());
+        }
         if self.MATCH_BARCODES_INLINE && demux {
             builder
                 .withBarcodeExtractor(Some(Rc::new(self.args.createBarcodeExtractor()?)))
@@ -259,6 +314,9 @@ impl IlluminaBasecallsToFastq {
                     .as_deref()
                     .or_else(|| self.args.BASECALLS_DIR.as_deref().map(Path::new)),
             );
+        }
+        if self.null_sort {
+            return Err(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()" because "this.SORT" is null"#.into());
         }
         if self.SORT {
             let cmp = ClusterDataQueryNameComparator::new(encoder);
@@ -294,7 +352,7 @@ impl IlluminaBasecallsToFastq {
         let file = self
             .MULTIPLEX_PARAMS
             .as_deref()
-            .ok_or("java.lang.NullPointerException")?;
+            .ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.nio.file.Path.getFileName()" because "path" is null"#)?;
         let p = Sheet::file(file)?;
         let mut expected = vec!["OUTPUT_PREFIX".to_string()];
         let n = self
@@ -365,7 +423,7 @@ impl IlluminaBasecallsToFastq {
         for (kind, n) in ["", "barcode_", "index_"].into_iter().zip(lengths) {
             paths.extend(Self::writeFileWithFormat(dir, kind, &name, suffix, n));
         }
-        let capacity = (self.MAX_RECORDS_IN_RAM / 2)
+        let capacity = (self.max_records()? / 2)
             .checked_div(samples)
             .ok_or("java.lang.ArithmeticException: / by zero")?;
         let w = ClusterToFastqWriter::new(self, paths, lengths, capacity)?;
@@ -394,6 +452,10 @@ impl ClusterDataConverter<Record> for NoOpClusterConverter {
     }
 }
 type Packet = Vec<(usize, Vec<u8>)>;
+// Java invokes the FASTQ writer inside AsyncWriterPool. Queue a failed
+// record in sequence so the pool can distinguish a write from a close error.
+// Only the exceptional path allocates space for both the prefix and cause.
+type QueuedPacket = Result<Packet, Box<(Packet, WriterError)>>;
 type Reply = mpsc::SyncSender<Result<usize, WriterError>>;
 enum OutputAction {
     Open(Vec<PathBuf>, i32, Reply),
@@ -407,7 +469,36 @@ struct FileGroup {
 trait FastqOutput: Write {
     fn finish(&mut self) -> io::Result<()>;
 }
-impl FastqOutput for BufWriter<File> {
+// A failed Java async write leaves its OutputStream unclosed. BufWriter
+// would otherwise flush the final partial record on drop, even after the
+// command returned. Only explicit flush and close may commit the tail.
+struct FastqBuffer<W: Write>(Option<BufWriter<W>>);
+
+impl<W: Write> FastqBuffer<W> {
+    fn new(capacity: usize, writer: W) -> Self {
+        Self(Some(BufWriter::with_capacity(capacity, writer)))
+    }
+}
+
+impl<W: Write> Write for FastqBuffer<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.as_mut().expect("live buffer").write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.as_mut().expect("live buffer").flush()
+    }
+}
+
+impl<W: Write> Drop for FastqBuffer<W> {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.0.take() {
+            let _ = buffer.into_parts();
+        }
+    }
+}
+
+impl<W: Write> FastqOutput for FastqBuffer<W> {
     fn finish(&mut self) -> io::Result<()> {
         self.flush()
     }
@@ -489,11 +580,21 @@ struct FileQueue {
     sender: mpsc::SyncSender<OutputAction>,
     id: usize,
 }
-impl Writer<Packet> for FileQueue {
-    fn write(&mut self, p: Packet) -> Result<(), WriterError> {
-        self.sender
-            .send(OutputAction::Emit(self.id, p))
-            .map_err(disconnected)
+impl Writer<QueuedPacket> for FileQueue {
+    fn write(&mut self, item: QueuedPacket) -> Result<(), WriterError> {
+        let (bytes, result) = match item {
+            Ok(bytes) => (bytes, Ok(())),
+            Err(failure) => {
+                let (prefix, error) = *failure;
+                (prefix, Err(error))
+            }
+        };
+        if !bytes.is_empty() {
+            self.sender
+                .send(OutputAction::Emit(self.id, bytes))
+                .map_err(disconnected)?;
+        }
+        result
     }
     fn close(&mut self) -> Result<(), WriterError> {
         let (tx, rx) = mpsc::sync_channel(1);
@@ -507,9 +608,9 @@ impl Writer<Packet> for FileQueue {
 struct ClusterToFastqWriter {
     encoder: Rc<dyn ReadNameEncoder>,
     limits: [i32; 3],
-    sink: PooledWriter<Packet>,
+    sink: PooledWriter<QueuedPacket>,
     trimmingQuality: Option<i32>,
-    minimum: i32,
+    minimum: Option<i32>,
     marker: Option<AdapterMarker>,
 }
 fn as_writer(e: JavaException) -> WriterError {
@@ -557,7 +658,7 @@ impl ClusterToFastqWriter {
             limits,
             sink,
             trimmingQuality: program.TRIMMING_QUALITY,
-            minimum: program.MIN_TRIMMED_LENGTH,
+            minimum: (!program.null_minimum).then_some(program.MIN_TRIMMED_LENGTH),
             marker,
         })
     }
@@ -575,7 +676,7 @@ impl ClusterToFastqWriter {
                 BlockCompressedOutputStream::withCompressionLevel(f, None, level).map_err(fail)?,
             )
         } else {
-            Box::new(BufWriter::with_capacity(Defaults::BUFFER_SIZE as usize, f))
+            Box::new(FastqBuffer::new(Defaults::BUFFER_SIZE as usize, f))
         };
         if Defaults::CREATE_MD5 {
             let mut digest = path.as_os_str().to_owned();
@@ -589,37 +690,71 @@ impl ClusterToFastqWriter {
         Ok(out)
     }
     fn trimRead(&self, read: &mut ReadData, template: i32) -> Result<(), WriterError> {
-        let mut bases = read.get_bases().ok_or_else(null)?;
-        let mut quals = read.get_qualities().ok_or_else(null)?;
-        let copy = |v: &Rc<RefCell<Vec<u8>>>, index: i32| {
-            let mut data = v.borrow().clone();
-            data.resize(index.max(self.minimum) as usize, 0);
-            Rc::new(RefCell::new(data))
+        let mut bases = read.get_bases();
+        let mut quals = read.get_qualities();
+        let copy = |v: &Option<SharedBytes>, index: i32| -> Result<_, WriterError> {
+            let minimum = self.minimum.ok_or_else(|| WriterError::new(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "java.lang.Integer.intValue()" because "this.this$0.MIN_TRIMMED_LENGTH" is null"#,
+            ))?;
+            let source = v.as_ref().ok_or_else(|| {
+                WriterError::new(
+                    "java.lang.NullPointerException",
+                    r#"Cannot read the array length because "original" is null"#,
+                )
+            })?;
+            let mut data = source.borrow().to_vec();
+            data.resize(index.max(minimum) as usize, 0);
+            Ok(Some(SharedBytes::new(data)))
         };
         if let Some(q) = self.trimmingQuality {
-            let index = TrimmingUtil::findQualityTrimPoint(&quals.borrow(), q);
-            quals = copy(&quals, index);
-            bases = copy(&bases, index);
+            let scores = quals.as_ref().ok_or_else(|| {
+                WriterError::new(
+                    "java.lang.NullPointerException",
+                    r#"Cannot read the array length because "quals" is null"#,
+                )
+            })?;
+            let index = TrimmingUtil::findQualityTrimPoint(scores.borrow(), q);
+            quals = copy(&quals, index)?;
+            bases = copy(&bases, index)?;
         }
         if let Some(marker) = &self.marker {
             let pair = marker
-                .findAdapterPairAndIndexForSingleRead(Some(&bases.borrow()), template)
+                .findAdapterPairAndIndexForSingleRead(
+                    bases.as_ref().map(SharedBytes::borrow),
+                    template,
+                )
                 .map_err(as_writer)?;
             if let Some(hit) = pair {
-                quals = copy(&quals, hit.b);
-                bases = copy(&bases, hit.b);
+                quals = copy(&quals, hit.b)?;
+                bases = copy(&bases, hit.b)?;
             }
         }
-        read.set_bases(Some(bases));
-        read.set_qualities(Some(quals));
+        read.set_bases(bases);
+        read.set_qualities(quals);
         Ok(())
     }
-    fn writeSingle(name: &str, read: &ReadData) -> Result<Vec<u8>, WriterError> {
-        let bases = read.get_bases().ok_or_else(null)?;
-        let quals = read.get_qualities().ok_or_else(null)?;
+    fn writeSingle(name: &str, read: &ReadData, v: &mut Vec<u8>) -> Result<(), WriterError> {
+        let bases = read.get_bases().ok_or_else(|| {
+            WriterError::new(
+                "java.lang.NullPointerException",
+                r#"Cannot read the array length because "bases" is null"#,
+            )
+        })?;
+        let mut quals = read.get_qualities();
         let len = bases.borrow().len();
-        {
-            let mut q = quals.borrow_mut();
+        // An empty sequence skips the conversion loop. In that case Java
+        // first dereferences the quality array after writing the separator.
+        if len != 0 {
+            let mut q = quals
+                .as_mut()
+                .ok_or_else(|| {
+                    WriterError::new(
+                        "java.lang.NullPointerException",
+                        r#"Cannot load from byte/boolean array because "quals" is null"#,
+                    )
+                })?
+                .borrow_mut();
             let width = q.len();
             for i in 0..len {
                 let raw = q.get_mut(i).ok_or_else(|| {
@@ -633,15 +768,21 @@ impl ClusterToFastqWriter {
                 })? as u8;
             }
         }
-        let mut v = Vec::with_capacity(name.len() + len + quals.borrow().len() + 6);
+        let scores = quals.as_ref().map(SharedBytes::borrow);
+        v.reserve_exact(name.len() + len + scores.map_or(0, <[u8]>::len) + 6);
         v.push(b'@');
         v.extend_from_slice(name.as_bytes());
         v.push(b'\n');
-        v.extend_from_slice(&bases.borrow());
+        v.extend_from_slice(bases.borrow());
         v.extend_from_slice(b"\n+\n");
-        v.extend_from_slice(&quals.borrow());
+        v.extend_from_slice(scores.ok_or_else(|| {
+            WriterError::new(
+                "java.lang.NullPointerException",
+                r#"Cannot read the array length because "b" is null"#,
+            )
+        })?);
         v.push(b'\n');
-        Ok(v)
+        Ok(())
     }
 }
 impl Writer<Record> for ClusterToFastqWriter {
@@ -649,42 +790,54 @@ impl Writer<Record> for ClusterToFastqWriter {
         let mut indices = [0i32; 3];
         let total = self.limits.iter().sum::<i32>();
         let mut packet = Vec::with_capacity(total as usize);
-        for i in 0..total {
-            let read = record.get_read(i).map_err(as_writer)?.ok_or_else(null)?;
-            let kind = match read.borrow().get_read_type().ok_or_else(null)? {
-                ReadType::T => 0,
-                ReadType::B => 1,
-                ReadType::M => 2,
-                ReadType::S => {
+        let result = (|| {
+            for i in 0..total {
+                let read = record.get_read(i).map_err(as_writer)?.ok_or_else(null)?;
+                let kind = match read.borrow().get_read_type().ok_or_else(null)? {
+                    ReadType::T => 0,
+                    ReadType::B => 1,
+                    ReadType::M => 2,
+                    ReadType::S => {
+                        return Err(WriterError::new(
+                            "java.lang.IllegalStateException",
+                            "Read type other than T/B/M encountered.",
+                        ));
+                    }
+                };
+                let index = indices[kind];
+                indices[kind] += 1;
+                if index >= self.limits[kind] {
                     return Err(WriterError::new(
-                        "java.lang.IllegalStateException",
-                        "Read type other than T/B/M encountered.",
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        format!(
+                            "Index {index} out of bounds for length {}",
+                            self.limits[kind]
+                        ),
                     ));
                 }
-            };
-            let index = indices[kind];
-            indices[kind] += 1;
-            if index >= self.limits[kind] {
-                return Err(WriterError::new(
-                    "java.lang.ArrayIndexOutOfBoundsException",
-                    format!(
-                        "Index {index} out of bounds for length {}",
-                        self.limits[kind]
-                    ),
-                ));
+                let pair = (kind != 1 && self.limits[kind] > 1).then_some(index + 1);
+                let name = self
+                    .encoder
+                    .generate_read_name(Some(&record), pair)
+                    .map_err(as_writer)?;
+                if kind == 0 {
+                    self.trimRead(&mut read.borrow_mut(), index + 1)?;
+                }
+                let pos = self.limits[..kind].iter().sum::<i32>() + index;
+                let mut bytes = Vec::new();
+                let result = Self::writeSingle(&name, &read.borrow(), &mut bytes);
+                if !bytes.is_empty() {
+                    packet.push((pos as usize, bytes));
+                }
+                result?;
             }
-            let pair = (kind != 1 && self.limits[kind] > 1).then_some(index + 1);
-            let name = self
-                .encoder
-                .generate_read_name(Some(&record), pair)
-                .map_err(as_writer)?;
-            if kind == 0 {
-                self.trimRead(&mut read.borrow_mut(), index + 1)?;
-            }
-            let pos = self.limits[..kind].iter().sum::<i32>() + index;
-            packet.push((pos as usize, Self::writeSingle(&name, &read.borrow())?));
-        }
-        self.sink.write(packet)
+            Ok(())
+        })();
+        // The pool reports the first failed record in its original position.
+        self.sink.write(match result {
+            Ok(()) => Ok(packet),
+            Err(error) => Err(Box::new((packet, error))),
+        })
     }
     fn close(&mut self) -> Result<(), WriterError> {
         self.sink.close()
@@ -819,8 +972,8 @@ impl SortingCollectionCodec<Rc<ClusterData>> for ClusterDataCodec {
                 bases.push(binary.readByte()? as u8);
                 quals.push(binary.readByte()? as u8);
             }
-            read.set_bases(Some(Rc::new(RefCell::new(bases))));
-            read.set_qualities(Some(Rc::new(RefCell::new(quals))));
+            read.set_bases(Some(SharedBytes::new(bases)));
+            read.set_qualities(Some(SharedBytes::new(quals)));
             reads.borrow_mut().push(Some(Rc::new(RefCell::new(read))));
         }
         Ok(Some(Rc::new(cluster)))
@@ -856,4 +1009,110 @@ impl ClusterDataQueryNameComparator {
             Err(e) => std::panic::panic_any(e),
         }
     }
+}
+
+#[test]
+fn pooled_writer_reports_first_error_after_prior_bytes() {
+    for prefix in [vec![], vec![(1, b"@partial\n".to_vec())]] {
+        let (sender, receiver) = mpsc::sync_channel(4);
+        let mut pool = AsyncWriterPool::withThreads(1).unwrap();
+        let mut writer = pool
+            .pool(
+                FileQueue { sender, id: 7 },
+                WriterQueue::bounded(16).unwrap(),
+                8,
+            )
+            .unwrap();
+        let first = vec![(0, b"@r\nC\n+\n!\n".to_vec())];
+        let cause = WriterError::new("java.lang.NullPointerException", "trim");
+        writer.write(Ok(first.clone())).unwrap();
+        writer
+            .write(Err(Box::new((prefix.clone(), cause.clone()))))
+            .unwrap();
+        writer.write(Ok(vec![(0, b"discarded".to_vec())])).unwrap();
+        let err = pool.close().unwrap_err();
+        assert_eq!(err.className(), "java.util.concurrent.CompletionException");
+        let close = err.getCause().unwrap();
+        assert_eq!(close.className(), "java.lang.RuntimeException");
+        assert_eq!(
+            close.getMessage(),
+            Some("Caught exception while closing PooledWriter.")
+        );
+        let write = close.getCause().unwrap();
+        assert_eq!(write.className(), "java.lang.RuntimeException");
+        assert_eq!(
+            write.getMessage(),
+            Some("Exception while writing records asynchronously")
+        );
+        assert_eq!(write.getCause(), Some(&cause));
+        for expected in [first, prefix].into_iter().filter(|v| !v.is_empty()) {
+            assert!(matches!(receiver.try_recv(),Ok(OutputAction::Emit(7, v)) if v == expected));
+        }
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
+#[test]
+fn fastq_drop_only_discards_an_uncommitted_tail() {
+    for closed in [false, true] {
+        let mut bytes = Vec::new();
+        {
+            let mut writer = FastqBuffer::new(8, &mut bytes);
+            writer.write_all(b"aa").unwrap();
+            writer.flush().unwrap();
+            writer.write_all(b"12345678").unwrap();
+            writer.write_all(b"tail").unwrap();
+            if closed {
+                writer.finish().unwrap();
+            }
+        }
+        let expected = if closed {
+            b"aa12345678tail".as_slice()
+        } else {
+            b"aa12345678"
+        };
+        assert_eq!(bytes, expected);
+    }
+}
+
+#[test]
+fn single_read_errors_preserve_java_write_order() {
+    for (bases, prefix, message) in [
+        (
+            None,
+            b"".as_slice(),
+            r#"Cannot read the array length because "bases" is null"#,
+        ),
+        (
+            Some(vec![b'A']),
+            b"".as_slice(),
+            r#"Cannot load from byte/boolean array because "quals" is null"#,
+        ),
+        (
+            Some(Vec::new()),
+            b"@r\n\n+\n".as_slice(),
+            r#"Cannot read the array length because "b" is null"#,
+        ),
+    ] {
+        let mut read = ReadData::new();
+        read.set_bases(bases.map(SharedBytes::new));
+        let mut bytes = Vec::new();
+        let err = ClusterToFastqWriter::writeSingle("r", &read, &mut bytes).unwrap_err();
+        assert_eq!(err.className(), "java.lang.NullPointerException");
+        assert_eq!(err.getMessage(), Some(message));
+        assert_eq!(bytes, prefix);
+    }
+}
+
+#[test]
+fn single_read_quality_failure_keeps_only_completed_edits() {
+    let row = SharedBytes::new(vec![7, 255, 3]);
+    let mut read = ReadData::new();
+    read.set_bases(Some(row.clone()));
+    read.set_qualities(Some(row.clone()));
+    let mut bytes = Vec::new();
+    let err = ClusterToFastqWriter::writeSingle("r", &read, &mut bytes).unwrap_err();
+    assert_eq!(err.className(), "java.lang.IllegalArgumentException");
+    assert_eq!(row.borrow(), &[40, 255, 3]);
+    assert!(bytes.is_empty());
 }

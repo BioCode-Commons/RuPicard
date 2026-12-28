@@ -317,9 +317,9 @@ impl PerTileBarcodeExtractor {
                         .ok_or("java.lang.NullPointerException")?
                         .borrow();
                     if data.is_ascii() {
-                        writer.write_all(&data)?;
+                        writer.write_all(data)?;
                     } else {
-                        writer.write_all(StringUtil::bytesToString(&data).as_bytes())?;
+                        writer.write_all(StringUtil::bytesToString(data).as_bytes())?;
                     }
                 }
                 writeln!(

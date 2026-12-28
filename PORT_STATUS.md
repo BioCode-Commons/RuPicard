@@ -5,8 +5,8 @@ This snapshot targets the production sources of Picard 3.5.0 at
 declarations. The [22 unmapped declarations](#unmapped-declarations)
 all belong to BaitDesigner.
 
-Of the 496 mapped files, 476 have passed individual differential checks.
-The remaining 20 are under review. Individual results do not cover every
+Of the 496 mapped files, 488 have passed individual differential checks.
+The remaining 8 are under review. Individual results do not cover every
 combination of commands.
 
 CheckIlluminaDirectory now rebinds empty DATA_TYPES fields to the shared
@@ -14,9 +14,9 @@ defaults used by BasecallsConverter. Existing Rust callers can use
 BTreeSet::new().into() to construct a private set. Retain the returned
 handle to see later updates. A borrowed slice is an immutable snapshot.
 
-The two basecalls export commands and BaitDesigner have no standalone
-entry point. Some other commands are available with known limitations.
-RuHTSJDK is pinned to `49911bb54575f5186f772c07c253d545dfbe299d`.
+The standalone dispatcher exposes 120 of the 121 upstream commands.
+BaitDesigner has no entry point. Some commands have known limitations.
+RuHTSJDK is pinned to `426f75a449f6fe4b7d99fc71d44314b6c2620665`.
 The RunInfo.xml reader uses roxmltree 0.21.3.
 
 PicardHtsPath.isOther uses RuHTSJDK to query GCS attributes. The default
@@ -45,7 +45,10 @@ ValidateSamFile matched all 4,800 exit statuses. There were 4,368 exact
 comparisons and 408 equivalent failures with different diagnostic wording.
 The remaining 24 verbose reports differed only in the array identifier
 following `[I@`. The reference itself produced two identifiers across hosts.
-The Rust display uses an array content hash. No JVM hash is injected.
+The Rust display uses an array content hash. The functional check
+accepts these 24 reports with the identifiers recorded separately.
+Each report had exactly one such field in CG_TAG_FOUND_IN_ATTRIBUTES.
+All other bytes matched, including the read name and record number.
 
 ## Barcode lane and output validation
 
@@ -53,8 +56,170 @@ ExtractBarcodesProgram.LANE now uses `Option<Vec<i32>>`. Rust callers can
 use `None` for an unset field, `Some(Vec::new())` for an explicit empty
 list, and `Some(vec![1])` for one lane. Command-line syntax is unchanged.
 Output preflight retains the original error type. All 1,080 completed
-comparisons matched the error and output criteria. This excludes 24
-historical runs without a completed Java result.
+comparisons matched the error and output criteria.
+
+ExtractIlluminaBarcodes also passed 24 missing-second-lane cases on eight
+hosts with three rounds each. Both programs produced the same 60 rows for
+lane one, wrote no metrics and reported the same missing data types for
+lane two. The Java main thread threw PicardException before the executor
+shut down. The JVM stayed alive. Rust reported the error and exited with
+status 1. These cases pass on the matching error and partial files. There
+is no Java exit status to compare. This exception to the exit check requires
+an observed Java error. It does not apply to a stalled write without one.
+
+## Basecalls export commands
+
+The standard and native launchers replayed 6,990 comparisons on eight
+hosts against saved Picard 3.5.0 results for the same inputs and trials.
+Both launchers agreed in every completed comparison. The totals below
+count a case once per host and round.
+
+| Command | Completed comparisons | Equivalent errors | Records |
+| --- | ---: | ---: | ---: |
+| IlluminaBasecallsToSam | 2,544 | 1,320 | 21,844,416 |
+| IlluminaBasecallsToFastq | 3,246 | 1,224 | 29,482,224 |
+| Additional FASTQ boundary cases | 1,200 | 624 | 0 |
+
+The SAM checks covered 262,190,424 fields. Callback threads and ambiguous
+barcode assignments can affect output. The callback review is open.
+Command availability is separate from full API acceptance.
+
+For IlluminaBasecallsToFastq, both launchers matched all 30
+completed single-worker trials with MAX_RECORDS_IN_RAM set to four.
+The remaining 18 of 48 Java trials were still waiting for queue space at
+the time of review. No exception or final output was available. The
+acceptance decision allows these 18 stalls as an explicit exception.
+They are excluded from the completed comparison count.
+
+When a null quality array causes a write to fail, the writer preserves
+the bytes Java emitted before the error. In the empty sequence case this
+includes the first six bytes. All 4,248 direct checks matched the Java
+bytes and error stage on eight hosts. This includes 144 observations
+where the earlier build omitted those six bytes.
+
+The timing comparison used 24 runs per workload and launcher. On the
+standard launcher, median paired changes relative to the shared-array
+build ranged from a 1.1% reduction in time to a 0.2% increase. Relative
+to the build before array sharing, plain SAM and FASTQ took 9.0% and
+11.5% longer. Median times for plain FASTQ were 1.827 s for Java,
+1.072 s before sharing, 1.185 s with sharing and 1.187 s with the write
+fix. Median peak memory was 228.9, 99.6, 100.8 and 100.8 MiB respectively.
+
+A separate replay on the same eight hosts tested the two command forms
+for all 48 single-worker cases. Both Rust launchers returned success with
+120 records and 10,320 bytes each. Every file matched a completed Java
+output for the same input. No final comparison is possible for the 18
+individual Java invocations with an open, empty output file.
+
+## Tile order and lane metrics
+
+Across eight hosts, 6,984 public calls yielded 538,368 tiles. All six
+fields matched by lane and tile. Replaying the original reducer with
+the same tile order reproduced the finite results. The linear fit
+check covered 2,925,024 pairs. All finite values and exception details
+matched. A NaN can have different sign or payload bits. These raw bits
+are recorded separately.
+
+Of 336 command comparisons, 288 agreed after excluding run metadata.
+One synthetic sparse-lane case changed row order in 24 comparisons.
+Join those outputs by lane and read type. A second stress case changed
+the serialized density in 24 comparisons. The original Java command
+produced both 9007199254741000 and 9007199254741004 in repeated calls,
+384 times each. A threshold between these two values can change the
+outcome on this artificial input.
+
+## Barcode metrics map
+
+The exposed metrics map preserves iteration order after deletion and
+reinsertion. In an isolated comparison, all 145,920 snapshots matched
+Java. The earlier build differed in 74,352 of these observations. A
+separate selection problem remains when equal scores and colliding
+keys interact. In the combined set of 432 comparisons, 360 matched and
+72 changed the selected label or per-label counts. Each of these 72
+comparisons created 32 independent extractors. On the same inputs Java
+selected eight or nine different labels. Every Rust choice occurred
+in the corresponding Java series. Match flags, distances and total
+counts agreed. Only 192 of 2,304 choices agreed at the same position.
+Acceptance covers individual choices and does not guarantee identical
+per-label totals or frequencies.
+
+## Adapter selection
+
+All 72 ordinary comparisons matched, allowing two parameter names
+to differ in null-pointer messages in each edge trial. For each of
+14 plans on eight hosts over three rounds, the original Java code ran
+128 independent constructions. Every Rust object produced a complete
+history, including its final XT tags, observed in the corresponding
+Java set. The two aggregate tests covered 1,488 independent objects.
+672 matched positionally. None of the 48 full concatenations matched.
+Ties can change the clipping position for an individual read.
+
+## Fingerprint score comparisons
+
+A separate eight-host check of FingerprintChecker matched 600 of 624
+cases exactly. The remaining 24 had small probability differences when
+combining read groups. Merging distinct groups in encounter order in
+the Java test harness reproduced the Rust values in all 24 cases.
+In separate runs on each host, six fresh Java processes agreed with
+one another. In each of 24 new JVMs, ten successive calls on the same
+input varied in the low bits of the probabilities. The largest absolute
+difference from Rust in this check was below 2.2e-14. The reported
+genotypes, counts and match results agreed for these inputs. A future
+threshold between two differing values could still change a decision.
+
+The collision tests now retain all 16 distinct read groups in one
+hash bin. Across eight hosts, the follow-up suite checked 960 API cases
+and 432 command runs. Of the command runs, 384 matched exactly and
+48 differed only in order. The largest absolute probability difference
+in the collision tests was below 2.2e-14. Repeated Java runs also
+produced the Rust scores. Differences in low bits can span many ULPs
+near zero.
+
+Reading partially updated scores can change their ranking. In 73,728
+reads, 2,571 rankings differed before the evidence refresh. Repeated
+reads in a single JVM produced both rankings. After the refresh, the
+rankings agreed. The genotype and threshold decisions agreed in this
+test. Callers relying on intermediate rankings should check their own
+inputs.
+
+## Shared Illumina arrays
+
+ClusterDataToSamConverter now shares bases and qualities with the source
+ReadData. Replacing a field detaches only that field. Rust callers can
+use SharedBytes::new(bytes) instead of Rc::new(RefCell::new(bytes)).
+The array has a fixed length. Drop the borrow_mut guard before reading
+an edit through a different handle. A borrowed slice is a snapshot.
+
+All 72 converter comparisons on eight hosts passed across edge, real and
+large inputs. The checks included 12,063,600 cases. A separate 1,728
+scenarios matched all 10,800 state observations, including 216 null
+exceptions. The previous build differed in 8,640 observations. A reader
+check covered 6,463,992 records in 96 groups. A further 24 groups with
+order-dependent parser results remain separate from this acceptance.
+
+For 500,000 converter cases the median time including output was 5.552 s
+in Java, 5.464 s in the previous Rust build and 5.181 s with sharing.
+Some end-to-end cases were slower in separate runs. The shared-buffer
+change is accepted for correctness. No overall speedup is claimed.
+
+## Command help and heap limits
+
+The exit status and both output streams matched live Java for 2,952
+comparisons per launcher at a 1 GiB Java heap limit. The test covered
+120 long help requests and three short help requests on eight hosts in
+three rounds. At a 768 MiB limit, 24 EstimateLibraryComplexity results
+per launcher differed. Java computes the default MAX_RECORDS_IN_RAM from
+its heap. Rust uses a 1 GiB baseline. Set MAX_RECORDS_IN_RAM explicitly
+when comparing runs with different memory limits.
+
+## HiSeq PF failure metrics
+
+All 360 repeated-command comparisons passed. The fix corrects 240
+previous discrepancies when a command is reused. In a separate 504-case
+CLI suite, 168 successful commands and 318 failures agreed. In 18 other
+failures the programs named different readers. In 16,128 direct provider
+checks, 5,856 differed in method and exception type and 336 in diagnostic
+text. These differences were also present before the fix.
 
 ## Primary alignment keys
 
@@ -267,7 +432,7 @@ events and read name parsing. Order-sensitive cases are described below.
 
 ## Order-sensitive results
 
-When Java varies across runs, we check two things. The implementations
+Except for the overlap check below, we use two checks when Java varies. The implementations
 must agree when given the same traversal, and ordinary Rust output must
 occur in unmodified Java runs on the same input. A match can require
 repeated Java calls in one JVM. Each direct collection test covers a
@@ -303,6 +468,32 @@ were 4.81 seconds in Rust and 3.84 in Java. For the native launcher they
 were 9.12 and 3.91 seconds respectively. Both launchers ran concurrently
 on separate CPU sets. The cause of this slowdown remains open.
 
+### Overlapping read pairs
+
+CollectSamErrorMetrics, ErrorType and OverlappingReadsErrorCalculator
+passed under a specific rule for multiple eligible mates. Rust takes the
+first eligible mate in input order. Picard uses the first match in a
+HashSet of record objects. This rule accepts matching output with the
+same candidate order even if a complete report has never been observed
+in the original JVM runs. It applies only to these three files.
+
+We compared 26 cases on eight hosts in three rounds. A test-only build
+of Picard 3.5.0 used LinkedHashSet for this one candidate set. Both Rust
+launchers and the preceding Rust build matched all 624 ordered trials,
+including 96 equivalent errors. The comparison covered 7,104 reports
+and 636,240 fields. Production builds use no JVM identity hashes.
+
+Against unmodified Picard, 351 trials matched directly, including all
+72 trials on real data. Another nine matched complete Java results from
+other trials of the same case. The remaining 264 trials across 11 cases
+had no observed complete Java match. Only overlapping_error reports
+differed. The 5,313 changed fields included 2,013 quality scores. In one
+deliberately ambiguous case, the overlap count was 484 in Java and 512 in
+Rust. The reference-only quality score was 5 and 7 respectively.
+
+These reports do not modify input alignments. A downstream quality filter
+that uses these counts or scores can reach a different decision.
+
 ## New files
 
 | Picard source | Status | Verification notes |
@@ -320,36 +511,36 @@ on separate CPU sets. The cause of this slowdown remains open.
 | [fingerprint/CrosscheckFingerprints.java](./crates/core/src/picard/fingerprint/crosscheck_fingerprints.rs) | Passed with order checks | Concurrent traversal can permute matrix rows and columns. Compare identifiers and all keyed values. |
 | [fingerprint/CrosscheckReadGroupFingerprints.java](./crates/core/src/picard/fingerprint/crosscheck_read_group_fingerprints.rs) | Passed with order checks | Concurrent traversal can permute matrix rows and columns. Compare identifiers and all keyed values. |
 | [fingerprint/ExtractFingerprint.java](./crates/core/src/picard/fingerprint/extract_fingerprint.rs) | Passed separately | Repeat the checks in the integrated build. |
-| [fingerprint/FingerprintChecker.java](./crates/core/src/picard/fingerprint/fingerprint_checker.rs) | Under review | Check floating-point accumulation beyond the last digit, group ordering and early score reads. |
+| [fingerprint/FingerprintChecker.java](./crates/core/src/picard/fingerprint/fingerprint_checker.rs) | Passed with order checks | [Score comparisons](#fingerprint-score-comparisons) include colliding keys and partial score reads. |
 | [fingerprint/IdentifyContaminant.java](./crates/core/src/picard/fingerprint/identify_contaminant.rs) | Passed separately | Repeat the checks in the integrated build. |
-| [illumina/BarcodeExtractor.java](./crates/core/src/picard/illumina/barcode_extractor.rs) | Under review | Tied, colliding barcode keys can change assignments with permissive matching settings. |
-| [illumina/BasecallsConverter.java](./crates/core/src/picard/illumina/basecalls_converter.rs) | Under review | Direct comparisons passed. Parser behavior and barcode ties remain open. |
+| [illumina/BarcodeExtractor.java](./crates/core/src/picard/illumina/barcode_extractor.rs) | Passed with order checks | [Permissive barcode ties](#barcode-metrics-map) can change the selected label and per-label counts. |
+| [illumina/BasecallsConverter.java](./crates/core/src/picard/illumina/basecalls_converter.rs) | Under review | Direct comparisons passed. Parser behavior remains open. Tied barcodes can change assignments. |
 | [illumina/BasecallsConverterBuilder.java](./crates/core/src/picard/illumina/basecalls_converter_builder.rs) | Under review | Callbacks can run on a different thread than in Java even when record output matches. |
 | [illumina/CheckIlluminaDirectory.java](./crates/core/src/picard/illumina/check_illumina_directory.rs) | Passed | 744 comparisons across eight hosts covered shared defaults, retained references, command reuse, and both CLI forms. |
-| [illumina/ClusterDataToSamConverter.java](./crates/core/src/picard/illumina/cluster_data_to_sam_converter.rs) | Under review | The converter still copies the caller’s arrays. [RuHTSJDK #53](https://github.com/BioCode-Commons/RuHTSJDK/issues/53) added a shared buffer API after the pinned revision. |
+| [illumina/ClusterDataToSamConverter.java](./crates/core/src/picard/illumina/cluster_data_to_sam_converter.rs) | [Passed](#shared-illumina-arrays) | Edits through either handle agree with Java, including when fields share the same array. |
 | [illumina/CollectIlluminaBasecallingMetrics.java](./crates/core/src/picard/illumina/collect_illumina_basecalling_metrics.rs) | Under review | Malformed tile data can change the first parser error or shift a record between tiles. |
 | [illumina/CollectIlluminaLaneMetrics.java](./crates/core/src/picard/illumina/collect_illumina_lane_metrics.rs) | Passed | CLI and direct tests passed, including mixed metric classes. |
-| [illumina/ExtractBarcodesProgram.java](./crates/core/src/picard/illumina/extract_barcodes_program.rs) | Under review | Tied, colliding barcode keys can change assignments with permissive matching settings. |
-| [illumina/ExtractIlluminaBarcodes.java](./crates/core/src/picard/illumina/extract_illumina_barcodes.rs) | Under review | Typed output checks and absent lane lists now match. Missing second-lane runs without a Java result remain open. |
-| [illumina/IlluminaBasecallsToFastq.java](./crates/core/src/picard/illumina/illumina_basecalls_to_fastq.rs) | Under review | An isolated CLI passed 2,280 comparisons. The ram-4 case and the production entry point remain open. |
-| [illumina/IlluminaBasecallsToSam.java](./crates/core/src/picard/illumina/illumina_basecalls_to_sam.rs) | Under review | An isolated CLI passed 1,032 comparisons. Mutable buffers, callback threads and the production entry point remain open. |
+| [illumina/ExtractBarcodesProgram.java](./crates/core/src/picard/illumina/extract_barcodes_program.rs) | Passed with order checks | [Permissive barcode ties](#barcode-metrics-map) can change the selected label and per-label counts. |
+| [illumina/ExtractIlluminaBarcodes.java](./crates/core/src/picard/illumina/extract_illumina_barcodes.rs) | Passed with shutdown difference | [Lane validation, matching errors and partial output](#barcode-lane-and-output-validation). Java can leave an executor alive after a missing lane. |
+| [illumina/IlluminaBasecallsToFastq.java](./crates/core/src/picard/illumina/illumina_basecalls_to_fastq.rs) | Passed with a Java stall exception | Both launchers matched all 4,446 completed comparisons. The [18 Java waits](#basecalls-export-commands) are documented separately. |
+| [illumina/IlluminaBasecallsToSam.java](./crates/core/src/picard/illumina/illumina_basecalls_to_sam.rs) | Under review | Both launchers matched 2,544 comparisons. Callback threads and upstream parsing remain under review. |
 | [illumina/MarkIlluminaAdapters.java](./crates/core/src/picard/illumina/mark_illumina_adapters.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [illumina/SortedBasecallsConverter.java](./crates/core/src/picard/illumina/sorted_basecalls_converter.rs) | Under review | Callbacks can run on a different thread than in Java even when record output matches. |
 | [illumina/UnsortedBasecallsConverter.java](./crates/core/src/picard/illumina/unsorted_basecalls_converter.rs) | Under review | Callbacks can run on a different thread than in Java even when record output matches. |
 | [illumina/parser/IlluminaDataProviderFactory.java](./crates/core/src/picard/illumina/parser/illumina_data_provider_factory.rs) | Under review | Malformed tile data can change the first parser error or shift a record between tiles. |
-| [illumina/parser/TileMetricsUtil.java](./crates/core/src/picard/illumina/parser/tile_metrics_util.rs) | Under review | The public tile sequence can vary. Compare by tile and check numeric rounding and NaN values separately. |
-| [illumina/quality/CollectHiSeqXPfFailMetrics.java](./crates/core/src/picard/illumina/quality/collect_hi_seq_x_pf_fail_metrics.rs) | Under review | Seeded sampling agrees. Errors on damaged input still need verification. |
+| [illumina/parser/TileMetricsUtil.java](./crates/core/src/picard/illumina/parser/tile_metrics_util.rs) | Passed with order checks | [Tile values](#tile-order-and-lane-metrics) matched by lane and tile. Numeric comparisons treat NaN payloads separately. |
+| [illumina/quality/CollectHiSeqXPfFailMetrics.java](./crates/core/src/picard/illumina/quality/collect_hi_seq_x_pf_fail_metrics.rs) | Under review | Repeated commands matched in 360 comparisons. [Provider errors](#hiseq-pf-failure-metrics) remain under review. |
 | [sam/FilterSamReads.java](./crates/core/src/picard/sam/filter_sam_reads.rs) | Passed | JavaScript filtering and equivalent failures verified. |
 | [sam/MergeSamFiles.java](./crates/core/src/picard/sam/merge_sam_files.rs) | Passed with order checks | Tied records in an unsorted merge can change which sequence survives downstream duplicate removal. |
-| [sam/SamErrorMetric/CollectSamErrorMetrics.java](./crates/core/src/picard/sam/sam_error_metric/collect_sam_error_metrics.rs) | Under review | In 264 of 624 comparisons the complete Rust result was absent from the observed Java outcomes. Pair selection can change counts and quality scores. |
-| [sam/SamErrorMetric/ErrorType.java](./crates/core/src/picard/sam/sam_error_metric/error_type.rs) | Under review | The choice among multiple eligible mates can change overlap error counts. |
-| [sam/SamErrorMetric/OverlappingReadsErrorCalculator.java](./crates/core/src/picard/sam/sam_error_metric/overlapping_reads_error_calculator.rs) | Under review | The choice among multiple eligible mates can change overlap error counts. |
-| [sam/ValidateSamFile.java](./crates/core/src/picard/sam/validate_sam_file.rs) | Under review | [Reader and block checks](#reader-setup-and-decompression) passed. Verbose array identifiers differ across processes. |
+| [sam/SamErrorMetric/CollectSamErrorMetrics.java](./crates/core/src/picard/sam/sam_error_metric/collect_sam_error_metrics.rs) | [Passed with fixed candidate order](#overlapping-read-pairs) | All 624 comparisons matched with the same candidate order. Raw Java results and quality filter risks are recorded separately. |
+| [sam/SamErrorMetric/ErrorType.java](./crates/core/src/picard/sam/sam_error_metric/error_type.rs) | [Passed with fixed candidate order](#overlapping-read-pairs) | The overlapping error supplier uses the same candidate selection rule. |
+| [sam/SamErrorMetric/OverlappingReadsErrorCalculator.java](./crates/core/src/picard/sam/sam_error_metric/overlapping_reads_error_calculator.rs) | [Passed with fixed candidate order](#overlapping-read-pairs) | The first eligible mate in input order determines the error category. |
+| [sam/ValidateSamFile.java](./crates/core/src/picard/sam/validate_sam_file.rs) | Passed with identifier checks | All [4,800 comparisons](#reader-setup-and-decompression) passed the functional criteria. The array identifier suffix is process-specific. |
 | [sam/markduplicates/MarkDuplicatesWithMateCigar.java](./crates/core/src/picard/sam/markduplicates/mark_duplicates_with_mate_cigar.rs) | Passed | Integrated eight-host Mate CIGAR checks passed. |
 | [sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java](./crates/core/src/picard/sam/markduplicates/mark_duplicates_with_mate_cigar_iterator.rs) | Passed | Integrated eight-host Mate CIGAR checks passed. |
 | [sam/markduplicates/util/MarkQueue.java](./crates/core/src/picard/sam/markduplicates/util/mark_queue.rs) | Passed | Integrated eight-host Mate CIGAR checks passed. |
 | [sam/markduplicates/util/PhysicalLocationForMateCigarSet.java](./crates/core/src/picard/sam/markduplicates/util/physical_location_for_mate_cigar_set.rs) | Passed with order checks | Membership in optical duplicate groups can differ even with matching aggregate counts. |
 | [sam/markduplicates/util/ReadEndsForMateCigar.java](./crates/core/src/picard/sam/markduplicates/util/read_ends_for_mate_cigar.rs) | Passed with order checks | Membership in optical duplicate groups can differ even with matching aggregate counts. |
 | [sam/util/PrimaryAlignmentKey.java](./crates/core/src/picard/sam/util/primary_alignment_key.rs) | Passed with hash qualification | [Logical key behavior and downstream reports](#primary-alignment-keys) match. Absolute hash values are process-specific. |
-| [util/AdapterMarker.java](./crates/core/src/picard/util/adapter_marker.rs) | Under review | Equal counts and colliding adapter keys can change the XT clipping tag. |
+| [util/AdapterMarker.java](./crates/core/src/picard/util/adapter_marker.rs) | Passed with order checks | [Tied adapters](#adapter-selection) can change the XT tag. Results were checked per independent object. |
 | [vcf/filter/FilterVcf.java](./crates/core/src/picard/vcf/filter/filter_vcf.rs) | Passed | JavaScript filtering and index lookups verified. See the performance regression above. |

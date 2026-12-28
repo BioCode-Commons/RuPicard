@@ -334,6 +334,9 @@ pub struct IlluminaBasecallsToSam {
     pub MAX_RECORDS_IN_RAM: i32,
     pub TMP_DIR: Vec<PathBuf>,
     pub REFERENCE_SEQUENCE: Option<PathBuf>,
+    null_processors: bool,
+    null_sort: bool,
+    null_inline: bool,
     barcodeSamWriterMap: Writers,
     readStructure: Option<ReadStructure>,
     basecallsConverter: Option<BuiltBasecallsConverter<SAMRecordsForCluster>>,
@@ -393,6 +396,9 @@ impl Default for IlluminaBasecallsToSam {
             MAX_RECORDS_IN_RAM: SAMFileWriterImpl::getDefaultMaxRecordsInRam(),
             TMP_DIR: vec![std::env::temp_dir()],
             REFERENCE_SEQUENCE: None,
+            null_processors: false,
+            null_sort: false,
+            null_inline: false,
             barcodeSamWriterMap: Default::default(),
             readStructure: None,
             basecallsConverter: None,
@@ -401,7 +407,47 @@ impl Default for IlluminaBasecallsToSam {
     }
 }
 impl IlluminaBasecallsToSam {
+    // Delay each boxed argument's null failure until Java unboxes it. In
+    // particular, MATCH_BARCODES_INLINE is read after opening the writers.
+    #[doc(hidden)]
+    pub fn set_null_arguments(&mut self, processors: bool, sort: bool, inline: bool) {
+        self.null_processors = processors;
+        self.null_sort = sort;
+        self.null_inline = inline;
+    }
+
+    fn checked_sort(&self) -> JResult<bool> {
+        if self.null_sort {
+            return Err(fail(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"java.lang.Boolean.booleanValue()\" because \"this.SORT\" is null",
+            ));
+        }
+        Ok(self.SORT)
+    }
+
+    fn run_offset(millis: i64) -> i32 {
+        rupicard_jdk::java::util::date::local_offset_seconds(millis.div_euclid(1000))
+    }
+
+    #[doc(hidden)]
+    pub fn local_run_date(millis: i64) -> i64 {
+        // For a repeated wall time choose the later occurrence. For a gap
+        // apply the preceding offset, letting the time roll forward.
+        let offset = |t| i64::from(Self::run_offset(t)) * 1000;
+        let later = millis - offset(millis + 86_400_000);
+        if later + offset(later) == millis {
+            later
+        } else {
+            millis - offset(millis - 86_400_000)
+        }
+    }
+
     pub fn customCommandLineValidation(&mut self) -> Result<Option<Vec<String>>> {
+        if self.null_processors {
+            return Err(fail("java.lang.NullPointerException",
+                "Cannot invoke \"java.lang.Integer.intValue()\" because \"this.NUM_PROCESSORS\" is null").into());
+        }
         if self.NUM_PROCESSORS <= 0 {
             self.NUM_PROCESSORS = self
                 .NUM_PROCESSORS
@@ -423,7 +469,12 @@ impl IlluminaBasecallsToSam {
             m.push("BARCODE_PARAMS or LIBRARY_PARAMS is missing.  If READ_STRUCTURE contains a B (barcode) then either LIBRARY_PARAMS or BARCODE_PARAMS(deprecated) must be provided!".into());
         }
         if self.READ_GROUP_ID.is_none() {
-            let run = self.RUN_BARCODE.as_deref().ok_or_else(npe)?;
+            let run = self.RUN_BARCODE.as_deref().ok_or_else(|| {
+                fail(
+                    "java.lang.NullPointerException",
+                    "Cannot invoke \"String.length()\" because \"this.RUN_BARCODE\" is null",
+                )
+            })?;
             self.READ_GROUP_ID = Some(String::from_utf16_lossy(
                 &run.encode_utf16().take(5).collect::<Vec<_>>(),
             ));
@@ -481,8 +532,11 @@ impl IlluminaBasecallsToSam {
         }
         params.push((
             "DT".into(),
-            self.RUN_START_DATE
-                .map(|t| Iso8601Date::fromDate(t).toString()),
+            self.RUN_START_DATE.map(|t| {
+                Iso8601Date::fromDate(t)
+                    .withTimezoneOffset(Self::run_offset(t) / 60)
+                    .toString()
+            }),
         ));
         Ok(params)
     }
@@ -575,7 +629,12 @@ impl IlluminaBasecallsToSam {
         Ok(())
     }
     pub fn populateWritersFromLibraryParams(&mut self) -> Result<()> {
-        let path = self.LIBRARY_PARAMS.as_deref().ok_or_else(npe)?;
+        let path = self.LIBRARY_PARAMS.as_deref().ok_or_else(|| {
+            fail(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"java.nio.file.Path.getFileName()\" because \"path\" is null",
+            )
+        })?;
         let p = TabbedTextFileWithHeaderParser::file(path)?;
         let n = self
             .readStructure
@@ -659,7 +718,7 @@ impl IlluminaBasecallsToSam {
                 row.getField("SAMPLE_ALIAS")?,
                 row.getField("LIBRARY_NAME")?,
                 &params,
-                self.SORT,
+                self.checked_sort()?,
             )?;
             let mut map = self.barcodeSamWriterMap.borrow_mut();
             let bucket = |key: &Option<String>, size: usize| {
@@ -712,7 +771,7 @@ impl IlluminaBasecallsToSam {
                 self.SAMPLE_ALIAS.as_deref(),
                 self.LIBRARY_NAME.as_deref(),
                 &self.buildSamHeaderParameters(None)?,
-                self.SORT,
+                self.checked_sort()?,
             )?;
             let shared: SharedWriter<_> = Rc::new(RefCell::new(w));
             self.barcodeSamWriterMap
@@ -750,6 +809,10 @@ impl IlluminaBasecallsToSam {
             .withIgnoreUnexpectedBarcodes(self.IGNORE_UNEXPECTED_BARCODES)
             .withBclQualityEvaluationStrategy(Some(self.bclQualityEvaluationStrategy.clone()))
             .withMaxRecordsInRam(self.MAX_RECORDS_IN_RAM)?;
+        if self.null_inline {
+            return Err(fail("java.lang.NullPointerException",
+                "Cannot invoke \"java.lang.Boolean.booleanValue()\" because \"this.MATCH_BARCODES_INLINE\" is null").into());
+        }
         if self.MATCH_BARCODES_INLINE && demux {
             b.withBarcodeExtractor(Some(Rc::new(self.base.createBarcodeExtractor()?)))
                 .withBarcodesDir(None);

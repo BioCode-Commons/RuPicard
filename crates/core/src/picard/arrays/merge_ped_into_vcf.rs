@@ -16,7 +16,7 @@ use ruhtsjdk::htsjdk::{
             VariantContextBuilder, VariantContextUtils, writer::VariantContextWriterBuilder,
         },
         vcf::{
-            VCFEncoder, VCFFormatHeaderLine, VCFHeader, VCFHeaderLine, VCFHeaderLineType,
+            VCFConstants, VCFFormatHeaderLine, VCFHeader, VCFHeaderLine, VCFHeaderLineType,
             VCFInfoHeaderLine, VCFReader,
         },
     },
@@ -187,18 +187,33 @@ impl MergePedIntoVcf {
                 let original=context.getGenotypeByIndex(0)?
                     .ok_or("java.lang.NullPointerException: Cannot invoke \"htsjdk.variant.variantcontext.Genotype.getExtendedAttributes()\" because \"originalGenotype\" is null")?;
                 let mut attributes = original.getExtendedAttributes();
-                let codes = VCFEncoder::buildAlleleStrings(&context);
+                // Match VCFEncoder::buildAlleleStrings, including the no-call
+                // entry and last-index wins, without retaining mutable keys.
+                fn key(a: &Allele) -> (bool, &[u8]) {
+                    (a.isReference(), a.getDisplayBases())
+                }
+                let no_call = Allele::NO_CALL;
+                let mut codes = HashMap::with_capacity(context.getAlleles().len() + 1);
+                codes.insert(key(&no_call), VCFConstants::EMPTY_ALLELE.to_owned());
+                for (i, allele) in context.getAlleles().iter().enumerate() {
+                    codes.insert(key(allele), i.to_string());
+                }
                 let pair = calls.getAlleles(id).ok_or_else(|| {
                     format!("picard.PicardException: No zCall alleles found for snp {id}")
                 })?;
                 let alleles = Self::buildNewAllelesFromZCall(pair, context.getAttributes())?;
-                let encode = |a: &Allele| codes.get(a).map_or("null", String::as_str);
+                fn encode<'m>(
+                    codes: &'m HashMap<(bool, &[u8]), String>,
+                    a: &'m Allele,
+                ) -> &'m str {
+                    codes.get(&key(a)).map_or("null", String::as_str)
+                }
                 let old = |index| {
                     original
                         .getAllele(index)
                         .map_err(|e| format!("{}: {e}", e.className()))
                 };
-                let autocall = format!("{}/{}", encode(old(0)?), encode(old(1)?));
+                let autocall = format!("{}/{}", encode(&codes, old(0)?), encode(&codes, old(1)?));
                 // The Java decoder uses GenotypeBuilder.NO_ATTRIBUTES for
                 // genotypes without extended fields. Its unmodifiable map
                 // rejects the first put after both old alleles were evaluated.
@@ -206,7 +221,7 @@ impl MergePedIntoVcf {
                     return Err("java.lang.UnsupportedOperationException".into());
                 }
                 attributes.insert("GTA".to_owned(), autocall.into());
-                let zcall = format!("{}/{}", encode(&alleles[0]), encode(&alleles[1]));
+                let zcall = format!("{}/{}", encode(&codes, &alleles[0]), encode(&codes, &alleles[1]));
                 attributes.insert("GTZ".to_owned(), zcall.into());
                 let sample = original
                     .getSampleName()

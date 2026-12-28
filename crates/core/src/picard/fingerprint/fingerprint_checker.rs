@@ -23,15 +23,17 @@ use std::{cell::Cell, cmp::Ordering, collections::HashSet};
 struct GroupKey<'a> {
     first: usize,
     hash: i32,
-    identity_tie: &'a Cell<bool>,
+    identity_tie: Option<&'a Cell<bool>>,
 }
 impl GraphKey for GroupKey<'_> {
     fn graph_hash(&self) -> i32 {
         self.hash
     }
     fn graph_compare(&self, other: &Self) -> Ordering {
-        if self.first != other.first {
-            self.identity_tie.set(true);
+        if self.first != other.first
+            && let Some(tie) = self.identity_tie
+        {
+            tie.set(true);
         }
         self.first.cmp(&other.first)
     }
@@ -54,7 +56,7 @@ pub fn read_group_order(groups: &[SAMReadGroupRecord], file: Option<Text>) -> (V
             keys.push(GroupKey {
                 first,
                 hash,
-                identity_tie: &tie,
+                identity_tie: Some(&tie),
             });
         }
     }
@@ -68,6 +70,40 @@ pub fn read_group_order(groups: &[SAMReadGroupRecord], file: Option<Text>) -> (V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tree_bin_preserves_distinct_ids_and_replaces_equal_keys() {
+        let mut map = IdMap::default();
+        let mut expected = Vec::new();
+        let mut groups = Vec::new();
+        for i in 0..16 {
+            // Each pair has the same String.hashCode(), as do all concatenations.
+            let library = (0..4)
+                .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
+                .collect::<String>();
+            let mut group = SAMReadGroupRecord::new(i.to_string());
+            group.setPlatformUnit(Some("unit.1"));
+            group.setLibrary(Some(&library));
+            let id = Id::from_group(Some(&group), None).unwrap();
+            let fp = Rc::new(FP::new(None, None, None));
+            assert_eq!(map.put(id, fp.clone()), i);
+            expected.push(fp);
+            groups.push(group);
+        }
+        let (order, tie) = read_group_order(&groups, None);
+        assert!(tie);
+        let first = map.entries[0].0.clone();
+        expected[0] = Rc::new(FP::new(None, None, None));
+        assert_eq!(map.put(first.borrow().clone(), expected[0].clone()), 0);
+        let entries = map.values().unwrap();
+        assert_eq!(entries.len(), 16);
+        for (index, (id, fingerprint)) in order.into_iter().zip(entries) {
+            assert!(Rc::ptr_eq(&fingerprint, &expected[index]));
+            if index == 0 {
+                assert!(Rc::ptr_eq(&id, &first));
+            }
+        }
+    }
+
     #[test]
     fn order_retains_first_key() {
         let mut a = SAMReadGroupRecord::new("a");
@@ -335,7 +371,6 @@ impl IdMap {
         i
     }
     fn values(self) -> NativeResult<ReadGroupMap> {
-        let tie = Cell::new(false);
         let keys: Vec<_> = self
             .entries
             .iter()
@@ -343,15 +378,13 @@ impl IdMap {
             .map(|(first, (id, _))| GroupKey {
                 first,
                 hash: id.borrow().hashCode(),
-                identity_tie: &tie,
+                identity_tie: None,
             })
             .collect();
         let order = map_order(&keys);
-        if tie.get() {
-            return Err(
-                "VM-specific identity ordering in a tree bin of distinct fingerprint IDs".into(),
-            );
-        }
+        // A full-hash collision can change Java's iteration order, but does
+        // not invalidate the map. Keep all distinct keys and the existing
+        // encounter-index tie break used by read_group_order.
         Ok(order.into_iter().map(|i| self.entries[i].clone()).collect())
     }
 }
@@ -1187,7 +1220,6 @@ impl FingerprintChecker {
         while capacity < MAXIMUM_CAPACITY && out.entries.len() >= capacity - (capacity >> 2) {
             capacity *= 2;
         }
-        let tie = Cell::new(false);
         let keys: Vec<_> = out
             .entries
             .iter()
@@ -1197,16 +1229,13 @@ impl FingerprintChecker {
                 GroupKey {
                     first,
                     hash: super::fingerprint::spread(spread),
-                    identity_tie: &tie,
+                    identity_tie: None,
                 }
             })
             .collect();
         let order = map_order_with_capacity(&keys, capacity);
-        if tie.get() {
-            return Err(
-                "VM-specific identity ordering in a concurrent fingerprint tree bin".into(),
-            );
-        }
+        // ConcurrentHashMap.putAll also accepts distinct IDs with equal
+        // hashes. Its iteration order is not an error condition.
         Ok(order.into_iter().map(|i| out.entries[i].clone()).collect())
     }
 }

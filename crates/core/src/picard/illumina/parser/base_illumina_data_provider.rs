@@ -291,7 +291,6 @@ impl BaseIlluminaDataProvider {
 mod tests {
     use super::super::{bcl_data::BclData, read_structure::ReadStructure};
     use super::*;
-    use std::rc::Rc;
 
     fn provider() -> BaseIlluminaDataProvider {
         let reads = ReadStructure::parse(Some("2T1S1B")).unwrap();
@@ -327,9 +326,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.class, "java.lang.ArrayIndexOutOfBoundsException");
         let read = cluster.get_read(0).unwrap().unwrap();
-        assert!(Rc::ptr_eq(
-            &read.borrow().get_bases().unwrap(),
-            source.bases.borrow()[0].as_ref().unwrap()
+        assert!(std::ptr::eq(
+            read.borrow().get_bases().unwrap().borrow(),
+            source.bases.borrow()[0].as_ref().unwrap().borrow()
         ));
     }
     #[test]

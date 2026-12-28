@@ -82,7 +82,7 @@ fn index_read(cluster: &ClusterData, index: i32) -> JResult<SharedRead> {
 fn fastq(read: &ReadData) -> JResult<String> {
     let bytes = read.get_qualities();
     let scores = bytes.as_ref().map(|b| b.borrow());
-    SAMUtils::phredToFastq(scores.as_ref().map(|q| q.as_slice()))
+    SAMUtils::phredToFastq(scores)
         .map(|value| value.unwrap_or_else(|| "null".into()))
         .map_err(|e| failure(e.className(), e.getMessage()))
 }
@@ -194,9 +194,10 @@ impl ClusterDataToSamConverter {
         let mut sam = SAMRecord::new(None);
         sam.setReadName(read_name);
         let data = read_data.ok_or_else(|| null(r#"Cannot invoke "picard.illumina.parser.ReadData.getBases()" because "readData" is null"#))?;
-        // RuHTSJDK takes owned arrays. A distinct empty array is not its SAM sentinel.
-        sam.setReadBasesArray(data.get_bases().map(|v| v.borrow().clone()));
-        sam.setBaseQualitiesArray(data.get_qualities().map(|v| v.borrow().clone()));
+        // Share the original Java arrays, including the case where both
+        // fields alias one buffer. Replacing a field detaches only that field.
+        sam.setReadBasesBuffer(data.get_bases().map(|v| v.buffer()));
+        sam.setBaseQualitiesBuffer(data.get_qualities().map(|v| v.buffer()));
         sam.setReadPairedFlag(self.is_paired_end);
         sam.setReadUnmappedFlag(true);
         sam.setReadFailsVendorQualityCheckFlag(!is_pf);
@@ -300,7 +301,7 @@ impl ClusterDataToSamConverter {
                     null(r#"Cannot read the array length because "bytes" is null"#)
                 })?;
                 indexes.push(Self::convertMissingToNoCall(&String::from_utf8_lossy(
-                    &bases.borrow(),
+                    bases.borrow(),
                 )));
                 qualities.push(fastq(&read)?);
             }
@@ -371,7 +372,7 @@ impl ClusterDataToSamConverter {
                 Ok(index_read(cluster, index)?
                     .borrow()
                     .get_bases()
-                    .map(|b| b.borrow().clone()))
+                    .map(|b| b.borrow().to_vec()))
             })
             .collect()
     }

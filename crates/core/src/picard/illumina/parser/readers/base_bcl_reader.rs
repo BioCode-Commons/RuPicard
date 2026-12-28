@@ -2,7 +2,10 @@
 #![allow(non_snake_case)]
 
 use super::{
-    super::{bcl_data::BclData, read_data::SharedBytes, read_structure::SharedInts},
+    super::{
+        bcl_data::BclData, illumina_data::SharedRows, read_data::SharedBytes,
+        read_structure::SharedInts,
+    },
     bcl_quality_evaluation_strategy::BclQualityEvaluationStrategy,
     m_map_backed_iterator_factory::{absolute_path, file_path},
 };
@@ -201,12 +204,34 @@ impl BaseBclReader {
     // the RHS. The final byte array's null/bounds checks come after the RHS.
     #[inline]
     fn store(
-        row: &Option<SharedBytes>,
+        rows: &SharedRows,
+        read: i32,
         cycle: i32,
-        value: u8,
+        value: impl FnOnce() -> JResult<u8>,
         diagnostic: &'static str,
     ) -> JResult<()> {
-        let mut bytes = row.as_ref().ok_or_else(|| null(diagnostic))?.borrow_mut();
+        // Use the in-place array during initial loading. Cloning its handle
+        // for every cycle would publish an entire version per byte written.
+        // A caller can hold a read borrow of the outer row table: in that
+        // case an edit through a temporary handle must remain observable.
+        let mut table;
+        let mut shared;
+        let row = if let Ok(rows) = rows.try_borrow_mut() {
+            table = rows;
+            let len = table.len();
+            table
+                .get_mut(read as usize)
+                .ok_or_else(|| bounds(read, len))?
+        } else {
+            let table = rows.borrow();
+            shared = table
+                .get(read as usize)
+                .ok_or_else(|| bounds(read, table.len()))?
+                .clone();
+            &mut shared
+        };
+        let value = value()?;
+        let mut bytes = row.as_mut().ok_or_else(|| null(diagnostic))?.borrow_mut();
         let len = bytes.len();
         *bytes
             .get_mut(cycle as usize)
@@ -223,17 +248,16 @@ impl BaseBclReader {
     ) -> JResult<&BclData> {
         let data = bclData
             .ok_or_else(|| null(r#"Cannot read field "bases" because "bclData" is null"#))?;
-        let bases = data.bases.borrow();
-        let row = bases
-            .get(read as usize)
-            .ok_or_else(|| bounds(read, bases.len()))?;
-        let base = *BCL_BASE_LOOKUP
-            .get(byteToDecode as usize)
-            .ok_or_else(|| bounds(byteToDecode, 256))?;
         Self::store(
-            row,
+            &data.bases,
+            read,
             cycle,
-            base,
+            || {
+                BCL_BASE_LOOKUP
+                    .get(byteToDecode as usize)
+                    .copied()
+                    .ok_or_else(|| bounds(byteToDecode, 256))
+            },
             r#"Cannot store to byte/boolean array because "bclData.bases[read]" is null"#,
         )?;
         Ok(data)
@@ -248,20 +272,19 @@ impl BaseBclReader {
         byteToDecode: i32,
     ) -> JResult<()> {
         let data = Self::write_base(bclData, read, cycle, byteToDecode)?;
-        let qualities = data.qualities.borrow();
-        let row = qualities
-            .get(read as usize)
-            .ok_or_else(|| bounds(read, qualities.len()))?;
-        let strategy=self.bclQualityEvaluationStrategy.as_ref().ok_or_else(||null(concat!(
+        Self::store(
+            &data.qualities,
+            read,
+            cycle,
+            || {
+                let strategy=self.bclQualityEvaluationStrategy.as_ref().ok_or_else(||null(concat!(
             r#"Cannot invoke "picard.illumina.parser.readers.BclQualityEvaluationStrategy."#,
             r#"reviseAndConditionallyLogQuality(byte)" because "this.bclQualityEvaluationStrategy" is null"#
         )))?;
-        let quality =
-            strategy.reviseAndConditionallyLogQuality(BCL_QUAL_LOOKUP[byteToDecode as usize]);
-        Self::store(
-            row,
-            cycle,
-            quality as u8,
+                let quality = strategy
+                    .reviseAndConditionallyLogQuality(BCL_QUAL_LOOKUP[byteToDecode as usize]);
+                Ok(quality as u8)
+            },
             r#"Cannot store to byte/boolean array because "bclData.qualities[read]" is null"#,
         )
     }
@@ -276,27 +299,26 @@ impl BaseBclReader {
         cycleData: Option<&CycleData>,
     ) -> JResult<()> {
         let data = Self::write_base(bclData, read, cycle, byteToDecode)?;
-        let qualities = data.qualities.borrow();
-        let row = qualities
-            .get(read as usize)
-            .ok_or_else(|| bounds(read, qualities.len()))?;
-        let quality = if byteToDecode == 0 {
-            MIN_QUALITY
-        } else {
-            let cycleData = cycleData.ok_or_else(|| {
-                null(r#"Cannot read field "qualityBins" because "cycleData" is null"#)
-            })?;
-            let bins=cycleData.qualityBins.as_ref().ok_or_else(||null(
-                r#"Cannot load from byte/boolean array because "cycleData.qualityBins" is null"#))?.borrow();
-            let index = byteToDecode >> 2;
-            *bins
-                .get(index as usize)
-                .ok_or_else(|| bounds(index, bins.len()))?
-        };
         Self::store(
-            row,
+            &data.qualities,
+            read,
             cycle,
-            quality,
+            || {
+                let quality = if byteToDecode == 0 {
+                    MIN_QUALITY
+                } else {
+                    let cycleData = cycleData.ok_or_else(|| {
+                        null(r#"Cannot read field "qualityBins" because "cycleData" is null"#)
+                    })?;
+                    let bins=cycleData.qualityBins.as_ref().ok_or_else(||null(
+                r#"Cannot load from byte/boolean array because "cycleData.qualityBins" is null"#))?.borrow();
+                    let index = byteToDecode >> 2;
+                    *bins
+                        .get(index as usize)
+                        .ok_or_else(|| bounds(index, bins.len()))?
+                };
+                Ok(quality)
+            },
             r#"Cannot store to byte/boolean array because "bclData.qualities[read]" is null"#,
         )
     }
@@ -614,6 +636,26 @@ mod tests {
     }
 
     #[test]
+    fn decode_updates_saved_handles_with_or_without_a_borrowed_table() {
+        let reader = BaseBclReader::new(
+            Some(lengths(&[2])),
+            Some(Arc::new(BclQualityEvaluationStrategy::new(2))),
+        )
+        .unwrap();
+        let data = BclData::new(Some(&[2])).unwrap();
+        let bases = data.bases.borrow()[0].as_ref().unwrap().clone();
+        let qualities = data.qualities.borrow()[0].as_ref().unwrap().clone();
+        reader.decodeBasecall(Some(&data), 0, 0, 40).unwrap();
+        let rows = data.bases.borrow();
+        let scores = data.qualities.borrow();
+        reader.decodeBasecall(Some(&data), 0, 1, 45).unwrap();
+        assert_eq!(bases.borrow(), b"AC");
+        assert_eq!(qualities.borrow(), &[10, 11]);
+        assert_eq!(rows[0].as_ref().unwrap().borrow(), bases.borrow());
+        assert_eq!(scores[0].as_ref().unwrap().borrow(), qualities.borrow());
+    }
+
+    #[test]
     fn borrowed_lengths_and_initial_cycle_arrays() {
         let lens = lengths(&[3, -1, 2]);
         let mut reader = BaseBclReader::withoutStrategy(Some(lens.clone())).unwrap();
@@ -649,7 +691,7 @@ mod tests {
         }
         let bases = data.bases.borrow();
         let qualities = data.qualities.borrow();
-        assert_eq!(bases[0].as_ref().unwrap().borrow().as_slice(), &[0]);
+        assert_eq!(bases[0].as_ref().unwrap().borrow(), &[0]);
         let bases = bases[1].as_ref().unwrap().borrow();
         let qualities = qualities[1].as_ref().unwrap().borrow();
         for code in 0..256 {
@@ -692,7 +734,7 @@ mod tests {
     #[test]
     fn binned_no_call_and_live_quality_bins_keep_unsigned_bytes() {
         let tile = Rc::new(TileData::new(1101, -3, 21, 17, 1i64 << 44));
-        let bins = Rc::new(RefCell::new(vec![0; 64]));
+        let mut bins = crate::picard::illumina::parser::read_data::SharedBytes::new(vec![0; 64]);
         let metadata = CycleData::new(
             -1,
             -2,
@@ -723,19 +765,17 @@ mod tests {
         reader
             .decodeQualityBinnedBasecall(Some(&data), 0, 1, 255, Some(&metadata))
             .unwrap();
+        assert_eq!(data.bases.borrow()[0].as_ref().unwrap().borrow(), b"NT");
         assert_eq!(
-            data.bases.borrow()[0].as_ref().unwrap().borrow().as_slice(),
-            b"NT"
-        );
-        assert_eq!(
-            data.qualities.borrow()[0]
-                .as_ref()
-                .unwrap()
-                .borrow()
-                .as_slice(),
+            data.qualities.borrow()[0].as_ref().unwrap().borrow(),
             &[2, 255]
         );
-        bins.borrow_mut().truncate(3);
+        // A Java byte array has a fixed length. Supply separate cycle
+        // metadata with three bins to exercise the same bounds error.
+        let short = crate::picard::illumina::parser::read_data::SharedBytes::new(
+            bins.borrow()[..3].to_vec(),
+        );
+        let metadata = CycleData::new(-1, -2, 2, 2, 1, Some(short), 1, Some(tile.clone()), true);
         assert_eq!(
             reader
                 .decodeQualityBinnedBasecall(Some(&data), 0, 1, 248, Some(&metadata))
