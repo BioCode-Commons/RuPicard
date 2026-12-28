@@ -39,7 +39,9 @@ pub trait AlignmentProvider {
             &mut RecordStream<'_>,
             &Dictionary,
         ) -> NativeResult<()>;
-    fn ignoreAlignment(&self, sam: &Read) -> NativeResult<bool>;
+    fn ignoreAlignment(&self, _sam: &Read) -> NativeResult<bool> {
+        Ok(false)
+    }
     fn isContaminant(&self, _hits: &HitsForInsert) -> NativeResult<bool> {
         Ok(false)
     }
@@ -966,5 +968,42 @@ impl AbstractAlignmentMerger {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DefaultFilter;
+    impl AlignmentProvider for DefaultFilter {
+        fn getDictionaryForMergedBam(&self, aligned: &Dictionary) -> NativeResult<Dictionary> {
+            Ok(aligned.clone())
+        }
+
+        fn getQuerynameSortedAlignedRecords<F>(
+            &self,
+            _base: &mut AbstractAlignmentMerger,
+            _visit: F,
+        ) -> NativeResult<()>
+        where
+            F: FnOnce(
+                &mut AbstractAlignmentMerger,
+                &mut RecordStream<'_>,
+                &Dictionary,
+            ) -> NativeResult<()>,
+        {
+            panic!("the default filter must not read another alignment")
+        }
+    }
+
+    #[test]
+    fn default_provider_keeps_alignments() {
+        let mut read = Read::new(None);
+        for flags in [0, 4, 256, 512, 1024, 2048, 2064] {
+            read.setFlags(flags);
+            assert!(!DefaultFilter.ignoreAlignment(&read).unwrap());
+            assert_eq!(read.getFlags(), flags);
+        }
     }
 }
