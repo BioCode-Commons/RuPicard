@@ -161,10 +161,12 @@ module	hipparchus	third_party/Hipparchus/src/org/hipparchus/util/ContinuedFracti
 module	lapack	third_party/LAPACK/src/dbdsqr.rs	LAPACK
 module	lapack	third_party/LAPACK/src/dgebd2.rs	LAPACK
 module	lapack	third_party/LAPACK/src/dgesdd.rs	LAPACK
+module	lapack	third_party/LAPACK/src/dlaed6.rs	LAPACK
 module	lapack	third_party/LAPACK/src/dlamrg.rs	LAPACK
 module	lapack	third_party/LAPACK/src/dlapy2.rs	LAPACK
 module	lapack	third_party/LAPACK/src/dlasd0.rs	LAPACK
 module	lapack	third_party/LAPACK/src/dlasd2.rs	LAPACK
+module	lapack	third_party/LAPACK/src/dlasd5.rs	LAPACK
 module	lapack	third_party/LAPACK/src/dlasdq.rs	LAPACK
 module	lapack	third_party/LAPACK/src/dlasdt.rs	LAPACK
 module	lapack	third_party/LAPACK/src/rotations.rs	LAPACK
