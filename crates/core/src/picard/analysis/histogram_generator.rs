@@ -195,12 +195,33 @@ impl HistogramGenerator {
         rec: &SAMRecord,
         qualities: &[u8],
     ) -> Result<(), ReadError> {
+        self.accumulate::<MEAN_ONLY>(qualities, rec.getReadNegativeStrandFlag(), || {
+            Ok(rec.getReadPairedFlag() && rec.getSecondOfPairFlag()?)
+        })
+    }
+    pub(super) fn projected_mean(
+        &mut self,
+        qualities: &[u8],
+        reverse: bool,
+        second: bool,
+    ) -> JResult<()> {
+        self.accumulate::<true>(qualities, reverse, || Ok(second))
+            .map_err(|e| match e {
+                ReadError::Record(e) => record_error(e),
+                ReadError::Bounds(i, n) => bounds(i, n),
+            })
+    }
+    fn accumulate<const MEAN_ONLY: bool>(
+        &mut self,
+        qualities: &[u8],
+        reverse: bool,
+        second: impl FnOnce() -> Result<bool, ReadError>,
+    ) -> Result<(), ReadError> {
         self.recordsCount = self.recordsCount.wrapping_add(1);
         let len = qualities.len();
-        let reverse = rec.getReadNegativeStrandFlag();
         self.ensureArraysBigEnough((len as i32).wrapping_add(1))
             .map_err(|_| ReadError::Bounds(len as i32, i32::MAX as usize))?;
-        let second = len != 0 && rec.getReadPairedFlag() && rec.getSecondOfPairFlag()?;
+        let second = len != 0 && second()?;
         let a = &mut *self.0;
         let (totals, probs, counts) = if second {
             (

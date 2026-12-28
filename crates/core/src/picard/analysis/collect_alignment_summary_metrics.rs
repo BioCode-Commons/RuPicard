@@ -23,6 +23,7 @@
  */
 
 #![allow(non_snake_case)]
+use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProjection};
 use super::{
     alignment_summary_metrics_collector::{
         AlignmentSummaryMetricsCollector, IndividualAlignmentSummaryMetricsCollector,
@@ -135,7 +136,29 @@ impl CollectAlignmentSummaryMetrics<'_> {
         file.addHistogram(Histogram::copyOf(readHistogram));
     }
 }
+impl PackedCollector for CollectAlignmentSummaryMetrics<'_> {
+    fn needs_alignment(&self) -> bool {
+        true
+    }
+    fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()> {
+        let pair = read.alignment.ok_or("Missing projected alignment")?;
+        let all = self
+            .collector
+            .as_ref()
+            .and_then(|c| c.levels.only_all_reads())
+            .ok_or("Missing all-reads collector")?;
+        all.borrow_mut().accept_aligned_pair(read, pair);
+        Ok(())
+    }
+}
 impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
+    fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
+        if !self.COLLECT_ALIGNMENT_INFORMATION {
+            return None;
+        }
+        self.collector.as_ref()?.levels.only_all_reads()?;
+        Some(QualityProjection { collector: self })
+    }
     fn setup(&mut self, header: &SAMFileHeader, _input: &str) -> NativeResult<()> {
         IOUtil::assertFileIsWritable(self.OUTPUT)?;
         if let Some(path) = self.HISTOGRAM_FILE {

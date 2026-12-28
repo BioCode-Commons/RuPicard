@@ -18,7 +18,7 @@ use crate::picard::{
     },
     util::math_util::divide,
 };
-use ruhtsjdk::htsjdk::samtools::util::{CoordMath, Histogram, SequenceUtil as Seq};
+use ruhtsjdk::htsjdk::samtools::util::{CoordMath, Histogram, HistogramKey, SequenceUtil as Seq};
 use ruhtsjdk::htsjdk::samtools::{AlignmentBlock, CigarOperator as Op, SAMRecord, SAMTagValue};
 use ruhtsjdk::htsjdk::samtools::{
     Cigar, SAMReadGroupRecord, SAMRecordError, metrics::MetricsFile, reference::ReferenceSequence,
@@ -30,6 +30,27 @@ use super::single_pass_sam_program::PendingMetrics;
 
 const MAPPING_QUALITY_THRESHOLD: i32 = 20;
 const BASE_QUALITY_THRESHOLD: i8 = 20;
+
+// Called only with checked, unexposed BAM bases. The count and read-name
+// length come from the retained BAM header. All other cases still use
+// SAMRecord's checked decoder, including clipping and malformed opcodes.
+fn pending_alignment_length(record: &SAMRecord, length: usize) -> Option<i32> {
+    if record.getCigarLength().ok()? != 1 {
+        return None;
+    }
+    let name = usize::try_from(record.getReadNameLength().ok()?).ok()?;
+    let words = record
+        .getVariableBinaryRepresentation()?
+        .get(name.checked_add(1)?..)?;
+    single_match_length(words, length)
+}
+
+fn single_match_length(words: &[u8], length: usize) -> Option<i32> {
+    let word = u32::from_le_bytes(*words.first_chunk::<4>()?);
+    let len = word >> 4;
+    // BAM opcodes M, = and X consume the same number of read and reference bases.
+    (matches!(word & 15, 0 | 7 | 8) && len != 0 && len as usize == length).then_some(len as i32)
+}
 
 fn exception(class: &'static str, message: impl Into<String>) -> JavaException {
     JavaException {
@@ -200,6 +221,56 @@ impl GroupAlignmentSummaryMetricsPerUnitMetricCollector {
             pairCollector: make(Category::PAIR),
         }
     }
+    // The projected iterator has checked a mapped, QC-passing proper pair
+    // with one M, a nonzero mapping quality and no noise or split-read tag.
+    // This path requires the all-reads collector and no reference sequence.
+    pub(super) fn accept_aligned_pair(
+        &mut self,
+        input: &super::single_pass_sam_program::PackedQuality<'_>,
+        pair: ruhtsjdk::htsjdk::samtools::MetricAlignment,
+    ) {
+        let end = if input.second {
+            &mut self.secondOfPairCollector
+        } else {
+            &mut self.firstOfPairCollector
+        };
+        let options = &end.options;
+        let length = input.qualities.len() as i32;
+        let high = pair.mapping_quality >= MAPPING_QUALITY_THRESHOLD;
+        let candidate = pair
+            .mate_quality
+            .is_none_or(|mq| mq >= MAPPING_QUALITY_THRESHOLD && high);
+        let read = ReadCounts {
+            total: true,
+            pass: true,
+            length: Some(length),
+            unclipped: Some(length),
+            aligned: true,
+            positive: !input.reverse,
+            in_pair: true,
+            chimera_candidate: candidate,
+            chimeric: candidate
+                && (pair.insert_size.wrapping_abs() > options.maxInsertSize
+                    || !options
+                        .expectedOrientations
+                        .contains(&input.orientation(pair))),
+            ..ReadCounts::default()
+        };
+        let mut quality = QualityCounts {
+            hq_reads: i64::from(high),
+            mismatches: Some((0, 0)),
+            ..QualityCounts::default()
+        };
+        quality.add_unreferenced_counts(length as i64, input.qualities, high);
+        if super::single_pass_sam_program::may_have_no_calls(input.packed) {
+            quality.packed_no_calls(input.packed, input.reverse, length);
+        }
+        end.apply_read(&read);
+        end.apply_quality(&quality);
+        self.pairCollector.apply_read(&read);
+        self.pairCollector.apply_quality(&quality);
+    }
+
     pub(super) fn accept_borrowed(
         &mut self,
         read: &MetricsRead<'_>,
@@ -308,13 +379,114 @@ struct QualityCounts {
     indels: i64,
 }
 
+impl QualityCounts {
+    fn no_calls(&mut self, read: &[u8], reverse: bool, full_length: i32) {
+        // BAD_CYCLES is indexed within the block, with strand-relative
+        // coordinates measured against the length of the complete read.
+        if read
+            .iter()
+            .fold(false, |seen, &base| seen | Seq::isNoCall(base))
+        {
+            for (i, &base) in read.iter().enumerate() {
+                if Seq::isNoCall(base) {
+                    self.bad_cycles
+                        .push(CoordMath::getCycle(reverse, full_length, i as i32));
+                }
+            }
+        }
+    }
+
+    fn add_unreferenced_block(
+        &mut self,
+        read: &[u8],
+        quals: &[u8],
+        high: bool,
+        reverse: bool,
+        full_length: i32,
+    ) {
+        self.add_unreferenced_counts(read.len() as i64, quals, high);
+        self.no_calls(read, reverse, full_length);
+    }
+
+    fn packed_no_calls(&mut self, packed: &[u8], reverse: bool, length: i32) {
+        for (index, &byte) in packed.iter().enumerate() {
+            let offset = (index * 2) as i32;
+            if byte >> 4 == 15 {
+                self.bad_cycles
+                    .push(CoordMath::getCycle(reverse, length, offset));
+            }
+            if byte & 15 == 15 && offset + 1 < length {
+                self.bad_cycles
+                    .push(CoordMath::getCycle(reverse, length, offset + 1));
+            }
+        }
+    }
+
+    fn add_unreferenced_counts(&mut self, size: i64, quals: &[u8], high: bool) {
+        self.aligned += size;
+        self.non_bisulfite += size;
+        if high {
+            self.hq_aligned += size;
+            self.hq_non_bisulfite += size;
+            for chunk in quals.chunks(255) {
+                self.q20 += i64::from(
+                    chunk
+                        .iter()
+                        .map(|&v| u8::from(v as i8 >= BASE_QUALITY_THRESHOLD))
+                        .sum::<u8>(),
+                );
+            }
+        }
+    }
+}
+
+// Lengths and mismatch counts typically repeat across many reads. Keep
+// the first key in a local bin until a caller can observe the histogram.
+// Every update remains an individual f64 addition in input order.
+struct PrivateHistogram<K: HistogramKey> {
+    bins: Histogram<K>,
+    state: BinState<K>,
+}
+
+enum BinState<K> {
+    Empty,
+    First(K, f64),
+    Shared,
+}
+
+impl<K: HistogramKey + Copy + Eq> PrivateHistogram<K> {
+    fn new(bins: Histogram<K>) -> Self {
+        Self {
+            bins,
+            state: BinState::Empty,
+        }
+    }
+
+    fn increment(&mut self, key: K) {
+        match &mut self.state {
+            BinState::First(id, count) if *id == key => *count += 1.0,
+            BinState::Empty => self.state = BinState::First(key, 1.0),
+            _ => self.bins.increment(key),
+        }
+    }
+
+    fn expose(&mut self) -> &mut Histogram<K> {
+        // Histogram::copyOf shares existing bin values. After the first
+        // observation, all increments must immediately update those values.
+        if let BinState::First(id, count) = std::mem::replace(&mut self.state, BinState::Shared) {
+            self.bins.incrementBy(id, count);
+        }
+        &mut self.bins
+    }
+}
+
 pub struct IndividualAlignmentSummaryMetricsCollector {
     options: Rc<AlignmentOptions>,
     metrics: AlignmentSummaryMetrics,
-    readLengthHistogram: Histogram<i32>,
-    alignedReadLengthHistogram: Histogram<i32>,
-    mismatchHistogram: Histogram<i64>,
-    hqMismatchHistogram: Histogram<i64>,
+    readLengthHistogram: PrivateHistogram<i32>,
+    alignedReadLengthHistogram: PrivateHistogram<i32>,
+    mismatchHistogram: PrivateHistogram<i64>,
+    hqMismatchHistogram: PrivateHistogram<i64>,
     badCycleHistogram: Histogram<i32>,
     numPositiveStrand: i64,
     chimeras: i64,
@@ -344,10 +516,16 @@ impl IndividualAlignmentSummaryMetricsCollector {
         Self {
             options,
             metrics,
-            readLengthHistogram: Histogram::withLabels("count", "readLength"),
-            alignedReadLengthHistogram: Histogram::withLabels("count", "alignedReadLength"),
-            mismatchHistogram: Histogram::new(),
-            hqMismatchHistogram: Histogram::new(),
+            readLengthHistogram: PrivateHistogram::new(Histogram::withLabels(
+                "count",
+                "readLength",
+            )),
+            alignedReadLengthHistogram: PrivateHistogram::new(Histogram::withLabels(
+                "count",
+                "alignedReadLength",
+            )),
+            mismatchHistogram: PrivateHistogram::new(Histogram::new()),
+            hqMismatchHistogram: PrivateHistogram::new(Histogram::new()),
             badCycleHistogram: Histogram::new(),
             numPositiveStrand: 0,
             chimeras: 0,
@@ -387,36 +565,53 @@ impl IndividualAlignmentSummaryMetricsCollector {
         read.noise = tags.is_none() && Self::isNoiseRead(record)?;
         let bases = tags.and_then(|t| t.bases).or_else(|| record.getReadBases());
         read.length = Some(bases.unwrap_or_default().len() as i32);
-        let cigar = record.getCigar().map_err(record_error)?;
-        // A lone M, = or X consumes both sequences and has no indels or
-        // clips. Keep its block on the stack instead of building a Vec.
-        if let [element] = cigar.getCigarElements()
-            && element.getOperator().isAlignment()
-        {
-            read.unclipped = Some(element.getLength());
-            read.adapter = self.options.adapterUtility.isAdapter(Some(record))?;
-            if record.getReadUnmappedFlag() {
-                return Ok(());
-            }
-            read.single_alignment = Some(AlignmentBlock::new(
-                1,
-                record.getAlignmentStart(),
-                element.getLength(),
-            ));
+        // Only fully checked, single-operation BAM alignments arrive with
+        // a known span. Keep the decoded path for SAM, CRAM and mixed CIGARs.
+        enum Shape<'a> {
+            Aligned(i32),
+            Other(&'a Cigar),
+        }
+        let known_span = tags
+            .and_then(|t| t.bases)
+            .and_then(|b| pending_alignment_length(record, b.len()));
+        let shape = if let Some(length) = known_span {
+            Shape::Aligned(length)
         } else {
-            read.unclipped = Some(Self::getUnclippedBaseCount(cigar));
-            read.adapter = self.options.adapterUtility.isAdapter(Some(record))?;
-            read.hard = AlignmentSummaryMetricsCollector::getTotalCigarOperatorCount(cigar, Op::H);
-            if record.getReadUnmappedFlag() {
-                return Ok(());
+            let cigar = record.getCigar().map_err(record_error)?;
+            match cigar.getCigarElements() {
+                [element] if element.getOperator().isAlignment() => {
+                    Shape::Aligned(element.getLength())
+                }
+                _ => Shape::Other(cigar),
             }
-            read.soft = AlignmentSummaryMetricsCollector::getTotalCigarOperatorCount(cigar, Op::S);
-            let three = AlignmentSummaryMetricsCollector::get3PrimeSoftClippedBases(
-                cigar,
-                record.getReadNegativeStrandFlag(),
-            );
-            if three > 0 {
-                read.three_prime = three;
+        };
+        match shape {
+            Shape::Aligned(length) => {
+                read.unclipped = Some(length);
+                read.adapter = self.options.adapterUtility.isAdapter(Some(record))?;
+                if record.getReadUnmappedFlag() {
+                    return Ok(());
+                }
+                read.single_alignment =
+                    Some(AlignmentBlock::new(1, record.getAlignmentStart(), length));
+            }
+            Shape::Other(cigar) => {
+                read.unclipped = Some(Self::getUnclippedBaseCount(cigar));
+                read.adapter = self.options.adapterUtility.isAdapter(Some(record))?;
+                read.hard =
+                    AlignmentSummaryMetricsCollector::getTotalCigarOperatorCount(cigar, Op::H);
+                if record.getReadUnmappedFlag() {
+                    return Ok(());
+                }
+                read.soft =
+                    AlignmentSummaryMetricsCollector::getTotalCigarOperatorCount(cigar, Op::S);
+                let three = AlignmentSummaryMetricsCollector::get3PrimeSoftClippedBases(
+                    cigar,
+                    record.getReadNegativeStrandFlag(),
+                );
+                if three > 0 {
+                    read.three_prime = three;
+                }
             }
         }
         if !self.options.doRefMetrics {
@@ -440,7 +635,8 @@ impl IndividualAlignmentSummaryMetricsCollector {
                     && record.getMappingQuality() >= MAPPING_QUALITY_THRESHOLD
             }) {
                 read.chimera_candidate = true;
-                read.chimeric = if let Some(orientation) = tags.and_then(|t| t.orientation(record))
+                read.chimeric = if let Some(orientation) =
+                    tags.and_then(|t| t.orientation_with_span(record, known_span))
                 {
                     record.getInferredInsertSize().wrapping_abs() > self.options.maxInsertSize
                         || !self.options.expectedOrientations.contains(&orientation)
@@ -554,25 +750,11 @@ impl IndividualAlignmentSummaryMetricsCollector {
             .unwrap_or_default();
         let reverse = record.getReadNegativeStrandFlag();
         let cycle = |i| CoordMath::getCycle(reverse, bases.len() as i32, i);
-        // The branch-free reduction can be vectorized. Preserve the cycle
-        // order and block-local indexes when a no-call is present.
-        let no_calls = |read: &[u8], bad: &mut Vec<i32>| {
-            if read
-                .iter()
-                .fold(false, |seen, &base| seen | Seq::isNoCall(base))
-            {
-                for (i, &base) in read.iter().enumerate() {
-                    if Seq::isNoCall(base) {
-                        bad.push(cycle(i as i32));
-                    }
-                }
-            }
-        };
         if record.getReadUnmappedFlag()
             || record.getReadFailsVendorQualityCheckFlag()
             || !self.options.doRefMetrics
         {
-            no_calls(bases, &mut q.bad_cycles);
+            q.no_calls(bases, reverse, bases.len() as i32);
             return Ok(());
         }
         let hq = Self::isHighQualityMapping(record);
@@ -606,24 +788,13 @@ impl IndividualAlignmentSummaryMetricsCollector {
                 && let Some(read) = bases.get(start as usize..end as usize)
                 && (!hq || end as usize <= quals.len())
             {
-                let size = i64::from(width);
-                q.aligned += size;
-                q.non_bisulfite += size;
-                if hq {
-                    q.hq_aligned += size;
-                    q.hq_non_bisulfite += size;
-                    // A count over at most 255 bytes fits in one byte.
-                    // Widen once per chunk instead of once per observation.
-                    for chunk in quals[start as usize..end as usize].chunks(255) {
-                        q.q20 += i64::from(
-                            chunk
-                                .iter()
-                                .map(|&v| u8::from(v as i8 >= BASE_QUALITY_THRESHOLD))
-                                .sum::<u8>(),
-                        );
-                    }
-                }
-                no_calls(read, &mut q.bad_cycles);
+                // A low quality block need not have a quality array.
+                let values = if hq {
+                    &quals[start as usize..end as usize]
+                } else {
+                    &[]
+                };
+                q.add_unreferenced_block(read, values, hq, reverse, bases.len() as i32);
                 continue;
             }
             for i in 0..block.getLength() {
@@ -685,10 +856,10 @@ impl IndividualAlignmentSummaryMetricsCollector {
         &mut self.metrics
     }
     pub fn getReadHistogram(&mut self) -> &mut Histogram<i32> {
-        &mut self.readLengthHistogram
+        self.readLengthHistogram.expose()
     }
     pub fn getAlignedReadHistogram(&mut self) -> &mut Histogram<i32> {
-        &mut self.alignedReadLengthHistogram
+        self.alignedReadLengthHistogram.expose()
     }
 }
 impl PerUnitMetricCollector<SAMRecordAndReference> for IndividualAlignmentSummaryMetricsCollector {
@@ -713,7 +884,7 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for IndividualAlignmentSummar
         }
         m.PCT_PF_READS = m.PF_READS as f64 / m.TOTAL_READS as f64;
         m.PCT_ADAPTER = self.adapterReads as f64 / m.PF_READS as f64;
-        let h = &self.readLengthHistogram;
+        let h = self.readLengthHistogram.expose();
         m.MEAN_READ_LENGTH = h.getMean().map_err(histogram_error)?;
         m.SD_READ_LENGTH = h.getStandardDeviation().map_err(histogram_error)?;
         m.MEDIAN_READ_LENGTH = h.getMedian().map_err(histogram_error)?;
@@ -734,17 +905,24 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for IndividualAlignmentSummar
                 divide(m.PF_READS_IMPROPER_PAIRS as f64, m.PF_READS_ALIGNED as f64);
             m.MEAN_ALIGNED_READ_LENGTH = self
                 .alignedReadLengthHistogram
+                .expose()
                 .getMean()
                 .map_err(histogram_error)?;
             m.STRAND_BALANCE = divide(self.numPositiveStrand as f64, m.PF_READS_ALIGNED as f64);
             m.PCT_CHIMERAS = divide(self.chimeras as f64, self.chimerasDenominator as f64);
             m.PF_INDEL_RATE = divide(self.indels as f64, m.PF_ALIGNED_BASES as f64);
             m.PF_MISMATCH_RATE = divide(
-                self.mismatchHistogram.getSum().map_err(histogram_error)?,
+                self.mismatchHistogram
+                    .expose()
+                    .getSum()
+                    .map_err(histogram_error)?,
                 self.nonBisulfiteAlignedBases as f64,
             );
             m.PF_HQ_ERROR_RATE = divide(
-                self.hqMismatchHistogram.getSum().map_err(histogram_error)?,
+                self.hqMismatchHistogram
+                    .expose()
+                    .getSum()
+                    .map_err(histogram_error)?,
                 self.hqNonBisulfiteAlignedBases as f64,
             );
             m.PCT_HARDCLIP = divide(self.numHardClipped as f64, total);
@@ -755,6 +933,7 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for IndividualAlignmentSummar
             );
             m.PF_HQ_MEDIAN_MISMATCHES = self
                 .hqMismatchHistogram
+                .expose()
                 .getMedian()
                 .map_err(histogram_error)?;
         }
@@ -764,5 +943,122 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for IndividualAlignmentSummar
         file.ok_or_else(missing_file)?
             .addMetric(self.metrics.to_metric_base());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Histogram, PrivateHistogram, single_match_length};
+
+    #[test]
+    fn packed_no_call_cycles_ignore_the_unused_low_nibble() {
+        let alphabet = b"=ACMGRSVTWYHKDBN";
+        for byte in 0_u8..=255 {
+            let packed = [byte, 0xff, byte];
+            let mut bases = Vec::new();
+            for value in packed {
+                bases.extend([
+                    alphabet[(value >> 4) as usize],
+                    alphabet[(value & 15) as usize],
+                ]);
+            }
+            for len in 1_usize..=6 {
+                for reverse in [false, true] {
+                    let mut expected = super::QualityCounts::default();
+                    expected.no_calls(&bases[..len], reverse, len as i32);
+                    let mut actual = super::QualityCounts::default();
+                    let frame = &packed[..len.div_ceil(2)];
+                    if super::super::single_pass_sam_program::may_have_no_calls(frame) {
+                        actual.packed_no_calls(frame, reverse, len as i32);
+                    }
+                    assert_eq!(expected.bad_cycles, actual.bad_cycles);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_no_call_checks_keep_signed_quality_thresholds() {
+        let quals: Vec<_> = (0_u8..=255).cycle().take(769).collect();
+        for len in [1, 254, 255, 256, 511, 768, 769] {
+            for high in [false, true] {
+                let mut expected = super::QualityCounts::default();
+                expected.add_unreferenced_block(
+                    &vec![b'A'; len],
+                    &quals[..len],
+                    high,
+                    true,
+                    len as i32,
+                );
+                let mut actual = super::QualityCounts::default();
+                actual.add_unreferenced_counts(len as i64, &quals[..len], high);
+                assert_eq!(expected.aligned, actual.aligned);
+                assert_eq!(expected.non_bisulfite, actual.non_bisulfite);
+                assert_eq!(expected.hq_aligned, actual.hq_aligned);
+                assert_eq!(expected.hq_non_bisulfite, actual.hq_non_bisulfite);
+                let n = quals[..len]
+                    .iter()
+                    .filter(|&&v| high && v as i8 >= super::BASE_QUALITY_THRESHOLD)
+                    .count();
+                assert_eq!(n as i64, actual.q20);
+            }
+        }
+    }
+
+    #[test]
+    fn private_bin_preserves_mixed_counts_and_shared_copies() {
+        let mut actual = PrivateHistogram::new(Histogram::withLabels("count", "length"));
+        let mut expected = Histogram::withLabels("count", "length");
+        for key in [151, 151, 72, 150, 151, 73, 151, 0, -1] {
+            actual.increment(key);
+            expected.increment(key);
+        }
+        assert!(actual.expose() == &expected);
+        let copy = Histogram::copyOf(actual.expose());
+        actual.increment(151);
+        assert_eq!(copy.get(&151).unwrap().getValue(), 5.0);
+        let key = 151;
+        let mut copy = Histogram::copyOf(actual.expose());
+        copy.incrementBy(key, 0.25);
+        assert_eq!(actual.expose().get(&key).unwrap().getValue(), 5.25);
+        actual.expose().remove(&key);
+        actual.increment(key);
+        assert_eq!(actual.expose().get(&key).unwrap().getValue(), 1.0);
+        assert_eq!(copy.get(&key).unwrap().getValue(), 5.25);
+    }
+
+    #[test]
+    fn observing_an_empty_histogram_disables_the_private_bin() {
+        let mut counts = PrivateHistogram::new(Histogram::<i64>::new());
+        assert!(counts.expose().isEmpty());
+        counts.expose().prefillBins([0, 1]);
+        let old = Histogram::copyOf(counts.expose());
+        counts.increment(0);
+        assert_eq!(old.get(&0).unwrap().getValue(), 1.0);
+        counts.increment(0);
+        assert_eq!(counts.expose().get(&0).unwrap().getValue(), 2.0);
+    }
+
+    #[test]
+    fn first_bin_uses_individual_floating_point_increments() {
+        let mut counts = PrivateHistogram::new(Histogram::<i64>::new());
+        let limit = (1_u64 << 53) as f64;
+        counts.state = super::BinState::First(0, limit);
+        counts.increment(0);
+        counts.increment(0);
+        assert_eq!(counts.expose().get(&0).unwrap().getValue(), limit);
+    }
+
+    #[test]
+    fn single_alignment_requires_a_complete_word_and_a_matching_length() {
+        for op in 0..16_u32 {
+            let mut bytes = ((151 << 4) | op).to_le_bytes().to_vec();
+            bytes.extend_from_slice(&[1, 2, 3, 4]);
+            let expected = matches!(op, 0 | 7 | 8).then_some(151);
+            assert_eq!(single_match_length(&bytes, 151), expected);
+            assert_eq!(single_match_length(&bytes, 150), None);
+        }
+        assert_eq!(single_match_length(&[0; 3], 1), None);
+        assert_eq!(single_match_length(&[0; 4], 0), None);
     }
 }

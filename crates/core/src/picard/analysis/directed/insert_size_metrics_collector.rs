@@ -165,6 +165,18 @@ impl InsertSizeMetricsCollector {
         self.accept_cached(&MetricsRead::new(record))
     }
 
+    pub(crate) fn accept_projected_pair(
+        &mut self,
+        size: i32,
+        orientation: PairOrientation,
+    ) -> JResult<()> {
+        let all = self
+            .levels
+            .only_all_reads()
+            .ok_or_else(|| histogram_error("Missing all-reads collector".into()))?;
+        all.borrow_mut()
+            .acceptRecord(&InsertSizeCollectorArgs::new(size, orientation))
+    }
     pub(crate) fn accept_cached(&mut self, read: &MetricsRead<'_>) -> JResult<()> {
         let record = read.record;
         if !record.getReadPairedFlag()

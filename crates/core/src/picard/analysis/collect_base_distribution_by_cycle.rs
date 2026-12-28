@@ -25,6 +25,7 @@
 #![allow(non_snake_case)]
 use super::base_distribution_by_cycle_metrics::BaseDistributionByCycleMetricsRow;
 use super::single_pass_sam_program::{CycleOutput, MetricsRead, SinglePassCollector};
+use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProjection};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use crate::picard::metrics::multilevel_metrics::MetricBean;
 use ruhtsjdk::htsjdk::samtools::metrics::MetricsFile;
@@ -47,7 +48,17 @@ impl<'a> CollectBaseDistributionByCycle<'a> {
         self.options.validate()
     }
 }
+impl PackedCollector for CollectBaseDistributionByCycle<'_> {
+    fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()> {
+        self.hist
+            .add_packed(read.packed, read.qualities.len(), read.reverse, read.second);
+        Ok(())
+    }
+}
 impl SinglePassCollector for CollectBaseDistributionByCycle<'_> {
+    fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
+        Some(QualityProjection { collector: self })
+    }
     fn setup(&mut self, header: &SAMFileHeader, _samFile: &str) -> NativeResult<()> {
         self.plotSubtitle = self.options.subtitle(header)?;
         self.hist = HistogramGenerator::default();
@@ -118,7 +129,13 @@ impl HistogramGenerator {
         let length = bases.len();
         let rc = rec.getReadNegativeStrandFlag();
         self.ensureArraysBigEnough(length + 1);
-        let totals = if rec.getReadPairedFlag() && rec.getSecondOfPairFlag()? {
+        let second = rec.getReadPairedFlag() && rec.getSecondOfPairFlag()?;
+        self.accumulate(bases, rc, second);
+        Ok(())
+    }
+    fn accumulate(&mut self, bases: &[u8], rc: bool, second: bool) {
+        let length = bases.len();
+        let totals = if second {
             self.seenSecondEnd = true;
             &mut self.secondReadTotalsByCycle
         } else {
@@ -143,7 +160,53 @@ impl HistogramGenerator {
         } else {
             cycles.zip(bases).for_each(increment);
         }
-        Ok(())
+    }
+    // Each packed BAM byte holds two bases, in high-then-low order. The
+    // unused low nibble of an odd-length sequence is never a new cycle.
+    fn add_packed(&mut self, packed: &[u8], length: usize, reverse: bool, second: bool) {
+        const PAIRS: [[u8; 2]; 256] = {
+            let bases = b"=ACMGRSVTWYHKDBN";
+            let mut pairs = [[0; 2]; 256];
+            let mut i = 0;
+            while i < pairs.len() {
+                pairs[i] = [
+                    HistogramGenerator::baseToInt(bases[i >> 4]) as u8,
+                    HistogramGenerator::baseToInt(bases[i & 15]) as u8,
+                ];
+                i += 1;
+            }
+            pairs
+        };
+        self.ensureArraysBigEnough(length + 1);
+        let totals = if second {
+            self.seenSecondEnd = true;
+            &mut self.secondReadTotalsByCycle
+        } else {
+            &mut self.firstReadTotalsByCycle
+        };
+        let cycles = &mut totals[1..=length];
+        let count = |bins: &mut [i64; 5], code: u8| {
+            let bin = &mut bins[usize::from(code)];
+            *bin = bin.wrapping_add(1);
+        };
+        if reverse {
+            for (pair, &byte) in cycles.rchunks_exact_mut(2).zip(packed) {
+                let [first, last] = PAIRS[usize::from(byte)];
+                count(&mut pair[1], first);
+                count(&mut pair[0], last);
+            }
+        } else {
+            for (pair, &byte) in cycles.as_chunks_mut::<2>().0.iter_mut().zip(packed) {
+                let [first, last] = PAIRS[usize::from(byte)];
+                count(&mut pair[0], first);
+                count(&mut pair[1], last);
+            }
+        }
+        if length & 1 == 1 {
+            let byte = packed[length / 2];
+            let index = if reverse { 0 } else { length - 1 };
+            count(&mut cycles[index], PAIRS[usize::from(byte)][0]);
+        }
     }
     fn ensureArraysBigEnough(&mut self, length: usize) {
         if length > self.maxLengthSoFar {
@@ -191,5 +254,57 @@ impl HistogramGenerator {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HistogramGenerator;
+
+    #[test]
+    fn packed_cycles_match_decoded_counts_for_each_byte_and_tail() {
+        let mut expected = HistogramGenerator::default();
+        let mut actual = HistogramGenerator::default();
+        let alphabet = b"=ACMGRSVTWYHKDBN";
+        for length in [0_usize, 1, 2, 3, 4, 5, 15, 16, 17, 150, 151, 152] {
+            for second in [true, false] {
+                for reverse in [true, false] {
+                    for start in 0..=255u8 {
+                        let packed: Vec<u8> = (0..length.div_ceil(2))
+                            .map(|i| start.wrapping_add((i as u8).wrapping_mul(37)))
+                            .collect();
+                        let decoded: Vec<u8> = packed
+                            .iter()
+                            .flat_map(|&c| {
+                                [alphabet[usize::from(c >> 4)], alphabet[usize::from(c & 15)]]
+                            })
+                            .take(length)
+                            .collect();
+                        expected.ensureArraysBigEnough(length + 1);
+                        expected.accumulate(&decoded, reverse, second);
+                        actual.add_packed(&packed, length, reverse, second);
+                        assert_eq!(actual.maxLengthSoFar, expected.maxLengthSoFar);
+                        assert_eq!(actual.seenSecondEnd, expected.seenSecondEnd);
+                        assert_eq!(
+                            actual.firstReadTotalsByCycle,
+                            expected.firstReadTotalsByCycle
+                        );
+                        assert_eq!(
+                            actual.secondReadTotalsByCycle,
+                            expected.secondReadTotalsByCycle
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_cycles_keep_java_wrapping_and_ignore_padding() {
+        let mut bins = HistogramGenerator::default();
+        bins.ensureArraysBigEnough(2);
+        bins.firstReadTotalsByCycle[1][0] = i64::MAX;
+        bins.add_packed(&[0x1f], 1, true, false);
+        assert_eq!(bins.firstReadTotalsByCycle[1], [i64::MIN, 0, 0, 0, 0]);
     }
 }

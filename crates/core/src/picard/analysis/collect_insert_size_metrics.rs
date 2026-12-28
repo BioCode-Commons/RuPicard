@@ -23,6 +23,7 @@
  */
 
 #![allow(non_snake_case)]
+use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProjection};
 use super::{
     directed::insert_size_metrics_collector::{InsertSizeMetricsCollector, histogram_error},
     metric_accumulation_level::MetricAccumulationLevel,
@@ -95,7 +96,26 @@ impl CollectInsertSizeMetrics<'_> {
         Ok((!errors.is_empty()).then_some(errors))
     }
 }
+impl PackedCollector for CollectInsertSizeMetrics<'_> {
+    fn needs_alignment(&self) -> bool {
+        true
+    }
+    fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()> {
+        let pair = read.alignment.ok_or("Missing projected alignment")?;
+        if read.second && (!read.duplicate || self.INCLUDE_DUPLICATES) && pair.insert_size != 0 {
+            self.multiCollector
+                .as_mut()
+                .ok_or("Collector not initialized")?
+                .accept_projected_pair(pair.insert_size.wrapping_abs(), read.orientation(pair))?;
+        }
+        Ok(())
+    }
+}
 impl SinglePassCollector for CollectInsertSizeMetrics<'_> {
+    fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
+        self.multiCollector.as_ref()?.levels.only_all_reads()?;
+        Some(QualityProjection { collector: self })
+    }
     fn usesNoRefReads(&self) -> bool {
         false
     }

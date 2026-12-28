@@ -74,10 +74,10 @@ pub(super) struct PendingMetrics<'a> {
 
 impl<'a> PendingMetrics<'a> {
     fn inspect(record: &'a SAMRecord, scratch: Option<&'a mut Vec<[u8; 2]>>) -> Option<Self> {
-        let mate_length = record.pending_mate_match_length()?;
+        let (mate_length, mate_quality) = record.pending_mate_metrics()?;
         let raw = record.getVariableBinaryRepresentation()?;
         let n = usize::try_from(record.getAttributesBinarySize()).ok()?;
-        let (prefix, mut bytes) = raw.split_at_checked(raw.len().checked_sub(n)?)?;
+        let prefix = raw.get(..raw.len().checked_sub(n)?)?;
         // BAM stores one byte per quality immediately before the tags.
         // A leading 0xff denotes the same empty array as SAMRecord.
         let length = usize::try_from(record.getReadLength()).ok()?;
@@ -87,28 +87,6 @@ impl<'a> PendingMetrics<'a> {
         } else {
             values
         };
-        let mut mate_quality = None;
-        while !bytes.is_empty() {
-            let [a, b, kind, rest @ ..] = bytes else {
-                return None;
-            };
-            match [*a, *b] {
-                [b'X', b'N'] | [b'S', b'A'] | [b'O', b'Q'] => return None,
-                [b'M', b'Q'] => {
-                    mate_quality = Some(match kind {
-                        b'c' => i32::from(*rest.first()? as i8),
-                        b'C' => i32::from(*rest.first()?),
-                        _ => return None,
-                    })
-                }
-                _ => {}
-            }
-            bytes = match kind {
-                b'Z' => rest.get(rest.iter().position(|b| *b == 0)? + 1..)?,
-                b'c' | b'C' => rest.get(1..)?,
-                _ => return None,
-            };
-        }
         // Expand the two nibbles per byte into the walker's reusable buffer.
         // Other collectors and publicly supplied records use SAMRecord.
         let bases = if let Some(output) = scratch
@@ -132,6 +110,16 @@ impl<'a> PendingMetrics<'a> {
     // Called only for a mapped pair. For the opposite strands of a
     // forward read, SamPairUtil uses the mate CIGAR, not the template size.
     pub(super) fn orientation(&self, record: &SAMRecord) -> Option<PairOrientation> {
+        self.orientation_with_span(record, None)
+    }
+
+    // The alignment collector can supply an already checked reference
+    // length. Other callers retain the normal SAMRecord decoding path.
+    pub(super) fn orientation_with_span(
+        &self,
+        record: &SAMRecord,
+        reference_length: Option<i32>,
+    ) -> Option<PairOrientation> {
         if record.getReferenceIndex().ok()? != record.getMateReferenceIndex().ok()? {
             return None;
         }
@@ -142,7 +130,10 @@ impl<'a> PendingMetrics<'a> {
         let (forward_start, reverse_end) = if reverse {
             (
                 record.getMateAlignmentStart(),
-                record.getAlignmentEnd().ok()?,
+                match reference_length {
+                    Some(n) => record.getAlignmentStart().wrapping_add(n).wrapping_sub(1),
+                    None => record.getAlignmentEnd().ok()?,
+                },
             )
         } else {
             let end = record
@@ -290,9 +281,70 @@ use ruhtsjdk::htsjdk::samtools::{
     util::IOUtil,
 };
 
+// N is nibble 15 in the BAM alphabet. An unused low nibble on an
+// odd-length read can request a detailed scan, but it cannot add a cycle.
+pub(super) fn may_have_no_calls(packed: &[u8]) -> bool {
+    packed.iter().fold(false, |seen, &byte| {
+        seen | (byte >= 0xf0) | ((byte & 15) == 15)
+    })
+}
+
+// The compact path is available only to built-in read-only collectors.
+// Retain the ordinary iterator whenever a consumer may request more fields.
+pub(super) struct PackedQuality<'a> {
+    pub packed: &'a [u8],
+    pub qualities: &'a [u8],
+    pub reverse: bool,
+    pub second: bool,
+    pub duplicate: bool,
+    pub alignment: Option<ruhtsjdk::htsjdk::samtools::MetricAlignment>,
+}
+impl PackedQuality<'_> {
+    // Mapped opposite-strand pairs with a checked reference span at both ends.
+    pub fn orientation(
+        &self,
+        pair: ruhtsjdk::htsjdk::samtools::MetricAlignment,
+    ) -> PairOrientation {
+        let (forward, reverse_end) = if self.reverse {
+            (
+                pair.mate_start,
+                pair.start
+                    .wrapping_add(self.qualities.len() as i32)
+                    .wrapping_sub(1),
+            )
+        } else {
+            (
+                pair.start,
+                pair.mate_start
+                    .wrapping_add(pair.mate_length)
+                    .wrapping_sub(1),
+            )
+        };
+        if forward <= reverse_end {
+            PairOrientation::FR
+        } else {
+            PairOrientation::RF
+        }
+    }
+}
+pub(super) trait PackedCollector: SinglePassCollector {
+    fn needs_alignment(&self) -> bool {
+        false
+    }
+    fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()>;
+}
+#[doc(hidden)]
+pub struct QualityProjection<'a> {
+    pub(super) collector: &'a mut dyn PackedCollector,
+}
+
 /// Each collector receives the same alignment and reference before any early stop.
 #[allow(non_snake_case)]
 pub trait SinglePassCollector {
+    #[doc(hidden)]
+    fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
+        None
+    }
     fn usesNoRefReads(&self) -> bool {
         true
     }
@@ -333,6 +385,85 @@ impl SinglePassSamProgram<'_> {
     }
     pub fn doWork(&self, collector: &mut dyn SinglePassCollector) -> NativeResult<()> {
         self.makeItSo(&mut [collector])
+    }
+    fn scan_qualities(
+        &self,
+        reader: &mut ruhtsjdk::htsjdk::samtools::FactorySamReader<'_>,
+        collectors: &mut [&mut dyn SinglePassCollector],
+        all_records: bool,
+    ) -> NativeResult<bool> {
+        use ruhtsjdk::htsjdk::samtools::MetricQualityView;
+        if collectors.is_empty()
+            || self.io.reference.is_some()
+            || self.io.policy != "SILENT"
+            || !self.input.ends_with(".bam")
+            || !std::fs::metadata(self.input).is_ok_and(|m| m.is_file())
+        {
+            return Ok(false);
+        }
+        let Some(mut projected) = collectors
+            .iter_mut()
+            .map(|c| c.quality_projection())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(false);
+        };
+        let mut scratch = Vec::new();
+        reader.prepare_packed_bam_scan(0);
+        let records = reader.iterator()?;
+        let need_alignment = projected.iter().any(|p| p.collector.needs_alignment());
+        let records = if need_alignment {
+            records.into_alignment_metrics()
+        } else {
+            records.into_metric_qualities()
+        };
+        for (index, item) in records.enumerate() {
+            let item = item?;
+            let full = match item
+                .metric_quality_view()
+                .ok_or("Missing quality projection")?
+            {
+                MetricQualityView::Packed {
+                    flags,
+                    bases,
+                    qualities,
+                } => {
+                    let quality = PackedQuality {
+                        packed: bases,
+                        qualities,
+                        reverse: flags & 0x10 != 0,
+                        second: flags & 0x80 != 0,
+                        duplicate: flags & 0x400 != 0,
+                        alignment: if need_alignment {
+                            item.metric_alignment()
+                        } else {
+                            None
+                        },
+                    };
+                    for p in &mut projected {
+                        p.collector.accept_packed(&quality)?;
+                    }
+                    None
+                }
+                MetricQualityView::Full(record) => {
+                    let read = MetricsRead::from_reader(record, &mut scratch);
+                    for p in &mut projected {
+                        p.collector.accept_cached(&read, None)?;
+                    }
+                    Some(record)
+                }
+            };
+            if self.stop_after > 0 && (index as i64) + 1 >= self.stop_after {
+                break;
+            }
+            if !all_records
+                && let Some(record) = full
+                && record.getReferenceIndex()? == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX
+            {
+                break;
+            }
+        }
+        Ok(true)
     }
     pub fn makeItSo(&self, collectors: &mut [&mut dyn SinglePassCollector]) -> NativeResult<()> {
         self.run_input(collectors, false)
@@ -380,38 +511,41 @@ impl SinglePassSamProgram<'_> {
             collector.setup(&header, self.input)?;
             all_records |= collector.usesNoRefReads();
         }
-        let mut scratch = Vec::new();
-        let records = if disposable
-            && self.input.ends_with(".bam")
-            && std::path::Path::new(self.input).is_file()
-        {
-            reader.final_bam_tag_iterator()?
-        } else {
-            reader.iterator()?
-        };
-        for (index, item) in records.enumerate() {
-            let record = item?;
-            let reference = if let Some(w) = walker.as_mut() {
-                let i = record.getReferenceIndex()?;
-                if i == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX {
-                    None
-                } else {
-                    Some(w.get(i)?)
-                }
-            } else {
-                None
-            };
-            let read = MetricsRead::from_reader(&record, &mut scratch);
-            for collector in collectors.iter_mut() {
-                collector.accept_cached(&read, reference)?;
-            }
-            if self.stop_after > 0 && (index as i64) + 1 >= self.stop_after {
-                break;
-            }
-            if !all_records
-                && record.getReferenceIndex()? == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX
+        // Preserve the disposable-record path, including its tag iterator.
+        if disposable || !self.scan_qualities(&mut reader, collectors, all_records)? {
+            let mut scratch = Vec::new();
+            let records = if disposable
+                && self.input.ends_with(".bam")
+                && std::path::Path::new(self.input).is_file()
             {
-                break;
+                reader.final_bam_tag_iterator()?
+            } else {
+                reader.iterator()?
+            };
+            for (index, item) in records.enumerate() {
+                let record = item?;
+                let reference = if let Some(w) = walker.as_mut() {
+                    let i = record.getReferenceIndex()?;
+                    if i == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX {
+                        None
+                    } else {
+                        Some(w.get(i)?)
+                    }
+                } else {
+                    None
+                };
+                let read = MetricsRead::from_reader(&record, &mut scratch);
+                for collector in collectors.iter_mut() {
+                    collector.accept_cached(&read, reference)?;
+                }
+                if self.stop_after > 0 && (index as i64) + 1 >= self.stop_after {
+                    break;
+                }
+                if !all_records
+                    && record.getReferenceIndex()? == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX
+                {
+                    break;
+                }
             }
         }
         drop(reader);

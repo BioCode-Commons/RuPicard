@@ -1,5 +1,6 @@
 //! Per-read quality yield and the mergeable Picard metrics row.
 use super::single_pass_sam_program::SinglePassCollector;
+use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProjection};
 use crate::picard::analysis::single_pass_sam_program::MetricsRead;
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::samtools::{
@@ -160,6 +161,10 @@ impl QualityYieldMetricsCollector {
             .or_else(|| tags.and_then(|t| t.qualities))
             .or_else(|| record.getBaseQualities())
             .unwrap_or_default();
+        self.accumulate(length, passes, quals);
+        Ok(())
+    }
+    fn accumulate(&mut self, length: i64, passes: bool, quals: &[u8]) {
         let (mut q20, mut q30, mut sum) = (0i64, 0i64, 0i64);
         // Even all -128 or all 127 scores fit in an i16 over 255
         // positions. Both threshold counters fit in a u8 over this span.
@@ -183,7 +188,6 @@ impl QualityYieldMetricsCollector {
                 values[i + 1] = values[i + 1].wrapping_add(delta);
             }
         }
-        Ok(())
     }
     pub fn finish(&mut self) {
         self.metrics.values[9] /= 20;
@@ -204,8 +208,20 @@ pub struct CollectQualityYieldMetrics<'a> {
     pub flow: bool,
     pub collector: Option<QualityYieldMetricsCollector>,
 }
+impl PackedCollector for CollectQualityYieldMetrics<'_> {
+    fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()> {
+        self.collector
+            .as_mut()
+            .ok_or("Collector not initialized")?
+            .accumulate(read.qualities.len() as i64, true, read.qualities);
+        Ok(())
+    }
+}
 #[allow(non_snake_case)]
 impl SinglePassCollector for CollectQualityYieldMetrics<'_> {
+    fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
+        Some(QualityProjection { collector: self })
+    }
     fn usesNoRefReads(&self) -> bool {
         true
     }
