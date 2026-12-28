@@ -156,6 +156,83 @@ use rupicard_core::picard::{
 use crate::argschema::ArgDef;
 use std::{collections::HashSet, fs};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Host {
+    Picard,
+    Gatk,
+}
+
+impl Host {
+    fn version(self) -> &'static str {
+        match self {
+            Self::Picard => "Version:3.5.0",
+            Self::Gatk => "Version:4.7.0.0",
+        }
+    }
+}
+
+// GATK's launcher sets samjdk.compression_level before constructing Picard.
+const GATK_COMPRESSION: &str = "2";
+
+/// Estimate Runtime.maxMemory for the 64-bit G1 defaults used by GATK 4.7.
+/// Only the tool whose constructor uses the heap size requests this value.
+fn gatk_max_heap() -> Option<u64> {
+    use crate::routing::{JvmOption, classify_jvm_option};
+    let mut initial = 0;
+    if let Some(raw) = std::env::var_os("RUGATK_LAUNCHER_JVM_OPTIONS") {
+        for token in raw.to_string_lossy().lines().rev() {
+            if token.starts_with("-Xmx") || token.starts_with("-Xms") {
+                match classify_jvm_option(std::ffi::OsStr::new(token)) {
+                    Ok(JvmOption::Class(_, "Xmx", bytes)) => return Some(bytes),
+                    Ok(JvmOption::Class(_, "Xms", bytes)) if initial == 0 => initial = bytes,
+                    Err(_) if token.starts_with("-Xmx") => return None,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if !cfg!(all(target_os = "linux", target_pointer_width = "64")) {
+        return None;
+    }
+    let physical = fs::read_to_string("/proc/meminfo")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?
+        .split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1024)?;
+    let limit = [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ]
+    .iter()
+    .filter_map(|path| fs::read_to_string(path).ok()?.trim().parse::<u64>().ok())
+    .filter(|&n| n > 0)
+    .fold(physical, u64::min);
+    // HotSpot 17 uses 25% of up to 128 GiB and keeps compressed references
+    // addressable within 32 GiB, reserving the heap base and alignment guard.
+    // Smaller machines may select a different collector and sizing policy.
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    if limit < 2 * GIB {
+        return None;
+    }
+    let cap = 32 * GIB - 2 * GIB - 32 * MIB;
+    let bytes = (limit.min(128 * GIB) / 4).min(cap).max(initial);
+    let alignment = (bytes / 2048).next_power_of_two().clamp(2 * MIB, 32 * MIB);
+    Some(bytes.next_multiple_of(alignment))
+}
+
+fn gatk_max_records() -> Option<i32> {
+    use rupicard_core::picard::sam::markduplicates::estimate_library_complexity::PairedReadSequence;
+    let heap = gatk_max_heap()?;
+    let bytes = PairedReadSequence::getSizeInBytes() as u64;
+    // EstimateLibraryComplexity narrows the integer quotient before halving it.
+    Some(((heap / bytes) as i32 / 2).min(i32::MAX - 32))
+}
+
 #[derive(Default)]
 struct Options {
     values: BTreeMap<String, Vec<String>>,
@@ -519,7 +596,11 @@ fn legacy_arguments<'a>(
     }
     Ok(result)
 }
-fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<Vec<Argument<'a>>> {
+fn modern_arguments<'a>(
+    fields: &[&'a ArgDef],
+    args: &[String],
+    host: Host,
+) -> NativeResult<Vec<Argument<'a>>> {
     let mut tokens = args.to_vec();
     let sam_files = fields.iter().copied().find(|f| f.long == "SAM_FILES");
     let mut loaded = HashSet::new();
@@ -546,7 +627,11 @@ fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<
                     format!("Can't parse option name containing an embedded '=' ({name})").into(),
                 );
             }
-            let display = if sam_files.is_some() { name } else { token };
+            let display = if sam_files.is_some() || host == Host::Gatk {
+                name
+            } else {
+                token
+            };
             let field = lookup(fields, name, false)
                 .ok_or_else(|| format!("{display} is not a recognized option"))?;
             // A required value may itself look like an option, including --help.
@@ -569,7 +654,16 @@ fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<
             } else {
                 rest.next()
                     .ok_or_else(|| {
-                        if sam_files.is_some() {
+                        if host == Host::Gatk {
+                            let label = field
+                                .aliases
+                                .iter()
+                                .chain(std::iter::once(&field.long))
+                                .map(String::as_str)
+                                .collect::<Vec<_>>()
+                                .join("/");
+                            format!("Option {label} requires an argument")
+                        } else if sam_files.is_some() {
                             format!("Option {name} requires an argument")
                         } else {
                             format!("Missing value for {name}")
@@ -588,14 +682,19 @@ fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<
         for flag in ["help", "version"] {
             let mut found = values.iter().filter(|a| a.field.long == flag);
             if let Some(arg) = found.next() {
-                if found.next().is_some() {
+                if host == Host::Picard && found.next().is_some() {
                     return Err(format!("Duplicate {flag} option").into());
                 }
                 if arg.raw.eq_ignore_ascii_case("true") {
+                    let mut seen = false;
                     return Ok(values
                         .into_iter()
                         .filter(|v| {
-                            v.field.long == flag || (flag == "help" && v.field.long == "showHidden")
+                            if v.field.long == flag {
+                                !std::mem::replace(&mut seen, true)
+                            } else {
+                                flag == "help" && v.field.long == "showHidden"
+                            }
                         })
                         .collect());
                 }
@@ -606,8 +705,10 @@ fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<
             if !loaded.insert(item.raw.clone()) {
                 continue;
             }
-            let file = fs::read_to_string(&item.raw)
-                .map_err(|e| format!("I/O error loading arguments file:{}: {e}", item.raw))?;
+            let file = fs::read_to_string(&item.raw).map_err(|e| match host {
+                Host::Picard => format!("I/O error loading arguments file:{}: {e}", item.raw),
+                Host::Gatk => format!("I/O error loading arguments file:{}", item.raw),
+            })?;
             for line in file.lines().filter(|s| !s.starts_with('#')) {
                 prefix.extend(line.split_ascii_whitespace().map(str::to_owned));
             }
@@ -637,12 +738,14 @@ fn modern_arguments<'a>(fields: &[&'a ArgDef], args: &[String]) -> NativeResult<
                     from_file: false,
                 }));
             } else if !positional.is_empty() {
-                if fields.first().is_some_and(|d| {
-                    d.tool == TILE_SAMPLE
-                        || to_fastq(&d.tool)
-                        || mate_command(&d.tool)
-                        || extraction_command(&d.tool)
-                }) {
+                if host == Host::Gatk
+                    || fields.first().is_some_and(|d| {
+                        d.tool == TILE_SAMPLE
+                            || to_fastq(&d.tool)
+                            || mate_command(&d.tool)
+                            || extraction_command(&d.tool)
+                    })
+                {
                     return Err(format!("Illegal argument value: Positional arguments were provided ',{}}}' but no positional argument is defined for this tool.", positional.iter().map(|s|s.as_str()).collect::<Vec<_>>().join(",")).into());
                 }
                 return Err(format!("Unexpected positional arguments {positional:?}").into());
@@ -665,6 +768,15 @@ impl Options {
         tool: &str,
         args: &[String],
         legacy: bool,
+    ) -> NativeResult<Self> {
+        Self::parse_for(schema, tool, args, legacy, Host::Picard)
+    }
+    fn parse_for(
+        schema: &ArgSchema,
+        tool: &str,
+        args: &[String],
+        legacy: bool,
+        host: Host,
     ) -> NativeResult<Self> {
         let fields = schema.tool(tool);
         let mut parsed = Self {
@@ -784,7 +896,7 @@ impl Options {
         let arguments = if legacy {
             legacy_arguments(&fields, args, &mut parsed.options_files)?
         } else {
-            modern_arguments(&fields, args)?
+            modern_arguments(&fields, args, host)?
         };
         let mut explicit = HashSet::new();
         for Argument {
@@ -1056,18 +1168,20 @@ impl Options {
             }
             if !field.collection {
                 if explicit.contains(key) {
-                    if matches!(
-                        tool,
-                        "CompareSAMs"
-                            | TILE_SAMPLE
-                            | "MergeBamAlignment"
-                            | "CollectIlluminaLaneMetrics"
-                            | "CheckIlluminaDirectory"
-                            | ADAPTER_COMMAND
-                            | EXTRACT_COMMAND
-                            | HISEQ_COMMAND
-                            | SAM_ERROR
-                    ) || extraction_command(tool)
+                    if (host == Host::Gatk && !legacy)
+                        || matches!(
+                            tool,
+                            "CompareSAMs"
+                                | TILE_SAMPLE
+                                | "MergeBamAlignment"
+                                | "CollectIlluminaLaneMetrics"
+                                | "CheckIlluminaDirectory"
+                                | ADAPTER_COMMAND
+                                | EXTRACT_COMMAND
+                                | HISEQ_COMMAND
+                                | SAM_ERROR
+                        )
+                        || extraction_command(tool)
                         || (tool == "CollectIlluminaBasecallingMetrics" && !legacy)
                         || to_fastq(tool)
                         || mate_command(tool)
@@ -1149,6 +1263,17 @@ impl Options {
                 parsed.values.remove(key);
                 parsed.supplied.insert(key.clone(), vec![raw]);
                 continue;
+            }
+            if host == Host::Gatk && !legacy {
+                match key.as_str() {
+                    "COMPRESSION_LEVEL" if raw == "null" => {
+                        return Err(mate_null_error(field, false).into());
+                    }
+                    "VERBOSITY" | "VALIDATION_STRINGENCY" if raw != "null" => {
+                        check_mate_value(field, &raw, false).map_err(|e| format!("{e} "))?;
+                    }
+                    _ => {}
+                }
             }
             if (mate_command(tool) || tool == TILE_SAMPLE || to_fastq(tool)) && !field.collection {
                 if raw == "null" {
@@ -1341,6 +1466,8 @@ impl Options {
                     return Err(format!("Non-null value required for {key}").into());
                 } else if legacy {
                     parsed.supplied.insert(key.clone(), vec![raw]);
+                } else if host == Host::Gatk {
+                    parsed.supplied.insert(key.clone(), Vec::new());
                 }
                 continue;
             }
@@ -1355,6 +1482,7 @@ impl Options {
                         (SIMPLE_MATE | MATE_CIGAR | UMI_MATE | ELC | TILE_SAMPLE | TO_FASTQ | TO_TAGS | "CollectIlluminaBasecallingMetrics" | "ExtractFingerprint" | "IdentifyContaminant", _) => mate_number_error(key, "Integer", &raw, legacy),
                         ("CompareSAMs" | "CheckIlluminaDirectory" | ADAPTER_COMMAND | EXTRACT_COMMAND | HISEQ_COMMAND | SAM_ERROR,true)=>format!("Problem constructing Integer from the string '{raw}'."),
                         ("CompareSAMs" | "CheckIlluminaDirectory" | ADAPTER_COMMAND | EXTRACT_COMMAND | HISEQ_COMMAND | SAM_ERROR,false)=>format!("Argument {key} has a bad value: {raw}. Failure constructing 'Integer' from the string '{raw}'."),
+                        (_, false) if host == Host::Gatk => mate_number_error(key, "Integer", &raw, false),
                         _=>format!("Invalid integer for {key}: {e}")
                     })?
                     .to_string()
@@ -1578,8 +1706,73 @@ impl Options {
                 _ => return Err("No more than 2 positional arguments may be specified.".into()),
             }
         }
+        if host == Host::Gatk && !parsed.flag("help", false) && !parsed.flag("version", false) {
+            if !legacy {
+                parsed.validate_required(tool, &fields)?;
+            }
+            if tool == ELC
+                && !parsed.supplied.contains_key("MAX_RECORDS_IN_RAM")
+                && let Some(limit) = gatk_max_records()
+            {
+                parsed
+                    .values
+                    .insert("MAX_RECORDS_IN_RAM".into(), vec![limit.to_string()]);
+            }
+            // Keep defaults out of supplied: Barclay prints them after explicit arguments.
+            if !parsed.supplied.contains_key("COMPRESSION_LEVEL") {
+                parsed
+                    .values
+                    .insert("COMPRESSION_LEVEL".into(), vec![GATK_COMPRESSION.into()]);
+            }
+        }
         Ok(parsed)
     }
+
+    fn validate_required(&self, tool: &str, fields: &[&ArgDef]) -> NativeResult<()> {
+        // The embedded argument schema supplies declaration order, but only
+        // the companion help metadata distinguishes required from optional.
+        // Conditional alternatives remain with the tool's own validator.
+        static REQUIRED: std::sync::OnceLock<HashSet<(&str, &str)>> = std::sync::OnceLock::new();
+        let required = REQUIRED.get_or_init(|| {
+            let mut entries = HashSet::new();
+            for row in crate::NATIVE_HELP.lines() {
+                let mut cols = row.splitn(6, '\t');
+                let (Some("option"), Some(key), Some("Required"), _, Some(names), Some(body)) = (
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                ) else {
+                    continue;
+                };
+                if !body.contains("conjunction") {
+                    entries.extend(names.split(',').map(|name| (name, key)));
+                }
+            }
+            entries
+        });
+        for field in fields {
+            let key = field.long.as_str();
+            if !required.contains(&(tool, key)) {
+                continue;
+            }
+            if field.collection && self.all(key).is_empty() {
+                return Err(format!(
+                    "Argument {key} was missing: Argument '{key}' must be specified at least once."
+                )
+                .into());
+            }
+            if !field.collection && !self.supplied.contains_key(key) {
+                return Err(
+                    format!("Argument {key} was missing: Argument '{key}' is required").into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn push_value(&mut self, tool: &str, field: &ArgDef, raw: &str) -> NativeResult<()> {
         if tool == "CollectMultipleMetrics"
             && matches!(field.long.as_str(), "PROGRAM" | "METRIC_ACCUMULATION_LEVEL")
@@ -2049,12 +2242,16 @@ impl Options {
                     "OUTPUT_VALUE" => "NONE",
                     "VERBOSITY" => "INFO",
                     "VALIDATION_STRINGENCY" => "STRICT",
-                    "COMPRESSION_LEVEL" => "5",
+                    "COMPRESSION_LEVEL" => self.opt(key).unwrap_or("5"),
                     "MAX_RECORDS_IN_RAM" if tool == ELC => {
-                        constructor_limit = EstimateLibraryComplexity::new()
-                            .max_records_in_ram
-                            .to_string();
-                        &constructor_limit
+                        if let Some(value) = self.opt(key) {
+                            value
+                        } else {
+                            constructor_limit = EstimateLibraryComplexity::new()
+                                .max_records_in_ram
+                                .to_string();
+                            &constructor_limit
+                        }
                     }
                     "MAX_RECORDS_IN_RAM" => "500000",
                     "help" | "version" | "showHidden" if legacy => continue,
@@ -2277,7 +2474,10 @@ fn split_library_output_help(template: &str) -> NativeResult<String> {
             .collect::<String>()
             .into();
     }
-    let expanded = template.replace("{cwd}", &path);
+    Ok(wrap_description(&template.replace("{cwd}", &path)))
+}
+
+fn wrap_description(expanded: &str) -> String {
     let mut lines = Vec::new();
     let paragraphs = expanded.replace("\r\n", "\n").replace('\r', "\n");
     for paragraph in paragraphs.split('\n') {
@@ -2300,12 +2500,21 @@ fn split_library_output_help(template: &str) -> NativeResult<String> {
     while lines.last() == Some(&"") {
         lines.pop();
     }
-    Ok(lines.join("\n                              "))
+    lines.join("\n                              ")
 }
 
 /// The descriptions are Picard documentation. Names, argument types and aliases come
 /// from the same schema used for parsing. Shared options carry one description per variant.
 fn command_help(schema: &ArgSchema, tool: &str, show_hidden: bool) -> NativeResult<String> {
+    command_help_for(schema, tool, show_hidden, Host::Picard)
+}
+
+fn command_help_for(
+    schema: &ArgSchema,
+    tool: &str,
+    show_hidden: bool,
+    host: Host,
+) -> NativeResult<String> {
     use std::fmt::Write as _;
     let docs = crate::NATIVE_HELP;
     let decode = |text: &str| {
@@ -2343,8 +2552,9 @@ fn command_help(schema: &ArgSchema, tool: &str, show_hidden: bool) -> NativeResu
     }
     writeln!(
         out,
-        "USAGE: {tool} [arguments]\n\n{}\nVersion:3.5.0\n",
-        decode(summary)
+        "USAGE: {tool} [arguments]\n\n{}\n{}\n",
+        decode(summary),
+        host.version()
     )?;
     let mut fields: Vec<_> = schema.tool(tool).into_iter().collect();
     fields.sort_by_cached_key(|d| d.long.to_ascii_lowercase());
@@ -2386,6 +2596,21 @@ fn command_help(schema: &ArgSchema, tool: &str, show_hidden: bool) -> NativeResu
                 label.clear();
             }
             let mut description = decode(body);
+            if host == Host::Gatk && name == "COMPRESSION_LEVEL" {
+                description = description.replace(
+                    "Default value: 5.",
+                    &format!("Default value: {GATK_COMPRESSION}."),
+                );
+            }
+            if host == Host::Gatk
+                && tool == ELC
+                && name == "MAX_RECORDS_IN_RAM"
+                && let Some(limit) = gatk_max_records()
+                && let Some((text, _)) = description.rsplit_once("Default value: ")
+            {
+                let text = text.replace("\n                              ", " ");
+                description = wrap_description(&format!("{text}Default value: {limit}. "));
+            }
             if tool == "SplitSamByLibrary" && name == "OUTPUT" {
                 description = split_library_output_help(&description)?;
             }
@@ -2400,25 +2625,19 @@ struct CliProgram<'a> {
     schema: Option<ArgSchema>,
     options: Option<Options>,
 }
-#[allow(non_snake_case)]
-impl NativeProgram for CliProgram<'_> {
-    fn use_jdk_inflater(&self) -> bool {
-        self.options
-            .as_ref()
-            .is_some_and(|opts| opts.flag("USE_JDK_INFLATER", false))
-    }
-    fn requiresReference(&self) -> bool {
-        self.tool == "ExtractSequences" && ExtractSequences::requiresReference()
-    }
-    fn parse_options(&mut self, parser: ParserKind, args: &[String]) -> NativeResult<ParsedLaunch> {
+impl CliProgram<'_> {
+    fn launch(&mut self, host: Host, opts: Options, args: &[String]) -> NativeResult<ParsedLaunch> {
         let tool = self.tool;
         let schema = self.schema.as_ref().ok_or("Command has already run")?;
-        let opts = Options::parse_with(schema, tool, args, parser == ParserKind::Legacy)?;
         // These requests finish in argument parsing, before the program creates any files.
         if opts.flag("help", false) {
             eprint!(
                 "{}",
-                command_help(schema, tool, opts.flag("showHidden", false))?
+                match host {
+                    Host::Picard => command_help(schema, tool, opts.flag("showHidden", false))?,
+                    Host::Gatk =>
+                        command_help_for(schema, tool, opts.flag("showHidden", false), host)?,
+                }
             );
             return Ok(ParsedLaunch {
                 run: false,
@@ -2426,7 +2645,7 @@ impl NativeProgram for CliProgram<'_> {
             });
         }
         if opts.flag("version", false) {
-            eprintln!("Version:3.5.0");
+            eprintln!("{}", host.version());
             return Ok(ParsedLaunch {
                 run: false,
                 ..ParsedLaunch::default()
@@ -2514,13 +2733,30 @@ impl NativeProgram for CliProgram<'_> {
                 .opt("VALIDATION_STRINGENCY")
                 .unwrap_or("STRICT")
                 .to_owned(),
-            compression: opts.int("COMPRESSION_LEVEL", 5)?,
+            compression,
             max_records,
             index: opts.flag("CREATE_INDEX", false),
             md5: opts.flag("CREATE_MD5_FILE", false),
         };
         self.options = Some(opts);
         Ok(launch)
+    }
+}
+
+#[allow(non_snake_case)]
+impl NativeProgram for CliProgram<'_> {
+    fn use_jdk_inflater(&self) -> bool {
+        self.options
+            .as_ref()
+            .is_some_and(|opts| opts.flag("USE_JDK_INFLATER", false))
+    }
+    fn requiresReference(&self) -> bool {
+        self.tool == "ExtractSequences" && ExtractSequences::requiresReference()
+    }
+    fn parse_options(&mut self, parser: ParserKind, args: &[String]) -> NativeResult<ParsedLaunch> {
+        let schema = self.schema.as_ref().ok_or("Command has already run")?;
+        let opts = Options::parse_with(schema, self.tool, args, parser == ParserKind::Legacy)?;
+        self.launch(Host::Picard, opts, args)
     }
     fn doWork(&mut self, state: &CommandLineProgram) -> NativeResult<i32> {
         run_tool(
@@ -2531,6 +2767,98 @@ impl NativeProgram for CliProgram<'_> {
         )
     }
 }
+
+struct GatkProgram<'a, E> {
+    cli: CliProgram<'a>,
+    encoder: Option<E>,
+}
+
+#[allow(non_snake_case)]
+impl<E> NativeProgram for GatkProgram<'_, E>
+where
+    E: FnOnce(bool, &mut dyn FnMut() -> Result<i32, String>) -> Result<i32, String>,
+{
+    fn use_jdk_inflater(&self) -> bool {
+        self.cli.use_jdk_inflater()
+    }
+
+    fn requiresReference(&self) -> bool {
+        self.cli.requiresReference()
+    }
+
+    fn parse_options(&mut self, parser: ParserKind, args: &[String]) -> NativeResult<ParsedLaunch> {
+        let tool = self.cli.tool;
+        let schema = self.cli.schema.as_ref().ok_or("Command has already run")?;
+        let legacy = parser == ParserKind::Legacy;
+        match Options::parse_for(schema, tool, args, legacy, Host::Gatk) {
+            Ok(opts) => self.cli.launch(Host::Gatk, opts, args),
+            Err(err) => {
+                // Only argument errors become Picard's nonzero return. Runtime
+                // failures, including those from doWork, propagate to GATK.
+                let message = err.to_string();
+                if legacy || message.starts_with("java.") || err.is::<std::io::Error>() {
+                    return Err(err);
+                }
+                eprintln!(
+                    "{}\n{message}",
+                    command_help_for(schema, tool, false, Host::Gatk)?
+                );
+                Ok(ParsedLaunch {
+                    run: false,
+                    ..ParsedLaunch::default()
+                })
+            }
+        }
+    }
+
+    fn doWork(&mut self, state: &CommandLineProgram) -> NativeResult<i32> {
+        let options = self
+            .cli
+            .options
+            .as_ref()
+            .ok_or("Missing parsed arguments")?;
+        let use_jdk = options.flag("USE_JDK_DEFLATER", false);
+        let encoder = self.encoder.take().ok_or("Command has already run")?;
+        encoder(use_jdk, &mut || {
+            self.cli.doWork(state).map_err(|err| err.to_string())
+        })
+        .map_err(Into::into)
+    }
+}
+
+/// Run a Picard tool from GATK. Pass just the arguments following the tool name.
+/// GATK reports a nonzero Picard return separately from an uncaught exception.
+pub fn run_gatk(tool: &str, args: &[String]) -> Result<i32, String> {
+    run_gatk_with_encoder(tool, args, |_, run| run())
+}
+
+/// Scope the caller's encoder around doWork using the parsed USE_JDK_DEFLATER
+/// flag. Help, version and parse failures do not initialize an encoder.
+pub fn run_gatk_with_encoder(
+    tool: &str,
+    args: &[String],
+    encoder: impl FnOnce(bool, &mut dyn FnMut() -> Result<i32, String>) -> Result<i32, String>,
+) -> Result<i32, String> {
+    let entry = crate::tool::find(TOOLS, tool)
+        .ok_or_else(|| format!("Missing registry entry for {tool}"))?;
+    if entry.route != crate::tool::Route::Native {
+        return Err(format!("{tool}: standalone Rust implementation is pending"));
+    }
+    let mut program = GatkProgram {
+        cli: CliProgram {
+            tool,
+            schema: Some(ArgSchema::embedded_for(tool)?),
+            options: None,
+        },
+        encoder: Some(encoder),
+    };
+    let session = ParserSession::gatk();
+    let mut state = CommandLineProgram::new(tool, &program, session);
+    state
+        .instanceMain(&mut program, args)
+        .map_err(|err| err.to_string())
+}
+
 fn execute(tool: &str, args: &[String]) -> NativeResult<i32> {
     let mut program = CliProgram {
         tool,
@@ -2591,11 +2919,7 @@ fn run_tool(
             }
             // Java unboxes an explicitly null limit only after checking all
             // inputs. Keep that distinct from the heap-based constructor limit.
-            let limit = if opts.supplied.contains_key("MAX_RECORDS_IN_RAM") {
-                opts.opt("MAX_RECORDS_IN_RAM").map(str::parse).transpose()?
-            } else {
-                Some(job.max_records_in_ram)
-            };
+            let limit = state.args.max_records;
             if let Some(n) = limit {
                 job.max_records_in_ram = n;
             }
@@ -5223,7 +5547,8 @@ fn run_tool(
 }
 // An invalid argument is still an argument. Match the UTF-8 Java launcher,
 // which replaces a malformed surrogate sequence with a single U+FFFD.
-fn decode_argument(arg: std::ffi::OsString) -> String {
+/// Decode a native argument with the same UTF-8 replacement rules as Java.
+pub fn decode_argument(arg: std::ffi::OsString) -> String {
     arg.into_string().unwrap_or_else(|raw| {
         let mut bytes = raw.as_encoded_bytes();
         let mut decoded = String::with_capacity(bytes.len());

@@ -118,13 +118,18 @@ impl CommandLineSyntaxTranslater {
         converted
     }
 }
-/// Picard checks the syntax on entry and again while choosing a parser.
-pub fn report_syntax(tool: &str, args: &[String]) {
+pub(super) fn report_entry(tool: &str, args: &[String]) -> Vec<JavaString> {
     let argv: Vec<_> = args.iter().map(|a| JavaString::of(a)).collect();
     if CommandLineSyntaxTranslater::isLegacyPicardStyle(&argv) {
         let note = legacy_syntax_note(&JavaString::of(tool), &argv);
         Log::getInstance(tool).info([String::from_utf16_lossy(note.units())]);
     }
+    argv
+}
+
+/// Preserve the additional check made by the standalone Picard launcher.
+pub fn report_syntax(tool: &str, args: &[String]) {
+    let argv = report_entry(tool, args);
     CommandLineSyntaxTranslater::isLegacyPicardStyle(&argv);
 }
 

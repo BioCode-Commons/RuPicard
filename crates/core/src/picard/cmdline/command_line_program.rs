@@ -990,6 +990,7 @@ pub enum ParserKind {
 pub struct ParserSession {
     legacy: Rc<Cell<Option<bool>>>,
     cmm_child_legacy: Rc<Cell<bool>>,
+    gatk: bool,
     pub convert: bool,
 }
 impl ParserSession {
@@ -997,7 +998,15 @@ impl ParserSession {
         Self {
             legacy: Rc::new(Cell::new(force.map(|v| v.eq_ignore_ascii_case("true")))),
             cmm_child_legacy: Rc::default(),
+            gatk: false,
             convert: convert == Some("true"),
+        }
+    }
+    /// The GATK host calls Picard instanceMain directly with Barclay enabled.
+    pub fn gatk() -> Self {
+        Self {
+            gatk: true,
+            ..Self::with_properties(Some("false"), None)
         }
     }
     pub fn environment() -> Self {
@@ -1148,7 +1157,12 @@ impl CommandLineProgram {
                 .collect::<Result<Vec<_>, _>>()?;
             converted.as_slice()
         } else {
-            super::command_line_syntax_translater::report_syntax(&self.name, argv);
+            if self.session.gatk {
+                // getCommandLineParserForArgs performs the second syntax check.
+                super::command_line_syntax_translater::report_entry(&self.name, argv);
+            } else {
+                super::command_line_syntax_translater::report_syntax(&self.name, argv);
+            }
             argv
         };
         if !self.parseArgs(program, actual)? {

@@ -55,10 +55,26 @@ pub fn dlasdq(
     vt: &mut [f64],
     ldvt: usize,
 ) -> Result<(), &'static str> {
+    if solve(sqre, d, e, u, ldu, vt, ldvt)? != 0 {
+        return Err("DBDSQR did not converge.");
+    }
+    Ok(())
+}
+
+/// Preserve the positive INFO count for the DLASD0 driver.
+pub(super) fn solve(
+    sqre: bool,
+    d: &mut [f64],
+    e: &mut [f64],
+    u: &mut [f64],
+    ldu: usize,
+    vt: &mut [f64],
+    ldvt: usize,
+) -> Result<i32, &'static str> {
     let n = d.len();
     check(sqre, n, e.len(), u.len(), ldu, vt.len(), ldvt)?;
     if n == 0 {
-        return Ok(());
+        return Ok(0);
     }
     let m = n + usize::from(sqre);
     let mut v = Vectors {
@@ -97,5 +113,5 @@ pub fn dlasdq(
     let info = dbdsqr::upper(d, e, &mut v);
     // DLASDQ runs its own selection pass before it returns INFO.
     v.select(d, true);
-    info
+    Ok(info)
 }

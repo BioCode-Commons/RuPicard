@@ -542,11 +542,12 @@ def plan(model):
                     doc = "//! Standalone Rust subset of Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.\n"
                 root = FORBID_UNSAFE
                 if crate == "lapack":
-                    doc = "//! LAPACK 3.12.1 square left singular vectors, bidiagonal leaves, deflation and secular equation helpers. See LICENSE.txt.\n"
+                    doc = "//! LAPACK 3.12.1 small square left singular vectors and upper bidiagonal divide-and-conquer. See LICENSE.txt.\n"
                     body += "\npub use dgesdd::{SMLSIZ, dgesdd_left};\n"
                     body += "pub use dlaed6::dlaed6;\n"
                     body += "pub use dlamrg::dlamrg;\n"
-                    body += "pub use dlasd0::dlasd0_leaves;\n"
+                    body += "pub use dlasd0::{dlasd0, dlasd0_leaves};\n"
+                    body += "pub use dlasd1::dlasd1;\n"
                     body += "pub use dlasd2::dlasd2;\n"
                     body += "pub use dlasd3::dlasd3;\n"
                     body += "pub use dlasd4::dlasd4;\n"

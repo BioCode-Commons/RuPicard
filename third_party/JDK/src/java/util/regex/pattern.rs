@@ -1,4 +1,4 @@
-//! Java-style whole-string regular expressions for Picard's read-name parser.
+//! Java-style regular expression matching and search.
 //!
 //! The compiler emits ordered branches. The VM records candidate positions and
 //! capture changes explicitly, so matching a long read never recurses per base.
@@ -396,6 +396,12 @@ enum Mode {
     Reluctant,
     Possessive,
 }
+#[derive(Debug, Clone, Copy)]
+struct LookBehind {
+    min: usize,
+    max: usize,
+    code_points: bool,
+}
 #[derive(Debug, Clone)]
 enum Node {
     Char(Class, u8),
@@ -410,13 +416,14 @@ enum Node {
     Look {
         inner: Box<Node>,
         positive: bool,
-        behind: Option<(usize, usize)>,
+        behind: Option<LookBehind>,
     },
     Repeat {
         inner: Box<Node>,
         min: usize,
         max: usize,
         mode: Mode,
+        curly_group: bool,
     },
 }
 impl Node {
@@ -436,40 +443,57 @@ impl Node {
         }
     }
     fn width(&self) -> Option<(usize, usize)> {
+        self.study::<false>().map(|(min, max, _)| (min, max))
+    }
+    fn study<const LOOKBEHIND: bool>(&self) -> Option<(usize, usize, bool)> {
         match self {
-            Self::Char(..) => Some((1, 1)),
-            Self::Boundary(..) | Self::Look { .. } => Some((0, 0)),
-            Self::Break => Some((1, 2)),
-            Self::Cluster => Some((1, INF)),
+            Self::Char(..) => Some((1, 1, true)),
+            Self::Boundary(..) | Self::Look { .. } => Some((0, 0, true)),
+            Self::Break => Some((1, 2, true)),
+            // XGrapheme.study increments minLength only.
+            Self::Cluster if LOOKBEHIND => Some((1, 0, false)),
+            Self::Cluster => Some((1, INF, false)),
             Self::Backref(..) => None,
-            Self::Capture(_, n) | Self::Atomic(n) => n.width(),
+            Self::Capture(_, n) | Self::Atomic(n) => n.study::<LOOKBEHIND>(),
             Self::Sequence(seq) => {
                 let (mut lo, mut hi) = (0usize, 0usize);
+                let mut deterministic = true;
                 for n in seq {
-                    let (a, b) = n.width()?;
+                    let (a, b, fixed) = n.study::<LOOKBEHIND>()?;
+                    deterministic &= fixed;
                     lo = lo.saturating_add(a);
                     hi = hi.saturating_add(b)
                 }
-                Some((lo, hi))
+                Some((lo, hi, deterministic))
             }
             Self::Branch(seq) => {
                 let (mut lo, mut hi) = (usize::MAX, 0usize);
                 for n in seq {
-                    let (a, b) = n.width()?;
+                    let (a, b, _) = n.study::<LOOKBEHIND>()?;
                     lo = lo.min(a);
                     hi = hi.max(b)
                 }
-                Some((lo, hi))
+                Some((lo, hi, false))
             }
             Self::Repeat {
-                inner, min, max, ..
+                inner,
+                min,
+                max,
+                curly_group,
+                ..
             } => {
-                let (a, b) = inner.width()?;
+                let (a, b, fixed) = inner.study::<LOOKBEHIND>()?;
+                // Pattern.group0 lowers a nondeterministic repeated group
+                // to Loop or LazyLoop. Their study() clears maxValid even
+                // when the repetition itself has a finite upper bound.
+                if LOOKBEHIND && *curly_group && !fixed {
+                    return None;
+                }
                 let upper = b.checked_mul(*max)?;
                 if upper > INF {
                     return None;
                 }
-                Some((a.saturating_mul(*min), upper))
+                Some((a.saturating_mul(*min), upper, fixed && min == max))
             }
         }
     }
@@ -606,6 +630,9 @@ impl<'a> Parser<'a> {
                 }
                 let f = self.flags;
                 self.pos += 1;
+                // An atomic group is emitted as one node. It does not go
+                // through the group-tail loop rewrite for a counted closure.
+                let group = c == '(' && !self.text[self.pos..].starts_with(&['?', '>']);
                 let atom = match c {
                     '(' => match self.group()? {
                         None => continue,
@@ -634,7 +661,7 @@ impl<'a> Parser<'a> {
                     }
                     _ => Node::Char(Class::Single(c as u32), f),
                 };
-                seq.push(self.quantify(atom)?);
+                seq.push(self.quantify(atom, group)?);
             }
             branches.push(if seq.len() == 1 {
                 seq.pop().unwrap()
@@ -662,7 +689,7 @@ impl<'a> Parser<'a> {
         }
         Ok(count)
     }
-    fn quantify(&mut self, inner: Node) -> JResult<Node> {
+    fn quantify(&mut self, inner: Node, group: bool) -> JResult<Node> {
         let (min, max) = match self.peek() {
             Some('*') => {
                 self.pos += 1;
@@ -717,6 +744,7 @@ impl<'a> Parser<'a> {
             min,
             max,
             mode,
+            curly_group: group && (min, max) != (0, 1) && mode != Mode::Possessive,
         })
     }
     fn group_name(&mut self) -> JResult<String> {
@@ -813,6 +841,7 @@ impl<'a> Parser<'a> {
             return Err(self.here("Stack overflow during pattern compilation"));
         }
         self.depth()?;
+        let body = self.pos;
         let inner = self.expr()?;
         self.depth -= 1;
         self.flags = outer;
@@ -821,12 +850,20 @@ impl<'a> Parser<'a> {
         }
         Ok(Some(if let Some((positive, reverse)) = look {
             let behind = if reverse {
-                Some(inner.width().ok_or_else(|| {
+                let (min, max, _) = inner.study::<true>().ok_or_else(|| {
                     self.error(
                         "Look-behind group does not have an obvious maximum length",
                         self.pos.saturating_sub(2),
                     )
-                })?)
+                })?;
+                // Pattern.group0 scans the source from the assertion body
+                // through the pattern end to select BehindS or Behind.
+                let code_points = self.text[body..].iter().any(|c| c.len_utf16() == 2);
+                Some(LookBehind {
+                    min,
+                    max,
+                    code_points,
+                })
             } else {
                 None
             };
@@ -1157,7 +1194,7 @@ enum Op {
     Look {
         entry: usize,
         next: usize,
-        behind: Option<(usize, usize)>,
+        behind: Option<LookBehind>,
         positive: bool,
     },
     Init(usize, usize),
@@ -1180,6 +1217,7 @@ pub struct Pattern {
     groups: usize,
     slots: usize,
     regular: bool,
+    utf16_search: bool,
     // For each instruction, the starting position slot of the nearest
     // enclosing loop whose body can match the empty string.
     nullable_parent: Vec<usize>,
@@ -1235,6 +1273,7 @@ impl Pattern {
             groups,
             slots: groups * 3,
             regular: true,
+            utf16_search: false,
             nullable_parent: Vec::new(),
         };
         pattern.entry = pattern.emit(root, 0);
@@ -1250,6 +1289,7 @@ impl Pattern {
         match node {
             Node::Char(c, f) => self.op(Op::Char(c, f, next)),
             Node::Boundary(b, f) => {
+                self.utf16_search |= matches!(b, Boundary::Word(_)) && f & UCLASS == 0;
                 if matches!(b, Boundary::Grapheme) {
                     self.regular = false;
                 }
@@ -1259,6 +1299,7 @@ impl Pattern {
             Node::Cluster => self.op(Op::Cluster(next)),
             Node::Backref(n, f) => {
                 self.regular = false;
+                self.utf16_search |= f & I != 0;
                 self.op(Op::Backref(n, f, next))
             }
             Node::Sequence(children) => children
@@ -1292,6 +1333,7 @@ impl Pattern {
             } => {
                 // Assertions can commit captures even on a path that later fails.
                 self.regular = false;
+                self.utf16_search |= behind.is_some_and(|b| !b.code_points && b.max != 0);
                 let entry = self.emit(*inner, 0);
                 self.op(Op::Look {
                     entry,
@@ -1305,6 +1347,7 @@ impl Pattern {
                 min,
                 max,
                 mode,
+                ..
             } => {
                 if max == 0 {
                     return next;
@@ -1390,13 +1433,28 @@ impl Pattern {
         }
     }
 
+    /// The first Matcher.find() on a fresh matcher. A zero-width match,
+    /// including one at the end of the input, also succeeds.
+    pub fn find(&self, name: &str) -> JResult<bool> {
+        if self.utf16_search && name.as_bytes().iter().any(|&b| b >= 0xf0) {
+            // Each entry is Character.codePointAt(name, utf16_offset).
+            // A lookbehind may begin at the low half of a surrogate pair.
+            let mut units = Vec::with_capacity(name.len());
+            for c in name.chars() {
+                units.push(u32::from(c));
+                if c.len_utf16() == 2 {
+                    units.push(0xdc00 | (u32::from(c) & 0x3ff));
+                }
+            }
+            return self.find_until::<true>(&units, |_, _| true);
+        }
+        let input: Vec<u32> = name.chars().map(u32::from).collect();
+        self.find_until::<false>(&input, |_, _| true)
+    }
+
     /// Repeated Matcher.find() for ASCII input. The callback receives
     /// Java start() and end() offsets, with end exclusive.
-    pub fn find_all_ascii(
-        &self,
-        name: &[u8],
-        mut visit: impl FnMut(usize, usize),
-    ) -> JResult<()> {
+    pub fn find_all_ascii(&self, name: &[u8], mut visit: impl FnMut(usize, usize)) -> JResult<()> {
         if !name.is_ascii() {
             return Err(JavaException::new(
                 "java.lang.IllegalArgumentException",
@@ -1404,9 +1462,23 @@ impl Pattern {
             ));
         }
         let input: Vec<u32> = name.iter().copied().map(u32::from).collect();
+        self.find_until::<false>(&input, |start, end| {
+            visit(start, end);
+            false
+        })?;
+        Ok(())
+    }
+
+    // Keep the full input for lookbehind and anchors. Offsets are exposed
+    // to callers only for ASCII, where both representations coincide.
+    fn find_until<const UTF16: bool>(
+        &self,
+        input: &[u32],
+        mut stop: impl FnMut(usize, usize) -> bool,
+    ) -> JResult<bool> {
         let mut vm = Matcher {
             pattern: self,
-            input: &input,
+            input,
             slots: vec![NONE; self.slots],
             undo: Vec::new(),
             last: 0,
@@ -1417,19 +1489,24 @@ impl Pattern {
             vm.slots.fill(NONE);
             vm.undo.clear();
             vm.last = last;
-            let found = vm.run(start, false, last);
+            let found = vm.run::<UTF16>(start, false, last);
             if let Some(error) = vm.error.take() {
                 return Err(error);
             }
             if found {
-                visit(start, vm.last);
+                if stop(start, vm.last) {
+                    return Ok(true);
+                }
                 last = vm.last;
                 start = last + usize::from(start == last);
             } else {
-                start += 1;
+                if start == input.len() {
+                    break;
+                }
+                start = advance::<UTF16>(input, start);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Replace non-overlapping matches with a literal string. Picard uses
@@ -1528,7 +1605,7 @@ impl Pattern {
                 last: copied,
                 error: None,
             };
-            let found = vm.run(start, false, copied);
+            let found = vm.run::<false>(start, false, copied);
             if let Some(error) = vm.error {
                 return Err(error);
             }
@@ -1571,7 +1648,7 @@ impl Pattern {
             last: 0,
             error: None,
         };
-        let success = vm.run(0, true, 0);
+        let success = vm.run::<false>(0, true, 0);
         if let Some(error) = vm.error {
             return Err(error);
         }
@@ -1601,6 +1678,50 @@ impl Pattern {
     }
 }
 
+// In the UTF-16 view a high surrogate holds the pair's code point, and
+// the next slot holds the low surrogate that codePointAt would see there.
+fn advance<const UTF16: bool>(s: &[u32], i: usize) -> usize {
+    i + 1 + usize::from(UTF16 && s[i] > 0xffff)
+}
+fn retreat<const UTF16: bool>(s: &[u32], i: usize) -> usize {
+    i - 1 - usize::from(UTF16 && i >= 2 && s[i - 2] > 0xffff)
+}
+fn retreat_by(s: &[u32], mut pos: usize, count: usize) -> usize {
+    if count >= pos {
+        return 0;
+    }
+    for _ in 0..count {
+        if pos == 0 {
+            break;
+        }
+        pos = retreat::<true>(s, pos);
+    }
+    pos
+}
+
+// JDK 17 CIBackRef performs one comparison per UTF-16 unit in the
+// captured span, advancing each cursor by one code point. With paired
+// surrogates it can read past the end even after its initial length check.
+fn ci_backref(s: &[u32], mut pos: usize, mut start: usize, end: usize, f: u8) -> JResult<bool> {
+    let at = |i: usize| {
+        s.get(i).copied().ok_or_else(|| {
+            JavaException::new(
+                "java.lang.StringIndexOutOfBoundsException",
+                format!("index {i}, length {}", s.len()),
+            )
+        })
+    };
+    let units = end - start;
+    for _ in 0..units {
+        if !equal(at(pos)?, at(start)?, f) {
+            return Ok(false);
+        }
+        pos = advance::<true>(s, pos);
+        start = advance::<true>(s, start);
+    }
+    Ok(true)
+}
+
 fn boundary_word(input: &[u32], at: usize, unicode: bool) -> bool {
     let Some(&c) = input.get(at) else {
         return false;
@@ -1621,7 +1742,13 @@ fn boundary_word(input: &[u32], at: usize, unicode: bool) -> bool {
             .find(|&&v| category(v) != 6)
             .is_some_and(|&v| is_base(v))
 }
-fn anchor(b: Boundary, f: u8, s: &[u32], at: usize, previous_end: usize) -> bool {
+fn anchor<const UTF16: bool>(
+    b: Boundary,
+    f: u8,
+    s: &[u32],
+    at: usize,
+    previous_end: usize,
+) -> bool {
     let d = f & D != 0;
     let crlf = !d && at > 0 && s.get(at) == Some(&10) && s[at - 1] == 13;
     match b {
@@ -1647,7 +1774,9 @@ fn anchor(b: Boundary, f: u8, s: &[u32], at: usize, previous_end: usize) -> bool
                 || !d && at + 2 == s.len() && s[at] == 13 && s[at + 1] == 10
         }
         Boundary::Word(positive) => {
-            let before = at > 0 && boundary_word(s, at - 1, f & UCLASS != 0);
+            let before = at > 0
+                && !(UTF16 && s[at - 1] > 0xffff)
+                && boundary_word(s, retreat::<UTF16>(s, at), f & UCLASS != 0);
             positive == (before != boundary_word(s, at, f & UCLASS != 0))
         }
         Boundary::Grapheme => unreachable!("handled in the VM"),
@@ -1686,6 +1815,7 @@ struct Assertion {
     origin: usize,
     candidate: usize,
     earliest: Option<usize>,
+    code_points: bool,
 }
 
 struct Matcher<'a> {
@@ -1709,7 +1839,12 @@ impl Matcher<'_> {
             self.slots[i] = v;
         }
     }
-    fn run(&mut self, start: usize, require_end: bool, previous_end: usize) -> bool {
+    fn run<const UTF16: bool>(
+        &mut self,
+        start: usize,
+        require_end: bool,
+        previous_end: usize,
+    ) -> bool {
         let mut pc = self.pattern.entry;
         let mut pos = start;
         let mut assertions = Vec::<Assertion>::new();
@@ -1752,7 +1887,11 @@ impl Matcher<'_> {
                     Op::Accept => {
                         if let Some(a) = assertions.last() {
                             if a.earliest.is_none() || pos == a.origin {
-                                self.last = pos;
+                                // LookBehindEndNode only compares the position
+                                // against lookbehindTo, unlike a lookahead end.
+                                if a.earliest.is_none() {
+                                    self.last = pos;
+                                }
                                 pos = a.origin;
                                 self.undo.truncate(a.mark);
                                 choices.truncate(a.cut);
@@ -1768,7 +1907,7 @@ impl Matcher<'_> {
                     }
                     Op::Char(ref class, f, next) => {
                         if pos < input.len() && class.test(input[pos], f) {
-                            pos += 1;
+                            pos = advance::<UTF16>(input, pos);
                             pc = next;
                             continue;
                         }
@@ -1781,8 +1920,12 @@ impl Matcher<'_> {
                         mode,
                         next,
                     } => {
-                        let low = pos.saturating_add(min);
-                        let mut limit = Some(input.len().min(pos.saturating_add(max)));
+                        let mut low = pos.saturating_add(min);
+                        let mut limit = Some(if UTF16 {
+                            input.len()
+                        } else {
+                            input.len().min(pos.saturating_add(max))
+                        });
                         // For an unbounded run, any suffix starting in a range
                         // already visited can only offer a subset of its endpoints.
                         // Keep one interval per instruction to avoid quadratic
@@ -1802,10 +1945,20 @@ impl Matcher<'_> {
                             && low <= limit
                         {
                             let mut end = pos;
-                            while end < limit && class.test(input[end], flags) {
-                                end += 1;
+                            let mut consumed = 0;
+                            while end < limit
+                                && (!UTF16 || consumed < max)
+                                && class.test(input[end], flags)
+                            {
+                                end = advance::<UTF16>(input, end);
+                                if UTF16 {
+                                    consumed += 1;
+                                    if consumed == min {
+                                        low = end;
+                                    }
+                                }
                             }
-                            if low <= end {
+                            if low <= end && (!UTF16 || consumed >= min) {
                                 if cache {
                                     let last = if end == limit {
                                         covered.unwrap_or(end)
@@ -1821,9 +1974,9 @@ impl Matcher<'_> {
                                 }
                                 if low < end && mode != Mode::Possessive {
                                     let (candidate, last) = if mode == Mode::Reluctant {
-                                        (low + 1, end)
+                                        (advance::<UTF16>(input, low), end)
                                     } else {
-                                        (end - 1, low)
+                                        (retreat::<UTF16>(input, end).max(low), low)
                                     };
                                     choices.push(Choice::Resume {
                                         pc: next,
@@ -1853,7 +2006,7 @@ impl Matcher<'_> {
                     }
                     Op::Cluster(next) => {
                         if pos < input.len() {
-                            pos = next_grapheme(input, pos);
+                            pos = next_grapheme::<UTF16>(input, pos);
                             pc = next;
                             continue;
                         }
@@ -1865,22 +2018,28 @@ impl Matcher<'_> {
                             pc = next;
                             continue;
                         }
-                        if self.last >= input.len() {
-                            let len: usize =
-                                input.iter().map(|&c| if c > 0xffff { 2 } else { 1 }).sum();
-                            self.error = Some(JavaException::new(
-                                "java.lang.StringIndexOutOfBoundsException",
-                                format!("String index out of range: {len}"),
-                            ));
-                            return false;
-                        }
-                        if next_grapheme(input, self.last) <= pos {
-                            pc = next;
-                            continue;
+                        // There is no grapheme boundary within a pair.
+                        if !UTF16 || input[pos - 1] <= 0xffff {
+                            if self.last >= input.len() {
+                                let len: usize = if UTF16 {
+                                    input.len()
+                                } else {
+                                    input.iter().map(|&c| if c > 0xffff { 2 } else { 1 }).sum()
+                                };
+                                self.error = Some(JavaException::new(
+                                    "java.lang.StringIndexOutOfBoundsException",
+                                    format!("String index out of range: {len}"),
+                                ));
+                                return false;
+                            }
+                            if next_grapheme::<UTF16>(input, self.last) <= pos {
+                                pc = next;
+                                continue;
+                            }
                         }
                     }
                     Op::Anchor(b, f, next) => {
-                        if anchor(b, f, input, pos, previous_end) {
+                        if anchor::<UTF16>(b, f, input, pos, previous_end) {
                             pc = next;
                             continue;
                         }
@@ -1889,16 +2048,26 @@ impl Matcher<'_> {
                         if n < self.pattern.groups {
                             let a = self.slots[n * 3];
                             let b = self.slots[n * 3 + 1];
-                            if a != NONE
-                                && b - a <= input.len() - pos
-                                && input[a..b]
-                                    .iter()
-                                    .zip(&input[pos..])
-                                    .all(|(&x, &y)| equal(x, y, f))
-                            {
-                                pos += b - a;
-                                pc = next;
-                                continue;
+                            if a != NONE && b - a <= input.len() - pos {
+                                let same = if UTF16 && f & I != 0 {
+                                    match ci_backref(input, pos, a, b, f) {
+                                        Ok(same) => same,
+                                        Err(e) => {
+                                            self.error = Some(e);
+                                            return false;
+                                        }
+                                    }
+                                } else {
+                                    input[a..b]
+                                        .iter()
+                                        .zip(&input[pos..])
+                                        .all(|(&x, &y)| equal(x, y, f))
+                                };
+                                if same {
+                                    pos += b - a;
+                                    pc = next;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -1978,14 +2147,22 @@ impl Matcher<'_> {
                         behind,
                         positive,
                     } => {
-                        if behind.is_some_and(|(min, _)| pos < min) {
+                        if behind.is_some_and(|b| pos < b.min || b.min > b.max) {
                             if !positive {
                                 pc = next;
                                 continue;
                             }
                         } else {
-                            let candidate = behind.map_or(pos, |(min, _)| pos - min);
-                            let earliest = behind.map(|(_, max)| pos.saturating_sub(max));
+                            let code_points = UTF16 && behind.is_some_and(|b| b.code_points);
+                            let back = |n| {
+                                if code_points {
+                                    retreat_by(input, pos, n)
+                                } else {
+                                    pos.saturating_sub(n)
+                                }
+                            };
+                            let candidate = behind.map_or(pos, |b| back(b.min));
+                            let earliest = behind.map(|b| back(b.max));
                             assertions.push(Assertion {
                                 cut: choices.len(),
                                 mark,
@@ -1995,6 +2172,7 @@ impl Matcher<'_> {
                                 origin: pos,
                                 candidate,
                                 earliest,
+                                code_points,
                             });
                             pos = candidate;
                             pc = entry;
@@ -2009,7 +2187,11 @@ impl Matcher<'_> {
                 {
                     self.restore(a.mark);
                     if a.earliest.is_some_and(|min| a.candidate > min) {
-                        a.candidate -= 1;
+                        a.candidate = if UTF16 && a.code_points {
+                            retreat::<true>(input, a.candidate)
+                        } else {
+                            a.candidate - 1
+                        };
                         pos = a.candidate;
                         pc = a.entry;
                         continue 'step;
@@ -2032,7 +2214,11 @@ impl Matcher<'_> {
                     }) => {
                         self.restore(mark);
                         if at != last {
-                            let following = if at < last { at + 1 } else { at - 1 };
+                            let following = if at < last {
+                                advance::<UTF16>(input, at)
+                            } else {
+                                retreat::<UTF16>(input, at).max(last)
+                            };
                             choices.push(Choice::Resume {
                                 pc: retry,
                                 pos: following,
@@ -2067,8 +2253,8 @@ fn hangul(c: u32) -> u8 {
         _ => 0,
     }
 }
-fn next_grapheme(s: &[u32], start: usize) -> usize {
-    let mut end = start + 1;
+fn next_grapheme<const UTF16: bool>(s: &[u32], start: usize) -> usize {
+    let mut end = advance::<UTF16>(s, start);
     let mut previous = lookup(data::CLUSTERS, s[start]);
     let mut ep = previous == 7;
     let regional = |c| matches!(c, 0x1f1e6..=0x1f1ff);
@@ -2082,7 +2268,7 @@ fn next_grapheme(s: &[u32], start: usize) -> usize {
         if matches!(previous, 1 | 2 | 6) || matches!(kind, 1 | 2 | 6) {
             break;
         }
-        let syllable = (hangul(s[end - 1]), hangul(ch));
+        let syllable = (hangul(s[retreat::<UTF16>(s, end)]), hangul(ch));
         if !(matches!(syllable, (1, 1 | 2 | 4 | 5) | (2 | 4, 2 | 3) | (3 | 5, 3))
             || matches!(kind, 3 | 4)
             || previous == 5
@@ -2098,7 +2284,7 @@ fn next_grapheme(s: &[u32], start: usize) -> usize {
         }
         indicators = if regional(ch) { indicators + 1 } else { 0 };
         previous = kind;
-        end += 1;
+        end = advance::<UTF16>(s, end);
     }
     end
 }

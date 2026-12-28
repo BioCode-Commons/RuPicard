@@ -626,6 +626,7 @@ third_party/LAPACK/src/dlamrg.rs	module:lapack	LAPACK
 third_party/LAPACK/src/dlapy2.rs	module:lapack	LAPACK
 third_party/LAPACK/src/dlascl.rs	module:lapack	LAPACK
 third_party/LAPACK/src/dlasd0.rs	module:lapack	LAPACK
+third_party/LAPACK/src/dlasd1.rs	module:lapack	LAPACK
 third_party/LAPACK/src/dlasd2.rs	module:lapack	LAPACK
 third_party/LAPACK/src/dlasd3.rs	module:lapack	LAPACK
 third_party/LAPACK/src/dlasd4.rs	module:lapack	LAPACK

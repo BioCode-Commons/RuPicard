@@ -213,7 +213,9 @@ pub(super) fn dbdsqr(d: &mut [f64], e: &mut [f64], u: &mut [f64]) -> Result<(), 
         vt: &mut [],
         ldvt: 1,
     };
-    upper(d, e, &mut v)?;
+    if upper(d, e, &mut v) != 0 {
+        return Err("DBDSQR did not converge.");
+    }
     // The two selection passes may permute equal columns. Skipping them
     // for repeated values would change the chosen left singular vectors.
     if d.windows(2).any(|w| w[0] == w[1]) {
@@ -223,11 +225,11 @@ pub(super) fn dbdsqr(d: &mut [f64], e: &mut [f64], u: &mut [f64]) -> Result<(), 
     Ok(())
 }
 
-pub(super) fn upper(d: &mut [f64], e: &mut [f64], v: &mut Vectors<'_>) -> Result<(), &'static str> {
+pub(super) fn upper(d: &mut [f64], e: &mut [f64], v: &mut Vectors<'_>) -> i32 {
     let n = d.len();
     if n <= 1 {
         v.order(d);
-        return Ok(());
+        return 0;
     }
     let size = n as f64;
     let tol = EPS.powf(-0.125).clamp(10.0, 100.0) * EPS;
@@ -247,7 +249,7 @@ pub(super) fn upper(d: &mut [f64], e: &mut [f64], v: &mut Vectors<'_>) -> Result
     let mut steps = 0;
     'outer: while active > 1 {
         if steps > 6 * n * n {
-            return Err("DBDSQR did not converge.");
+            return e[..n - 1].iter().filter(|&&x| x != 0.0).count() as i32;
         }
         let hi = active - 1;
         let mut lo = hi;
@@ -319,5 +321,5 @@ pub(super) fn upper(d: &mut [f64], e: &mut [f64], v: &mut Vectors<'_>) -> Result
         old = Some(w);
     }
     v.order(d);
-    Ok(())
+    0
 }
