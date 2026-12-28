@@ -114,7 +114,9 @@ pub(crate) fn bidiagonal(input: &[Vec<f64>]) -> Bidiagonal {
     let mut columns = if rows < cols {
         input.to_vec()
     } else {
-        (0..n).map(|j| input.iter().map(|row| row[j]).collect()).collect()
+        (0..n)
+            .map(|j| input.iter().map(|row| row[j]).collect())
+            .collect()
     };
     let mut scratch = vec![0.0; m];
     let mut work = vec![0.0; m];

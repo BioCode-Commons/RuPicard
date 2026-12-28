@@ -56,13 +56,26 @@ impl SingularValue {
         let q1 = transpose(&b.ut);
         let q2 = transpose(&b.vt);
         let inverse = b.getInverse(rows, cols, primitive);
-        Ok(Self { q1, s: b.s, q2, inverse })
+        Ok(Self {
+            q1,
+            s: b.s,
+            q2,
+            inverse,
+        })
     }
 
-    pub fn getQ1(&self) -> &[Vec<f64>] { &self.q1 }
-    pub fn getQ2(&self) -> &[Vec<f64>] { &self.q2 }
-    pub fn getSingularValues(&self) -> &[f64] { &self.s }
-    pub fn getInverse(&self) -> &[Vec<f64>] { &self.inverse }
+    pub fn getQ1(&self) -> &[Vec<f64>] {
+        &self.q1
+    }
+    pub fn getQ2(&self) -> &[Vec<f64>] {
+        &self.q2
+    }
+    pub fn getSingularValues(&self) -> &[f64] {
+        &self.s
+    }
+    pub fn getInverse(&self) -> &[Vec<f64>] {
+        &self.inverse
+    }
     pub fn into_factors(self) -> (Matrix, Vec<f64>, Matrix, Matrix) {
         (self.q1, self.s, self.q2, self.inverse)
     }

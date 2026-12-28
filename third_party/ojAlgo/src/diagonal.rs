@@ -25,10 +25,16 @@ fn rotateRight<const RAW: bool>(
     cos: f64,
     sin: f64,
 ) {
-    let [a, b] = columns.get_disjoint_mut([low, high]).expect("distinct rotation axes");
+    let [a, b] = columns
+        .get_disjoint_mut([low, high])
+        .expect("distinct rotation axes");
     for (x, y) in a.iter_mut().zip(b) {
         let (u, v) = (*x, *y);
-        *x = if RAW { -sin * v + cos * u } else { cos * u - sin * v };
+        *x = if RAW {
+            -sin * v + cos * u
+        } else {
+            cos * u - sin * v
+        };
         *y = cos * v + sin * u;
     }
 }
@@ -64,8 +70,12 @@ impl Bidiagonal {
 
     fn doCase3<const RAW: bool>(&mut self, p: usize, k: usize) {
         let Self { s, e, ut, vt } = self;
-        let scale = s[p - 1].abs().max(s[p - 2].abs()).max(e[p - 2].abs())
-            .max(s[k].abs()).max(e[k].abs());
+        let scale = s[p - 1]
+            .abs()
+            .max(s[p - 2].abs())
+            .max(e[p - 2].abs())
+            .max(s[k].abs())
+            .max(e[k].abs());
         let (sp1, sp2, ep2) = (s[p - 1] / scale, s[p - 2] / scale, e[p - 2] / scale);
         let (sk, ek) = (s[k] / scale, e[k] / scale);
         let b = ((sp2 + sp1) * (sp2 - sp1) + ep2 * ep2) / 2.0;

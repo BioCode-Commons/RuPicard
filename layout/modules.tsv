@@ -97,6 +97,7 @@ module	math	third_party/Commons Math/src/optim.rs	CommonsMath
 module	math	third_party/Commons Math/src/random.rs	CommonsMath
 module	math	third_party/Commons Math/src/special.rs	CommonsMath
 module	inline	third_party/JDK/src/java/lang/double.rs#rendering	B4J
+module	inline	third_party/JDK/src/java/util/hash_map.rs#comparable_key	B4J
 macro	crates/core/src/picard/arrays/collect_arrays_variant_calling_metrics.rs	merge_equal	T32B
 macro	crates/core/src/picard/arrays/illumina/arrays_control_info.rs	controls	T32B
 macro	crates/core/src/picard/arrays/illumina/infinium_vcf_fields.rs	genotype_fields	T32B

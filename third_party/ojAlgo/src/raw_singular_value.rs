@@ -14,7 +14,10 @@ fn apply(columns: &mut [Vec<f64>], k: usize, first: usize) {
     for column in rest {
         let dest = &mut column[first..];
         // DOT then AXPY, in row order, with one division per column.
-        let dot = pivot.iter().zip(&*dest).fold(0.0, |sum, (a, b)| sum + a * b);
+        let dot = pivot
+            .iter()
+            .zip(&*dest)
+            .fold(0.0, |sum, (a, b)| sum + a * b);
         axpy(dest, -(dot / pivot[0]), pivot);
     }
 }

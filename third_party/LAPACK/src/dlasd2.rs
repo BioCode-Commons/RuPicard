@@ -25,27 +25,61 @@ fn original(j: usize, nlp1: usize, idx: &[usize], idxq: &[usize]) -> usize {
 /// each child's one-based permutation on either side of the separator.
 /// The caller owns the workspace so that all levels can reuse it.
 pub fn dlasd2(
-    nl: usize, nr: usize, sqre: bool,
-    d: &mut [f64], z: &mut [f64], alpha: f64, beta: f64,
-    u: &mut [f64], ldu: usize, vt: &mut [f64], ldvt: usize,
-    dsigma: &mut [f64], u2: &mut [f64], ldu2: usize, vt2: &mut [f64], ldvt2: usize,
-    idxp: &mut [usize], idx: &mut [usize], idxc: &mut [usize],
-    idxq: &mut [usize], coltyp: &mut [usize],
+    nl: usize,
+    nr: usize,
+    sqre: bool,
+    d: &mut [f64],
+    z: &mut [f64],
+    alpha: f64,
+    beta: f64,
+    u: &mut [f64],
+    ldu: usize,
+    vt: &mut [f64],
+    ldvt: usize,
+    dsigma: &mut [f64],
+    u2: &mut [f64],
+    ldu2: usize,
+    vt2: &mut [f64],
+    ldvt2: usize,
+    idxp: &mut [usize],
+    idx: &mut [usize],
+    idxc: &mut [usize],
+    idxq: &mut [usize],
+    coltyp: &mut [usize],
 ) -> Result<usize, &'static str> {
-    if nl == 0 { return Err("DLASD2 requires NL >= 1."); }
-    if nr == 0 { return Err("DLASD2 requires NR >= 1."); }
-    let n = nl.checked_add(nr).and_then(|v| v.checked_add(1))
+    if nl == 0 {
+        return Err("DLASD2 requires NL >= 1.");
+    }
+    if nr == 0 {
+        return Err("DLASD2 requires NR >= 1.");
+    }
+    let n = nl
+        .checked_add(nr)
+        .and_then(|v| v.checked_add(1))
         .filter(|&v| v <= i32::MAX as usize - usize::from(sqre))
         .ok_or("DLASD2 dimensions exceed the LAPACK integer range.")?;
     let m = n + usize::from(sqre);
-    if !fits(n, ldu, u.len()) { return Err("DLASD2 requires an N-by-N U block."); }
-    if !fits(m, ldvt, vt.len()) { return Err("DLASD2 requires an M-by-M VT block."); }
-    if !fits(n, ldu2, u2.len()) { return Err("DLASD2 requires an N-by-N U2 block."); }
-    if !fits(m, ldvt2, vt2.len()) { return Err("DLASD2 requires an M-by-M VT2 block."); }
+    if !fits(n, ldu, u.len()) {
+        return Err("DLASD2 requires an N-by-N U block.");
+    }
+    if !fits(m, ldvt, vt.len()) {
+        return Err("DLASD2 requires an M-by-M VT block.");
+    }
+    if !fits(n, ldu2, u2.len()) {
+        return Err("DLASD2 requires an N-by-N U2 block.");
+    }
+    if !fits(m, ldvt2, vt2.len()) {
+        return Err("DLASD2 requires an M-by-M VT2 block.");
+    }
     if d.len() < n || z.len() < m || dsigma.len() < n {
         return Err("DLASD2 requires N entries of D and DSIGMA and M entries of Z.");
     }
-    if idxp.len() < n || idx.len() < n || idxc.len() < n || idxq.len() < n || coltyp.len() < n.max(4) {
+    if idxp.len() < n
+        || idx.len() < n
+        || idxc.len() < n
+        || idxq.len() < n
+        || coltyp.len() < n.max(4)
+    {
         return Err("DLASD2 integer workspace is too short.");
     }
     let nlp1 = nl + 1;
@@ -69,7 +103,9 @@ pub fn dlasd2(
     }
     coltyp[1..nlp1].fill(1);
     coltyp[nlp1..n].fill(2);
-    for i in &mut idxq[nlp1..n] { *i += nlp1; }
+    for i in &mut idxq[nlp1..n] {
+        *i += nlp1;
+    }
 
     // DSIGMA, the first column of U2 and IDXC temporarily hold the
     // independently ordered children.
@@ -123,7 +159,9 @@ pub fn dlasd2(
                     let y = at(idxj, i, ldvt);
                     (vt[x], vt[y]) = drot(vt[x], vt[y], c, s);
                 }
-                if coltyp[j - 1] != coltyp[jprev - 1] { coltyp[j - 1] = 3; }
+                if coltyp[j - 1] != coltyp[jprev - 1] {
+                    coltyp[j - 1] = 3;
+                }
                 coltyp[jprev - 1] = 4;
                 k2 -= 1;
                 idxp[k2 - 1] = jprev;
@@ -146,9 +184,13 @@ pub fn dlasd2(
     // Group columns into upper, lower, dense and deflated blocks for
     // DLASD3. The poles in DSIGMA keep the IDXP order, not this grouping.
     let mut ctot = [0usize; 4];
-    for &ct in &coltyp[1..n] { ctot[ct - 1] += 1; }
+    for &ct in &coltyp[1..n] {
+        ctot[ct - 1] += 1;
+    }
     let mut psm = [2usize; 4];
-    for i in 1..4 { psm[i] = psm[i - 1] + ctot[i - 1]; }
+    for i in 1..4 {
+        psm[i] = psm[i - 1] + ctot[i - 1];
+    }
     for j in 2..=n {
         let jp = idxp[j - 1];
         let ct = coltyp[jp - 1];
@@ -168,7 +210,9 @@ pub fn dlasd2(
 
     dsigma[0] = 0.0;
     let hlftol = tol / 2.0;
-    if dsigma[1].abs() <= hlftol { dsigma[1] = hlftol; }
+    if dsigma[1].abs() <= hlftol {
+        dsigma[1] = hlftol;
+    }
     let (mut c, mut s) = (1.0, 0.0);
     if m > n {
         z[0] = dlapy2(z1, z[m - 1]);

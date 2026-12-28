@@ -1,6 +1,9 @@
 //! DLASD0 through the bottom-level solves, before the DLASD1 merge loop.
 //! Reference-LAPACK/lapack 6ec7f2bc4ecf, SRC/dlasd0.f. See LICENSE.txt.
-use crate::{dlasdq::{check, dlasdq}, dlasdt::{DlasdTree, dlasdt}};
+use crate::{
+    dlasdq::{check, dlasdq},
+    dlasdt::{DlasdTree, dlasdt},
+};
 
 /// Solve the independent leaves of an upper bidiagonal matrix in place.
 /// Initialize U and VT to identities of orders N and N+SQRE. The leading
@@ -11,9 +14,15 @@ use crate::{dlasdq::{check, dlasdq}, dlasdt::{DlasdTree, dlasdt}};
 /// An empty tree means the direct DLASDQ path completed the problem and
 /// did not use IDXQ. A nonempty tree still requires the DLASD1 merges.
 pub fn dlasd0_leaves(
-    sqre: bool, d: &mut [f64], e: &mut [f64],
-    u: &mut [f64], ldu: usize, vt: &mut [f64], ldvt: usize,
-    smlsiz: usize, idxq: &mut [usize],
+    sqre: bool,
+    d: &mut [f64],
+    e: &mut [f64],
+    u: &mut [f64],
+    ldu: usize,
+    vt: &mut [f64],
+    ldvt: usize,
+    smlsiz: usize,
+    idxq: &mut [usize],
 ) -> Result<DlasdTree, &'static str> {
     let n = d.len();
     if smlsiz < 3 || smlsiz > i32::MAX as usize {
@@ -21,10 +30,15 @@ pub fn dlasd0_leaves(
     }
     if n <= smlsiz {
         dlasdq(sqre, d, e, u, ldu, vt, ldvt)?;
-        return Ok(DlasdTree { levels: 0, nodes: Vec::new() });
+        return Ok(DlasdTree {
+            levels: 0,
+            nodes: Vec::new(),
+        });
     }
     check(sqre, n, e.len(), u.len(), ldu, vt.len(), ldvt)?;
-    if idxq.len() < n { return Err("DLASD0 requires N entries for IDXQ."); }
+    if idxq.len() < n {
+        return Err("DLASD0 requires N entries for IDXQ.");
+    }
     let tree = dlasdt(n, smlsiz)?;
     let nd = tree.nodes.len();
     for i in nd / 2..nd {
@@ -39,8 +53,13 @@ pub fn dlasd0_leaves(
             let end = start + size;
             let edges = size - 1 + usize::from(wide);
             dlasdq(
-                wide, &mut d[start..end], &mut e[start..start + edges],
-                &mut u[start * (ldu + 1)..], ldu, &mut vt[start * (ldvt + 1)..], ldvt,
+                wide,
+                &mut d[start..end],
+                &mut e[start..start + edges],
+                &mut u[start * (ldu + 1)..],
+                ldu,
+                &mut vt[start * (ldvt + 1)..],
+                ldvt,
             )?;
             for (j, entry) in idxq[start..end].iter_mut().enumerate() {
                 *entry = j + 1;

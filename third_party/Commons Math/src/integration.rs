@@ -18,7 +18,12 @@ pub enum GaussError {
 // fractional digits. Keep the original f64s on the error for callers.
 fn number(value: f64) -> String {
     if value.is_infinite() {
-        return if value.is_sign_negative() { "-∞" } else { "∞" }.into();
+        return if value.is_sign_negative() {
+            "-∞"
+        } else {
+            "∞"
+        }
+        .into();
     }
     let text = format!("{:.3}", value.abs());
     let (integer, fraction) = text.split_once('.').unwrap_or((&text, ""));
@@ -49,10 +54,17 @@ impl fmt::Display for GaussError {
                 "NotStrictlyPositiveException: number of points ({})",
                 number(f64::from(n))
             ),
-            Self::NonMonotonicSequence { index, previous, current } => write!(
+            Self::NonMonotonicSequence {
+                index,
+                previous,
+                current,
+            } => write!(
                 f,
                 "NonMonotonicSequenceException: points {} and {} are not strictly increasing ({} >= {})",
-                number((index - 1) as f64), number(index as f64), number(previous), number(current)
+                number((index - 1) as f64),
+                number(index as f64),
+                number(previous),
+                number(current)
             ),
         }
     }
@@ -84,7 +96,9 @@ pub struct GaussIntegratorFactory {
 
 impl GaussIntegratorFactory {
     pub const fn new() -> Self {
-        Self { rules: Mutex::new(Vec::new()) }
+        Self {
+            rules: Mutex::new(Vec::new()),
+        }
     }
 
     fn get_rule(&self, count: i32) -> Result<Arc<GaussIntegrator>, GaussError> {
@@ -96,7 +110,10 @@ impl GaussIntegratorFactory {
         while rules.len() < count {
             let next = match rules.last() {
                 Some(previous) => compute_rule(&previous.points),
-                None => GaussIntegrator { points: vec![0.0], weights: vec![2.0] },
+                None => GaussIntegrator {
+                    points: vec![0.0],
+                    weights: vec![2.0],
+                },
             };
             rules.push(Arc::new(next));
         }

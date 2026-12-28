@@ -28,17 +28,31 @@ pub fn dlasdt(n: usize, msub: usize) -> Result<DlasdTree, &'static str> {
     let levels = temp as usize + 1;
     let nd = (1usize << levels) - 1;
     let mut nodes = Vec::new();
-    nodes.try_reserve_exact(nd).map_err(|_| "DLASDT tree allocation failed.")?;
+    nodes
+        .try_reserve_exact(nd)
+        .map_err(|_| "DLASDT tree allocation failed.")?;
     let half = n / 2;
-    nodes.push(DlasdNode { inode: half + 1, ndiml: half, ndimr: n - half - 1 });
+    nodes.push(DlasdNode {
+        inode: half + 1,
+        ndiml: half,
+        ndimr: n - half - 1,
+    });
     for parent in 0..nd / 2 {
         let node = nodes[parent];
         let nl = node.ndiml / 2;
         let nr = node.ndiml - nl - 1;
-        nodes.push(DlasdNode { inode: node.inode - nr - 1, ndiml: nl, ndimr: nr });
+        nodes.push(DlasdNode {
+            inode: node.inode - nr - 1,
+            ndiml: nl,
+            ndimr: nr,
+        });
         let nl = node.ndimr / 2;
         let nr = node.ndimr - nl - 1;
-        nodes.push(DlasdNode { inode: node.inode + nl + 1, ndiml: nl, ndimr: nr });
+        nodes.push(DlasdNode {
+            inode: node.inode + nl + 1,
+            ndiml: nl,
+            ndimr: nr,
+        });
     }
     Ok(DlasdTree { levels, nodes })
 }
