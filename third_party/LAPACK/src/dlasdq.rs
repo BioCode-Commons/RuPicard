@@ -76,8 +76,9 @@ pub fn dlasdq(
             let (cs, sn, r) = dlartg(d[i], e[i]);
             d[i] = r;
             if i + 1 < n {
-                e[i] = sn * d[i + 1];
-                d[i + 1] = cs * d[i + 1];
+                let next = d[i + 1];
+                e[i] = sn * next;
+                d[i + 1] = cs * next;
             } else {
                 e[i] = 0.0;
             }
@@ -87,8 +88,9 @@ pub fn dlasdq(
         for i in 0..n - 1 {
             let (cs, sn, r) = dlartg(d[i], e[i]);
             d[i] = r;
-            e[i] = sn * d[i + 1];
-            d[i + 1] = cs * d[i + 1];
+            let next = d[i + 1];
+            e[i] = sn * next;
+            d[i + 1] = cs * next;
             v.columns::<false>(i, cs, sn);
         }
     }

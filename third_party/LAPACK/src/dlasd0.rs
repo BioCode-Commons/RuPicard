@@ -13,6 +13,10 @@ use crate::{
 ///
 /// An empty tree means the direct DLASDQ path completed the problem and
 /// did not use IDXQ. A nonempty tree still requires the DLASD1 merges.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep DLASD0's workspace and leading dimensions explicit"
+)]
 pub fn dlasd0_leaves(
     sqre: bool,
     d: &mut [f64],
@@ -41,8 +45,7 @@ pub fn dlasd0_leaves(
     }
     let tree = dlasdt(n, smlsiz)?;
     let nd = tree.nodes.len();
-    for i in nd / 2..nd {
-        let node = tree.nodes[i];
+    for (i, node) in tree.nodes.iter().enumerate().skip(nd / 2) {
         let ic = node.inode - 1;
         // All but the rightmost leaf have one extra column. The last
         // leaf inherits SQRE from the whole problem.

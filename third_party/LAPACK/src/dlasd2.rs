@@ -24,6 +24,10 @@ fn original(j: usize, nlp1: usize, idx: &[usize], idxq: &[usize]) -> usize {
 /// DSIGMA and each index array, and max(N,4) of COLTYP. IDXQ contains
 /// each child's one-based permutation on either side of the separator.
 /// The caller owns the workspace so that all levels can reuse it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve DLASD2's argument order and caller-owned workspace"
+)]
 pub fn dlasd2(
     nl: usize,
     nr: usize,

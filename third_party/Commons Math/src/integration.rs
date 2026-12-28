@@ -135,14 +135,14 @@ impl GaussIntegratorFactory {
         for (&p, &w) in rule.points.iter().zip(&rule.weights) {
             let x = p * scale + shift;
             // GaussIntegrator checks the transformed points, not the bounds.
-            if let Some(&previous) = points.last() {
-                if x <= previous {
-                    return Err(GaussError::NonMonotonicSequence {
-                        index: points.len(),
-                        previous,
-                        current: x,
-                    });
-                }
+            if let Some(&previous) = points.last()
+                && x <= previous
+            {
+                return Err(GaussError::NonMonotonicSequence {
+                    index: points.len(),
+                    previous,
+                    current: x,
+                });
             }
             points.push(x);
             weights.push(w * scale);
