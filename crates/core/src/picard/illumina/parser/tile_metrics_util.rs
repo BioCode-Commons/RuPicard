@@ -3,7 +3,7 @@
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use rupicard_jdk::java::{
     lang::throwable::{JResult, JavaException, JdkUnsupported},
-    util::hash_map::HashMap,
+    util::hash_map::{ComparableHashMap, HashMap},
 };
 use std::path::{Path, PathBuf};
 
@@ -111,7 +111,9 @@ pub fn renderPhasingMetricsFilesFromBasecallingDirectory(
             message: None,
         },
     )?;
-    let mut result = HashMap::new();
+    // Sparse cycle numbers can share a bucket even when the table is small.
+    // Build the Java Integer bins before exposing the finished file lookup.
+    let mut result = ComparableHashMap::new();
     for dir in cycles {
         let files = IOUtil::getFilesMatchingRegexp(&dir, phasing_name).ok_or_else(|| {
             exception(
@@ -133,10 +135,10 @@ pub fn renderPhasingMetricsFilesFromBasecallingDirectory(
                     format!("For input string: \"{digits}\""),
                 )
             })?;
-            result.put(cycle, first)?;
+            result.put(cycle, first);
         }
     }
-    Ok(result)
+    Ok(result.into_lookup_map())
 }
 
 use super::readers::tile_metrics_out_reader::IlluminaTileMetrics;
@@ -534,6 +536,22 @@ pub fn parseClusterRecordsFromTileMetrics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_phasing_cycles_keep_integer_tree_order() {
+        let mut cycles = ComparableHashMap::new();
+        for cycle in (1..=641).step_by(64) {
+            cycles.put(cycle, cycle);
+        }
+        let lookup = cycles.into_lookup_map();
+        // Integer keySet iteration in the reference JDK 17 after the same puts.
+        assert_eq!(
+            lookup.keySet().unwrap().copied().collect::<Vec<_>>(),
+            [193, 1, 65, 129, 257, 321, 385, 449, 513, 577, 641]
+        );
+        assert_eq!(lookup.get(&641).unwrap(), Some(&641));
+        assert_eq!(lookup.get(&642).unwrap(), None);
+    }
 
     #[test]
     fn grouping_retains_the_last_measurement_and_first_key() {

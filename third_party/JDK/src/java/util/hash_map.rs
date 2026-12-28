@@ -996,6 +996,18 @@ pub struct ComparableHashMap<K, V> {
     trees: std::collections::BTreeMap<usize, StringBin>,
 }
 
+impl<V> ComparableHashMap<i32, V> {
+    /// Preserve the finished table for callers of the strict HashMap API.
+    /// Tree bins already have their iteration order in the bucket chains.
+    /// Future writes use the ordinary strict map rules, including its tree limit.
+    pub fn into_lookup_map(self) -> HashMap<i32, V> {
+        HashMap {
+            t: self.table,
+            failed: false,
+        }
+    }
+}
+
 /// Borrow the original names, including nulls, without allocating JStr keys.
 pub type BorrowedStringValueMap<'a, V> = ComparableHashMap<Option<&'a str>, V>;
 
