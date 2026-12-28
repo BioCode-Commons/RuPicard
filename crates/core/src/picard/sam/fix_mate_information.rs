@@ -100,13 +100,17 @@ impl FixMateInformation {
             .map_or(original, SamFileHeaderMerger::sharedHeader);
         // Restrict read-ahead to a single regular BAM and an explicit fresh output.
         // In-place updates and merges retain the original synchronous path.
-        let packed = inputs.len() == 1
+        let private_bam = inputs.len() == 1
             && output.is_some()
-            && io.policy == "SILENT"
+            && matches!(io.policy.as_str(), "STRICT" | "SILENT")
             && first.ends_with(".bam")
             && out.ends_with(".bam")
             && fs::metadata(first).is_ok_and(|m| m.is_file())
             && fs::symlink_metadata(out).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        // The sorted input is private to this command. Keep STRICT validation
+        // and comparator failures synchronous while reusing the packed fields.
+        let packed = private_bam && io.policy == "SILENT";
+        let strict_sort = private_bam && !packed && !self.assume_sorted && !all_query;
         let cpus = if packed && fs::metadata(first).is_ok_and(|m| m.len() >= 128 * 1024) {
             std::thread::available_parallelism().map_or(1, usize::from)
         } else {
@@ -114,6 +118,8 @@ impl FixMateInformation {
         };
         if packed {
             readers[0].prepare_packed_bam_scan(cpus.saturating_sub(2).min(2));
+        } else if strict_sort {
+            readers[0].prepare_packed_bam_scan(0);
         }
         let input = first.as_str();
         let mut records: Box<RecordStream<'_>> = if let Some(m) = &merger {
@@ -154,7 +160,7 @@ impl FixMateInformation {
                 &mut primed,
                 self.add_mate_cigar,
                 self.ignore_missing_mates,
-                packed,
+                packed || strict_sort,
                 |rec| Self::writeAlignment(&mut *writer, rec),
             )?;
             Self::closeWriter(&mut *writer)
@@ -162,11 +168,15 @@ impl FixMateInformation {
         if self.assume_sorted || all_query {
             process(&mut *records)?;
         } else {
-            let mut sorted = SortedReads(QuerySorter::for_output(source.clone(), io, packed)?);
+            let mut sorted = SortedReads(QuerySorter::for_output(
+                source.clone(),
+                io,
+                packed || strict_sort,
+            )?);
             for item in records.by_ref() {
                 sorted.0.add(item?)?;
             }
-            sorted.0.consume(process)?;
+            sorted.0.consume_for_mate_fix(process)?;
             sorted.close();
         }
         drop(records);
@@ -217,5 +227,59 @@ impl FixMateInformation {
     }
     fn closeWriter(writer: &mut dyn SAMFileWriter) -> NativeResult<()> {
         Ok(writer.close()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn spill_lookahead_preserves_hi_error_before_output() {
+        let dir = std::env::temp_dir().join(format!("picard-fix-hi-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let input = dir.join("in.sam");
+        let output = dir.join("out.bam");
+        for (names, limit, fails) in [
+            ("CBA", 2, true),
+            ("CBA", 3, false),
+            ("DCBD", 3, true),
+            ("DCBD", 4, true),
+        ] {
+            let mut text = String::from("@HD\tVN:1.6\tSO:unsorted\n@SQ\tSN:r\tLN:500\n");
+            for (i, name) in names.chars().enumerate() {
+                let hi = if i == 0 { "Z:wrong" } else { "i:1" };
+                text.push_str(&format!(
+                    "{name}\t0\tr\t2\t60\t4M\t*\t0\t0\tACGT\tIIII\tHI:{hi}\n"
+                ));
+            }
+            fs::write(&input, text).unwrap();
+            let io = AlignmentIo {
+                max_records: Some(limit),
+                tmp: Some(dir.clone()),
+                ..AlignmentIo::default()
+            };
+            let tool = FixMateInformation {
+                assume_sorted: false,
+                add_mate_cigar: true,
+                ignore_missing_mates: true,
+            };
+            let result = tool.doWork(
+                &[input.to_str().unwrap().to_owned()],
+                output.to_str(),
+                Some("coordinate"),
+                &io,
+            );
+            if fails {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("Value for tag HI is not Number"), "{error}");
+                assert!(!output.exists());
+            } else {
+                result.unwrap();
+                assert!(output.metadata().unwrap().len() > 0);
+                fs::remove_file(&output).unwrap();
+            }
+        }
+        fs::remove_file(input).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

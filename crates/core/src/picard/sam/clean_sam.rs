@@ -10,7 +10,7 @@ pub struct CleanSam;
 #[allow(non_snake_case)]
 impl CleanSam {
     pub fn doWork(input: &str, output: &str, io: &AlignmentIo) -> NativeResult<()> {
-        io.check(input, output)?;
+        io.check_conversion(input, output)?;
         let mut config = io.clone();
         if config.policy == "STRICT" {
             config.policy = "LENIENT".to_owned();

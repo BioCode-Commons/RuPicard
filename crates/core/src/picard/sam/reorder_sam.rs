@@ -27,7 +27,7 @@ impl ReorderSam {
         io: &AlignmentIo,
     ) -> NativeResult<()> {
         check_files(&[input, source], Some(output))?;
-        io.check(input, output)?;
+        io.check_conversion(input, output)?;
         let mut reader = io.reader(input)?;
         let target = SAMSequenceDictionaryExtractor::extractDictionary(source)?
             .ok_or("No reference sequence dictionary found. Aborting.")?;
@@ -39,6 +39,17 @@ impl ReorderSam {
         let mut updated = original.tryClone()?;
         updated.setSequenceDictionary(target);
         let header = Arc::new(updated);
+        // If every input contig maps, the private re-sort only rewrites fixed
+        // fields. A missing contig can clear MC or edit the CIGAR, so keep the
+        // ordinary decoder for that entire traversal.
+        let retain = !order.contains(&UNMAPPED)
+            && header.getSortOrder() == ruhtsjdk::htsjdk::samtools::SortOrder::coordinate
+            && matches!(io.policy.as_str(), "STRICT" | "LENIENT")
+            && input.ends_with(".bam")
+            && output.ends_with(".bam")
+            && std::fs::metadata(input).is_ok_and(|m| m.is_file())
+            && std::fs::symlink_metadata(output)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let mut writer = io.writer(header.clone(), false, output)?;
         // Match the Java try-with-resources scope even if reading fails. The
         // first failure takes precedence over a later close failure.
@@ -55,7 +66,12 @@ impl ReorderSam {
                 }
                 Self::writeReads(&mut *writer, reader.queryUnmapped()?, &order, &header)
             } else {
-                Self::writeReads(&mut *writer, reader.iterator()?, &order, &header)
+                let records = if retain {
+                    reader.coordinate_sort_iterator()?
+                } else {
+                    reader.iterator()?
+                };
+                Self::writeReads(&mut *writer, records, &order, &header)
             }
         })();
         let close = writer.close();

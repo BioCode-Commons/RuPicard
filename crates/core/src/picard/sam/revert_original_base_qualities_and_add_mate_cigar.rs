@@ -105,8 +105,9 @@ impl RevertOriginalBaseQualitiesAndAddMateCigar {
             names.add(read)?;
         }
         let _ = reader.close();
-        let added = names
-            .consume(|items| fix_mates(items, true, false, |rec| Ok(writer.addAlignment(rec)?)))?;
+        let added = names.consume_sorted(true, |items| {
+            fix_mates(items, true, false, |rec| Ok(writer.addAlignment(rec)?))
+        })?;
         writer.close()?;
         if self.log {
             eprintln!("Reverted the original base qualities for {restored} records");
@@ -144,5 +145,60 @@ impl RevertOriginalBaseQualitiesAndAddMateCigar {
         }
         let _ = reader.close();
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn revert_checks_hi_on_empty_merge_insert() {
+        let dir = std::env::temp_dir().join(format!("picard-revert-hi-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let input = dir.join("in.sam");
+        let output = dir.join("out.bam");
+        let header = "@HD\tVN:1.6\tSO:unsorted\n@SQ\tSN:r\tLN:500\n";
+        for (names, bad, limit, fails) in [
+            ("AB", 0, 1, true),
+            ("AB", 0, 2, false),
+            ("AB", 1, 1, false),
+            ("ABCD", 3, 2, true),
+            ("ACBD", 3, 2, false),
+            ("CDAB", 1, 2, true),
+        ] {
+            let mut text = header.to_owned();
+            for (i, name) in names.chars().enumerate() {
+                let hi = if i == bad { "\tHI:Z:x" } else { "" };
+                text.push_str(&format!(
+                    "{name}\t0\tr\t{}\t60\t4M\t*\t0\t0\tACGT\tIIII{hi}\tOQ:Z:JJJJ\n",
+                    i + 2
+                ));
+            }
+            fs::write(&input, text).unwrap();
+            let io = AlignmentIo {
+                max_records: Some(limit),
+                tmp: Some(dir.clone()),
+                ..AlignmentIo::default()
+            };
+            let tool =
+                RevertOriginalBaseQualitiesAndAddMateCigar::new(io, Some(false), Some(false));
+            let result = tool.doWork(
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                Some("unsorted"),
+            );
+            if fails {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("Value for tag HI is not Number"), "{error}");
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(fs::metadata(&output).unwrap().len() == 0, fails);
+            fs::remove_file(&output).unwrap();
+        }
+        fs::remove_file(input).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

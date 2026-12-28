@@ -6,7 +6,9 @@ use crate::helpers::{
 };
 use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program};
 use ruhtsjdk::htsjdk::samtools::{
-    SAMRecord, SamReader, SortOrder, reference::ReferenceSequenceFileWalker,
+    CigarOperator, SAMRecord, SAMTag, SAMTagValue, SamReader, SortOrder,
+    reference::ReferenceSequenceFileWalker,
+    util::{SequenceUtil, SequenceUtilError},
 };
 use rupicard_boundary::channel::{Fault, Transport};
 
@@ -30,7 +32,7 @@ impl SetNmMdAndUqTags {
             .reference
             .as_deref()
             .ok_or("REFERENCE_SEQUENCE is required")?;
-        io.check(input, output)?;
+        io.check_conversion(input, output)?;
         let mut reader = io.reader(input)?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
         let order = header.getSortOrder();
@@ -63,8 +65,73 @@ impl SetNmMdAndUqTags {
         if only_uq {
             AbstractAlignmentMerger::fixUq(record, walker, bisulfite)
         } else {
+            if !bisulfite {
+                let bases = walker.get(record.getReferenceIndex()?)?.getBases();
+                // Keep the first CIGAR error, including one-shot CG failures.
+                let cigar = record.getCigar().map_err(SequenceUtilError::from)?;
+                if let [element] = cigar.getCigarElements()
+                    && matches!(
+                        element.getOperator(),
+                        CigarOperator::M | CigarOperator::EQ | CigarOperator::X
+                    )
+                    && let Some((md, nm, uq)) =
+                        Self::contiguous_tags(record, bases, element.getLength())
+                {
+                    record
+                        .setAttribute(SAMTag::MD, SAMTagValue::String(md))
+                        .map_err(SequenceUtilError::from)?;
+                    record
+                        .setAttribute(SAMTag::NM, SAMTagValue::Integer(nm))
+                        .map_err(SequenceUtilError::from)?;
+                    record.setAttribute(SAMTag::UQ, SAMTagValue::Integer(uq))?;
+                    return Ok(());
+                }
+            }
             AbstractAlignmentMerger::fixNmMdAndUq(record, walker, bisulfite)
         }
+    }
+
+    // A complete single aligned span has no indels and needs no block list.
+    // Keep the general implementation for absent qualities, invalid characters,
+    // partial spans, and the differing MD and UQ rules for a zero read byte.
+    fn contiguous_tags(
+        record: &SAMRecord,
+        reference: &[u8],
+        length: i32,
+    ) -> Option<(String, i32, i32)> {
+        use std::fmt::Write;
+        let start = usize::try_from(record.getAlignmentStart())
+            .ok()?
+            .checked_sub(1)?;
+        let n = usize::try_from(length).ok()?;
+        let read = record.getReadBases()?;
+        if n == 0 || read.len() != n || reference.len() > i32::MAX as usize {
+            return None;
+        }
+        let target = reference.get(start..)?.get(..n)?;
+        let scores = record.getBaseQualities()?;
+        if scores.len() != n {
+            return None;
+        }
+        let mut md = String::with_capacity(8);
+        let mut matches = 0;
+        let mut nm = 0i32;
+        let mut uq = 0i32;
+        for ((&a, &b), &score) in read.iter().zip(target).zip(scores) {
+            if a == 0 || a >= 127 || b >= 127 {
+                return None;
+            }
+            if a == b || SequenceUtil::basesEqual(a, b) {
+                matches += 1;
+            } else {
+                let _ = write!(md, "{matches}{}", char::from(b));
+                matches = 0;
+                nm += 1;
+                uq = uq.wrapping_add(i32::from(score as i8));
+            }
+        }
+        let _ = write!(md, "{matches}");
+        Some((md, nm, uq))
     }
 }
 impl<T: Transport> Program<T> for SetNmMdAndUqTags {

@@ -52,7 +52,7 @@ use crate::{
     },
 };
 use ruhtsjdk::htsjdk::samtools::{
-    DuplicateScoringStrategy, GroupOrder, ReadEndInput, SAMFileHeader, SAMRecord, SAMRecordError,
+    BAMProgramEditor, DuplicateScoringStrategy, GroupOrder, ReadEndInput, SAMFileHeader, SAMRecord, SAMRecordError,
     SAMTag, SAMTagValue, SortOrder,
     metrics::MetricsFile,
     util::{
@@ -1024,11 +1024,19 @@ impl MarkDuplicates {
         let flow = self.flow_arguments.FLOW_MODE;
         self.library_id_generator
             .get_or_insert_with(|| LibraryIdGenerator::withFlowMetrics(&header, flow));
-        let project = !flow
-            && !barcodes
-            && order == SortOrder::coordinate
-            && self.scoring == Some(ScoringStrategy::SUM_OF_BASE_QUALITIES);
-        let mut records = input.iterator.into_read_ends(project);
+        let project = !flow && !barcodes && order == SortOrder::coordinate;
+        let mut records =
+            if project && self.scoring == Some(ScoringStrategy::TOTAL_MAPPED_REFERENCE_LENGTH) {
+                input.iterator.into_mapped_length_ends()
+            } else {
+                input
+                    .iterator
+                    .into_read_ends(
+                        project && self.scoring == Some(ScoringStrategy::SUM_OF_BASE_QUALITIES),
+                    )
+                    .with_fragments()
+                    .with_program_ids()
+            };
         let mut index = 0i64;
         let mut duplicate_index = i64::MAX;
         let mut previous = None;
@@ -1036,21 +1044,28 @@ impl MarkDuplicates {
         let mut pair_key = String::new();
         while records.hasNext() {
             let Some(row) = records.next() else { break };
-            let rec = match row? {
+            let (row, is_fragment, program) = row?;
+            let rec = match row {
                 ReadEndInput::Full(record) => *record,
                 ReadEndInput::Compact(r) => {
-                    // This projection only covers coordinate-sorted primary
-                    // pairs without a PG. Preserve the first-seen PG order.
+                    // Account for PG before processing this row. Absent
+                    // and empty IDs are distinct, as on the full path.
                     if self.shared.program_record_id.is_some()
-                        && self.shared.pg_ids_seen.last().is_none_or(Option::is_some)
-                        && programs.insert(None)
+                        && self
+                            .shared
+                            .pg_ids_seen
+                            .last()
+                            .is_none_or(|last| last.as_deref() != program.as_deref())
+                        && programs.insert(program.as_deref().map(str::to_owned))
                     {
-                        self.shared.pg_ids_seen.push(None);
+                        self.shared.pg_ids_seen.push(program.map(String::from));
                     }
                     let (id, name) = r.key.split_at(r.group_len);
                     let mut end = Plain::new();
                     end.read1_reference_index = r.reference;
-                    end.read2_reference_index = r.reference;
+                    if !is_fragment {
+                        end.read2_reference_index = r.reference;
+                    }
                     end.read1_coordinate = r.coordinate;
                     end.read1_index_in_file = index;
                     end.orientation = if r.reverse { ReadEnds::R } else { ReadEnds::F };
@@ -1073,6 +1088,13 @@ impl MarkDuplicates {
                             as i16;
                     }
                     let fragment = Record::Plain(end);
+                    // A single-end read contributes one fragment and has no
+                    // mate key. Keep the default second reference untouched.
+                    if is_fragment {
+                        fragments.add(fragment)?;
+                        index = index.wrapping_add(1);
+                        continue;
+                    }
                     let single = fragment.clone();
                     fragments.add(fragment)?;
                     let map = disk.as_mut().expect("coordinate pair map");
@@ -1442,25 +1464,47 @@ impl MarkDuplicates {
         let writer = self
             .io
             .marked_output(&self.shared.inputs, &self.output, output);
+        // The program chain is immutable during this pass. Borrow the sole
+        // mapping, including the distinction between an absent and empty ID.
+        let singleton_pg = programs
+            .as_ref()
+            .filter(|m| m.len() == 1)
+            .and_then(|m| m.first_key_value())
+            .map(|(previous, next)| (previous.as_deref(), next));
         let new_pg = programs
             .as_ref()
             .and_then(|m| m.get(&None))
             .map(String::as_str);
-        let direct_tags = self.clear_dt
-            && self.add_pg_tag_to_reads
-            && new_pg.is_some()
+        let editable_tags = self.clear_dt
             && self.output.ends_with(".bam")
             && !flow
             && !barcodes
             && !self.tag_duplicate_set_members
             && order == SortOrder::coordinate;
+        // Even removing an absent DT normalizes numeric widths and tag order.
+        // Keep existing PG values if there is no program edit on this pass.
+        let stage_without_dt =
+            editable_tags && !tag && (!self.add_pg_tag_to_reads || programs.is_none());
+        let allow_tags = editable_tags && self.add_pg_tag_to_reads;
+        let direct_tags = allow_tags && new_pg.is_some();
+        // A single mapped previous program is distinct from a missing PG.
+        // Commit only after checking this record's old tag and the full table.
+        let replace_program = match singleton_pg {
+            Some((Some(old), next)) if allow_tags && !tag && next.len() <= 60 => {
+                Some((old, next.as_str()))
+            }
+            _ => None,
+        };
         let stage_program = new_pg.filter(|pg| direct_tags && !tag && pg.len() <= 60);
         if let Some(pg) = new_pg.filter(|pg| direct_tags && pg.len() <= 60) {
             // An optional DT:Z:LB or DT:Z:SQ takes six additional bytes.
             records.reserve_output_tags((4 + pg.len() + if tag { 6 } else { 0 }).min(64));
+        } else if let Some((previous, next)) = replace_program {
+            records.reserve_output_tags(next.len().saturating_sub(previous.len()));
         }
         writer.write(OnInputError::Close, |emit| {
             let mut scratch = Vec::new();
+            let mut program_editor = stage_program.map(BAMProgramEditor::new);
             let mut index = 0i64;
             let mut opt = first_index(self.optical_duplicate_indexes.as_mut())?;
             let mut dup = first_index(self.duplicate_indexes.as_mut())?;
@@ -1495,10 +1539,17 @@ impl MarkDuplicates {
             while records.hasNext() {
                 let Some(row) = records.next() else { break };
                 let mut rec = row?;
-                // In DontTag mode only the program needs to be inserted.
-                // Reuse the verified RG from that same tag walk.
-                let staged =
-                    stage_program.and_then(|pg| rec.try_stage_bam_program(pg, &mut scratch));
+                // In DontTag mode reuse the RG from the verified program edit.
+                // On a miss all original getters run in their previous order.
+                let staged = if let Some(editor) = &mut program_editor {
+                    editor.stage(&mut rec)
+                } else if let Some((previous, next)) = replace_program {
+                    rec.try_replace_bam_program(previous, next, &mut scratch)
+                } else if stage_without_dt {
+                    rec.try_stage_bam_without_dt(&mut scratch)
+                } else {
+                    None
+                };
                 let projected = if staged.is_some() {
                     staged
                 } else if direct_tags {
@@ -1543,8 +1594,7 @@ impl MarkDuplicates {
                 } else {
                     None
                 };
-                // A clean, single-operation BAM frame with no prior program
-                // or duplicate tag can be updated in one ordered pass.
+                // Only the missing-program case can still use the two-tag edit.
                 let prepared = staged.is_some()
                     || can_prepare
                         && rec.try_insert_bam_strings_with_buffer(
@@ -1610,8 +1660,13 @@ impl MarkDuplicates {
                     && self.add_pg_tag_to_reads
                     && let Some(pg) = &programs
                 {
-                    let prior = rec.getStringAttribute(SAMTag::PG)?.map(str::to_owned);
-                    rec.setAttribute(SAMTag::PG, pg.get(&prior).cloned().map(SAMTagValue::String))?;
+                    let prior = rec.getStringAttribute(SAMTag::PG)?;
+                    let next = if let Some((previous, next)) = singleton_pg {
+                        (prior == previous).then_some(next)
+                    } else {
+                        pg.get(&prior.map(str::to_owned))
+                    };
+                    rec.setAttribute(SAMTag::PG, next.cloned().map(SAMTagValue::String))?;
                 }
                 emit(rec)?;
             }

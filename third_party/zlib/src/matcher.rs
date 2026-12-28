@@ -138,6 +138,23 @@ impl Matcher {
         usize::from(head)
     }
 
+    // Install each intervening start position in order. Only the previous
+    // link is needed, so check the source span and the two tables once.
+    fn insert_range(&mut self, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        let heads = &mut self.heads[..HISTORY];
+        let previous = &mut self.previous[..HISTORY];
+        let span = &self.bytes[start..end + MIN_LEN - 1];
+        for (offset, &[a, b, c]) in span.array_windows::<3>().enumerate() {
+            let key =
+                ((usize::from(a) << 10) ^ (usize::from(b) << 5) ^ usize::from(c)) & (HISTORY - 1);
+            let index = start + offset;
+            previous[index & (HISTORY - 1)] = std::mem::replace(&mut heads[key], index as u16);
+        }
+    }
+
     /// Walk newest to oldest. A tie always keeps the nearer candidate, and
     /// a deferred match only needs to be replaced by a strictly longer one.
     fn choose(&mut self, prior: usize) -> Choice {
@@ -159,25 +176,37 @@ impl Matcher {
         let mut best = prior;
         let mut choice = Choice::LITERAL;
         let target = &self.bytes[at..at + limit];
+        // Short prefixes dominate collision chains. Inspect the first word
+        // once and use the byte position of its first difference as the
+        // exact length. Only a tie across all eight bytes can need a tail.
+        let head = target.first_chunk::<8>().copied().map(u64::from_le_bytes);
         for _ in 0..depth {
             if candidate == 0 {
                 break;
             }
             let past = &self.bytes[candidate..candidate + limit];
-            if past[best] == target[best] && past[..2] == target[..2] {
-                let mut n = 2;
-                while n < limit && past[n] == target[n] {
-                    n += 1;
+            let n = if let (Some(word), Some(prefix)) = (head, past.first_chunk::<8>()) {
+                let diff = word ^ u64::from_le_bytes(*prefix);
+                if diff != 0 {
+                    (diff.trailing_zeros() / 8) as usize
+                } else if best >= 8 && past[best] != target[best] {
+                    // A match has to be strictly longer to displace the
+                    // current one. Do not change ties or traversal depth.
+                    0
+                } else {
+                    8 + common_prefix(&past[8..], &target[8..])
                 }
-                if n > best {
-                    best = n;
-                    choice = Choice {
-                        len: n,
-                        distance: (at - candidate) as u16,
-                    };
-                    if n == limit || n >= self.search.nice {
-                        break;
-                    }
+            } else {
+                common_prefix(past, target)
+            };
+            if n > best {
+                best = n;
+                choice = Choice {
+                    len: n,
+                    distance: (at - candidate) as u16,
+                };
+                if n == limit || n >= self.search.nice {
+                    break;
                 }
             }
             candidate = usize::from(self.previous[candidate & (HISTORY - 1)]);
@@ -194,9 +223,7 @@ impl Matcher {
         let start = self.cursor;
         self.cursor += choice.len;
         if choice.len <= self.search.lazy && self.bytes.len() - self.cursor >= MIN_LEN {
-            for i in start + 1..self.cursor {
-                self.insert(i);
-            }
+            self.insert_range(start + 1, self.cursor);
         }
         self.commit(start, choice, bits);
     }
@@ -214,9 +241,7 @@ impl Matcher {
                 let end = start + pending.len;
                 // The current position was already indexed by choose().
                 let stop = end.min(self.bytes.len() - (MIN_LEN - 1));
-                for i in self.cursor + 1..stop {
-                    self.insert(i);
-                }
+                self.insert_range(self.cursor + 1, stop);
                 self.cursor = end;
                 self.commit(start, pending, bits);
                 return;
@@ -251,5 +276,79 @@ impl Matcher {
         bits.block(&self.tokens, raw, last);
         self.tokens.clear();
         self.raw_start = Some(self.cursor);
+    }
+}
+
+/// Count the matching bytes without reading past the available lookahead.
+/// Little-endian words put the earliest difference in the lowest bits.
+#[inline]
+fn common_prefix(mut a: &[u8], mut b: &[u8]) -> usize {
+    let mut n = 0;
+    while let (Some((left, more_a)), Some((right, more_b))) =
+        (a.split_first_chunk::<8>(), b.split_first_chunk::<8>())
+    {
+        let diff = u64::from_le_bytes(*left) ^ u64::from_le_bytes(*right);
+        if diff != 0 {
+            return n + (diff.trailing_zeros() / 8) as usize;
+        }
+        n += 8;
+        a = more_a;
+        b = more_b;
+    }
+    n + a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn prefix_matches_at_all_deflate_lengths_and_offsets() {
+        let mut bytes = [0u8; MAX_LEN + 1];
+        for (i, v) in bytes.iter_mut().enumerate() {
+            *v = i as u8;
+        }
+        for len in 0..=MAX_LEN {
+            let mut other = bytes;
+            assert_eq!(common_prefix(&bytes[1..=len], &other[1..=len]), len);
+            for i in 1..=len {
+                other[i] ^= 1 << (i % 8);
+                assert_eq!(common_prefix(&bytes[1..=len], &other[1..=len]), i - 1);
+                other[i] = bytes[i];
+            }
+        }
+        let overlap = [7; MAX_LEN + 1];
+        assert_eq!(common_prefix(&overlap[1..], &overlap[..MAX_LEN]), MAX_LEN);
+    }
+    #[test]
+    fn match_prefers_nearest_tie_and_preserves_short_tails() {
+        let mut m = Matcher::new(9);
+        let far = 1;
+        let near = 300;
+        let current = 600;
+        m.cursor = current;
+        for len in MIN_LEN..=MAX_LEN {
+            for first in [3, 7, 8, 9, 16, 255, len] {
+                let first = first.min(len);
+                for second in [first, (first + 1).min(len), len] {
+                    m.bytes.resize(current + len, 0);
+                    m.bytes.fill(0);
+                    m.bytes[near + first] = 1;
+                    m.bytes[far + second] = 1;
+                    for prior in [2, 3, 7, 8, 16, 257] {
+                        m.heads.fill(0);
+                        m.insert(far);
+                        m.insert(near);
+                        let choice = m.choose(prior);
+                        let expected = if second <= prior {
+                            (1, 0)
+                        } else {
+                            let start = if first == second { near } else { far };
+                            (second, (current - start) as u16)
+                        };
+                        assert_eq!((choice.len, choice.distance), expected);
+                    }
+                }
+            }
+        }
     }
 }

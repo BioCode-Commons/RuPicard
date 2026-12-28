@@ -269,6 +269,24 @@ impl Bits {
         self.code(codes[symbol.index]);
         self.code(symbol.extra);
     }
+    // One length/distance pair occupies at most 15+5+15+13 bits.
+    // The previous symbol left at most seven low bits, so the pair and
+    // its carry fit in one word. Only publish complete bytes, even when
+    // this is the final pair before a failed BFQ conversion.
+    #[inline]
+    fn write_match(&mut self, len: Code, len_extra: Code, dist: Code, dist_extra: Code) {
+        let lo = u64::from(len.value) | (u64::from(len_extra.value) << len.width);
+        let hi = u64::from(dist.value) | (u64::from(dist_extra.value) << dist.width);
+        let low_width = len.width + len_extra.width;
+        let bits = self.used + low_width + dist.width + dist_extra.width;
+        let word = u64::from(self.carry) | ((lo | (hi << low_width)) << self.used);
+        let full = usize::from(bits / 8);
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(&word.to_le_bytes());
+        self.bytes.truncate(start + full);
+        self.carry = (word >> (8 * full)) as u32;
+        self.used = bits % 8;
+    }
     fn align(&mut self) {
         if self.used > 0 {
             self.bytes.push(self.carry as u8);
@@ -358,14 +376,72 @@ impl Bits {
                 Token::Literal(b) => self.code(lc[usize::from(b)]),
                 Token::Match { len, distance } => {
                     let (l, d) = Symbol::pair(len, distance);
-                    self.write(l, lc);
-                    self.write(d, dc);
+                    self.write_match(lc[l.index], l.extra, dc[d.index], d.extra);
                 }
             }
         }
         self.code(lc[END]);
         if last {
             self.align();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn match_preserves_complete_bytes_and_partial_tail() {
+        for start in 0..8 {
+            let mut scalar = Bits::default();
+            let mut packed = Bits::default();
+            for b in [&mut scalar, &mut packed] {
+                b.push((1 << start) - 1, start);
+            }
+            for len in 3..=258 {
+                for dist in [
+                    1, 2, 3, 4, 5, 8, 127, 128, 129, 256, 257, 4096, 16385, 32768,
+                ] {
+                    let (l, d) = Symbol::pair(len, dist);
+                    scalar.write(l, &FIXED);
+                    scalar.write(d, &FIXED_DIST);
+                    packed.write_match(FIXED[l.index], l.extra, FIXED_DIST[d.index], d.extra);
+                    assert_eq!(packed.bytes, scalar.bytes);
+                    assert_eq!((packed.carry, packed.used), (scalar.carry, scalar.used));
+                    packed.bytes.clear();
+                    scalar.bytes.clear();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn match_covers_dynamic_tree_widths_at_every_offset() {
+        let ones = |width: u8| Code {
+            value: (1u16 << width) - 1,
+            width,
+        };
+        for start in 0..8 {
+            for a in 1..=15 {
+                for b in 1..=15 {
+                    for x in 0..=5 {
+                        for y in 0..=13 {
+                            let mut scalar = Bits::default();
+                            let mut packed = Bits::default();
+                            scalar.push(0, start);
+                            packed.push(0, start);
+                            let codes = [ones(a), ones(x), ones(b), ones(y)];
+                            for code in codes {
+                                scalar.code(code);
+                            }
+                            packed.write_match(codes[0], codes[1], codes[2], codes[3]);
+                            assert_eq!(packed.bytes, scalar.bytes);
+                            assert_eq!((packed.carry, packed.used), (scalar.carry, scalar.used));
+                        }
+                    }
+                }
+            }
         }
     }
 }

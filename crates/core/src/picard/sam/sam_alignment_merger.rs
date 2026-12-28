@@ -201,7 +201,11 @@ impl AlignmentProvider for SamAlignmentMerger {
                 sorter.0.add(r?)?;
             }
             drop(stream);
-            let result = sorter.0.consume(|sorted| visit(base, sorted, dict));
+            // The retry alone uses query-name runs. The first insertion
+            // into an empty Java merge tree also invokes the comparator.
+            let result = sorter
+                .0
+                .consume_sorted(true, |sorted| visit(base, sorted, dict));
             sorter.close();
             result
         } else {

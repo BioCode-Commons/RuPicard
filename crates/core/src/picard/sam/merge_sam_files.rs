@@ -55,7 +55,7 @@ impl MergeSamFiles<'_> {
             readers.push(reader);
         }
         for path in &paths {
-            io.check(path.to_str().ok_or("Invalid input path")?, output)?;
+            io.check_conversion(path.to_str().ok_or("Invalid input path")?, output)?;
         }
         let presorted =
             matched || order == SortOrder::unsorted || self.assume_sorted || intervals.is_some();

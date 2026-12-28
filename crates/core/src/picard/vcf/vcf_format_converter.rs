@@ -2,13 +2,14 @@
 
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::{
-    samtools::Defaults,
+    samtools::{Defaults, util::IOUtil},
+    tribble::CloseableTribbleIterator,
     variant::{
         variantcontext::{
             VariantContext,
             writer::{Options, VariantContextWriter, VariantContextWriterBuilder},
         },
-        vcf::{VCFFileReader, VCFHeader, VCFReader},
+        vcf::{BCFCopyReader, VCFFileReader, VCFHeader, VCFReader, VCFSiteReader, VCFSiteRecord},
     },
 };
 use std::{fs::File, io, path::Path};
@@ -31,9 +32,30 @@ impl VcfFormatConverter {
 
     pub fn doWork(&self, input: &str, output: &str, require_index: bool) -> NativeResult<i32> {
         check_files(&[input], Some(output))?;
-        let mut reader = open_variant_reader(input, require_index)?;
+        enum Input {
+            Ordinary(CopyInput),
+            Binary(BCFCopyReader),
+        }
+        let reader = if VCFFileReader::isBCF(output)
+            || (VCFFileReader::isBCF(input) && CopyInput::text_output(output))
+        {
+            let path = Path::new(input);
+            let reader = BCFCopyReader::open(path, require_index)?;
+            check_compressed_header(path)?;
+            Input::Binary(reader)
+        } else {
+            Input::Ordinary(CopyInput::open(
+                Path::new(input),
+                CopyInput::text_output(output),
+                require_index,
+            )?)
+        };
+        let source = match &reader {
+            Input::Ordinary(input) => input.header(),
+            Input::Binary(input) => input.getFileHeader(),
+        };
         // VCFHeader's copy constructor rebuilds the metadata and sample indexes.
-        let header = VCFHeader::copy(reader.getFileHeader());
+        let header = VCFHeader::copy(source);
         let dictionary = header.getSequenceDictionary()?;
         if self.create_index && dictionary.is_none() {
             return Err("picard.PicardException: A sequence dictionary must be available in the input file when creating indexed output.".into());
@@ -45,10 +67,104 @@ impl VcfFormatConverter {
             .modifyOption(Options::INDEX_ON_THE_FLY, self.create_index);
         let mut writer = VariantOutput::build(&mut builder, output)?;
         writer.writeHeader(&header)?;
-        copy_records(&mut reader, &mut writer)?;
-        reader.close()?;
+        match reader {
+            Input::Ordinary(mut reader) => {
+                match &mut reader {
+                    CopyInput::Parsed(input) => copy_records(input, &mut writer)?,
+                    CopyInput::Text(input) => {
+                        let mut iterator = input.iterator()?;
+                        for record in iterator.by_ref() {
+                            writer.add_site_record(record?)?;
+                        }
+                        iterator.close();
+                    }
+                }
+                reader.close()?;
+            }
+            Input::Binary(reader) => writer
+                .writer
+                .as_mut()
+                .expect("open writer")
+                .copyBCF(reader)?,
+        }
         writer.close()?;
         Ok(0)
+    }
+}
+
+// Merge and gather inspect only the positions. Split additionally checks
+// the allele lengths. The reader retains typed BCF payloads behind each
+// validated text projection for any later header or writer mismatch.
+pub(super) enum CopyInput {
+    Parsed(VCFFileReader),
+    Text(VCFSiteReader),
+}
+
+impl CopyInput {
+    pub(super) fn text_output(path: &str) -> bool {
+        path.ends_with(".vcf") || IOUtil::hasBlockCompressedExtensionPath(path)
+    }
+
+    pub(super) fn open(path: &Path, text: bool, require_index: bool) -> NativeResult<Self> {
+        if !text {
+            return open_variant_reader(path, require_index).map(Self::Parsed);
+        }
+        let reader = VCFFileReader::openCopySitesWithRequirement(path, require_index)?;
+        check_compressed_header(path)?;
+        Ok(Self::Text(reader))
+    }
+
+    pub(super) fn header(&self) -> &VCFHeader {
+        match self {
+            Self::Parsed(reader) => reader.getFileHeader(),
+            Self::Text(reader) => reader.getHeader().expect("checked VCF header"),
+        }
+    }
+
+    pub(super) fn iterator(&mut self) -> io::Result<CopyCursor<'_>> {
+        match self {
+            Self::Parsed(reader) => reader.iterator().map(CopyCursor::Parsed),
+            Self::Text(reader) => reader.iterator().map(CopyCursor::Text),
+        }
+    }
+
+    pub(super) fn close(&mut self) -> io::Result<()> {
+        match self {
+            Self::Parsed(reader) => reader.close(),
+            Self::Text(reader) => reader.close(),
+        }
+    }
+}
+
+pub(super) enum CopyCursor<'a> {
+    Parsed(Box<dyn CloseableTribbleIterator<VariantContext> + 'a>),
+    Text(Box<dyn CloseableTribbleIterator<VCFSiteRecord> + 'a>),
+}
+
+impl Iterator for CopyCursor<'_> {
+    type Item = io::Result<VCFSiteRecord>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Parsed(cursor) => cursor.next().map(|item| item.map(VCFSiteRecord::parsed)),
+            Self::Text(cursor) => cursor.next(),
+        }
+    }
+}
+
+impl CopyCursor<'_> {
+    pub(super) fn has_next(&mut self) -> bool {
+        match self {
+            Self::Parsed(cursor) => cursor.hasNext(),
+            Self::Text(cursor) => cursor.hasNext(),
+        }
+    }
+
+    pub(super) fn close(&mut self) {
+        match self {
+            Self::Parsed(cursor) => cursor.close(),
+            Self::Text(cursor) => cursor.close(),
+        }
     }
 }
 
@@ -101,6 +217,35 @@ impl VariantOutput {
             .writeHeader(header)
     }
 
+    pub(super) fn try_write_ordered_run(
+        &mut self,
+        header: &VCFHeader,
+        input: &mut ruhtsjdk::htsjdk::samtools::util::OrderedSpill<'_>,
+        count: usize,
+    ) -> io::Result<bool> {
+        self.writer
+            .as_mut()
+            .expect("open writer")
+            .tryWriteOrderedRun(header, input, count)
+    }
+
+    pub(super) fn add_site_record(&mut self, record: VCFSiteRecord) -> io::Result<()> {
+        match record {
+            VCFSiteRecord::Parsed(vc) => self.add(*vc),
+            VCFSiteRecord::Plain(site) => {
+                if !self
+                    .writer
+                    .as_mut()
+                    .expect("open writer")
+                    .tryWritePlainSite(&site)?
+                {
+                    self.add(site.materialize()?)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
     pub(super) fn add(&mut self, record: VariantContext) -> io::Result<()> {
         self.writer.as_mut().expect("open writer").add(record)
     }
@@ -133,7 +278,7 @@ impl Drop for VariantOutput {
 /// across gzip members. Rust Read may return after one member. Match the
 /// header refills before opening an output, including trailer failures.
 pub(super) fn check_compressed_header(path: &Path) -> NativeResult<()> {
-    use ruhtsjdk::htsjdk::{samtools::util::IOUtil, tribble::AbstractFeatureReader};
+    use ruhtsjdk::htsjdk::tribble::AbstractFeatureReader;
     use std::io::Read;
 
     if !AbstractFeatureReader::hasBlockCompressedFileExtension(path)

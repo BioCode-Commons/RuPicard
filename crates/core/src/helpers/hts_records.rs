@@ -343,11 +343,27 @@ impl AlignmentIo {
         })
     }
     pub fn check(&self, input: &str, output: &str) -> NativeResult<()> {
+        self.check_paths(input, output, false)
+    }
+    pub(crate) fn check_conversion(&self, input: &str, output: &str) -> NativeResult<()> {
+        self.check_paths(input, output, output.ends_with(".bam"))
+    }
+    fn check_paths(&self, input: &str, output: &str, defer_directory: bool) -> NativeResult<()> {
         let mut inputs = vec![input];
         inputs.extend(self.reference.as_deref().and_then(Path::to_str));
         check_files(&inputs, Some(output))?;
+        let sidecar = |path: &str| {
+            // SamFormatConverter opens a BAM before its index and writes
+            // the MD5 on close. An existing sidecar directory must fail at
+            // that step. Retain input and reference alias protection.
+            if defer_directory && Path::new(path).is_dir() {
+                crate::picard::cmdline::command_line_program::check_output_alias(&inputs, path)
+            } else {
+                check_files(&inputs, Some(path))
+            }
+        };
         if self.md5 {
-            check_files(&inputs, Some(&format!("{output}.md5")))?;
+            sidecar(&format!("{output}.md5"))?;
         }
         if self.index && !output.ends_with(".sam") {
             let side = if let Some(base) = output.strip_suffix(".bam") {
@@ -355,7 +371,7 @@ impl AlignmentIo {
             } else {
                 format!("{output}.bai")
             };
-            check_files(&inputs, Some(&side))?;
+            sidecar(&side)?;
         }
         if let Some(dir) = &self.tmp {
             let _ = std::fs::create_dir_all(dir);

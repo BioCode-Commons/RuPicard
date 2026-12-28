@@ -1,6 +1,6 @@
 //! Port of `picard/vcf/GatherVcfs.java` (owner: T05).
 
-use super::vcf_format_converter::VariantOutput;
+use super::vcf_format_converter::{CopyInput, VariantOutput};
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::{
     io::{HtsPath, IOPath},
@@ -8,9 +8,10 @@ use ruhtsjdk::htsjdk::{
         SAMSequenceDictionary,
         util::{
             BlockCompressedInputStream, BlockCompressedOutputStream,
-            BlockCompressedStreamConstants, FileExtensions, FileTermination, IOUtil,
+            BlockCompressedStreamConstants, FileExtensions, FileTermination, IOUtil, Locatable,
         },
     },
+    tribble::SimpleFeature,
     variant::{
         variantcontext::{
             VariantContext, VariantContextComparator,
@@ -265,12 +266,12 @@ impl GatherVcfs {
             .setOutputFile(output)?
             .setReferenceDictionary(dictionary);
         let mut writer = VariantOutput::build(&mut builder, output)?;
-        let mut last: Option<VariantContext> = None;
+        let mut last: Option<SimpleFeature> = None;
         let mut last_file = None;
         let mut comparator = None;
         for path in paths {
-            let mut reader = super::vcf_format_converter::open_variant_reader(path, false)?;
-            let header = comparator.is_none().then(|| reader.getFileHeader().clone());
+            let mut reader = CopyInput::open(path, CopyInput::text_output(output), false)?;
+            let header = comparator.is_none().then(|| reader.header().clone());
             let mut it = reader.iterator()?;
             let mut head = it.next().transpose()?;
             if let Some(mut header) = header {
@@ -284,17 +285,21 @@ impl GatherVcfs {
             {
                 return Err(format!(
                     "java.lang.IllegalArgumentException: First variant in file {} is at {}:{} but last variant in earlier file {} is at {}:{}",
-                    std::path::absolute(path)?.display(), vc.getContig(), vc.getStart(),
-                    std::path::absolute(old)?.display(), prev.getContig(), prev.getStart()
+                    std::path::absolute(path)?.display(), vc.getContig().unwrap_or_default(), vc.getStart(),
+                    std::path::absolute(old)?.display(), prev.getContig().unwrap_or_default(), prev.getStart()
                 ).into());
             }
             // PeekableIterator advances before returning the current record.
             while let Some(record) = head {
                 head = it.next().transpose()?;
                 if head.is_none() {
-                    last = Some(record.clone());
+                    last = Some(SimpleFeature::new(
+                        record.getContig(),
+                        record.getStart(),
+                        record.getEnd(),
+                    ));
                 }
-                writer.add(record)?;
+                writer.add_site_record(record)?;
             }
             last_file = Some(path);
             it.close();

@@ -85,6 +85,66 @@ impl ViewSam {
         factory.referenceSequenceNullable(io.reference.as_deref())?;
         let mut reader = factory.openResource(SamInputResource::of(input))?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
+        let write_header = |writer: &mut AsciiWriter<Output<'_, W>>| -> NativeResult<()> {
+            if !selection.records_only {
+                let mut text = Vec::new();
+                SAMTextHeaderCodec::new().encodeWithVersion(&mut text, &header, true)?;
+                writer.writeString(std::str::from_utf8(&text)?)?;
+                writer.flush()?;
+            }
+            Ok(())
+        };
+        let emit = |writer: &mut AsciiWriter<Output<'_, W>>, line: &str| -> io::Result<()> {
+            writer.writeString(line)?;
+            if !line.ends_with('\n') {
+                writer.writeChar(10)?;
+            }
+            Ok(())
+        };
+
+        // The text reader can render a validated SAM line directly only
+        // when the caller will not inspect or modify the record.
+        if !selection.header_only
+            && selection.intervals.is_none()
+            && selection.unmapped.is_none()
+            && selection.failed.is_none()
+        {
+            let mut text = reader.try_text_sam_lines()?;
+            if let Some(lines) = text.as_mut() {
+                let discard = Cell::new(false);
+                let mut writer = AsciiWriter::new(Output {
+                    sink,
+                    discard: &discard,
+                });
+                let result = (|| -> NativeResult<()> {
+                    write_header(&mut writer)?;
+                    for line in lines {
+                        emit(&mut writer, &line?)?;
+                    }
+                    writer.flush()?;
+                    Ok(())
+                })();
+                discard.set(result.is_err());
+                drop(text);
+                let _ = reader.close();
+                return result;
+            }
+        }
+
+        // Interval traversal and header-only requests retain their original
+        // iterator. In the single private pass, keep decoded data lazy.
+        let mut direct = false;
+        if !selection.header_only
+            && selection.intervals.is_none()
+            && matches!(io.policy.as_str(), "STRICT" | "SILENT")
+            && input.ends_with(".bam")
+            && std::path::Path::new(input).is_file()
+        {
+            let workers = hts::threads().saturating_sub(1).min(1);
+            reader.prepare_bam_text_scan(usize::from(workers));
+            direct = selection.unmapped.is_none() && selection.failed.is_none();
+        }
+        let mut scan = None;
         let mut records: Box<dyn Iterator<Item = Result<SAMRecord, SamReaderError>> + '_> =
             if let Some(path) = selection.intervals.filter(|_| !selection.header_only) {
                 let list = IntervalList::fromFile(path)?.uniqued()?;
@@ -96,6 +156,9 @@ impl ViewSam {
                         indexed,
                     )?,
                 )
+            } else if direct {
+                scan = Some(reader.iterator()?);
+                Box::new(std::iter::empty())
             } else {
                 Box::new(reader.iterator()?)
             };
@@ -105,13 +168,11 @@ impl ViewSam {
             discard: &discard,
         });
         let result = (|| -> NativeResult<()> {
-            if !selection.records_only {
-                let mut text = Vec::new();
-                SAMTextHeaderCodec::new().encodeWithVersion(&mut text, &header, true)?;
-                writer.writeString(std::str::from_utf8(&text)?)?;
-                writer.flush()?;
-            }
-            if !selection.header_only {
+            write_header(&mut writer)?;
+            if let Some(records) = scan.as_mut() {
+                records.write_final_sam_lines(&mut writer)?;
+            } else if !selection.header_only {
+                let mut line = String::new();
                 for item in records.by_ref() {
                     let rec = item?;
                     if selection
@@ -123,11 +184,7 @@ impl ViewSam {
                     {
                         continue;
                     }
-                    let line = rec.getSAMString()?;
-                    writer.writeString(&line)?;
-                    if !line.ends_with('\n') {
-                        writer.writeChar(10)?;
-                    }
+                    line = rec.write_final_sam_line(line, &mut writer)??;
                 }
             }
             writer.flush()?;
@@ -135,6 +192,7 @@ impl ViewSam {
         })();
         discard.set(result.is_err());
         drop(records);
+        drop(scan);
         let _ = reader.close();
         result
     }

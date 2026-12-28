@@ -88,7 +88,7 @@ impl DownsampleSam<'_> {
     pub fn doWork(&self, input: &str, output: &str, io: &AlignmentIo) -> NativeResult<()> {
         let strategy = DownsamplingStrategy::valueOf(self.strategy)?;
         self.customCommandLineValidation()?;
-        io.check(input, output)?;
+        io.check_conversion(input, output)?;
         let mut reader = io.reader(input)?;
         let mut header = reader
             .getFileHeader()

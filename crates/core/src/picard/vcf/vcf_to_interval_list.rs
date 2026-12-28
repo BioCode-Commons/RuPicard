@@ -1,12 +1,13 @@
 //! Port of picard/vcf/VcfToIntervalList.java (owner: T05).
 
+use super::vcf_format_converter::{CopyInput, check_compressed_header};
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMFileHeader, SAMTextHeaderCodec,
-        util::{IOUtil, Interval, IntervalMergerIterator},
+        util::{IOUtil, Interval, IntervalMergerIterator, Locatable},
     },
-    variant::vcf::{VCFFileReader, VCFReader},
+    variant::vcf::{VCFFileReader, VCFSiteReader, VCFSiteRecord},
 };
 use std::{
     cell::Cell,
@@ -33,7 +34,14 @@ impl VcfToIntervalList {
             other => return Err(format!("Invalid VARIANT_ID_METHOD: {other}").into()),
         };
         check_files(&[input], Some(output))?;
-        let mut reader = super::vcf_format_converter::open_variant_reader(input, false)?;
+        let path = std::path::Path::new(input);
+        let mut reader = if VCFFileReader::isBCF(path) {
+            CopyInput::open(path, false, false)?
+        } else {
+            let reader = VCFFileReader::openProjectedSites(path, false)?;
+            check_compressed_header(path)?;
+            CopyInput::Text(reader)
+        };
         let result = convert(
             &mut reader,
             input,
@@ -48,16 +56,76 @@ impl VcfToIntervalList {
     }
 }
 
+// CopyInput only provides a text projection after the codec validates the
+// locus and a supported set of annotations. Let the original typed path
+// interpret END, noncanonical alleles and records requiring eager validation.
+fn site_intervals(
+    reader: &mut VCFSiteReader,
+    include_filtered: bool,
+) -> io::Result<impl Iterator<Item = io::Result<Interval>> + '_> {
+    let mut count = 0_i32;
+    let mut make = move |contig: &str, start, end, id: &str| {
+        let generated;
+        let name = if id == "." {
+            count = count.wrapping_add(1);
+            generated = format!("interval-{count}");
+            &generated
+        } else {
+            id
+        };
+        Interval::withStrandAndName(contig, start, end, false, Some(name))
+    };
+    Ok(reader.iterator()?.filter_map(move |item| {
+        let vc = match item {
+            Err(e) => return Some(Err(e)),
+            Ok(VCFSiteRecord::Parsed(vc)) => vc,
+            Ok(VCFSiteRecord::Plain(site)) => {
+                let mut columns = site.text().splitn(9, '\t');
+                let id = columns.nth(2);
+                let filter = columns.nth(3);
+                if let (Some(contig), Some(id), Some(filter), Some(info)) =
+                    (site.getContig(), id, filter, columns.next())
+                {
+                    if !include_filtered && !matches!(filter, "." | "PASS") {
+                        return None;
+                    }
+                    if !info
+                        .split(';')
+                        .any(|entry| entry == "END" || entry.starts_with("END="))
+                    {
+                        return Some(Ok(make(contig, site.getStart(), site.getEnd(), id)));
+                    }
+                }
+                match site.materialize() {
+                    Ok(vc) => Box::new(vc),
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+        };
+        if !include_filtered && vc.isFiltered() {
+            return None;
+        }
+        let end = match vc.getAttributeAsInt("END", vc.getEnd()) {
+            Ok(end) => end,
+            Err(error) => return Some(Err(io::Error::other(error))),
+        };
+        Some(Ok(make(vc.getContig(), vc.getStart(), end, vc.getID())))
+    }))
+}
+
 fn convert(
-    reader: &mut VCFFileReader,
+    reader: &mut CopyInput,
     input: &str,
     output: &str,
     include_filtered: bool,
     concatenate_ids: bool,
 ) -> NativeResult<()> {
     // Creating the cursor reads the first record before the output opens.
-    let header = reader.getFileHeader().clone();
-    let intervals = reader.toIntervals(include_filtered)?;
+    let header = reader.header().clone();
+    let intervals: Box<dyn Iterator<Item = io::Result<Interval>> + '_> = match reader {
+        CopyInput::Parsed(source) => Box::new(source.toIntervals(include_filtered)?),
+        CopyInput::Text(source) => Box::new(site_intervals(source, include_filtered)?),
+    };
     let Some(dictionary) = header.getSequenceDictionary()? else {
         // SAMTextHeaderCodec dereferences the null dictionary after opening
         // the file, before flushing @HD. A failed constructor never closes

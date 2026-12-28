@@ -7,7 +7,10 @@ use ruhtsjdk::htsjdk::variant::{
         GenotypesContext, VariantContext, VariantContextBuilder,
         writer::{Options, VariantContextWriterBuilder},
     },
-    vcf::{VCFCodec, VCFFileReader, VCFHeader, VCFReader},
+    vcf::{
+        VCFCodec, VCFFileReader, VCFHeader, VCFProjectedInfo, VCFReader, VCFSelectedSamples,
+        VCFSiteRecord,
+    },
 };
 use ruhtsjdk::htsjdk::{
     io::{HtsPath, IOPath},
@@ -27,11 +30,11 @@ pub(super) const MISSING_DICTIONARY: &str = "picard.PicardException: A sequence 
 // A sorted sample header allows lazy genotypes. If the user requests
 // none, decodeLoc performs the same column and site checks without
 // retaining the genotype string or its deferred decoder.
-struct SitesCodec(VCFCodec);
+struct SitesCodec(VCFCodec, Option<VCFProjectedInfo>);
 
 #[allow(non_snake_case)]
 impl FeatureCodec for SitesCodec {
-    type Record = VariantContext;
+    type Record = VCFSiteRecord;
     type Header = Arc<VCFHeader>;
     type Source<R: Read> = <VCFCodec as FeatureCodec>::Source<R>;
     type IndexableSource<R: Read> = <VCFCodec as FeatureCodec>::IndexableSource<R>;
@@ -53,30 +56,51 @@ impl AsciiFeatureCodec for SitesCodec {
         &mut self,
         source: &mut dyn LineIterator,
     ) -> io::Result<Option<Self::Header>> {
-        AsciiFeatureCodec::readActualHeader(&mut self.0, source)
+        let header = AsciiFeatureCodec::readActualHeader(&mut self.0, source)?;
+        self.1 = header.clone().and_then(VCFProjectedInfo::new);
+        Ok(header)
     }
 
-    fn decodeLine(&mut self, line: &str) -> io::Result<Option<VariantContext>> {
+    fn decodeIterator(
+        &mut self,
+        source: &mut dyn LineIterator,
+    ) -> io::Result<Option<Self::Record>> {
+        self.decodeLineBuffer(&mut source.nextLine()?)
+    }
+
+    fn decodeLineBuffer(&mut self, line: &mut String) -> io::Result<Option<Self::Record>> {
+        if let Some(plan) = &mut self.1
+            && let Some(site) = plan.takeProjectedBuffer(&mut self.0, line)
+        {
+            return Ok(Some(site));
+        }
+        self.decodeLine(line)
+    }
+
+    fn decodeLine(&mut self, line: &str) -> io::Result<Option<Self::Record>> {
         if !self
             .0
             .getHeader()
             .is_some_and(VCFHeader::samplesWereAlreadySorted)
         {
             // Unsorted samples require eager validation, including failures.
-            return self.0.decodeLine(line);
+            return Ok(self.0.decodeLine(line)?.map(VCFSiteRecord::parsed));
         }
-        self.0.decodeLoc(line).map_err(|error| {
-            // Keep Tribble diagnostics eligible for source URI annotation.
-            match error.className() {
-                "htsjdk.tribble.TribbleException" => {
-                    io::Error::other(TribbleException::new(error.to_string()))
+        self.0
+            .decodeLoc(line)
+            .map(|record| record.map(VCFSiteRecord::parsed))
+            .map_err(|error| {
+                // Keep Tribble diagnostics eligible for source URI annotation.
+                match error.className() {
+                    "htsjdk.tribble.TribbleException" => {
+                        io::Error::other(TribbleException::new(error.to_string()))
+                    }
+                    "htsjdk.tribble.TribbleException$InternalCodecException" => io::Error::other(
+                        TribbleException::internalCodecException(error.to_string()),
+                    ),
+                    _ => io::Error::other(error),
                 }
-                "htsjdk.tribble.TribbleException$InternalCodecException" => {
-                    io::Error::other(TribbleException::internalCodecException(error.to_string()))
-                }
-                _ => io::Error::other(error),
-            }
-        })
+            })
     }
 }
 
@@ -106,7 +130,7 @@ impl MakeSitesOnlyVcf {
             let path = HtsPath::new(path)?;
             let mut reader = AbstractFeatureReader::getFeatureReaderWithRequirement(
                 path.getURIString(),
-                SitesCodec(VCFCodec::new()),
+                SitesCodec(VCFCodec::new(), None),
                 false,
             )?;
             let header = reader
@@ -118,16 +142,52 @@ impl MakeSitesOnlyVcf {
             {
                 let mut iterator = reader.iterator()?;
                 for record in iterator.by_ref() {
-                    let site = record?;
-                    if sorted {
-                        writer.add(site)?;
-                    } else {
-                        writer.add(Self::subsetToSamplesWithOriginalAnnotations(
-                            &site, &samples, true,
-                        )?)?;
+                    match record? {
+                        VCFSiteRecord::Parsed(site) if !sorted => {
+                            writer.add(Self::subsetToSamplesWithOriginalAnnotations(
+                                *site, &samples, true,
+                            )?)?;
+                        }
+                        site => writer.add_site_record(site)?,
                     }
                 }
                 iterator.close();
+            }
+            reader.close()?;
+            writer.close()?;
+            return Ok(0);
+        }
+        if text_vcf
+            && !samples.is_empty()
+            && (output.ends_with(".vcf") || output.ends_with(".vcf.gz"))
+        {
+            let path = Path::new(input);
+            let mut reader = VCFFileReader::openSites(path)?;
+            check_compressed_header(path)?;
+            let header = Arc::clone(reader.getHeader().expect("checked input header"));
+            let mut writer = self.openWriter(&header, output, &mut samples)?;
+            let selection = VCFSelectedSamples::new(header, &samples);
+            {
+                let mut rows = reader.iterator()?;
+                for row in rows.by_ref() {
+                    let context = match row? {
+                        VCFSiteRecord::Parsed(vc) => *vc,
+                        VCFSiteRecord::Plain(mut site) => {
+                            if selection
+                                .as_ref()
+                                .is_some_and(|plan| plan.retain(&mut site))
+                            {
+                                writer.add_site_record(VCFSiteRecord::Plain(site))?;
+                                continue;
+                            }
+                            site.materialize()?
+                        }
+                    };
+                    writer.add(Self::subsetToSamplesWithOriginalAnnotations(
+                        context, &samples, true,
+                    )?)?;
+                }
+                rows.close();
             }
             reader.close()?;
             writer.close()?;
@@ -139,7 +199,7 @@ impl MakeSitesOnlyVcf {
             let mut iterator = reader.iterator()?;
             for record in iterator.by_ref() {
                 let site =
-                    Self::subsetToSamplesWithOriginalAnnotations(&record?, &samples, text_vcf)?;
+                    Self::subsetToSamplesWithOriginalAnnotations(record?, &samples, text_vcf)?;
                 writer.add(site)?;
             }
             iterator.close();
@@ -180,30 +240,33 @@ impl MakeSitesOnlyVcf {
     }
 
     fn subsetToSamplesWithOriginalAnnotations(
-        context: &VariantContext,
+        context: VariantContext,
         samples: &[&str],
         text_vcf: bool,
     ) -> NativeResult<VariantContext> {
-        // Preserve every original allele and INFO annotation, including AN, AC and AF.
-        let mut builder = VariantContextBuilder::fromVariant(context);
-        // fromVariant already copied the original alleles. Only the binary
-        // codec can supply alleles not checked by the text reader.
-        if !text_vcf {
-            builder.alleles(context.getAlleles().to_vec());
-        }
-        if samples.is_empty() {
-            builder.noGenotypes();
+        // Preserve all INFO annotations even when removing or subsetting calls.
+        // Keep the binary codec's explicit allele validation.
+        let alleles = (!text_vcf).then(|| context.getAlleles().to_vec());
+        let calls = if samples.is_empty() {
+            None
         } else {
-            // The requested names were sorted and deduplicated once above.
-            // Keep the original lookup order, including absent sample names.
             let mut kept = Vec::with_capacity(samples.len().min(context.getNSamples() as usize));
             for &sample in samples {
                 if let Some(call) = context.getGenotypes().getBySample(sample)? {
                     kept.push(call.clone());
                 }
             }
-            builder.genotypes(GenotypesContext::fromGenotypes(kept));
+            let calls = GenotypesContext::fromGenotypes(kept);
+            if text_vcf {
+                return Ok(context.withGenotypesOwned(calls)?);
+            }
+            Some(calls)
+        };
+        let mut builder = VariantContextBuilder::fromOwnedVariant(context);
+        if let Some(alleles) = alleles {
+            builder.alleles(alleles);
         }
+        builder.genotypes(calls);
         Ok(builder.makeOwned()?)
     }
 }

@@ -143,6 +143,18 @@ impl<'a> CheckDuplicateMarking<'a> {
         reader: &mut FactorySamReader<'static>,
     ) -> NativeResult<()> {
         let header = reader.getSharedFileHeader().ok_or("Missing input header")?;
+        // Keep the lazy representation private. Existing output paths and
+        // streams retain their original read and error order.
+        let packed = matches!(self.io.policy.as_str(), "STRICT" | "SILENT")
+            && self.input.ends_with(".bam")
+            && std::fs::metadata(self.input).is_ok_and(|m| m.is_file())
+            && self.output.is_none_or(|path| {
+                std::fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            });
+        if packed {
+            reader.prepare_packed_bam_scan(0);
+        }
         if header.getSortOrder() == SortOrder::queryname {
             let mut records = reader.iterator()?.map(|item| item.map_err(Into::into));
             return self.checkDuplicateMarkingsInIterator(&mut records);
@@ -152,7 +164,7 @@ impl<'a> CheckDuplicateMarking<'a> {
                 "INFO\tCheckDuplicateMarking\tInput file isn't queryname sorted. Sorting into temp space."
             );
         }
-        let mut sorter = QuerySorter::with_comparator(header, &self.io, |a, b| {
+        let mut sorter = QuerySorter::configured(header, &self.io, packed, |a, b| {
             compare_query_names(a, b).map_err(|e| format!("{}: {e}", e.className()))
         })?;
         for (i, item) in reader.iterator()?.enumerate() {
@@ -164,7 +176,11 @@ impl<'a> CheckDuplicateMarking<'a> {
                 );
             }
         }
-        sorter.consume(|records| self.checkDuplicateMarkingsInIterator(records))
+        // TreeSet compares the first head to itself even when all names
+        // are unique. Opening the output must follow that initial comparison.
+        sorter.consume_sorted(true, |records| {
+            self.checkDuplicateMarkingsInIterator(records)
+        })
     }
 
     fn checkAndTallyRecordDuplicateMarking(&mut self, rec: &SAMRecord) -> NativeResult<bool> {
@@ -329,6 +345,57 @@ mod tests {
             Mode::PRIMARY_MAPPED_ONLY.getHelpDoc(),
             Mode::PRIMARY_PROPER_PAIR_ONLY.getHelpDoc()
         );
+    }
+
+    #[test]
+    fn invalid_hi_is_checked_when_the_merge_tree_is_empty() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("picard-merge-hi-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let input = dir.join("hi.sam");
+        let output = dir.join("out.txt");
+        for (names, bad, limit, fails, opened) in [
+            ("AB", 0, 1, true, false),
+            ("AB", 0, 2, false, true),
+            ("AB", 1, 1, false, true),
+            ("ABCD", 3, 2, true, true),
+            ("ACBD", 3, 2, false, true),
+        ] {
+            let mut text = String::from("@HD\tVN:1.6\tSO:unsorted\n@SQ\tSN:r\tLN:500\n");
+            for (i, name) in names.chars().enumerate() {
+                let tag = if i == bad { "\tHI:Z:x" } else { "" };
+                text.push_str(&format!(
+                    "{name}\t0\tr\t2\t60\t4M\t*\t0\t0\tACGT\tIIII{tag}\n"
+                ));
+            }
+            fs::write(&input, text).unwrap();
+            let io = AlignmentIo {
+                max_records: Some(limit),
+                tmp: Some(dir.clone()),
+                ..AlignmentIo::default()
+            };
+            let mut tool = CheckDuplicateMarking::new(
+                input.to_str().unwrap(),
+                Some(output.to_str().unwrap()),
+                Some(Mode::ALL),
+                io,
+                "ERROR",
+            );
+            let result = tool.doWork();
+            if fails {
+                let err = result.unwrap_err().to_string();
+                assert!(err.contains("Value for tag HI is not Number"), "{err}");
+            } else {
+                assert_eq!(result.unwrap(), 0);
+            }
+            assert_eq!(output.exists(), opened);
+            if opened {
+                assert!(fs::read(&output).unwrap().is_empty());
+                fs::remove_file(&output).unwrap();
+            }
+        }
+        fs::remove_file(input).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

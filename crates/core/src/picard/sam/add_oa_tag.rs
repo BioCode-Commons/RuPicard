@@ -15,7 +15,7 @@ impl AddOATag {
         intervals: Option<&str>,
         io: &AlignmentIo,
     ) -> NativeResult<()> {
-        io.check(input, output)?;
+        io.check_conversion(input, output)?;
         let mut reader = io.reader(input)?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
         let mut writer = io.writer(header, true, output)?;

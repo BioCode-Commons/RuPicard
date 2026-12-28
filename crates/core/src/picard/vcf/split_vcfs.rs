@@ -1,14 +1,49 @@
 //! Port of `picard/vcf/SplitVcfs.java` (owner: T05).
 
-use super::{make_sites_only_vcf::MISSING_DICTIONARY, vcf_format_converter::VariantOutput};
+use super::{
+    make_sites_only_vcf::MISSING_DICTIONARY,
+    vcf_format_converter::{CopyInput, VariantOutput},
+};
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files, local_path};
 use ruhtsjdk::htsjdk::{
     samtools::SamReaderFactory,
     variant::{
-        variantcontext::writer::{Options, VariantContextWriterBuilder},
-        vcf::VCFReader,
+        variantcontext::{
+            VariantType,
+            writer::{Options, VariantContextWriterBuilder},
+        },
+        vcf::VCFSiteRecord,
     },
 };
+
+// Plain sites contain either a single validated sequence ALT or a dot.
+// Keep the general classifier for all other records.
+fn site_type(record: &VCFSiteRecord) -> NativeResult<VariantType> {
+    let site = match record {
+        VCFSiteRecord::Parsed(context) => return Ok(context.getType()),
+        VCFSiteRecord::Plain(site) => site,
+    };
+    let mut fields = site.text().split('\t').skip(3);
+    if let (Some(reference), Some(alternate)) = (fields.next(), fields.next()) {
+        if alternate == "." {
+            return Ok(VariantType::NO_VARIATION);
+        }
+        if !alternate.is_empty()
+            && alternate
+                .bytes()
+                .all(|b| matches!(b, b'A' | b'C' | b'G' | b'T' | b'N'))
+        {
+            return Ok(if reference.len() != alternate.len() {
+                VariantType::INDEL
+            } else if reference.len() == 1 {
+                VariantType::SNP
+            } else {
+                VariantType::MNP
+            });
+        }
+    }
+    Ok(site.materialize()?.getType())
+}
 
 pub struct SplitVcfs {
     pub create_index: bool,
@@ -41,8 +76,9 @@ impl SplitVcfs {
         let path = local_path(input)?;
         let input = path.to_str().ok_or("Non-UTF8 file name")?;
         check_files(&[input], None)?;
-        let mut reader = super::vcf_format_converter::open_variant_reader(&path, false)?;
-        let header = reader.getFileHeader();
+        let text = CopyInput::text_output(snp) && CopyInput::text_output(indel);
+        let mut reader = CopyInput::open(&path, text, false)?;
+        let header = reader.header();
         // An explicit dictionary is read even when indexing is disabled.
         // It is used by the writers without replacing either output header.
         let dictionary = if let Some(dict) = dict {
@@ -80,14 +116,15 @@ impl SplitVcfs {
             let mut iterator = reader.iterator()?;
             for record in iterator.by_ref() {
                 let context = record?;
-                if context.isIndel() {
-                    indel_writer.add(context)?;
-                } else if context.isSNP() {
-                    snp_writer.add(context)?;
+                let kind = site_type(&context)?;
+                if kind == VariantType::INDEL {
+                    indel_writer.add_site_record(context)?;
+                } else if kind == VariantType::SNP {
+                    snp_writer.add_site_record(context)?;
                 } else if strict {
                     return Err(format!(
                         "java.lang.IllegalStateException: Found a record with type {}",
-                        context.getType().name()
+                        kind.name()
                     )
                     .into());
                 }

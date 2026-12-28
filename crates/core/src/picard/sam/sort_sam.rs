@@ -52,7 +52,7 @@ impl SortSam {
         order: SortOrder,
         io: &AlignmentIo,
     ) -> NativeResult<()> {
-        io.check(input, output)?;
+        io.check_conversion(input, output)?;
         let mut reader = io.reader(input)?;
         let cpus = if input.ends_with(".bam")
             && std::fs::metadata(input).is_ok_and(|m| m.is_file() && m.len() >= 1024 * 1024)
@@ -74,8 +74,30 @@ impl SortSam {
             .ok_or("Missing SAM header")?
             .tryClone()?;
         header.setSortOrder(order.getSortOrder());
+        let fresh_output = cpus >= 3
+            && order.getSortOrder() == HeaderOrder::coordinate
+            && output.ends_with(".bam")
+            && std::fs::symlink_metadata(output)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let mut writer = io.sort_writer(header, output, cpus.saturating_sub(1))?;
-        for record in reader.iterator()? {
+        // A coordinate sort does not consult optional tags. The private
+        // iterator can keep verified attributes packed until the BAM sink.
+        let retain = order.getSortOrder() == HeaderOrder::coordinate
+            && matches!(io.policy.as_str(), "STRICT" | "LENIENT")
+            && input.ends_with(".bam")
+            && output.ends_with(".bam")
+            && std::fs::metadata(input).is_ok_and(|m| m.is_file());
+        let records = if retain {
+            // Read ahead only for large files and fresh output. In particular,
+            // opening a path that aliases the input may truncate the source.
+            if fresh_output {
+                reader.prepare_bam_inflate_ahead(2);
+            }
+            reader.coordinate_sort_iterator()?
+        } else {
+            reader.iterator()?
+        };
+        for record in records {
             writer.addAlignment(record?)?;
         }
         let _ = reader.close();

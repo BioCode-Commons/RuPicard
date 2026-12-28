@@ -1,25 +1,25 @@
 //! Port of picard/vcf/MergeVcfs.java (owner T05).
 use super::{
     gather_vcfs::{add_comments, unroll_vcf_paths},
-    vcf_format_converter::VariantOutput,
+    vcf_format_converter::{CopyCursor, CopyInput, VariantOutput},
 };
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files, local_path};
 use ruhtsjdk::htsjdk::{
     samtools::{
         SamReaderFactory,
-        util::{CloseableIterator, IOUtil, MergingIterator},
+        util::{CloseableIterator, IOUtil, Locatable, MergingIterator},
     },
-    tribble::{CloseableTribbleIterator, SimpleFeature},
     variant::{
         variantcontext::{
-            VariantContext, VariantContextComparator,
+            VariantContextComparator,
             writer::{Options, VariantContextWriterBuilder},
         },
-        vcf::{VCFHeader, VCFReader, VCFUtils},
+        vcf::{VCFHeader, VCFSiteRecord, VCFUtils},
     },
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::{OnceCell, RefCell},
+    collections::{HashMap, VecDeque},
     rc::Rc,
 };
 
@@ -37,31 +37,63 @@ impl Default for MergeVcfs {
     }
 }
 
-// The merging iterator keeps the previous key for its order check. Keep
-// only the location after taking the row, without materializing genotypes.
-#[derive(Clone)]
-struct Row {
-    location: SimpleFeature,
-    value: Rc<Cell<Option<VariantContext>>>,
-}
-
+// A cursor advances before yielding its previous record. Keep those records
+// in input order per source, and let the merge queue retain only locations.
+// Its previous-row check can then clone a key without copying VCF payloads.
+type Pending = RefCell<VecDeque<VCFSiteRecord>>;
 type Failure = RefCell<Option<Box<dyn std::error::Error>>>;
 
-struct Source<'a> {
-    cursor: Box<dyn CloseableTribbleIterator<VariantContext> + 'a>,
-    failure: &'a Failure,
+#[derive(Clone)]
+struct Row<'a> {
+    contig: Option<Rc<str>>,
+    rank: Option<i32>,
+    start: i32,
+    end: i32,
+    pending: &'a Pending,
 }
-impl Iterator for Source<'_> {
-    type Item = Row;
-    fn next(&mut self) -> Option<Row> {
+impl Locatable for Row<'_> {
+    fn getContig(&self) -> Option<&str> {
+        self.contig.as_deref()
+    }
+    fn getStart(&self) -> i32 {
+        self.start
+    }
+    fn getEnd(&self) -> i32 {
+        self.end
+    }
+}
+
+struct Source<'a> {
+    cursor: CopyCursor<'a>,
+    failure: &'a Failure,
+    pending: &'a Pending,
+    ranks: &'a HashMap<String, i32>,
+    contig: Option<Rc<str>>,
+    rank: Option<i32>,
+}
+impl<'a> Iterator for Source<'a> {
+    type Item = Row<'a>;
+    fn next(&mut self) -> Option<Self::Item> {
         if self.failure.borrow().is_some() {
             return None;
         }
         match self.cursor.next()? {
-            Ok(value) => Some(Row {
-                location: SimpleFeature::new(value.getContig(), value.getStart(), value.getEnd()),
-                value: Rc::new(Cell::new(Some(value))),
-            }),
+            Ok(value) => {
+                let name = value.getContig();
+                if name != self.contig.as_deref() {
+                    self.contig = name.map(Rc::from);
+                    self.rank = name.and_then(|n| self.ranks.get(n)).copied();
+                }
+                let row = Row {
+                    contig: self.contig.clone(),
+                    rank: self.rank,
+                    start: value.getStart(),
+                    end: value.getEnd(),
+                    pending: self.pending,
+                };
+                self.pending.borrow_mut().push_back(value);
+                Some(row)
+            }
             Err(error) => {
                 self.failure.replace(Some(error.into()));
                 None
@@ -71,7 +103,7 @@ impl Iterator for Source<'_> {
 }
 impl CloseableIterator for Source<'_> {
     fn hasNext(&mut self) -> bool {
-        self.failure.borrow().is_none() && self.cursor.hasNext()
+        self.failure.borrow().is_none() && self.cursor.has_next()
     }
     fn close(&mut self) {
         self.cursor.close();
@@ -114,16 +146,22 @@ impl MergeVcfs {
         // each iterator before opening the next input, matching Java lookahead.
         let mut readers = Vec::with_capacity(paths.len());
         readers.resize_with(paths.len(), || None);
+        let ranks = OnceCell::new();
+        let pending: Vec<Pending> = (0..paths.len())
+            .map(|_| RefCell::new(VecDeque::with_capacity(2)))
+            .collect();
         let mut sources = Vec::new();
         let mut headers = Vec::new();
         let mut samples = Vec::new();
         let mut comparator: Option<VariantContextComparator> = None;
-        for (path, slot) in paths.iter().zip(&mut readers) {
+        for ((path, slot), queue) in paths.iter().zip(&mut readers).zip(&pending) {
             IOUtil::assertFileIsReadable(path)?;
-            let reader = slot.insert(super::vcf_format_converter::open_variant_reader(
-                path, false,
+            let reader = slot.insert(CopyInput::open(
+                path,
+                CopyInput::text_output(output),
+                false,
             )?);
-            let mut header = reader.getFileHeader().clone();
+            let mut header = reader.header().clone();
             if header.getContigLines().is_empty() {
                 header.setSequenceDictionary(dictionary.as_ref().ok_or(SEQ_DICT_REQUIRED)?)?;
             }
@@ -154,10 +192,22 @@ impl MergeVcfs {
             if headers.is_empty() {
                 add_comments(&mut header, "MergeVcfs.comment", comments)?;
             }
+            // The first header has passed the comparator's duplicate checks.
+            let ranks = ranks.get_or_init(|| {
+                header
+                    .getContigLines()
+                    .into_iter()
+                    .map(|line| (line.getID().to_owned(), line.getContigIndex()))
+                    .collect()
+            });
             headers.push(header);
             sources.push(Source {
                 cursor: reader.iterator()?,
                 failure: &failure,
+                pending: queue,
+                ranks,
+                contig: None,
+                rank: None,
             });
         }
         if self.create_index && dictionary.is_none() {
@@ -181,7 +231,16 @@ impl MergeVcfs {
             if failure.borrow().is_some() {
                 return 0;
             }
-            match cmp.compare(&a.location, &b.location) {
+            if let (Some(left), Some(right)) = (a.rank, b.rank) {
+                // Preserve the signed Java subtraction, including overflow.
+                return if left == right {
+                    a.start.wrapping_sub(b.start)
+                } else {
+                    left.wrapping_sub(right)
+                };
+            }
+            // Reading an unknown contig is legal until it is compared.
+            match cmp.compare(a, b) {
                 Ok(order) => order,
                 Err(e) => {
                     failure.replace(Some(e.into()));
@@ -200,7 +259,12 @@ impl MergeVcfs {
             if let Some(error) = failure.take() {
                 return Err(error);
             }
-            writer.add(row?.value.take().ok_or("VCF row was already consumed")?)?;
+            let record = row?
+                .pending
+                .borrow_mut()
+                .pop_front()
+                .ok_or("VCF row was already consumed")?;
+            writer.add_site_record(record)?;
         }
         merged.close();
         writer.close()?;

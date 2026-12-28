@@ -22,6 +22,42 @@ pub(crate) const CRC_TABLE: [u32; 256] = {
     table
 };
 
+// Each successive slice advances the original CRC table by one zero
+// byte. The remaining bytes in a chunk then contribute independently.
+static SLICES: [[u32; 256]; 8] = {
+    let mut slices = [CRC_TABLE; 8];
+    let mut n = 1;
+    while n < 8 {
+        let mut i = 0;
+        while i < 256 {
+            let prev = slices[n - 1][i];
+            slices[n][i] = (prev >> 8) ^ CRC_TABLE[(prev as u8) as usize];
+            i += 1;
+        }
+        n += 1;
+    }
+    slices
+};
+
+fn update_crc(mut crc: u32, bytes: &[u8]) -> u32 {
+    let (blocks, tail) = bytes.as_chunks::<8>();
+    for &[a, b, c, d, e, f, g, h] in blocks {
+        let [a, b, c, d] = (u32::from_le_bytes([a, b, c, d]) ^ crc).to_le_bytes();
+        crc = SLICES[7][a as usize]
+            ^ SLICES[6][b as usize]
+            ^ SLICES[5][c as usize]
+            ^ SLICES[4][d as usize]
+            ^ SLICES[3][e as usize]
+            ^ SLICES[2][f as usize]
+            ^ SLICES[1][g as usize]
+            ^ SLICES[0][h as usize];
+    }
+    for &b in tail {
+        crc = (crc >> 8) ^ CRC_TABLE[usize::from(crc as u8 ^ b)];
+    }
+    crc
+}
+
 /// A stored DEFLATE block has a five-byte header. The Java deflater can
 /// write a full block to its caller, or stage one in its smaller buffer.
 /// If it consumes the last input while staging, some of the encoded bytes
@@ -101,7 +137,12 @@ pub fn deflate_raw(data: &[u8], level: i32) -> io::Result<Vec<u8>> {
             let mut matcher = Matcher::new(if level == -1 { 6 } else { level as u8 });
             matcher.feed(data, true, &mut bits);
         }
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid compression level")),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid compression level",
+            ));
+        }
     }
     Ok(bits.drain())
 }
@@ -176,9 +217,7 @@ impl<W: Write> Write for GzipWriter<W> {
         if data.is_empty() {
             return Ok(0);
         }
-        for &byte in data {
-            self.crc = (self.crc >> 8) ^ CRC_TABLE[usize::from(self.crc as u8 ^ byte)];
-        }
+        self.crc = update_crc(self.crc, data);
         self.length = self.length.wrapping_add(data.len() as u32);
         match &mut self.encoder {
             Encoder::Stored(s) => {
@@ -202,6 +241,25 @@ impl<W: Write> Write for GzipWriter<W> {
 mod tests {
     use super::*;
     const HEADER: &[u8] = &[31, 139, 8, 0, 0, 0, 0, 0, 0, 255];
+
+    #[test]
+    fn crc_matches_scalar_for_every_tail_and_split() {
+        assert_eq!(!update_crc(!0, b"123456789"), 0xcbf4_3926);
+        let bytes: [u8; 531] = std::array::from_fn(|i| (i * 189 + i / 11) as u8);
+        for start in [!0, 0, 0x1f52_f00d] {
+            let mut scalar = start;
+            for split in 0..=bytes.len() {
+                assert_eq!(update_crc(start, &bytes[..split]), scalar);
+                assert_eq!(
+                    update_crc(scalar, &bytes[split..]),
+                    update_crc(start, &bytes)
+                );
+                if let Some(&b) = bytes.get(split) {
+                    scalar = (scalar >> 8) ^ CRC_TABLE[usize::from(scalar as u8 ^ b)];
+                }
+            }
+        }
+    }
 
     #[test]
     fn failed_bfq_write_keeps_only_emitted_bytes() {

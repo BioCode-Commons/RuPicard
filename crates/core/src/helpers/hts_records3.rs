@@ -6,8 +6,8 @@ use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, SamPairUtil, SetMateI
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 
-// Only a packed FixMateInformation run can defer tag and sequence
-// materialization. All other sorter clients retain their eager decoder.
+// Only private mate and duplicate scans can defer tag and sequence
+// materialization. Other clients still use the eager decoder.
 #[derive(Clone)]
 pub(crate) struct MateSpill(BAMRecordCodec<'static>, Option<Arc<SAMFileHeader>>);
 
@@ -67,7 +67,7 @@ impl QuerySorter {
     ) -> NativeResult<Self> {
         Self::configured(header, io, false, cmp)
     }
-    fn configured(
+    pub(crate) fn configured(
         header: Arc<SAMFileHeader>,
         io: &AlignmentIo,
         packed: bool,
@@ -94,7 +94,10 @@ impl QuerySorter {
         )?;
         if packed {
             rows.use_query_name_run_order();
-            rows.prepare_mate_spill_reader(header);
+            // Keep STRICT validation and comparison failures on this thread.
+            if io.policy == "SILENT" {
+                rows.prepare_mate_spill_reader(header);
+            }
         }
         Ok(Self { rows, fault })
     }
@@ -109,7 +112,42 @@ impl QuerySorter {
         &mut self,
         process: impl FnOnce(&mut RecordStream<'_>) -> NativeResult<R>,
     ) -> NativeResult<R> {
-        let mut iter = self.rows.iterator()?;
+        self.consume_sorted(false, process)
+    }
+
+    pub(crate) fn consume_for_mate_fix<R>(
+        &mut self,
+        process: impl FnOnce(&mut RecordStream<'_>) -> NativeResult<R>,
+    ) -> NativeResult<R> {
+        self.consume_sorted(true, |source| {
+            // Picard wraps the sorted input in its own PeekableIterator
+            // before SetMateInfoIterator reads from it. Advancing the inner
+            // iterator may fail before the caller can use the current row.
+            let mut pending = source.next().transpose()?;
+            process(&mut std::iter::from_fn(|| {
+                let record = pending.take()?;
+                match source.next().transpose() {
+                    Ok(next) => {
+                        pending = next;
+                        Some(Ok(record))
+                    }
+                    Err(error) => Some(Err(error)),
+                }
+            }))
+        })
+    }
+
+    // Only opt in for comparators that have Java's query-name semantics.
+    pub(crate) fn consume_sorted<R>(
+        &mut self,
+        check_empty_insertion: bool,
+        process: impl FnOnce(&mut RecordStream<'_>) -> NativeResult<R>,
+    ) -> NativeResult<R> {
+        let mut iter = if check_empty_insertion {
+            self.rows.query_name_iterator()?
+        } else {
+            self.rows.iterator()?
+        };
         if let Some(e) = self.fault.get() {
             return Err(e.clone().into());
         }

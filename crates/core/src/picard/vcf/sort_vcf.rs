@@ -5,22 +5,22 @@ use crate::picard::cmdline::command_line_program::{NativeResult, check_files, lo
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMSequenceDictionary, SamReaderFactory, ValidationStringency,
-        util::{IOUtil, SortingCollection, SortingCollectionCodec, SortingError},
+        util::{IOUtil, Locatable, SortingCollection, SortingCollectionCodec, SortingError},
     },
     variant::{
-        variantcontext::{
-            VariantContext,
-            writer::{Options, VariantContextWriterBuilder},
+        variantcontext::writer::{Options, VariantContextWriterBuilder},
+        vcf::{
+            VCFFileReader, VCFHeader, VCFHeaderLineError, VCFReader, VCFRecordCodec, VCFSiteReader,
+            VCFSiteRecord, VCFUtils,
         },
-        vcf::{VCFFileReader, VCFHeader, VCFHeaderLineError, VCFReader, VCFRecordCodec, VCFUtils},
     },
 };
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     io::{self, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
 };
@@ -36,54 +36,217 @@ impl Default for SortVcf {
     }
 }
 
+enum SortInput {
+    Binary(VCFFileReader),
+    Text(VCFSiteReader),
+}
+impl SortInput {
+    fn open(path: &str, text_sort: bool) -> NativeResult<(Self, VCFHeader)> {
+        if VCFFileReader::isBCF(path) && !text_sort {
+            let reader = super::vcf_format_converter::open_variant_reader(path, false)?;
+            let header = reader.getFileHeader().clone();
+            return Ok((Self::Binary(reader), header));
+        }
+        let reader = if text_sort {
+            VCFFileReader::openCopySitesWithRequirement(Path::new(path), false)?
+        } else {
+            VCFFileReader::openSites(Path::new(path))?
+        };
+        super::vcf_format_converter::check_compressed_header(Path::new(path))?;
+        let header = reader
+            .getHeader()
+            .expect("checked VCF header")
+            .as_ref()
+            .clone();
+        Ok((Self::Text(reader), header))
+    }
+
+    fn visit(self, mut accept: impl FnMut(VCFSiteRecord) -> NativeResult<()>) -> NativeResult<()> {
+        match self {
+            Self::Binary(mut reader) => {
+                for record in reader.iterator()? {
+                    accept(VCFSiteRecord::parsed(record?))?;
+                }
+                reader.close()?;
+            }
+            Self::Text(mut reader) => {
+                for record in reader.iterator()? {
+                    accept(record?)?;
+                }
+                reader.close()?;
+            }
+        }
+        Ok(())
+    }
+}
+
 // Sort the dictionary rank and start instead of repeatedly hashing contig
 // names and moving entire VariantContexts. A missing rank is only an error
 // when the comparator actually examines the record.
 #[derive(Clone)]
 struct SortRecord {
     key: Option<(i32, i32)>,
-    variant: Box<VariantContext>,
+    variant: VCFSiteRecord,
 }
 
 impl SortRecord {
-    fn new(variant: VariantContext, ranks: &HashMap<String, i32>) -> Self {
+    fn new(variant: VCFSiteRecord, ranks: &HashMap<String, i32>) -> Self {
         let key = ranks
-            .get(variant.getContig())
+            .get(variant.getContig().expect("VCF contig"))
             .map(|&rank| (rank, variant.getStart()));
+        Self { key, variant }
+    }
+}
+
+// Capture actual encoded order, including the stable order of ties. Only
+// exceptional rows require the ordinary second decode and encode. Bound
+// their ordinal list so dense INFO files incur no unbounded memory cost.
+#[derive(Default)]
+struct OrderedSites {
+    count: usize,
+    previous: Option<(i32, i32)>,
+    ordinary: VecDeque<usize>,
+    ends: VecDeque<usize>,
+    offset: usize,
+}
+impl OrderedSites {
+    fn observe(&mut self, row: &SortRecord) -> bool {
+        let Some(key) = row.key else { return false };
+        if key.0 < 0 || key.1 <= 0 || self.previous.is_some_and(|old| old > key) {
+            return false;
+        }
+        if !matches!(&row.variant,VCFSiteRecord::Plain(site) if site.has_plain_info()) {
+            if self.ordinary.len() >= 65536 {
+                return false;
+            }
+            self.ordinary.push_back(self.count);
+        }
+        self.previous = Some(key);
+        self.count += 1;
+        *self.ends.back_mut().expect("open spill") = self.count;
+        true
+    }
+}
+
+struct SortCodec {
+    inner: VCFRecordCodec,
+    ranks: Rc<HashMap<String, i32>>,
+    replay: Option<Box<OrderedSites>>,
+}
+
+impl Clone for SortCodec {
+    fn clone(&self) -> Self {
+        // Each run reader gets a fresh codec. Replay state belongs to the
+        // single encoder that observed the complete sequence of runs.
         Self {
-            key,
-            variant: Box::new(variant),
+            inner: self.inner.clone(),
+            ranks: Rc::clone(&self.ranks),
+            replay: None,
         }
     }
 }
 
-#[derive(Clone)]
-struct SortCodec {
-    inner: VCFRecordCodec,
-    ranks: Rc<HashMap<String, i32>>,
-}
-
 impl SortingCollectionCodec<SortRecord> for SortCodec {
+    // Encode a spill by source index so record ownership stays in allocation
+    // order. Small and non-total comparisons use the original stable comparator.
+    fn spillOrder(rows: &[SortRecord]) -> Option<Vec<usize>> {
+        if rows.len() < 8192 || usize::BITS < 64 {
+            return None;
+        }
+        let shift = (rows.len() - 1).ilog2() + 1;
+        let mask = (1usize << shift) - 1;
+        let mut keys = Vec::with_capacity(rows.len());
+        let mut variation = 0;
+        let mut last = 0;
+        let mut sorted = true;
+        for (i, row) in rows.iter().enumerate() {
+            let (rank, start) = row.key?;
+            // Negative endpoints or a missing dictionary rank can change the
+            // wrapping Java comparator or its error. Decline the entire run.
+            let key = usize::try_from(rank).ok()?.checked_shl(32)? | usize::try_from(start).ok()?;
+            if key > usize::MAX >> shift {
+                return None;
+            }
+            if i != 0 {
+                variation |= last ^ key;
+                sorted &= key >= last;
+            }
+            last = key;
+            keys.push((key << shift) | i);
+        }
+        if !sorted {
+            // Stable least-significant-byte passes. Skip invariant bytes.
+            // The input position stays attached and never participates in a
+            // comparison. Equal coordinates remain in their original order.
+            let mut tmp = vec![0; keys.len()];
+            let mut offset = shift;
+            while variation != 0 {
+                if variation & 255 != 0 {
+                    let mut next = [0usize; 256];
+                    for &x in &keys {
+                        next[(x >> offset) & 255] += 1;
+                    }
+                    let mut pos = 0;
+                    for slot in &mut next {
+                        let n = *slot;
+                        *slot = pos;
+                        pos += n;
+                    }
+                    for &x in &keys {
+                        let bucket = &mut next[(x >> offset) & 255];
+                        tmp[*bucket] = x;
+                        *bucket += 1;
+                    }
+                    std::mem::swap(&mut keys, &mut tmp);
+                }
+                variation >>= 8;
+                offset += 8;
+            }
+        }
+        for key in &mut keys {
+            *key &= mask;
+        }
+        Some(keys)
+    }
+
     fn setInputStream(&mut self, stream: &mut dyn Read) -> io::Result<()> {
         self.inner.setInputStream(stream)
     }
 
+    fn setOutputStream(&mut self, stream: &mut dyn Write) -> io::Result<()> {
+        self.inner.setOutputStream(stream)?;
+        if let Some(plan) = &mut self.replay {
+            plan.ends.push_back(plan.count);
+        }
+        Ok(())
+    }
+
     fn encode(&mut self, value: &SortRecord, stream: &mut dyn Write) -> io::Result<()> {
-        self.inner.encode(&value.variant, stream)
+        self.inner.encodeSiteRecord(&value.variant, stream)?;
+        if self
+            .replay
+            .as_mut()
+            .is_some_and(|plan| !plan.observe(value))
+        {
+            self.replay = None;
+        }
+        Ok(())
     }
 
     fn decode(&mut self, stream: &mut dyn Read) -> io::Result<Option<SortRecord>> {
         Ok(self
             .inner
-            .decode(stream)?
+            .decodeSiteRecord(stream)
+            .map_err(io::Error::other)?
             .map(|row| SortRecord::new(row, &self.ranks)))
     }
 }
 
-type Compare = Box<dyn Fn(&SortRecord, &SortRecord) -> i32>;
-
-struct SortedOutput {
-    records: SortingCollection<SortRecord, SortCodec, Compare>,
+// Keep the concrete comparator through run generation and merge. This lets
+// Rust inline the common rank/start comparison without changing fallback
+// comparisons or the spill reader's tie breaker.
+struct SortedOutput<F> {
+    records: SortingCollection<SortRecord, SortCodec, F>,
     failure: Rc<Cell<Option<VCFHeaderLineError>>>,
 }
 
@@ -133,11 +296,16 @@ impl SortVcf {
         };
 
         let mut samples = Vec::new();
+        // Only a single text input can be sorted without merging sample
+        // columns or handing the genotype data to a binary writer.
+        let text_sort =
+            inputs.len() == 1 && (output.ends_with(".vcf") || output.ends_with(".vcf.gz"));
         let (readers, mut headers) =
-            Self::collectFileReadersAndHeaders(inputs, &mut samples, dictionary)?;
+            Self::collectFileReadersAndHeaders(inputs, &mut samples, dictionary, text_sort)?;
         let merged = VCFUtils::smartMergeHeaders(&mut headers, false)?;
         let header = Arc::new(VCFHeader::fromMetaDataAndSamples(merged, samples)?);
-        let sorted = Self::sortInputs(readers, &header, max_records, tmp_dirs)?;
+        let replayable = !self.create_index && output.ends_with(".vcf");
+        let sorted = Self::sortInputs(readers, &header, max_records, tmp_dirs, replayable)?;
         // Preserve the original late output check and protect input aliases.
         check_files(&paths, Some(output))?;
         self.writeSortedOutput(output, &header, sorted)?;
@@ -148,12 +316,12 @@ impl SortVcf {
         inputs: &[String],
         samples: &mut Vec<String>,
         mut dictionary: Option<SAMSequenceDictionary>,
-    ) -> NativeResult<(Vec<VCFFileReader>, Vec<VCFHeader>)> {
+        text_sort: bool,
+    ) -> NativeResult<(Vec<SortInput>, Vec<VCFHeader>)> {
         let mut readers = Vec::with_capacity(inputs.len());
         let mut headers = Vec::with_capacity(inputs.len());
         for path in inputs {
-            let reader = super::vcf_format_converter::open_variant_reader(path, false)?;
-            let mut header = reader.getFileHeader().clone();
+            let (reader, mut header) = SortInput::open(path, text_sort)?;
             if let Some(current) = header.getSequenceDictionary()?.filter(|d| !d.isEmpty()) {
                 if let Some(expected) = &dictionary {
                     expected.assertSameDictionary(&current).map_err(|message| {
@@ -189,11 +357,12 @@ impl SortVcf {
     }
 
     fn sortInputs(
-        readers: Vec<VCFFileReader>,
+        readers: Vec<SortInput>,
         header: &Arc<VCFHeader>,
         max_records: i32,
         tmp_dirs: &[String],
-    ) -> NativeResult<SortedOutput> {
+        replayable: bool,
+    ) -> NativeResult<SortedOutput<impl Fn(&SortRecord, &SortRecord) -> i32 + use<>>> {
         let allow_missing =
             SamReaderFactory::makeDefault().validationStringency() != ValidationStringency::STRICT;
         let codec = VCFRecordCodec::withMissingFields(Arc::clone(header), allow_missing)?;
@@ -205,15 +374,30 @@ impl SortVcf {
                 .map(|line| (line.getID().to_owned(), line.getContigIndex()))
                 .collect(),
         );
+        // A compact site is already in final wire format only under
+        // these unchanged sample and genotype headers. Check every source
+        // before enabling the spill encoder's sparse ordinal collection.
+        let suitable = |h: &VCFHeader| {
+            !h.hasGenotypingData() || (h.samplesWereAlreadySorted() && h.hasFormatLine("GT"))
+        };
+        let replayable = replayable
+            && suitable(header)
+            && readers.iter().all(|reader| match reader {
+                SortInput::Text(r) => r.getHeader().is_some_and(|h| {
+                    h.getGenotypeSamples() == header.getGenotypeSamples() && suitable(h)
+                }),
+                SortInput::Binary(_) => false,
+            });
         let codec = SortCodec {
             inner: codec,
             ranks: Rc::clone(&ranks),
+            replay: replayable.then(Box::default),
         };
         let failure = Rc::new(Cell::new(None));
         let reported = Rc::clone(&failure);
         // Equal starts remain equal. Stable in-memory runs and the spill
         // reader's run-number tie breaker preserve insertion order.
-        let compare: Compare = Box::new(move |a, b| {
+        let compare = move |a: &SortRecord, b: &SortRecord| {
             if let (Some((rank_a, start_a)), Some((rank_b, start_b))) = (a.key, b.key) {
                 return if rank_a == rank_b {
                     start_a.wrapping_sub(start_b)
@@ -222,12 +406,12 @@ impl SortVcf {
                 };
             }
             order
-                .compare(a.variant.as_ref(), b.variant.as_ref())
+                .compare(&a.variant, &b.variant)
                 .unwrap_or_else(|error| {
                     reported.set(Some(error));
                     0
                 })
-        });
+        };
         let directories = if tmp_dirs.is_empty() {
             vec![IOUtil::getDefaultTmpDir()]
         } else {
@@ -239,11 +423,9 @@ impl SortVcf {
         }
         let mut records =
             SortingCollection::newInstanceFromPaths(codec, compare, max_records, directories)?;
-        for mut reader in readers {
-            for row in reader.iterator()? {
-                checked(&failure, records.add(SortRecord::new(row?, &ranks)))?;
-            }
-            reader.close()?;
+        for reader in readers {
+            reader
+                .visit(|record| checked(&failure, records.add(SortRecord::new(record, &ranks))))?;
         }
         Ok(SortedOutput { records, failure })
     }
@@ -252,7 +434,7 @@ impl SortVcf {
         &self,
         output: &str,
         header: &VCFHeader,
-        mut sorted: SortedOutput,
+        mut sorted: SortedOutput<impl Fn(&SortRecord, &SortRecord) -> i32>,
     ) -> NativeResult<()> {
         // Only the spill codec inherits lenient validation. The final
         // writer receives an explicit option set containing at most INDEX.
@@ -266,9 +448,58 @@ impl SortVcf {
         writer.writeHeader(header)?;
         // iterator() can spill the final run or sort the in-memory records.
         // Java does this only after opening the output and writing its header.
+        checked(&sorted.failure, sorted.records.doneAdding())?;
+        // Keep late output failures and the final spill in their original
+        // order. Each exceptional row uses the original decoder and writer.
+        if sorted.records.try_replay_ordered_runs(
+            |codec| {
+                codec
+                    .replay
+                    .take()
+                    .filter(|p| p.count > 2 * p.ordinary.len())
+            },
+            |plan, codec, input| {
+                let end = plan.ends.pop_front().expect("known encoded run");
+                let mut line = String::new();
+                loop {
+                    let stop = plan.ordinary.front().copied().unwrap_or(end).min(end);
+                    let canonical = stop - plan.offset;
+                    if !writer.try_write_ordered_run(header, input, canonical)? {
+                        if plan.offset != 0 {
+                            return Err(io::Error::other("Writer declined replay after starting"));
+                        }
+                        return Ok(false);
+                    }
+                    plan.offset = stop;
+                    if stop == end {
+                        break;
+                    }
+                    line.clear();
+                    input.read_line(&mut line)?;
+                    if !line.ends_with('\n') {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Incomplete private VCF record",
+                        ));
+                    }
+                    let row = codec
+                        .inner
+                        .decodeAfterPlainSites(canonical, &mut line.as_bytes())
+                        .map_err(io::Error::other)?
+                        .ok_or_else(|| io::Error::other("Missing private VCF record"))?;
+                    writer.add_site_record(row)?;
+                    plan.ordinary.pop_front();
+                    plan.offset += 1;
+                }
+                Ok(true)
+            },
+        )? {
+            writer.close()?;
+            return Ok(());
+        }
         let rows = checked(&sorted.failure, sorted.records.iterator())?;
         for row in rows {
-            writer.add(*checked(&sorted.failure, row)?.variant)?;
+            writer.add_site_record(checked(&sorted.failure, row)?.variant)?;
         }
         writer.close()?;
         Ok(())

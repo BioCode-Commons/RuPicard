@@ -56,7 +56,7 @@ impl AddOrReplaceReadGroups {
         let order = tag("SORT_ORDER").map(SortOrder::valueOf).transpose()?;
         let date = tag("RGDT").map(Iso8601Date::new).transpose()?;
         let size = tag("RGPI").map(str::parse::<i32>).transpose()?;
-        io.check(input, output)?;
+        io.check_conversion(input, output)?;
         let mut reader = io.reader(input)?;
         let id = tag("RGID").unwrap_or("1");
         let mut group = SAMReadGroupRecord::new(id);
