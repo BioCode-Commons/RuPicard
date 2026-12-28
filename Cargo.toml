@@ -10,6 +10,8 @@ members = [
     "third_party/Hipparchus",
     "third_party/HTSJDK",
     "third_party/JDK",
+    "third_party/LAPACK",
+    "third_party/ojAlgo",
     "third_party/zlib",
     "crates/boundary",
     "crates/core",

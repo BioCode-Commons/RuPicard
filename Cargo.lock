@@ -1177,7 +1177,7 @@ dependencies = [
 [[package]]
 name = "ruhtsjdk"
 version = "0.1.0"
-source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=1bdf356533979d149400387a8c5473cb029ecacb#1bdf356533979d149400387a8c5473cb029ecacb"
+source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=ce9ca5488211b35cc15f726b009d4dbd27203286#ce9ca5488211b35cc15f726b009d4dbd27203286"
 dependencies = [
  "base64 0.22.1",
  "boa_engine",
@@ -1275,8 +1275,16 @@ name = "rupicard-jdk"
 version = "0.0.0"
 
 [[package]]
+name = "rupicard-lapack"
+version = "0.1.0"
+
+[[package]]
 name = "rupicard-model"
 version = "0.0.0"
+
+[[package]]
+name = "rupicard-ojalgo"
+version = "0.1.0"
 
 [[package]]
 name = "rupicard-spi"

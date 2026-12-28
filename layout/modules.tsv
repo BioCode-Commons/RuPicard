@@ -90,6 +90,7 @@ module	math	third_party/Commons Math/src/distribution.rs	CommonsMath
 module	inline	third_party/Commons Math/src/distribution.rs#saddle_point_expansion	CommonsMath
 module	math	third_party/Commons Math/src/error.rs	CommonsMath
 module	math	third_party/Commons Math/src/inference.rs	CommonsMath
+module	math	third_party/Commons Math/src/integration.rs	CommonsMath
 module	math	third_party/Commons Math/src/linear.rs	CommonsMath
 module	math	third_party/Commons Math/src/logarithm.rs	CommonsMath
 module	math	third_party/Commons Math/src/optim.rs	CommonsMath
@@ -156,4 +157,12 @@ module	hipparchus	third_party/Hipparchus/src/org/hipparchus/special/Gamma.rs	Hip
 module	hipparchus	third_party/Hipparchus/src/org/hipparchus/stat/descriptive/StreamingStatistics.rs	Hipparchus
 module	hipparchus	third_party/Hipparchus/src/org/hipparchus/stat/fitting/EmpiricalDistribution.rs	Hipparchus
 module	hipparchus	third_party/Hipparchus/src/org/hipparchus/util/ContinuedFraction.rs	Hipparchus
+module	lapack	third_party/LAPACK/src/dbdsqr.rs	LAPACK
+module	lapack	third_party/LAPACK/src/dgebd2.rs	LAPACK
+module	lapack	third_party/LAPACK/src/dgesdd.rs	LAPACK
+module	lapack	third_party/LAPACK/src/rotations.rs	LAPACK
+module	ojalgo	third_party/ojAlgo/src/diagonal.rs	ojAlgo
+module	ojalgo	third_party/ojAlgo/src/primitive.rs	ojAlgo
+module	ojalgo	third_party/ojAlgo/src/raw_singular_value.rs	ojAlgo
+module	ojalgo	third_party/ojAlgo/src/singular_value.rs	ojAlgo
 macro	third_party/JDK/src/java/util/formatter.rs	fail	JavaFormatter
