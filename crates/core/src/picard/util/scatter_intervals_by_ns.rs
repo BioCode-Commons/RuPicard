@@ -26,6 +26,20 @@ const NS: &str = "Nmer";
 #[derive(Default)]
 pub struct ScatterIntervalsByNs;
 
+// Keep one high bit per byte. Adding two low seven-bit values cannot
+// carry into the next lane, including for bytes outside ASCII.
+fn run_changes(bases: [u8; 8], previous: bool) -> u64 {
+    const LO: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    fn equal_zero(x: u64) -> u64 {
+        !(((x & LO) + LO) | x | LO)
+    }
+    let word = u64::from_le_bytes(bases);
+    let n = equal_zero((word | u64::from_le_bytes([0x20; 8])) ^ u64::from_le_bytes([b'n'; 8]));
+    let dots = equal_zero(word ^ u64::from_le_bytes([b'.'; 8]));
+    let mask = n | dots;
+    mask ^ ((mask << 8) | ((previous as u64) << 7))
+}
+
 // Merge only complete, interior N runs. Folding the last trio also
 // handles repeated merges and never bridges two chromosomes.
 fn add_run(
@@ -157,9 +171,24 @@ impl ScatterIntervalsByNs {
                 if offset == 0 {
                     is_n = SequenceUtil::isNoCall(bases[0]);
                 }
-                for (i, &base) in bases.iter().enumerate() {
-                    if is_n != SequenceUtil::isNoCall(base) {
+                let (words, tail) = bases.as_chunks::<8>();
+                for (j, &word) in words.iter().enumerate() {
+                    let mut changes = run_changes(word, is_n);
+                    while changes != 0 {
+                        let i = 8 * j + changes.trailing_zeros() as usize / 8;
                         let end = offset + i as i32;
+                        if let Err(e) = add_run(&mut runs, chr, start, end, is_n, limit) {
+                            status = Err(e);
+                            return;
+                        }
+                        start = end;
+                        is_n = !is_n;
+                        changes &= changes - 1;
+                    }
+                }
+                for (i, &base) in tail.iter().enumerate() {
+                    if is_n != SequenceUtil::isNoCall(base) {
+                        let end = offset + (words.len() * 8 + i) as i32;
                         if let Err(e) = add_run(&mut runs, chr, start, end, is_n, limit) {
                             status = Err(e);
                             return;
@@ -186,5 +215,31 @@ impl ScatterIntervalsByNs {
             out.add(run)?;
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn transitions_match_the_scalar_predicate_for_adjacent_bytes() {
+        for i in 0..7 {
+            for value in 0..=u16::MAX {
+                let mut word = *b"Nn.A\x80n.\0";
+                word[i..i + 2].copy_from_slice(&value.to_le_bytes());
+                for previous in [false, true] {
+                    let mut prior = previous;
+                    let mut expected = 0;
+                    for (j, b) in word.iter().copied().enumerate() {
+                        let current = SequenceUtil::isNoCall(b);
+                        if current != prior {
+                            expected |= 0x80_u64 << (8 * j);
+                        }
+                        prior = current;
+                    }
+                    assert_eq!(run_changes(word, previous), expected);
+                }
+            }
+        }
     }
 }

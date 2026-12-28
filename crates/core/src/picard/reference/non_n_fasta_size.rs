@@ -58,7 +58,17 @@ impl NonNFastaSize {
                         .getSequenceByIndex(index)
                         .map_or(0, |entry| entry.getSequenceLength().max(0) as usize);
                     let take = bytes.len().min(length.saturating_sub(offset));
-                    count += bytes[..take]
+                    // Each subtotal fits in a byte, so the compiler can use
+                    // narrow counters. Only widen when combining the blocks.
+                    let (chunks, tail) = bytes[..take].as_chunks::<128>();
+                    for chunk in chunks {
+                        let n = chunk
+                            .iter()
+                            .map(|b| u8::from(b.eq_ignore_ascii_case(&b'N')))
+                            .sum::<u8>();
+                        count += 128 - i64::from(n);
+                    }
+                    count += tail
                         .iter()
                         .filter(|b| !b.eq_ignore_ascii_case(&b'N'))
                         .count() as i64;

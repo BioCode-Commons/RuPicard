@@ -2,7 +2,7 @@
 use super::abstract_alignment_merger::AbstractAlignmentMerger;
 use crate::helpers::{
     hts_records::AlignmentIo,
-    hts_records3::{QuerySorter, fix_mates},
+    hts_records3::{QuerySorter, fix_mates, fix_mates_for_output},
 };
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::samtools::{
@@ -80,7 +80,18 @@ impl RevertOriginalBaseQualitiesAndAddMateCigar {
             return Ok(());
         }
         self.io.check(input, output)?;
+        // Only use the private spill codec for a fresh BAM output. Keep the
+        // original eager validation and leave streams and existing paths alone.
+        let packed = matches!(self.io.policy.as_str(), "STRICT" | "SILENT")
+            && input.ends_with(".bam")
+            && output.ends_with(".bam")
+            && std::fs::metadata(input).is_ok_and(|m| m.is_file())
+            && std::fs::symlink_metadata(output)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let mut reader = eager(input, &self.io)?;
+        if packed && self.io.policy == "SILENT" {
+            reader.prepare_packed_bam_scan(0);
+        }
         let mut h = reader
             .getFileHeader()
             .ok_or("Missing SAM header")?
@@ -88,7 +99,7 @@ impl RevertOriginalBaseQualitiesAndAddMateCigar {
         h.setSortOrder(order.unwrap_or(h.getSortOrder()));
         let header = Arc::new(h);
         let mut writer = self.io.writer(header.clone(), false, output)?;
-        let mut names = QuerySorter::new(header, &self.io)?;
+        let mut names = QuerySorter::for_output(header, &self.io, packed)?;
         let mut restored = 0i32;
         let mut paired = false;
         for item in reader.iterator()? {
@@ -105,9 +116,18 @@ impl RevertOriginalBaseQualitiesAndAddMateCigar {
             names.add(read)?;
         }
         let _ = reader.close();
-        let added = names.consume_sorted(true, |items| {
-            fix_mates(items, true, false, |rec| Ok(writer.addAlignment(rec)?))
-        })?;
+        // Java constructs the output before the query-name merge. A first
+        // insertion can fail even when no other record shares that name.
+        let added =
+            names.consume_sorted(true, |items| {
+                if packed {
+                    fix_mates_for_output(items, true, false, true, |rec| {
+                        Ok(writer.addAlignment(rec)?)
+                    })
+                } else {
+                    fix_mates(items, true, false, |rec| Ok(writer.addAlignment(rec)?))
+                }
+            })?;
         writer.close()?;
         if self.log {
             eprintln!("Reverted the original base qualities for {restored} records");

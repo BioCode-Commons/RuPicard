@@ -240,19 +240,23 @@ impl FastqToSam<'_> {
  None=>return Err("java.lang.NullPointerException: Cannot invoke \"htsjdk.samtools.util.FastqQualityFormat.ordinal()\" because \"version\" is null".into())}
         Ok(())
     }
-    fn createSamRecord(
-        &self,
-        header: &Arc<SAMFileHeader>,
-        name: &str,
-        read: &FastqRecord,
-        paired: bool,
-    ) -> NativeResult<SAMRecord> {
-        let mut rec = SAMRecord::new(header.clone());
-        rec.setReadName(name);
-        rec.setReadString(read.getReadString());
-        rec.setReadUnmappedFlag(true);
-        rec.setAttribute(SAMTag::RG, SAMTagValue::String(self.rg.to_owned()))?;
-        let mut quals = StringUtil::stringToBytes(read.getBaseQualityString().unwrap_or_default());
+    fn record_qualities(&self, read: &FastqRecord) -> NativeResult<Vec<u8>> {
+        let raw = read.getBaseQualityString().unwrap_or_default();
+        if matches!(self.quality, Some(Quality::Standard))
+            && self.min == 0
+            && self.max == SAMUtils::MAX_PHRED_SCORE
+        {
+            // Only bytes 33 through 126 can map into the full Phred range.
+            // A control byte wraps above 93. Every non-ASCII UTF-8 byte
+            // also fails and takes the original UTF-16 conversion path.
+            let scores: Vec<_> = raw.bytes().map(|q| q.wrapping_sub(33)).collect();
+            if scores.iter().copied().max().unwrap_or(0) <= SAMUtils::MAX_PHRED_SCORE as u8 {
+                return Ok(scores);
+            }
+        }
+        // Decode the entire string before checking the requested range so
+        // a later bad character still precedes an earlier range violation.
+        let mut quals = StringUtil::stringToBytes(raw);
         self.convertQuality(&mut quals, self.quality)?;
         for &q in &quals {
             if !(self.min..=self.max).contains(&i32::from(q)) {
@@ -265,6 +269,21 @@ impl FastqToSam<'_> {
                 .into());
             }
         }
+        Ok(quals)
+    }
+    fn createSamRecord(
+        &self,
+        header: &Arc<SAMFileHeader>,
+        name: &str,
+        read: &FastqRecord,
+        paired: bool,
+    ) -> NativeResult<SAMRecord> {
+        let mut rec = SAMRecord::new(header.clone());
+        rec.setReadName(name);
+        rec.setReadString(read.getReadString());
+        rec.setReadUnmappedFlag(true);
+        rec.setAttribute(SAMTag::RG, SAMTagValue::String(self.rg.to_owned()))?;
+        let quals = self.record_qualities(read)?;
         rec.setBaseQualities(quals);
         if paired {
             rec.setReadPairedFlag(true);

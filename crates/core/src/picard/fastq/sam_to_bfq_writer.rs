@@ -16,6 +16,7 @@ use ruhtsjdk::htsjdk::samtools::{
     util::{BinaryCodec, IOUtil, IOUtilError, PeekableIterator},
 };
 use std::{
+    cell::Cell,
     fs::File,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -94,14 +95,17 @@ const BFQ_FILTER_KEYS: [i16; 2] = [i16::from_le_bytes(*b"XN"), i16::from_le_byte
 // FilteringSamIterator deliberately reads ahead before applying its filter.
 // Keep that order, including failures, and skip tag materialization only
 // when both reserved tags are provably absent.
-struct BfqFilter<'a> {
+struct BfqFilter<'a, 'pending> {
+    no_adapter: &'pending Cell<bool>,
     ordinary: AggregateFilter<'a>,
     include_non_pf: bool,
 }
 
-impl SamRecordFilter for BfqFilter<'_> {
+impl SamRecordFilter for BfqFilter<'_, '_> {
     fn filterOut(&mut self, record: &SAMRecord) -> Result<bool, SAMRecordError> {
-        if record.pending_bam_tags_absent(&BFQ_FILTER_KEYS) {
+        let untagged = record.pending_bam_tags_absent(&BFQ_FILTER_KEYS);
+        self.no_adapter.set(untagged);
+        if untagged {
             Ok(!self.include_non_pf && record.getReadFailsVendorQualityCheckFlag())
         } else {
             self.ordinary.filterOut(record)
@@ -258,7 +262,12 @@ impl SamToBfqWriter {
                 .into());
             };
             let second = second.map_err(|e| java_error(e.className(), e.getMessage()))?;
-            if second.getReadName() != first.getReadName()
+            // On a miss preserve the original getter order and diagnostics.
+            let different_names = second.compare_pending_bam_names(&first).map_or_else(
+                || second.getReadName() != first.getReadName(),
+                |order| !order.is_eq(),
+            );
+            if different_names
                 || first.getFirstOfPairFlag().map_err(record_error)?
                     == second.getFirstOfPairFlag().map_err(record_error)?
             {
@@ -293,12 +302,14 @@ impl SamToBfqWriter {
                     first,
                     "/1",
                     &mut name_buffer,
+                    untagged,
                 )?;
                 self.writeFastqRecord(
                     second.getFirstOfPairFlag().map_err(record_error)?,
                     second,
                     "/2",
                     &mut name_buffer,
+                    untagged,
                 )?;
                 self.wrote_record(&mut index)?;
             }
@@ -314,19 +325,24 @@ impl SamToBfqWriter {
         let mut index = 0i32;
         self.initializeNextBfqFiles(index)?;
         let mut records = 0i32;
+        let no_adapter = Cell::new(false);
         let filters = BfqFilter {
+            no_adapter: &no_adapter,
             ordinary: filters,
             include_non_pf: self.include_non_pf_reads,
         };
         let mut filtered = FilteringSamIterator::fromReader(iter, filters, false)
             .map_err(|e| java_error(e.className(), e.getMessage()))?;
         while filtered.hasNext() {
+            // The by-record filter has already accepted the pending row.
+            // nextOrError looks ahead and replaces this flag before returning.
+            let no_trim = no_adapter.replace(false);
             let record = filtered
                 .nextOrError()
                 .map_err(|e| java_error(e.className(), e.getMessage()))?;
             records = records.wrapping_add(1);
             if records.wrapping_rem(self.increment) == 0 {
-                self.writeFastqRecord(true, record, "/1", &mut name_buffer)?;
+                self.writeFastqRecord(true, record, "/1", &mut name_buffer, no_trim)?;
                 self.wrote_record(&mut index)?;
             }
         }
@@ -366,6 +382,7 @@ impl SamToBfqWriter {
         record: SAMRecord,
         suffix: &str,
         name_buffer: &mut String,
+        no_adapter: bool,
     ) -> NativeResult<()> {
         let codec = if first_stream {
             &mut self.codec1
@@ -375,7 +392,11 @@ impl SamToBfqWriter {
         // Strip the prefix after appending the suffix, including prefixes
         // which extend across the original name. Reuse storage within the pass.
         name_buffer.clear();
-        name_buffer.push_str(record.getReadName().unwrap_or("null"));
+        let input_name = record
+            .pending_bam_ascii_name()
+            .or_else(|| record.getReadName())
+            .unwrap_or("null");
+        name_buffer.push_str(input_name);
         name_buffer.push_str(suffix);
         // The record is consumed here. Only the emitted name needs the
         // suffix, so leave the original BAM and its pending tags untouched.
@@ -419,6 +440,7 @@ impl SamToBfqWriter {
                 let dst = &mut buf[..bases.len()];
                 if pack_standard_read(bases, scores, dst)
                     && (!self.clip_adapters
+                        || no_adapter
                         || record.pending_bam_tags_absent(&BFQ_FILTER_KEYS[1..])
                         || record
                             .getIntegerAttribute(ReservedTagConstants::XT)
@@ -615,6 +637,23 @@ fn pack_standard_read(bases: &[u8], scores: &[u8], dst: &mut [u8]) -> bool {
     };
     debug_assert_eq!(bases.len(), scores.len());
     debug_assert_eq!(bases.len(), dst.len());
+
+    // Validate the entire run before writing, so a miss follows the
+    // original no-call handling and stops on the same invalid byte.
+    let mut regular = true;
+    for (&base, &score) in bases.iter().zip(scores) {
+        regular &= ((base == b'A') | (base == b'C') | (base == b'G') | (base == b'T'))
+            & (score <= 93);
+    }
+    if regular {
+        for ((&base, &score), out) in bases.iter().zip(scores).zip(dst) {
+            // ASCII bits 1 and 2 are 00, 01, 11, 10 for A, C, G, T.
+            // Invert the lower bit when the high bit is set.
+            let high = (base & 6) << 5;
+            *out = (high ^ ((high & 128) >> 1)) | score.min(63);
+        }
+        return true;
+    }
     let mut fixes = 0;
     for (i, ((&base, &score), out)) in bases.iter().zip(scores).zip(dst).enumerate() {
         if score > 93 {

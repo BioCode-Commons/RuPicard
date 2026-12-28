@@ -11,7 +11,7 @@ Individual results do not cover every combination of commands.
 
 The two basecalls export commands and BaitDesigner have no standalone
 entry point. Some other commands are available with known limitations.
-RuHTSJDK is pinned to `3fe3382e6a4358d1a068e62da6e9c87e27828dcd`.
+RuHTSJDK is pinned to `cbe09576ffa7dcdeb522f19a412dec67830dc4d5`.
 The RunInfo.xml reader uses roxmltree 0.21.3.
 
 ## Verification with RuHTSJDK 5a61804

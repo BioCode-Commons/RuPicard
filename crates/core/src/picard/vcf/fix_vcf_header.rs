@@ -118,6 +118,58 @@ impl FixVcfHeader {
     }
 }
 
+// Only the discovery pass uses this shortcut. A complete GT-only text
+// column with these allele indices is valid for a biallelic record and
+// cannot contribute extended FORMAT keys. Everything else must go through
+// the lazy parser, including malformed calls and noncanonical encodings.
+fn plain_gt_columns(text: &str, samples: i32) -> bool {
+    let Some(fields) = text.as_bytes().strip_prefix(b"GT") else {
+        return false;
+    };
+    let (calls, tail) = fields.as_chunks::<4>();
+    samples > 0
+        && tail.is_empty()
+        && calls.len() == samples as usize
+        && calls
+            .iter()
+            .all(|c| matches!(c, [b'\t', b'0' | b'1', b'/' | b'|', b'0' | b'1']))
+}
+
+// Discovery needs only extended FORMAT keys. These five standard
+// fields cannot provide one. Accept only fully checked, nonnegative
+// decimal fields that fit i32, and let the original parser handle
+// all other representations, including malformed or extra columns.
+fn standard_columns(text: &str, samples: i32) -> bool {
+    fn number(s: &[u8]) -> bool {
+        (1..=9).contains(&s.len()) && s.iter().all(u8::is_ascii_digit)
+    }
+    fn numbers(s: &[u8], count: usize) -> bool {
+        let mut values = s.split(|&b| b == b',');
+        (0..count).all(|_| values.next().is_some_and(number)) && values.next().is_none()
+    }
+    fn sample(s: &[u8]) -> bool {
+        if s == b"./." {
+            return true;
+        }
+        let [b'0' | b'1', b'/' | b'|', b'0' | b'1', b':', rest @ ..] = s else {
+            return false;
+        };
+        let mut fields = rest.split(|&b| b == b':');
+        fields.next().is_some_and(|x| numbers(x, 2))
+            && fields.next().is_some_and(number)
+            && fields.next().is_some_and(number)
+            && fields.next().is_some_and(|x| numbers(x, 3))
+            && fields.next().is_none()
+    }
+    let Some(raw) = text.as_bytes().strip_prefix(b"GT:AD:DP:GQ:PL\t") else {
+        return false;
+    };
+    let mut columns = raw.split(|&b| b == b'\t');
+    samples > 0
+        && (0..samples).all(|_| columns.next().is_some_and(sample))
+        && columns.next().is_none()
+}
+
 fn discover(input: &Path, existing: &VCFHeader, check_first: i32) -> NativeResult<VCFHeader> {
     let mut filters = BTreeMap::new();
     let mut infos = BTreeMap::new();
@@ -142,16 +194,26 @@ fn discover(input: &Path, existing: &VCFHeader, check_first: i32) -> NativeResul
                     )?);
                 }
             }
-            for genotype in record.getGenotypes().iterator()? {
-                for id in genotype.getExtendedAttributes().into_keys() {
-                    if !existing.hasFormatLine(&id) && !formats.contains_key(&id) {
-                        let line = VCFFormatHeaderLine::new(
-                            &id,
-                            VCFHeaderLineCount::UNBOUNDED,
-                            VCFHeaderLineType::String,
-                            "Missing description: this FORMAT line was added by Picard's FixVCFHeader",
-                        )?;
-                        formats.insert(id, line);
+            let calls = record.getGenotypes();
+            if !(record.isBiallelic()
+                && calls
+                    .getUnparsedGenotypeData::<String>()
+                    .is_some_and(|raw| {
+                        let count = existing.getNGenotypeSamples();
+                        plain_gt_columns(&raw, count) || standard_columns(&raw, count)
+                    }))
+            {
+                for genotype in calls.iterator()? {
+                    for id in genotype.getExtendedAttributes().into_keys() {
+                        if !existing.hasFormatLine(&id) && !formats.contains_key(&id) {
+                            let line = VCFFormatHeaderLine::new(
+                                &id,
+                                VCFHeaderLineCount::UNBOUNDED,
+                                VCFHeaderLineType::String,
+                                "Missing description: this FORMAT line was added by Picard's FixVCFHeader",
+                            )?;
+                            formats.insert(id, line);
+                        }
                     }
                 }
             }
@@ -192,4 +254,96 @@ fn discover(input: &Path, existing: &VCFHeader, check_first: i32) -> NativeResul
             .unwrap_or_default()
             .to_vec(),
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{plain_gt_columns, standard_columns};
+
+    #[test]
+    fn standard_columns_require_bounded_values_and_exact_counts() {
+        let base = "GT:AD:DP:GQ:PL\t";
+        for v in ["./.", "1|0:20,9:42:1:3,0,18", "0/1:0,1:999999999:0:9,8,7"] {
+            let row = format!("{base}{v}\t./.");
+            assert!(standard_columns(&row, 2));
+            assert!(!standard_columns(&row, 1));
+            assert!(!standard_columns(&row, 3));
+            assert!(!standard_columns(&row.replace("PL", "ZZ"), 2));
+        }
+        let valid = "0/1:2,3:5:8:33,0,12";
+        for (i, &b) in valid.as_bytes().iter().enumerate() {
+            for ch in 0..=127 {
+                let mut sample = valid.as_bytes().to_vec();
+                sample[i] = ch;
+                let allowed = match i {
+                    0 | 2 => matches!(ch, b'0' | b'1'),
+                    1 => matches!(ch, b'/' | b'|'),
+                    _ if b.is_ascii_digit() => ch.is_ascii_digit(),
+                    _ => b == ch,
+                };
+                assert_eq!(
+                    standard_columns(
+                        &format!("{base}{}", std::str::from_utf8(&sample).unwrap()),
+                        1
+                    ),
+                    allowed
+                );
+            }
+        }
+        for v in [
+            "",
+            ".",
+            "0/2",
+            "0/0:1,2:3:4:5,6,7:",
+            "0/0:1,2:2147483648:4:5,6,7",
+            "0/0:1,2:3:4.1:5,6,7",
+            "0/0:1,2:3:4:5,6",
+            "0/0:1:3:4:5,6,7",
+            "0/0:1,2:3:4:5,6,7,8",
+        ] {
+            assert!(!standard_columns(&format!("{base}{v}"), 1));
+        }
+    }
+
+    #[test]
+    fn only_complete_biallelic_gt_text_can_skip_materialization() {
+        for left in ['0', '1'] {
+            for right in ['0', '1'] {
+                for sep in ['|', '/'] {
+                    let text = format!("GT\t{left}{sep}{right}\t0/1");
+                    assert!(plain_gt_columns(&text, 2));
+                    assert!(!plain_gt_columns(&text, 1));
+                    assert!(!plain_gt_columns(&text, 3));
+                    for (at, old) in text.bytes().enumerate() {
+                        for byte in 0..=127 {
+                            let mut copy = text.as_bytes().to_vec();
+                            copy[at] = byte;
+                            let valid = match old {
+                                b'0' | b'1' => matches!(byte, b'0' | b'1'),
+                                b'/' | b'|' => matches!(byte, b'/' | b'|'),
+                                _ => old == byte,
+                            };
+                            assert_eq!(
+                                plain_gt_columns(std::str::from_utf8(&copy).unwrap(), 2),
+                                valid
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for text in [
+            "GT",
+            "GT\t.",
+            "GT\t0/1:",
+            "GT:ZZ\t0/1:x",
+            "GT\t1/2",
+            "GT\t./.",
+            "GT\t0/1\t",
+            "GT\t0/1/1",
+        ] {
+            assert!(!plain_gt_columns(text, 1));
+        }
+        assert!(!plain_gt_columns("GT", 0));
+    }
 }
