@@ -26,6 +26,36 @@ fixture, including missing objects, directories, and service errors.
 The pinned RuHTSJDK also adds an IteratorError::RuntimeException variant
 for CRAM removal errors. Exhaustive matches may need an additional arm.
 
+## Reader setup and decompression
+
+The native launcher now selects the inflater before the default SAM reader
+factory captures it. USE_JDK_INFLATER skips installation. It can therefore
+retain an inflater installed by an earlier invocation in the same process.
+The tests compared 72 sequences of four invocations against Picard 3.5.0.
+
+The Intel fallback in RuHTSJDK handles incomplete code trees and checks
+back-references even with a zero-length output. The two inputs in
+[RuHTSJDK issue 66](https://github.com/BioCode-Commons/RuHTSJDK/issues/66)
+matched in 288 command comparisons across SortSam, CollectQualityYieldMetricsFlow
+and ValidateSamFile, using the default and explicit JDK modes. The eight-host
+block checks covered 51,600 comparisons of return values, errors and destination
+bytes. These results cover the tested inputs and the fixed reference runtime.
+
+ValidateSamFile matched all 4,800 exit statuses. There were 4,368 exact
+comparisons and 408 equivalent failures with different diagnostic wording.
+The remaining 24 verbose reports differed only in the array identifier
+following `[I@`. The reference itself produced two identifiers across hosts.
+The Rust display uses an array content hash. No JVM hash is injected.
+
+## Barcode lane and output validation
+
+ExtractBarcodesProgram.LANE now uses `Option<Vec<i32>>`. Rust callers can
+use `None` for an unset field, `Some(Vec::new())` for an explicit empty
+list, and `Some(vec![1])` for one lane. Command-line syntax is unchanged.
+Output preflight retains the original error type. All 1,080 completed
+comparisons matched the error and output criteria. This excludes 24
+historical runs without a completed Java result.
+
 ## Primary alignment keys
 
 The acceptance criteria for PrimaryAlignmentKey cover equality, ordering,
@@ -300,7 +330,7 @@ on separate CPU sets. The cause of this slowdown remains open.
 | [illumina/CollectIlluminaBasecallingMetrics.java](./crates/core/src/picard/illumina/collect_illumina_basecalling_metrics.rs) | Under review | Malformed tile data can change the first parser error or shift a record between tiles. |
 | [illumina/CollectIlluminaLaneMetrics.java](./crates/core/src/picard/illumina/collect_illumina_lane_metrics.rs) | Passed | CLI and direct tests passed, including mixed metric classes. |
 | [illumina/ExtractBarcodesProgram.java](./crates/core/src/picard/illumina/extract_barcodes_program.rs) | Under review | Tied, colliding barcode keys can change assignments with permissive matching settings. |
-| [illumina/ExtractIlluminaBarcodes.java](./crates/core/src/picard/illumina/extract_illumina_barcodes.rs) | Under review | Check exception types, causes and failure behavior when a lane is missing. |
+| [illumina/ExtractIlluminaBarcodes.java](./crates/core/src/picard/illumina/extract_illumina_barcodes.rs) | Under review | Typed output checks and absent lane lists now match. Missing second-lane runs without a Java result remain open. |
 | [illumina/IlluminaBasecallsToFastq.java](./crates/core/src/picard/illumina/illumina_basecalls_to_fastq.rs) | Under review | An isolated CLI passed 2,280 comparisons. The ram-4 case and the production entry point remain open. |
 | [illumina/IlluminaBasecallsToSam.java](./crates/core/src/picard/illumina/illumina_basecalls_to_sam.rs) | Under review | An isolated CLI passed 1,032 comparisons. Mutable buffers, callback threads and the production entry point remain open. |
 | [illumina/MarkIlluminaAdapters.java](./crates/core/src/picard/illumina/mark_illumina_adapters.rs) | Passed separately | Repeat the checks in the integrated build. |
@@ -314,7 +344,7 @@ on separate CPU sets. The cause of this slowdown remains open.
 | [sam/SamErrorMetric/CollectSamErrorMetrics.java](./crates/core/src/picard/sam/sam_error_metric/collect_sam_error_metrics.rs) | Under review | In 264 of 624 comparisons the complete Rust result was absent from the observed Java outcomes. Pair selection can change counts and quality scores. |
 | [sam/SamErrorMetric/ErrorType.java](./crates/core/src/picard/sam/sam_error_metric/error_type.rs) | Under review | The choice among multiple eligible mates can change overlap error counts. |
 | [sam/SamErrorMetric/OverlappingReadsErrorCalculator.java](./crates/core/src/picard/sam/sam_error_metric/overlapping_reads_error_calculator.rs) | Under review | The choice among multiple eligible mates can change overlap error counts. |
-| [sam/ValidateSamFile.java](./crates/core/src/picard/sam/validate_sam_file.rs) | Under review | Malformed compressed input can lead to partial reports or a different exit status. Verbose array identifiers also differ. |
+| [sam/ValidateSamFile.java](./crates/core/src/picard/sam/validate_sam_file.rs) | Under review | [Reader and block checks](#reader-setup-and-decompression) passed. Verbose array identifiers differ across processes. |
 | [sam/markduplicates/MarkDuplicatesWithMateCigar.java](./crates/core/src/picard/sam/markduplicates/mark_duplicates_with_mate_cigar.rs) | Passed | Integrated eight-host Mate CIGAR checks passed. |
 | [sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java](./crates/core/src/picard/sam/markduplicates/mark_duplicates_with_mate_cigar_iterator.rs) | Passed | Integrated eight-host Mate CIGAR checks passed. |
 | [sam/markduplicates/util/MarkQueue.java](./crates/core/src/picard/sam/markduplicates/util/mark_queue.rs) | Passed | Integrated eight-host Mate CIGAR checks passed. |
