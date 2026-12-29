@@ -90,11 +90,20 @@ struct Values {
     tags: Vec<Option<String>>,
 }
 
+// Preserve the exact tagged surrogate and the start of its untagged value
+// in one allocation. A tag may contain colons and a path may be a URI.
+#[derive(Debug)]
+struct SuppliedOperand {
+    raw: Box<str>,
+    value_start: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct ParsedArguments<'a> {
     fields: HashMap<&'a str, Values>,
     names: Vec<&'a str>,
-    occurrences: Vec<(&'a str, Option<String>)>,
+    occurrences: Vec<(&'a str, Option<SuppliedOperand>)>,
+    cleared: Vec<(&'a str, Values)>,
     pub warnings: Vec<String>,
 }
 
@@ -112,6 +121,18 @@ impl<'a> ParsedArguments<'a> {
     pub fn tags(&self, name: &str) -> &[Option<String>] {
         self.fields.get(name).map_or(&[], |v| v.tags.as_slice())
     }
+    /// Expanded values and parallel tags discarded by each untagged `null`,
+    /// in order, including empty groups for initial or consecutive clears.
+    /// This lets a caller construct typed values before applying each clear.
+    /// The surviving group is available through `values` and `tags` as usual.
+    pub fn clearedGroups<'s>(
+        &'s self,
+        name: &'s str,
+    ) -> impl Iterator<Item = (&'s [String], &'s [Option<String>])> + 's {
+        self.cleared.iter().filter_map(move |(key, group)| {
+            (*key == name).then_some((group.values.as_slice(), group.tags.as_slice()))
+        })
+    }
     pub fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.names.iter().copied()
     }
@@ -120,7 +141,23 @@ impl<'a> ParsedArguments<'a> {
     pub fn occurrences(&self) -> impl Iterator<Item = (&'a str, Option<&str>)> + '_ {
         self.occurrences
             .iter()
-            .map(|(name, value)| (*name, value.as_deref()))
+            .map(|(name, value)| (*name, value.as_ref().map(|v| &v.raw[v.value_start..])))
+    }
+
+    /// NamedArgumentDefinition keeps the entire original value list when
+    /// expanding a collection. Its display includes tag surrogates with the
+    /// spelling of the supplied alias, even for a later cleared group.
+    pub fn originalCommandLineValues<'s>(
+        &'s self,
+        name: &'s str,
+    ) -> impl Iterator<Item = &'s str> + 's {
+        self.occurrences.iter().filter_map(move |(key, value)| {
+            if *key == name {
+                value.as_ref().map(|v| v.raw.as_ref())
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -141,14 +178,64 @@ impl<'a> CommandLineArgumentParser<'a> {
         Self { specs, aliases }
     }
 
+    /// Scan the supplied tokens through the same tag and option parsers used
+    /// before Barclay checks its special flags. This does not open argument
+    /// files, expand collections, or validate required fields. Use the result
+    /// only for dispatch. Normal execution still requires `parseArguments`.
+    pub fn parseOptionSet(&self, args: &[String]) -> Result<ParsedArguments<'a>, Error> {
+        let mut tags = TaggedArgumentParser::default();
+        let curated = tags.preprocessTaggedOptions(args)?;
+        let (parsed, _) = self.parseOptions(&curated, &tags)?;
+        Ok(parsed)
+    }
+
     pub fn parseArguments(&self, args: &[String]) -> Result<ParsedArguments<'a>, Error> {
+        self.parse_arguments(args, |parsed| {
+            Ok(parsed.get("help") == Some("true") || parsed.get("version") == Some("true"))
+        }, |_| Ok(()))
+    }
+
+    /// Resolve plugins once, after propagation (including argument files and
+    /// required collection clears) and before checking for missing arguments.
+    pub fn parseArgumentsWithPlugins(
+        &self,
+        args: &[String],
+        validate: impl FnOnce(&ParsedArguments<'a>) -> Result<(), String>,
+    ) -> Result<ParsedArguments<'a>, Error> {
+        self.parse_arguments(args, |parsed| {
+            // Barclay looks up help first. Only a help request reads
+            // showHidden, and it returns without looking up version.
+            let enabled = |name: &str| -> Result<bool, Error> {
+                if parsed.values(name).len() > 1 {
+                    let option = self.aliases[name].missing_operand_name();
+                    return Err(Error {
+                        class_name: "joptsimple.MultipleArgumentsForOptionException",
+                        message: format!("Found multiple arguments for option {option}, but you asked for only one"),
+                    });
+                }
+                Ok(parsed.get(name) == Some("true"))
+            };
+            if enabled("help")? {
+                enabled("showHidden")?;
+                return Ok(true);
+            }
+            enabled("version")
+        }, validate)
+    }
+
+    fn parse_arguments(
+        &self,
+        args: &[String],
+        special: impl Fn(&ParsedArguments<'a>) -> Result<bool, Error>,
+        validate: impl FnOnce(&ParsedArguments<'a>) -> Result<(), String>,
+    ) -> Result<ParsedArguments<'a>, Error> {
         let mut raw = Cow::Borrowed(args);
         let mut tags = TaggedArgumentParser::default();
         let mut loaded = HashSet::new();
         loop {
             let curated = tags.preprocessTaggedOptions(&raw)?;
             let (mut parsed, positional) = self.parseOptions(&curated, &tags)?;
-            if parsed.get("help") == Some("true") || parsed.get("version") == Some("true") {
+            if special(&parsed)? {
                 return Ok(parsed);
             }
             let mut prefix = Vec::new();
@@ -171,6 +258,7 @@ impl<'a> CommandLineArgumentParser<'a> {
                     "Positional arguments were provided ',{joined}}}' but no positional argument is defined for this tool."
                 )));
             }
+            validate(&parsed).map_err(Error::new)?;
             for spec in self.specs {
                 if spec.required
                     && (!parsed.has(spec.name)
@@ -228,8 +316,17 @@ impl<'a> CommandLineArgumentParser<'a> {
                 Values::default()
             });
             let tagged = value.and_then(|v| tags.getTaggedOptionForSurrogate(v));
-            let operand = tagged.map(|(_, v)| v).or(original);
-            result.occurrences.push((name, operand.map(String::from)));
+            let operand = match (value, tagged) {
+                (Some(surrogate), Some((_, raw))) => Some(SuppliedOperand {
+                    raw: surrogate.into(),
+                    value_start: surrogate.len() - raw.len(),
+                }),
+                _ => original.map(|raw| SuppliedOperand {
+                    raw: raw.into(),
+                    value_start: 0,
+                }),
+            };
+            result.occurrences.push((name, operand));
             if let Some(value) = value {
                 field
                     .values
@@ -268,7 +365,7 @@ impl<'a> CommandLineArgumentParser<'a> {
                 ParsedArgument::of(name, tag)?;
             }
             if spec.collection && field.values.iter().any(|v| v == "null" || is_expansion(v)) {
-                expandCollection(spec, field, &mut result.warnings)?;
+                expandCollection(spec, field, &mut result.warnings, &mut result.cleared)?;
             }
         }
         Ok(())
@@ -299,10 +396,11 @@ fn loadArgumentsFile(path: &str) -> Result<Vec<String>, Error> {
         .collect())
 }
 
-fn expandCollection(
-    spec: ArgumentSpec<'_>,
+fn expandCollection<'a>(
+    spec: ArgumentSpec<'a>,
     field: &mut Values,
     warnings: &mut Vec<String>,
+    cleared: &mut Vec<(&'a str, Values)>,
 ) -> Result<(), Error> {
     let previous = std::mem::take(field);
     for (index, (value, tag)) in previous.values.into_iter().zip(previous.tags).enumerate() {
@@ -318,8 +416,9 @@ fn expandCollection(
                     spec.display()
                 )));
             }
-            field.tags.clear();
-            field.values.clear();
+            // Move the already expanded group. Ordinary collections never
+            // allocate this history and no list file has to be opened again.
+            cleared.push((spec.name, std::mem::take(field)));
         } else if !spec.suppress_file_expansion && is_expansion(&value) {
             let data = fs::read(&value)
                 .map_err(|_| Error::new(format!("I/O error loading list file:{value}")))?;

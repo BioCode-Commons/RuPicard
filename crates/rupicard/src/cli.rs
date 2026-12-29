@@ -80,7 +80,9 @@ use rupicard_core::picard::sam::{
     },
     markduplicates::simple_mark_duplicates_with_mate_cigar::SimpleMarkDuplicatesWithMateCigar,
     markduplicates::umi_aware_mark_duplicates_with_mate_cigar::UmiAwareMarkDuplicatesWithMateCigar,
-    markduplicates::util::optical_duplicate_finder::OpticalDuplicateFinder,
+    markduplicates::util::abstract_optical_duplicate_finder_command_line_program::{
+        AbstractOpticalDuplicateFinderCommandLineProgram as OpticalCommand,
+    },
     position_based_downsample_sam::PositionBasedDownsampleSam,
     reorder_sam::ReorderSam,
     replace_sam_header::ReplaceSamHeader,
@@ -156,8 +158,9 @@ use rupicard_core::picard::{
 use crate::argschema::ArgDef;
 use std::{collections::HashSet, fs};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Host {
+    #[default]
     Picard,
     Gatk,
 }
@@ -235,6 +238,7 @@ fn gatk_max_records() -> Option<i32> {
 
 #[derive(Default)]
 struct Options {
+    host: Host,
     values: BTreeMap<String, Vec<String>>,
     // Program records retain the path spellings and unexpanded list arguments.
     supplied: BTreeMap<String, Vec<String>>,
@@ -798,6 +802,7 @@ impl Options {
     ) -> NativeResult<Self> {
         let fields = schema.tool(tool);
         let mut parsed = Self {
+            host,
             legacy,
             ..Self::default()
         };
@@ -2016,6 +2021,19 @@ impl Options {
     fn interval_command_line(&self, schema: &ArgSchema, legacy: bool) -> NativeResult<String> {
         self.command_line(schema, "IntervalListTools", legacy)
     }
+    fn program_version(&self, name: &str, command: &str) -> String {
+        match self.host {
+            Host::Gatk => self.host.version(),
+            Host::Picard => NativeCommandLine {
+                name,
+                command,
+                legacy: self.legacy,
+            }
+            .getVersion(),
+        }
+        .to_owned()
+    }
+
     fn command_line(&self, schema: &ArgSchema, tool: &str, legacy: bool) -> NativeResult<String> {
         let mut supplied = vec![String::from(tool)];
         supplied.extend(
@@ -2457,6 +2475,21 @@ impl Options {
             .map(str::parse)
             .transpose()?
             .unwrap_or(default))
+    }
+    fn split_options(&self) -> NativeResult<SplitOptions<'_>> {
+        if self.opt("SPLIT_TO_N_READS").is_some() && self.opt("SPLIT_TO_N_FILES").is_some() {
+            return Err("SPLIT_TO_N_READS and SPLIT_TO_N_FILES cannot be used together".into());
+        }
+        Ok(SplitOptions {
+            files: self.int("SPLIT_TO_N_FILES", 0)?,
+            reads: self.int("SPLIT_TO_N_READS", 0)?,
+            total: self
+                .opt("TOTAL_READS_IN_INPUT")
+                .map(str::parse)
+                .transpose()?
+                .unwrap_or(0),
+            prefix: self.opt("OUT_PREFIX").unwrap_or("shard"),
+        })
     }
 }
 
@@ -3470,7 +3503,26 @@ where
         &mut self,
         state: &CommandLineProgram,
     ) -> NativeResult<Option<Vec<String>>> {
-        self.cli.customCommandLineValidation(state)
+        if self.cli.tool != "SplitSamByNumberOfReads" {
+            return self.cli.customCommandLineValidation(state);
+        }
+        let opts = self.cli.options.as_ref().ok_or("Missing parsed arguments")?;
+        if opts.legacy {
+            return Ok(None);
+        }
+        // Picard prints usage and returns 1 for these validation messages.
+        // Reader and writer exceptions must still propagate from doWork.
+        Ok(SplitSamByNumberOfReads::customCommandLineValidation(opts.split_options()?)
+            .err()
+            .map(|error| vec![error.to_string()]))
+    }
+
+    fn usage(&self) -> NativeResult<String> {
+        if self.cli.tool != "SplitSamByNumberOfReads" {
+            return self.cli.usage();
+        }
+        let schema = self.cli.schema.as_ref().ok_or("Missing argument schema")?;
+        command_help_for(schema, self.cli.tool, false, Host::Gatk)
     }
 
     fn doWork(&mut self, state: &CommandLineProgram) -> NativeResult<i32> {
@@ -3680,12 +3732,7 @@ fn run_tool(
                 job.shared.program_group_name = option("PROGRAM_GROUP_NAME");
                 job.shared.program_group_version = option("PROGRAM_GROUP_VERSION");
                 job.shared.program_group_command_line = option("PROGRAM_GROUP_COMMAND_LINE");
-                let program = NativeCommandLine {
-                    name: tool,
-                    command: &command,
-                    legacy: opts.legacy,
-                };
-                job.shared.version = Some(program.getVersion().to_owned());
+                job.shared.version = Some(opts.program_version(tool, &command));
                 job.headers = metrics_file(&command, started)?;
                 job.shared.command_line = Some(command);
                 job.io = io;
@@ -3696,13 +3743,12 @@ fn run_tool(
                     .mate_option(tool, "DUPLICATE_SCORING_STRATEGY")
                     .map(ScoringStrategy::valueOf)
                     .transpose()?;
-                job.optical_duplicate_finder = OpticalDuplicateFinder::with_limit(
+                job.optical_duplicate_finder = OpticalCommand::command_line_finder(
                     opts.mate_option(tool, "READ_NAME_REGEX"),
                     opts.int("OPTICAL_DUPLICATE_PIXEL_DISTANCE", 100)?,
                     opts.opt("MAX_OPTICAL_DUPLICATE_SET_SIZE")
                         .unwrap_or("300000")
                         .parse()?,
-                    true,
                 );
                 job.minimum_distance = opts.int("MINIMUM_DISTANCE", -1)?;
                 job.block_size = opts.int("BLOCK_SIZE", 100000)?;
@@ -3725,12 +3771,7 @@ fn run_tool(
                 job.shared.program_group_name = option("PROGRAM_GROUP_NAME");
                 job.shared.program_group_version = option("PROGRAM_GROUP_VERSION");
                 job.shared.program_group_command_line = option("PROGRAM_GROUP_COMMAND_LINE");
-                let program = NativeCommandLine {
-                    name: tool,
-                    command: &command,
-                    legacy: opts.legacy,
-                };
-                job.shared.version = Some(program.getVersion().to_owned());
+                job.shared.version = Some(opts.program_version(tool, &command));
                 job.headers = metrics_file(&command, started)?;
                 job.shared.command_line = Some(command);
                 job.io = io;
@@ -3741,13 +3782,12 @@ fn run_tool(
                     .mate_option(tool, "DUPLICATE_SCORING_STRATEGY")
                     .map(ScoringStrategy::valueOf)
                     .transpose()?;
-                job.optical_duplicate_finder = OpticalDuplicateFinder::with_limit(
+                job.optical_duplicate_finder = OpticalCommand::command_line_finder(
                     opts.mate_option(tool, "READ_NAME_REGEX"),
                     opts.int("OPTICAL_DUPLICATE_PIXEL_DISTANCE", 100)?,
                     opts.opt("MAX_OPTICAL_DUPLICATE_SET_SIZE")
                         .unwrap_or("300000")
                         .parse()?,
-                    true,
                 );
                 job.flow_arguments = MarkDuplicatesForFlowArgumentCollection {
                     FLOW_MODE: opts.flag("FLOW_MODE", false),
@@ -6109,24 +6149,7 @@ fn run_tool(
                     ReplaceSamHeader::doWork(input, opts.req("HEADER")?, output, &io)?
                 }
                 "SplitSamByNumberOfReads" => {
-                    if opts.opt("SPLIT_TO_N_READS").is_some()
-                        && opts.opt("SPLIT_TO_N_FILES").is_some()
-                    {
-                        return Err(
-                            "SPLIT_TO_N_READS and SPLIT_TO_N_FILES cannot be used together".into(),
-                        );
-                    }
-                    let split = SplitOptions {
-                        files: opts.int("SPLIT_TO_N_FILES", 0)?,
-                        reads: opts.int("SPLIT_TO_N_READS", 0)?,
-                        total: opts
-                            .opt("TOTAL_READS_IN_INPUT")
-                            .map(str::parse)
-                            .transpose()?
-                            .unwrap_or(0),
-                        prefix: opts.opt("OUT_PREFIX").unwrap_or("shard"),
-                    };
-                    SplitSamByNumberOfReads::doWork(input, output, split, &io)?;
+                    SplitSamByNumberOfReads::doWork(input, output, opts.split_options()?, &io)?;
                 }
                 "AddOATag" => AddOATag::doWork(input, output, opts.opt("INTERVAL_LIST"), &io)?,
                 "SetNmMdAndUqTags" | "SetNmAndUqTags" => {

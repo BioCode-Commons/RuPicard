@@ -41,6 +41,11 @@ impl Properties {
         Ok(())
     }
 
+    /// Add a decoded key and value without applying properties-file escaping.
+    pub fn setProperty(&mut self, key: JStr, value: JStr) -> Option<JStr> {
+        self.values.insert(key, value)
+    }
+
     pub fn getProperty(&self, key: &JStr) -> Option<&JStr> {
         self.values.get(key)
     }

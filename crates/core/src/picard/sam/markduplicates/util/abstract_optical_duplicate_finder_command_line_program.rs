@@ -23,14 +23,25 @@ impl Default for AbstractOpticalDuplicateFinderCommandLineProgram {
     }
 }
 impl AbstractOpticalDuplicateFinderCommandLineProgram {
+    /// Shared by commands that bind these arguments directly in the CLI.
+    #[doc(hidden)]
+    pub fn command_line_finder(
+        regex: Option<&str>,
+        distance: i32,
+        max: i64,
+    ) -> OpticalDuplicateFinder {
+        let mut finder = OpticalDuplicateFinder::with_limit(regex, distance, max, true);
+        finder.parser.warning_source = stringify!(AbstractOpticalDuplicateFinderCommandLineProgram);
+        finder
+    }
+
     pub fn setupOpticalDuplicateFinder(&mut self) {
         // Validation may be called again with new settings. It also
         // replaces any cached coordinates from the previous parser.
-        self.opticalDuplicateFinder = Some(OpticalDuplicateFinder::with_limit(
+        self.opticalDuplicateFinder = Some(Self::command_line_finder(
             self.READ_NAME_REGEX.as_deref(),
             self.OPTICAL_DUPLICATE_PIXEL_DISTANCE,
             self.MAX_OPTICAL_DUPLICATE_SET_SIZE,
-            true,
         ));
     }
     pub fn customCommandLineValidation(&mut self) -> Option<Vec<String>> {

@@ -16,13 +16,15 @@ use crate::{
 };
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SAMRecord, SAMTagValue, ScoringStrategy, SortOrder, metrics::MetricsFile,
-    util::IOUtil,
+    util::{IOUtil, Log},
 };
 use rupicard_jdk::java::lang::throwable::JavaException;
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
 };
+const CLASS: &str = "picard.sam.markduplicates.MarkDuplicatesWithMateCigar";
+
 pub struct MarkDuplicatesWithMateCigar {
     pub shared: Shared,
     pub io: AlignmentIo,
@@ -94,7 +96,7 @@ impl MarkDuplicatesWithMateCigar {
         let writer = self
             .io
             .marked_output(&self.shared.inputs, &self.output, output);
-        let mut iter = writer.write(OnInputError::Abandon, |emit| {
+        let (mut iter, seen) = writer.write(OnInputError::Abandon, |emit| {
             let max = self.io.max_records.ok_or(JavaException {
                 class: "java.lang.NullPointerException",
                 message: Some(r#"Cannot invoke "java.lang.Integer.intValue()" because "this.MAX_RECORDS_IN_RAM" is null"#.into())
@@ -125,14 +127,25 @@ impl MarkDuplicatesWithMateCigar {
                 emit(rec)?;
             }
             iter.close();
-            Ok(iter)
+            Ok((iter, seen as i64))
         })?;
+        // Only report final counts after the iterator and writer both close.
         let _ = iter.getOpticalDupesByLibraryId()?;
+        let log = Log::getInstance(CLASS);
+        log.infoLazy(|| format!("Processed {seen} records"));
+        let missing = iter.getNumRecordsWithNoMateCigar()?;
+        log.infoLazy(|| format!("Found {missing} records with no mate cigar optional tag."));
+        let duplicates = iter.getNumDuplicates()?;
+        log.infoLazy(|| format!("Marking {duplicates} records as duplicates."));
+        let libraries = iter.getLibraryIdGenerator()?;
+        log.infoLazy(|| {
+            format!("Found {} optical duplicate clusters.", libraries.getNumberOfOpticalDuplicateClusters())
+        });
         let mut file = DuplicationMetricsFile::new();
         for h in self.headers.getHeaders() {
             file.addHeader(h.clone());
         }
-        Shared::finalizeAndWriteMetrics(iter.getLibraryIdGenerator()?, &mut file, &self.metrics)?;
+        Shared::finalizeAndWriteMetrics(libraries, &mut file, &self.metrics)?;
         Ok(0)
     }
     fn updateProgramRecord(
@@ -151,10 +164,10 @@ impl MarkDuplicatesWithMateCigar {
             if id.is_none() {
                 if !self.warned_null {
                     self.warned_null = true;
-                    eprintln!(
+                    Log::getInstance(CLASS).warn([format!(
                         "Encountered a record with no program record, program group chaining will not occur for this read: {}",
                         record.toString()?
-                    );
+                    )]);
                 }
             } else if let Some(next) = chained.and_then(|m| m.get(&id)) {
                 record.setAttribute("PG", SAMTagValue::String(next.clone()))?;

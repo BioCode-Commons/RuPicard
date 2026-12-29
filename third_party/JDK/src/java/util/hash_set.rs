@@ -6,7 +6,7 @@
 //! - `HashSet(Collection c)` is `HashSet(Math.max((int)(c.size() / .75f) + 1, 16))` followed by
 //!   `addAll(c)`; `c.size()` counts duplicates.
 //!
-//! An insertion that would treeify a bin fails with [`JdkUnsupported::Treeify`], and the set stays
+//! For generic keys an insertion that would treeify a bin fails with [`JdkUnsupported::Treeify`], and the set stays
 //! failed: every later operation returns the same error (L19.2; see [`super::hash_map`]).
 //!
 //! Surface (B4J fix round, M3/M4): `HashSet()`, `HashSet(int)`, `HashSet(Collection)`, and the
@@ -35,6 +35,31 @@ impl<K> Default for HashSet<K> {
 fn collectionCapacity(size: usize) -> i32 {
     let c = (size as f32 / 0.75f32) as i32;
     c.wrapping_add(1).max(16)
+}
+
+/// Non-null String keys have a known JDK ordering even when a bucket
+/// becomes a tree. Borrow the source strings for the lifetime of this set.
+#[derive(Default)]
+pub struct BorrowedStringSet<'a>(super::hash_map::BorrowedStringValueMap<'a, ()>);
+
+impl<'a> BorrowedStringSet<'a> {
+    pub fn fromCollection(items: impl ExactSizeIterator<Item = &'a str>) -> Self {
+        let mut set = Self(super::hash_map::BorrowedStringValueMap::withCapacity(
+            collectionCapacity(items.len()),
+        ).expect("collection capacity is at least 16"));
+        for item in items {
+            set.add(item);
+        }
+        set
+    }
+
+    pub fn add(&mut self, item: &'a str) -> bool {
+        self.0.put(Some(item), ()).is_none()
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &'a str> + '_ {
+        self.0.keySet().map(|key| key.expect("non-null String key"))
+    }
 }
 
 impl<K> HashSet<K> {

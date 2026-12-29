@@ -56,7 +56,8 @@ use ruhtsjdk::htsjdk::samtools::{
     SAMTag, SAMTagValue, SortOrder,
     metrics::MetricsFile,
     util::{
-        IOUtil, SortingCollection, SortingCollectionCodec, SortingError, SortingLongCollection,
+        IOUtil, Log, LogLevel, SortingCollection, SortingCollectionCodec, SortingError,
+        SortingLongCollection,
     },
 };
 pub use ruhtsjdk::htsjdk::samtools::{ScoringStrategy, ValidationStringency};
@@ -77,6 +78,9 @@ use super::util::{
 };
 
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+
+static LOG: std::sync::LazyLock<Log> =
+    std::sync::LazyLock::new(|| Log::getInstance("picard.sam.markduplicates.MarkDuplicates"));
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DuplicateType(&'static str);
@@ -806,6 +810,7 @@ impl MarkDuplicates {
     pub fn generateDuplicateIndexes(&mut self, use_barcodes: bool, optical: bool) -> JResult<()> {
         self.sortIndicesForDuplicates(optical)?;
         let mut chunk = Vec::with_capacity(200);
+        LOG.info(["Traversing read pair information and detecting duplicates."]);
         let mut pairs = self
             .pair_sort
             .take()
@@ -823,6 +828,7 @@ impl MarkDuplicates {
         self.handleChunk(&mut chunk)?;
         pairs.cleanup();
 
+        LOG.info(["Traversing fragment information and detecting duplicates."]);
         let mut fragments = self
             .frag_sort
             .take()
@@ -853,6 +859,7 @@ impl MarkDuplicates {
         // The final call is unconditional in the original, including an empty stream.
         self.markDuplicateFragments(&chunk, has_pairs)?;
         fragments.cleanup();
+        LOG.info(["Sorting list of duplicate records."]);
         self.finish_indices()
     }
     fn finish_indices(&mut self) -> JResult<()> {
@@ -1229,6 +1236,13 @@ impl MarkDuplicates {
             }
             index = index.wrapping_add(1);
         }
+        LOG.infoLazy(|| {
+            let unmatched = match &disk {
+                Some(map) => map.size(),
+                None => memory.size(),
+            };
+            format!("Read {index} records. {unmatched} pairs never matched.")
+        });
         records.close();
         pairs.doneAdding()?;
         fragments.doneAdding()?;
@@ -1418,6 +1432,7 @@ impl MarkDuplicates {
             self.tmp_dirs.push(std::env::temp_dir())
         }
         self.reportMemoryStats("Start of doWork");
+        LOG.info(["Reading input file and constructing read end information."]);
         self.buildSortedReadEndLists(barcodes)?;
         self.reportMemoryStats("After buildSortedReadEndLists");
         const DT: i16 = i16::from_le_bytes(*b"DT");
@@ -1439,6 +1454,13 @@ impl MarkDuplicates {
             self.generateDuplicateIndexes(barcodes, optical)?;
         }
         self.reportMemoryStats("After generateDuplicateIndexes");
+        LOG.infoLazy(|| format!("Marking {} records as duplicates.", self.num_duplicate_indices));
+        if self.optical_duplicate_finder.parser.read_name_regex.is_none() {
+            LOG.warn(["Skipped optical duplicate cluster discovery; library size estimation may be inaccurate!"]);
+        } else if Log::isEnabled(LogLevel::INFO) {
+            let clusters = self.numOpticalDuplicates()?;
+            LOG.info([format!("Found {clusters} optical duplicate clusters.")]);
+        }
         let mut owners = InputReaders::default();
         let input = self.shared.open_mark_pass(false, &mut owners)?;
         let header = input.header;
@@ -1670,7 +1692,11 @@ impl MarkDuplicates {
                 }
                 emit(rec)?;
             }
+            // The last record has been handed to the writer. As in Picard,
+            // the output stream itself is closed only after input cleanup.
+            LOG.info(["Writing complete. Closing input iterator."]);
             records.close();
+            LOG.info(["Duplicate Index cleanup."]);
             indexes.cleanup();
             drop(members);
             if let Some(reps) = &mut self.representative_read_indices_for_duplicates {

@@ -1,13 +1,13 @@
 //! Port of `picard/sam/util/ReadNameParser.java` (owner: U-SAMUTIL).
 
 use super::{physical_location::PhysicalLocation, physical_location_int::PhysicalLocationInt};
+use ruhtsjdk::htsjdk::samtools::util::Log;
 use rupicard_jdk::java::lang::{
     character, integer,
     j_str::JStr,
     throwable::{JResult, JavaException},
 };
 use rupicard_jdk::java::util::regex::pattern::Pattern;
-use std::io::Write;
 
 /// Read-name configuration shared by the location parser and optical duplicate finder.
 /// Construction does not compile custom regular expressions.
@@ -15,6 +15,7 @@ use std::io::Write;
 pub struct ReadNameParser {
     pub read_name_regex: Option<String>,
     pub warn_on_unmatched_names: bool,
+    pub(crate) warning_source: &'static str,
     read_name_stored: Option<String>,
     physical_location_stored: PhysicalLocationInt,
     tmp_location_fields: [i32; 3],
@@ -54,6 +55,7 @@ impl ReadNameParser {
         Self {
             read_name_regex: regex.map(str::to_owned),
             warn_on_unmatched_names: log,
+            warning_source: "picard.sam.util.ReadNameParser",
             read_name_stored: None,
             physical_location_stored: PhysicalLocationInt::default(),
             tmp_location_fields: [0; 3],
@@ -116,22 +118,27 @@ impl ReadNameParser {
         };
 
         if self.warn_on_unmatched_names && !self.warned_about_regex_not_matching {
-            let mut log = std::io::stderr().lock();
+            let log = Log::getInstance(self.warning_source);
             if let Some(err) = cause {
-                let _ = writeln!(
-                    log,
-                    "WARNING\tReadNameParser\tA field field parsed out of a read name was expected to contain an integer and did not. Read name: {name}. Cause: {err}"
-                );
+                log.warnLazy(|| {
+                    // The upstream warning appends the result of getMessage().
+                    let message: &dyn std::fmt::Display = match &err.message {
+                        Some(text) => text,
+                        None => &"null",
+                    };
+                    format!(
+                        "A field field parsed out of a read name was expected to contain an integer and did not. Read name: {name}. Cause: {message}"
+                    )
+                });
             } else {
                 let prefix = if self.use_optimized_default_parsing {
                     "Default "
                 } else {
                     ""
                 };
-                let _ = writeln!(
-                    log,
-                    "WARNING\tReadNameParser\t{prefix}READ_NAME_REGEX '{regex}' did not match read name '{name}'."
-                );
+                log.warnLazy(|| format!(
+                    "{prefix}READ_NAME_REGEX '{regex}' did not match read name '{name}'."
+                ));
             }
             self.warned_about_regex_not_matching = true;
         }
