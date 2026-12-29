@@ -23,6 +23,12 @@ pub fn now_string() -> String {
     date_string(instant, env::var("TZ").ok().as_deref())
 }
 
+/// Java Date.toString for a supplied instant, using the same zone as now_string.
+#[doc(hidden)]
+pub fn date_string_at(millis: i64) -> String {
+    date_string(millis.div_euclid(1000), env::var("TZ").ok().as_deref())
+}
+
 /// Offset east of UTC in effect at the requested instant, in seconds.
 /// Look up the supplied instant so a predicted end time can cross a DST transition.
 pub fn local_offset_seconds(instant: i64) -> i32 {
@@ -36,7 +42,7 @@ fn date_string(instant: i64, tz: Option<&str>) -> String {
     let seconds = instant + i64::from(offset);
     let days = seconds.div_euclid(DAY);
     let time = seconds.rem_euclid(DAY);
-    let (year, month, day) = calendar(days);
+    let (year, month, day) = date_calendar(days);
     let weekday = DAYS[(days + 4).rem_euclid(7) as usize];
     format!(
         "{weekday} {} {day:02} {:02}:{:02}:{:02} {name} {year}",
@@ -45,6 +51,28 @@ fn date_string(instant: i64, tz: Option<&str>) -> String {
         time / 60 % 60,
         time % 60
     )
+}
+
+// Date.toString() applies the Julian calendar before 1582-10-15.
+// Keep the Gregorian calendar for TZif rule extrapolation.
+fn date_calendar(days: i64) -> (i64, usize, i64) {
+    if days >= -141_427 {
+        return calendar(days);
+    }
+    // Julian 0001-01-01 is 719164 days before the Unix epoch.
+    let elapsed = days + 719_164;
+    let cycle_day = elapsed.rem_euclid(1461);
+    let year_in_cycle = (cycle_day / 365).min(3);
+    let year = elapsed.div_euclid(1461) * 4 + year_in_cycle + 1;
+    let mut day = cycle_day - year_in_cycle * 365;
+    let mut months = lengths(year);
+    months[1] = 28 + i64::from(year % 4 == 0);
+    let mut month = 0;
+    while day >= months[month] {
+        day -= months[month];
+        month += 1;
+    }
+    (year, month, day + 1)
 }
 
 // January 1 in days since 1970-01-01. A Gregorian cycle is 146097 days.
@@ -121,6 +149,38 @@ fn tzif(mut data: &[u8], instant: i64) -> Option<Zone<'_>> {
         take(&mut data, utc, 1)?;
         if width == 4 && matches!(header[4], b'2'..=b'4') {
             continue;
+        }
+        // The JDK zone tables begin in 1900. Earlier timestamps use
+        // the zone's standard offset, which can differ from local mean time.
+        if width == 8
+            && instant < -2_208_988_800
+            && let Ok(footer) = std::str::from_utf8(data)
+        {
+            // The JDK treats the smaller offset as standard time in
+            // negative-DST zones too, including Europe/Dublin.
+            let mut text = footer.trim();
+            if let Some(tag) = name(&mut text)
+                && let Some(offset) = clock(&mut text)
+            {
+                let mut standard = Zone {
+                    seconds: -offset,
+                    tag,
+                    daylight: false,
+                };
+                if !text.is_empty() {
+                    for sample in [0, 182 * DAY] {
+                        if let Some(zone) = posix(footer.trim(), sample)
+                            && zone.seconds < standard.seconds
+                        {
+                            standard = Zone {
+                                daylight: false,
+                                ..zone
+                            };
+                        }
+                    }
+                }
+                return Some(standard);
+            }
         }
         let at = |i: usize| -> Option<i64> {
             let raw = times.get(i * width..(i + 1) * width)?;
@@ -362,6 +422,19 @@ fn local_zone(tz: Option<&str>, instant: i64) -> Option<(i32, String)> {
 // The pinned JDK carries 2026f; the Sphere image carries 2026c. Apply only
 // these changed civil-time rules to that release, leaving other systems alone.
 fn pinned_zone<'a>(id: &str, instant: i64, zone: Zone<'a>) -> Zone<'a> {
+    // The same release moved Dublin's fall 1925 change from October 4
+    // to September 20, both at 02:00 UTC. Preserve other zone releases.
+    if id == "Europe/Dublin"
+        && (-1_397_426_400..-1_396_216_800).contains(&instant)
+        && fs::read_to_string(Path::new(ZONES).join("tzdata.zi"))
+            .is_ok_and(|data| data.starts_with("# version 2026c\n"))
+    {
+        return Zone {
+            seconds: 0,
+            tag: "GMT",
+            daylight: false,
+        };
+    }
     let updated = match id {
         // These Canadian zones kept the spring offset as standard time at
         // the former November 2026 fallback (first Sunday, 02:00 local).
@@ -408,6 +481,16 @@ fn pinned_zone<'a>(id: &str, instant: i64, zone: Zone<'a>) -> Zone<'a> {
 fn short_name(id: &str, z: Zone<'_>) -> String {
     let pair = |standard, summer| if z.daylight { summer } else { standard };
     let tag = match id {
+        "Europe/London" => pair("GMT", "BST"),
+        "Europe/Dublin" if z.tag == "DMT" => "GMT",
+        "Europe/Dublin" if z.tag == "BST" => "IST",
+        "America/Los_Angeles" => pair("PST", "PDT"),
+        "America/New_York" => pair("EST", "EDT"),
+        "Pacific/Honolulu" => pair("HST", "HDT"),
+        "Europe/Paris" => pair("CET", "CEST"),
+        "Asia/Kolkata" => pair("IST", "IDT"),
+        "Asia/Shanghai" => pair("CST", "CDT"),
+        "Pacific/Auckland" => pair("NZST", "NZDT"),
         "Asia/Kathmandu" => "NPT",
         "Asia/Colombo" => "IST",
         "Asia/Singapore" => "SGT",

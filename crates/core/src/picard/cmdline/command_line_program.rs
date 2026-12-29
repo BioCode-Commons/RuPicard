@@ -941,6 +941,8 @@ pub fn parse_native_double(value: &str) -> NativeResult<f64> {
     Ok(parseDouble(&JStr::from(value)).map_err(|_| format!("For input string: {value:?}"))?)
 }
 pub use rupicard_jdk::java::io::file::file_name as native_file_name;
+#[doc(hidden)]
+pub use rupicard_jdk::java::util::date::date_string_at as native_date_text;
 pub fn parse_native_long(value: &str) -> Option<i64> {
     use rupicard_jdk::java::lang::{j_str::JStr, long::parseLong};
     parseLong(&JStr::from(value)).ok()

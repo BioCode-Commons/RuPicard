@@ -4,7 +4,7 @@ use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
     MergingSamRecordIterator, QueryInterval, SAMFileWriter, SAMFileWriterFactory, SAMWriterError,
     SamFileHeaderMerger, SamMergeError, SamReader, SortOrder,
-    util::{IOUtil, IntervalList},
+    util::{IOUtil, IOUtilError, IntervalList},
 };
 use rupicard_jdk::java::lang::throwable::JavaException;
 
@@ -28,7 +28,11 @@ impl MergeSamFiles<'_> {
             .transpose()?
             .map(|list| list.uniqued())
             .transpose()?;
-        let paths = IOUtil::getPaths(inputs)?;
+        let path_error = |e: &IOUtilError| JavaException {
+            class: e.className(),
+            message: Some(e.getMessage().into()),
+        };
+        let paths = IOUtil::getPaths(inputs).map_err(|e| path_error(&e))?;
         let mut readers = Vec::with_capacity(paths.len());
         let mut matched = true;
         for path in &paths {
@@ -55,7 +59,11 @@ impl MergeSamFiles<'_> {
             readers.push(reader);
         }
         for path in &paths {
-            io.check_conversion(path.to_str().ok_or("Invalid input path")?, output)?;
+            io.check_conversion(path.to_str().ok_or("Invalid input path")?, output)
+                .map_err(|e| match e.downcast_ref::<IOUtilError>() {
+                    Some(cause) => Box::new(path_error(cause)) as Box<dyn std::error::Error>,
+                    None => e,
+                })?;
         }
         let presorted =
             matched || order == SortOrder::unsorted || self.assume_sorted || intervals.is_some();
@@ -121,9 +129,20 @@ impl MergeSamFiles<'_> {
             if let Some(n) = io.max_records {
                 factory.setMaxRecordsInRam(n);
             }
-            Box::new(factory.makeWriter(header, presorted, output, io.reference.as_deref())?)
+            Box::new(
+                factory
+                    .makeWriter(header, presorted, output, io.reference.as_deref())
+                    .map_err(write_error)?,
+            )
         } else {
-            io.writer(header, presorted, output)?
+            // The synchronous path also returns native I/O errors. Convert
+            // only typed HTSJDK failures, as for addAlignment and close.
+            io.writer(header, presorted, output).map_err(|e| {
+                match e.downcast::<SAMWriterError>() {
+                    Ok(cause) => Box::new(write_error(*cause)) as Box<dyn std::error::Error>,
+                    Err(other) => other,
+                }
+            })?
         };
         while let Some(record) = records.nextRecord().map_err(merge_error)? {
             writer.addAlignment(record).map_err(write_error)?;

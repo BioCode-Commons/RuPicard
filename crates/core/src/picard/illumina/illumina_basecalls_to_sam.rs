@@ -563,9 +563,14 @@ impl IlluminaBasecallsToSam {
         params.push((
             "DT".into(),
             self.RUN_START_DATE.map(|t| {
-                Iso8601Date::fromDate(t)
-                    .withTimezoneOffset(Self::run_offset(t) / 60)
-                    .toString()
+                // Java shows the full local wall time, but the numeric suffix
+                // omits any offset seconds used by historical time zones.
+                let offset = Self::run_offset(t);
+                let mut date = Iso8601Date::fromDate(t).withTimezoneOffset(offset / 60);
+                if offset % 60 != 0 {
+                    date.setTime(date.getTime().wrapping_add(i64::from(offset % 60) * 1000));
+                }
+                date.toString()
             }),
         ));
         Ok(params)

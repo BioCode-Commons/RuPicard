@@ -42,7 +42,7 @@ use rupicard_core::picard::arrays::merge_ped_into_vcf::MergePedIntoVcf;
 use rupicard_core::picard::arrays::vcf_to_adpc::VcfToAdpc;
 use rupicard_core::picard::cmdline::argumentcollections::reference_argument_collection::ReferenceArgumentCollection;
 use rupicard_core::picard::cmdline::command_line_program::{
-    NativeCommandLine, native_double_text, native_file_name, parse_native_double,
+    NativeCommandLine, native_date_text, native_double_text, native_file_name, parse_native_double,
     parse_native_integer, parse_native_long,
 };
 use rupicard_core::picard::fastq::bam_to_bfq::BamToBfq;
@@ -247,6 +247,7 @@ struct Options {
     legacy: bool,
     // Carry the validated HiSeq command through the two phases of instanceMain.
     hiseq: Option<Box<CollectHiSeqXPfFailMetrics>>,
+    run_start_date: Option<i64>,
 }
 
 struct Argument<'a> {
@@ -254,6 +255,11 @@ struct Argument<'a> {
     raw: String,
     from_file: bool,
 }
+
+fn expands_list(field: &ArgDef, raw: &str) -> bool {
+    field.collection && !field.special && (raw.ends_with(".list") || raw.ends_with(".args"))
+}
+
 // Picard legacy syntax uses Java field names for the flow argument collection.
 fn legacy_name(key: &str) -> &str {
     match key {
@@ -972,10 +978,25 @@ impl Options {
                 );
             }
         }
+        let mut unexpanded = Vec::new();
         let arguments = if legacy {
             legacy_arguments(&fields, args, &mut parsed.options_files)?
         } else {
-            modern_arguments(tool, &fields, args, host)?
+            let mut values = modern_arguments(tool, &fields, args, host)?;
+            if tool == BCL_SAM {
+                // Barclay converts modern arguments in declaration order.
+                // Preserve occurrence order for repeated fields such as LANE.
+                values.sort_by_cached_key(|v| fields.iter().position(|f| f.long == v.field.long));
+                // If any occurrence loads a list, Barclay prints every original
+                // value for that option, including nulls and mixed literals.
+                for group in values.chunk_by(|a, b| a.field.long == b.field.long) {
+                    if group.iter().any(|arg| expands_list(arg.field, &arg.raw)) {
+                        let raw = group.iter().map(|arg| arg.raw.clone()).collect();
+                        unexpanded.push((group[0].field.long.clone(), raw));
+                    }
+                }
+            }
+            values
         };
         let mut explicit = HashSet::new();
         for Argument {
@@ -1125,7 +1146,8 @@ impl Options {
                         format!("Option '{label}' cannot be specified more than once.").into(),
                     );
                 }
-                if !legacy && tool == BCL_FASTQ && key == "LANE" && raw == "null" {
+                if !legacy && matches!(tool, BCL_FASTQ | BCL_SAM) && key == "LANE" && raw == "null"
+                {
                     return Err(r#"Non "null" value must be provided for 'L/LANE'"#.into());
                 }
                 if raw == "null" && !field.collection {
@@ -1768,7 +1790,33 @@ impl Options {
                 }
                 continue;
             }
-            let raw = if tool == "CollectIlluminaLaneMetrics" && key == "READ_STRUCTURE" {
+            // BufferedReader handles bare CR, and String.trim only removes
+            // characters through U+0020. Convert rows after this step.
+            if !legacy && tool == BCL_SAM && expands_list(field, &raw) {
+                let contents =
+                    fs::read(&raw).map_err(|_| format!("I/O error loading list file:{raw}"))?;
+                for line in String::from_utf8_lossy(&contents)
+                    .split(['\r', '\n'])
+                    .map(|s| s.trim_matches(|c| c <= ' '))
+                    .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                {
+                    if key == "LANE" {
+                        let lane = parse_native_integer(line)
+                            .ok_or_else(|| mate_number_error(key, "Integer", line, false))?;
+                        parsed.push_value(tool, field, &lane.to_string())?;
+                    } else {
+                        parsed.push_value(tool, field, line)?;
+                    }
+                }
+                continue;
+            }
+            let raw = if tool == BCL_SAM && key == "RUN_START_DATE" {
+                let date = parse_run_start(&raw)
+                    .ok_or_else(|| mate_number_error(key, "Date", &raw, legacy))?;
+                parsed.run_start_date = Some(date);
+                // Metrics headers render the converted value using Date.toString().
+                native_date_text(date)
+            } else if tool == "CollectIlluminaLaneMetrics" && key == "READ_STRUCTURE" {
                 ReadStructure::parse(Some(&raw)).and_then(|s|s.to_string_java()).map_err(|_| {
                     if legacy {format!("Problem constructing ReadStructure from the string '{raw}'.")}
                     else {format!("Argument READ_STRUCTURE has a bad value: {raw}. Failure constructing 'ReadStructure' from the string '{raw}'.")}
@@ -1805,6 +1853,7 @@ impl Options {
                             || matches!(
                                 tool,
                                 HISEQ_COMMAND
+                                    | BCL_SAM
                                     | "CollectMultipleMetrics"
                                     | "ValidateSamFile"
                                     | MARK_DUPLICATES
@@ -1829,11 +1878,7 @@ impl Options {
             } else {
                 raw
             };
-            let expand = !legacy
-                && field.collection
-                && !field.special
-                && (raw.ends_with(".list") || raw.ends_with(".args"));
-            if expand {
+            if !legacy && expands_list(field, &raw) {
                 let file = fs::read_to_string(&raw).map_err(|e| {
                     if key == "SAM_FILES" {
                         format!("I/O error loading list file:{raw}")
@@ -1853,6 +1898,7 @@ impl Options {
             }
             parsed.supplied.entry(key.clone()).or_default().push(raw);
         }
+        parsed.supplied.extend(unexpanded);
         if tool == SAM_ERROR && parsed.supplied.contains_key("ERROR_METRICS") {
             parsed
                 .supplied
@@ -2355,6 +2401,14 @@ impl Options {
         for d in schema.tool(tool) {
             let key = d.long.as_str();
             let label = if legacy { legacy_name(key) } else { key };
+            if tool == BCL_SAM
+                && !legacy
+                && let Some(values) = self.supplied.get(key)
+                && values.iter().any(|v| expands_list(d, v))
+            {
+                supplied.extend(values.iter().map(|v| format!("--{key} {v}")));
+                continue;
+            }
             if (tool == ADAPTER_COMMAND && key == "ADAPTERS")
                 || (tool == BCL_SAM && key == "ADAPTERS_TO_CHECK")
             {
@@ -3309,13 +3363,6 @@ fn parse_basecalls_sam(
     opts: &Options,
     launch: &ParsedLaunch,
 ) -> NativeResult<IlluminaBasecallsToSam> {
-    let date = opts
-        .opt("RUN_START_DATE")
-        .map(|v| {
-            parse_run_start(v)
-                .ok_or_else(|| mate_number_error("RUN_START_DATE", "Date", v, opts.legacy))
-        })
-        .transpose()?;
     check_export_args(opts, true)?;
     let mut c = IlluminaBasecallsToSam::default();
     let is_null = |k: &str| opts.supplied.contains_key(k) && opts.opt(k).is_none();
@@ -3332,7 +3379,7 @@ fn parse_basecalls_sam(
     c.READ_GROUP_ID = opts.opt("READ_GROUP_ID").map(str::to_owned);
     c.LIBRARY_NAME = opts.opt("LIBRARY_NAME").map(str::to_owned);
     c.SEQUENCING_CENTER = opts.opt("SEQUENCING_CENTER").map(str::to_owned);
-    c.RUN_START_DATE = date;
+    c.RUN_START_DATE = opts.opt("RUN_START_DATE").and(opts.run_start_date);
     c.INCLUDE_BC_IN_RG_TAG = opts.flag("INCLUDE_BC_IN_RG_TAG", c.INCLUDE_BC_IN_RG_TAG);
     c.BARCODE_PARAMS = opts.opt("BARCODE_PARAMS").map(str::to_owned);
     c.LIBRARY_PARAMS = opts.opt("LIBRARY_PARAMS").map(str::to_owned);
@@ -3385,158 +3432,233 @@ fn parse_basecalls_sam(
     Ok(c)
 }
 
-// This argument has type java.util.Date. The legacy string constructor
-// accepts slash dates and named months, and rejects ISO-8601 input.
-fn parse_run_start(v: &str) -> Option<i64> {
-    let mut cleaned = v.replace(',', " ");
-    // Accept day-month-name notation, but not a numeric ISO date.
-    if let Some(date) = cleaned.split_whitespace().next()
-        && date
-            .split('-')
-            .nth(1)
-            .is_some_and(|m| m.as_bytes().first().is_some_and(u8::is_ascii_alphabetic))
-    {
-        cleaned = cleaned.replacen(date, &date.replace('-', " "), 1);
-    }
-    let mut parts = cleaned.split_whitespace().peekable();
-    let mut first = parts.next()?;
-    let weekday = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-    if weekday
-        .iter()
-        .any(|d| first.to_ascii_lowercase().starts_with(d))
-    {
-        first = parts.next()?;
-    }
-    let months = [
-        "january",
-        "february",
-        "march",
-        "april",
-        "may",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-    ];
-    let month_num = |word: &str| {
-        months
-            .iter()
-            .position(|m| word.len() >= 3 && m.starts_with(&word.to_ascii_lowercase()))
-            .map(|i| i as i32 + 1)
-    };
-    let (mut year, month, day): (i32, i32, i32) = if first.contains('/') {
-        let vals = first
-            .split('/')
-            .map(str::parse::<i32>)
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        let [a, b, c] = vals.as_slice() else {
-            return None;
-        };
-        if *a >= 70 { (*a, *b, *c) } else { (*c, *a, *b) }
-    } else {
-        let second = parts.next()?;
-        let (m, d) = if let Some(m) = month_num(first) {
-            (m, second.parse().ok()?)
-        } else {
-            (month_num(second)?, first.parse().ok()?)
-        };
-        // Date.toString() places the year after the time and zone.
-        if parts.peek().is_some_and(|t| t.contains(':')) {
-            (parts.next_back()?.parse().ok()?, m, d)
-        } else {
-            (parts.next()?.parse().ok()?, m, d)
-        }
-    };
-    if (0..100).contains(&year) {
-        let current = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_secs();
-        let mut y = 1970;
-        let mut days = current / 86400;
-        loop {
-            let n = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
-                366
-            } else {
-                365
-            };
-            if days < n {
-                break;
+// RUN_START_DATE uses java.util.Date(String), not the ISO parser used by
+// FastqToSam. The field order is determined as each token is consumed.
+struct RunDate {
+    year: Option<i32>,
+    month: i32,
+    day: i32,
+    clock: [i32; 3],
+    minutes_west: i32,
+}
+
+impl RunDate {
+    fn number(&mut self, n: i32, before: u8, after: u8) -> Option<()> {
+        // The JDK narrows the day, zero-based month and clock fields to
+        // signed bytes before normalizing the date.
+        let narrow = |v: i32| i32::from(v as i8);
+        if before == b'+' || (before == b'-' && self.year.is_some()) {
+            if !matches!(self.minutes_west, -1 | 0) {
+                return None;
             }
-            days -= n;
-            y += 1;
-        }
-        let start = y - 80;
-        year += start / 100 * 100;
-        if year < start {
-            year += 100;
-        }
-    }
-    let (mut hour, mut minute, mut second) = (0_i32, 0_i32, 0_i32);
-    if parts.peek().is_some_and(|p| p.contains(':')) {
-        let mut t = parts.next()?.split(':');
-        hour = t.next()?.parse().ok()?;
-        minute = t.next()?.parse().ok()?;
-        if let Some(s) = t.next() {
-            second = s.parse().ok()?
-        }
-        if t.next().is_some() {
-            return None;
-        }
-    }
-    if let Some(am_pm) = parts
-        .peek()
-        .filter(|s| s.eq_ignore_ascii_case("pm") || s.eq_ignore_ascii_case("am"))
-    {
-        if !(1..=12).contains(&hour) {
-            return None;
-        }
-        hour = hour % 12
-            + if am_pm.eq_ignore_ascii_case("pm") {
-                12
+            let mins = if n < 24 {
+                n.wrapping_mul(60)
             } else {
-                0
+                n / 100 * 60 + n % 100
             };
-        parts.next();
+            self.minutes_west = if before == b'+' {
+                mins.wrapping_neg()
+            } else {
+                mins
+            };
+        } else if n >= 70 {
+            if self.year.is_some() || (after > b' ' && !matches!(after, b',' | b'/')) {
+                return None;
+            }
+            self.year = Some(n);
+        } else if after == b':' {
+            *self.clock[..2].iter_mut().find(|v| **v < 0)? = narrow(n);
+        } else if after == b'/' {
+            if self.month < 0 {
+                self.month = narrow(n.wrapping_sub(1));
+            } else if self.day < 0 {
+                self.day = narrow(n);
+            } else {
+                return None;
+            }
+        } else if after > b' ' && !matches!(after, b',' | b'-') {
+            return None;
+        } else if self.clock[0] >= 0 && self.clock[1] < 0 {
+            self.clock[1] = narrow(n);
+        } else if self.clock[1] >= 0 && self.clock[2] < 0 {
+            self.clock[2] = narrow(n);
+        } else if self.day < 0 {
+            self.day = narrow(n);
+        } else if self.year.is_none() && self.month >= 0 {
+            self.year = Some(n);
+        } else {
+            return None;
+        }
+        Some(())
     }
-    let mut offset = None;
-    if let Some(tz) = parts.next() {
-        let zone = tz.to_ascii_uppercase();
-        let tz = zone
-            .strip_prefix("GMT")
-            .filter(|t| t.starts_with(['+', '-']))
-            .unwrap_or(&zone);
-        offset = Some(match tz {
-            "UTC" | "GMT" | "UT" => 0,
-            "PST" => -480,
-            "PDT" | "MST" => -420,
-            "MDT" | "CST" => -360,
-            "CDT" | "EST" => -300,
-            "EDT" => -240,
-            _ if tz.starts_with(['+', '-']) => {
-                let t = tz.parse::<i32>().ok()? as i64;
-                if t.abs() < 24 {
-                    t * 60
+
+    fn word(&mut self, text: &str) -> Option<()> {
+        // A prefix of at least two letters selects the last matching
+        // dictionary entry, so "Ju" is July and "Ma" is May.
+        const MONTHS: [&str; 12] = [
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+        ];
+        const WEEKDAYS: [&str; 7] = [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+        ];
+        const ZONES: [(&str, i32); 11] = [
+            ("gmt", 0),
+            ("ut", 0),
+            ("utc", 0),
+            ("est", 300),
+            ("edt", 240),
+            ("cst", 360),
+            ("cdt", 300),
+            ("mst", 420),
+            ("mdt", 360),
+            ("pst", 480),
+            ("pdt", 420),
+        ];
+        if text.len() < 2 {
+            return None;
+        }
+        let prefix = |s: &str| {
+            s.get(..text.len())
+                .is_some_and(|t| t.eq_ignore_ascii_case(text))
+        };
+        if let Some((_, minutes)) = ZONES.iter().find(|(name, _)| prefix(name)) {
+            self.minutes_west = *minutes;
+        } else if let Some(index) = MONTHS.iter().rposition(|s| prefix(s)) {
+            if self.month >= 0 {
+                return None;
+            }
+            self.month = index as i32;
+        } else if prefix("am") || prefix("pm") {
+            let hour = &mut self.clock[0];
+            if !(1..=12).contains(hour) {
+                return None;
+            }
+            *hour = *hour % 12 + if prefix("pm") { 12 } else { 0 };
+        } else if !WEEKDAYS.iter().any(|s| prefix(s)) {
+            return None;
+        }
+        Some(())
+    }
+
+    fn millis(self) -> Option<i64> {
+        if self.month < 0 || self.day < 0 {
+            return None;
+        }
+        let mut year = self.year?;
+        if (0..100).contains(&year) {
+            let current = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs();
+            let mut y = 1970;
+            let mut days = current / 86400;
+            loop {
+                let n = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+                    366
                 } else {
-                    t / 100 * 60 + t % 100
+                    365
+                };
+                if days < n {
+                    break;
                 }
+                days -= n;
+                y += 1;
+            }
+            let start = y - 80;
+            year += start / 100 * 100;
+            if year < start {
+                year += 100;
+            }
+        }
+        let [hour, minute, second] = self.clock.map(|n| n.max(0));
+        let month = self.month + 1;
+        let day = self.day;
+        // Date selects the Gregorian calendar by input year. Use the
+        // next equivalent Gregorian year to avoid the ISO helper's
+        // October 1582 cutover, then move back one 400-year cycle.
+        let cutover = year == 1582;
+        if cutover {
+            year += 400;
+        }
+        let iso = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z");
+        let mut millis = FastqToSam::parse_date(&iso).ok()?.getTime();
+        if cutover {
+            millis -= 146_097 * 86_400_000;
+        }
+        if self.minutes_west == -1 {
+            Some(IlluminaBasecallsToSam::local_run_date(millis))
+        } else {
+            Some(millis.wrapping_add(i64::from(self.minutes_west.wrapping_mul(60_000))))
+        }
+    }
+}
+
+fn parse_run_start(input: &str) -> Option<i64> {
+    let mut date = RunDate {
+        year: None,
+        month: -1,
+        day: -1,
+        clock: [-1; 3],
+        minutes_west: -1,
+    };
+    let mut before = 0;
+    let mut it = input.bytes().peekable();
+    while let Some(ch) = it.next() {
+        match ch {
+            0..=b' ' | b',' => continue,
+            b'(' => {
+                let mut depth = 1;
+                for b in it.by_ref() {
+                    if b == b'(' {
+                        depth += 1;
+                    }
+                    if b == b')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            b'/' | b':' | b'-' | b'+' => {
+                before = ch;
+                continue;
+            }
+            b'0'..=b'9' => {
+                let mut n = i32::from(ch - b'0');
+                while let Some(b) = it.next_if(u8::is_ascii_digit) {
+                    n = n.wrapping_mul(10).wrapping_add(i32::from(b - b'0'));
+                }
+                date.number(n, before, it.peek().copied().unwrap_or(0))?;
+            }
+            b'a'..=b'z' | b'A'..=b'Z' => {
+                let start = input.len() - it.len() - 1;
+                while it.next_if(u8::is_ascii_alphabetic).is_some() {}
+                date.word(&input[start..input.len() - it.len()])?;
             }
             _ => return None,
-        });
+        }
+        before = 0;
     }
-    if parts.next().is_some() || !(100..=9999).contains(&year) {
-        return None;
-    }
-    let iso = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z");
-    let millis = FastqToSam::parse_date(&iso).ok()?.getTime();
-    match offset {
-        Some(minutes) => millis.checked_sub(minutes * 60000),
-        None => Some(IlluminaBasecallsToSam::local_run_date(millis)),
-    }
+    date.millis()
 }
 
 // Barclay parses typed arguments and checks required fields before Picard
