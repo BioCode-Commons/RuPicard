@@ -29,6 +29,41 @@ pub fn binomial_coefficient(n: i32, k: i32) -> Result<i64, MathError> {
     Ok(value)
 }
 
+/// CombinatoricsUtils.binomialCoefficientDouble. Preserve the integer-to-double
+/// conversion for n < 67 and the division before each multiplication thereafter.
+pub fn binomial_coefficient_double(n: i32, k: i32) -> Result<f64, MathError> {
+    if n < 0 || k < 0 {
+        return Err(MathError::NegativeCount);
+    }
+    if k > n {
+        return Err(MathError::SampleTooLarge);
+    }
+    let k = k.min(n - k);
+    if k == 0 {
+        return Ok(1.0);
+    }
+    if k == 1 {
+        return Ok(f64::from(n));
+    }
+    if n < 67 {
+        return Ok(binomial_coefficient(n, k)? as f64);
+    }
+    // After symmetry reduction every factor is >= 2, so the product
+    // necessarily overflows binary64 by the 1024th multiplication.
+    if k >= 1024 {
+        return Ok(f64::INFINITY);
+    }
+    Ok(rounded_binomial_product(n, k))
+}
+
+fn rounded_binomial_product(n: i32, k: i32) -> f64 {
+    let mut product = 1.0;
+    for i in 1..=k {
+        product *= f64::from(n - k + i) / f64::from(i);
+    }
+    (product + 0.5).floor()
+}
+
 /// CombinatoricsUtils.binomialCoefficientLog. Keep the integral, rounded
 /// product and log-sum paths distinct at Commons Math's original cutoffs.
 pub fn binomial_coefficient_log(n: i32, k: i32) -> Result<f64, MathError> {
@@ -50,11 +85,7 @@ pub fn binomial_coefficient_log(n: i32, k: i32) -> Result<f64, MathError> {
         return Ok(ln(binomial_coefficient(n, k)? as f64));
     }
     if n < 1030 {
-        let mut product = 1.0;
-        for i in 1..=k {
-            product *= f64::from(n - k + i) / f64::from(i);
-        }
-        return Ok(ln((product + 0.5).floor()));
+        return Ok(ln(rounded_binomial_product(n, k)));
     }
     let mut sum = 0.0;
     for i in n - k + 1..=n {
