@@ -1,15 +1,12 @@
 //! Port of picard/analysis/MergeableMetricBase.java.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions::error;
 use crate::picard::sam::sam_error_metric::{
     base_error_metric::BaseErrorMetric, error_metric::ErrorMetric,
     indel_error_metric::IndelErrorMetric, overlapping_error_metric::OverlappingErrorMetric,
 };
-use rupicard_jdk::java::lang::{
-    double,
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{double, j_str::JStr, throwable::JResult};
 
 /// Only Add and AssertEquals perform work. The other annotations still
 /// matter for validation, including on fields with more than one annotation.
@@ -18,7 +15,6 @@ pub enum MergeRule {
     Missing,
     Add,
     AssertEquals,
-    AddAndAssert,
     Derived,
     Manual,
     Keep,
@@ -46,10 +42,10 @@ impl MergeField {
         }
     }
     fn adds(&self) -> bool {
-        matches!(self.rule, Add | AddAndAssert)
+        matches!(self.rule, Add)
     }
     fn checks(&self) -> bool {
-        matches!(self.rule, AssertEquals | AddAndAssert)
+        matches!(self.rule, AssertEquals)
     }
 }
 #[derive(Debug)]
@@ -80,19 +76,12 @@ pub enum MergeValue {
     Long(i64),
     Float(f32),
     Double(f64),
-    Bool(bool),
     Char(u16),
     Text(JStr),
 }
 const STATE: &str = "java.lang.IllegalStateException";
 const ARG: &str = "java.lang.IllegalArgumentException";
 const NPE: &str = "java.lang.NullPointerException";
-fn error(class: &'static str, message: impl Into<JStr>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
 
 impl MergeValue {
     fn equal(&self, b: &Self) -> bool {
@@ -111,11 +100,10 @@ impl MergeValue {
     fn text(&self) -> JStr {
         match self {
             Self::Null => "null".into(),
-            Self::Bool(v) => v.to_string().into(),
             Self::Char(v) => JStr::from_slice(&[*v]),
             Self::Text(v) => v.clone(),
             Self::Double(v) => double::toString(*v).into(),
-            Self::Float(v) => double::toString(v.to_string().parse().unwrap_or(*v as f64)).into(),
+            Self::Float(v) => double::floatToString(*v).into(),
             Self::Int(v) => v.to_string().into(),
             Self::Long(v) => v.to_string().into(),
             Self::Byte(v) => v.to_string().into(),

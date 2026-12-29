@@ -1,5 +1,8 @@
 //! Native flow yield and cycle histograms from CollectQualityYieldMetricsFlow.java.
-use super::single_pass_sam_program::SinglePassCollector;
+use super::single_pass_sam_program::{
+    self, BatchProgram, Collectors, Plan, SinglePassCollector, SinglePassSamProgram, Totals,
+};
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::{
     cmdline::command_line_program::NativeResult,
     flow::{
@@ -9,14 +12,21 @@ use crate::picard::{
     util::series_stats::SeriesStats,
 };
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMRecord,
+    PackedRecords, RecordUnpacker, SAMFileHeader, SAMRecord,
     metrics::{MetricBase, MetricField, MetricsFile},
     reference::ReferenceSequence,
-    util::{Histogram, IOUtil},
+    util::{
+        Histogram, IOUtil,
+        held_messages::{self, HeldMessage, Hold},
+        parallelism::{self, Ordered},
+    },
 };
-use rupicard_jdk::java::lang::math::round_f64;
+use rupicard_jdk::java::lang::math::{log10, round_f64};
+use std::sync::Arc;
 const BEAN: &str = "picard.analysis.CollectQualityYieldMetricsFlow$QualityYieldMetricsFlow";
 const CYCLE_LENGTH: usize = 4;
+const MIN_QUAL: i64 = 0;
+const MAX_QUAL: i64 = 100;
 #[derive(Default, Debug)]
 pub struct QualityYieldMetricsFlow {
     pub total_reads: i64,
@@ -51,9 +61,12 @@ impl QualityYieldMetricsFlow {
         self.pct_pf_q30_flows = fraction(self.pf_q30_flows);
     }
     pub fn merge(&mut self, other: &dyn std::any::Any) -> NativeResult<&mut Self> {
-        let other = other
-            .downcast_ref::<Self>()
-            .ok_or("Only objects of the same type can be merged")?;
+        let other = other.downcast_ref::<Self>().ok_or_else(|| {
+            exceptions::error(
+                "picard.PicardException",
+                "Only objects of the same type can be merged",
+            )
+        })?;
         self.total_reads = self.total_reads.wrapping_add(other.total_reads);
         self.pf_reads = self.pf_reads.wrapping_add(other.pf_reads);
         self.pf_flows = self.pf_flows.wrapping_add(other.pf_flows);
@@ -67,71 +80,76 @@ impl QualityYieldMetricsFlow {
     }
 }
 struct FlowHistogram {
-    counts: Box<[f64; 101]>,
+    counts: [i64; MAX_QUAL as usize + 1],
     cycles: Vec<SeriesStats>,
 }
 impl FlowHistogram {
     fn new() -> Self {
         Self {
-            counts: Box::new([0.; 101]),
+            counts: [0; MAX_QUAL as usize + 1],
             cycles: Vec::new(),
         }
     }
-    #[inline]
-    fn add_quality(&mut self, q: u8) {
-        // getFlowQualities clamps every result to the inclusive range 0..=100.
-        self.counts[usize::from(q)] += 1.0;
-    }
     fn bins(&self) -> Histogram<i32> {
         let mut bins = Histogram::withLabels("KEY", "QUAL_COUNT");
-        for (q, &n) in self.counts.iter().enumerate() {
-            if n > 0.0 {
-                bins.incrementBy(q as i32, n);
+        for (score, &n) in (0..).zip(&self.counts) {
+            if n != 0 {
+                bins.incrementBy(score, n as f64);
             }
         }
         bins
     }
-}
-// The same probability recurs across many flows. Only reuse a score
-// for an identical binary64 input. A collision just replaces one entry.
-struct FlowScoreCache {
-    bits: [u64; 128],
-    scores: [u8; 128],
-}
-
-impl FlowScoreCache {
-    fn new() -> Self {
-        // Empty slots encode the correct answer for positive zero.
-        Self {
-            bits: [0; 128],
-            scores: [100; 128],
+    /// Adds the scores of a read, and those of each cycle to the cycle in the order of the flows.
+    fn add(&mut self, scores: &[u8], reverse: bool) {
+        for &q in scores {
+            self.counts[usize::from(q)] += 1;
+        }
+        let count = scores.len().div_ceil(CYCLE_LENGTH);
+        if self.cycles.len() < count {
+            self.cycles.resize_with(count, SeriesStats::new);
+        }
+        for (cycle, scores) in scores.chunks(CYCLE_LENGTH).enumerate() {
+            let sum: i32 = scores.iter().map(|&q| i32::from(q)).sum();
+            let id = if reverse { count - 1 - cycle } else { cycle };
+            self.cycles[id].add(f64::from(sum) / scores.len() as f64);
         }
     }
-
-    #[inline]
-    fn score(&mut self, p: f64) -> u8 {
-        let bits = p.to_bits();
-        let i = (((bits >> 41) ^ (bits >> 50) ^ (bits >> 32)) & 127) as usize;
-        if self.bits[i] != bits {
-            let score = if p == 0. {
-                100
-            } else {
-                round_f64(-10. * p.log10()).clamp(0, 100) as u8
-            };
-            self.bits[i] = bits;
-            self.scores[i] = score;
-        }
-        self.scores[i]
-    }
 }
-
 pub struct QualityYieldMetricsCollectorFlow {
     secondary: bool,
     supplementary: bool,
     args: FlowBasedArgumentCollection,
     metrics: QualityYieldMetricsFlow,
     hist: Option<FlowHistogram>,
-    scores: Box<FlowScoreCache>,
+    // In a job, the scores of each read and whether it is reversed. The caller adds them to the
+    // histogram, as a sum of thirds depends on the order.
+    reads: Option<Vec<(Vec<u8>, bool)>>,
+    small_matrices: bool,
+    warnings: Option<Vec<String>>,
+    scores: Box<Scores>,
+}
+// Equivalence: EQP-FLOW-SCORES
+/// The scores of error probabilities. Most flows have one of a few.
+struct Scores([(u64, u8); 1024]);
+impl Scores {
+    fn of(&mut self, p: f64, warn: impl FnOnce(String) -> NativeResult<()>) -> NativeResult<u8> {
+        if p == 0. {
+            warn("zero errorProb on".into())?;
+            return Ok(MAX_QUAL as u8);
+        }
+        let bits = p.to_bits();
+        let slot = &mut self.0[(bits.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54) as usize];
+        if slot.0 != bits {
+            let q = round_f64(-10. * log10(p));
+            let score = q.clamp(MIN_QUAL, MAX_QUAL);
+            if q != score {
+                warn(format!("qual {q} is out of range on"))?;
+                return Ok(score as u8);
+            }
+            *slot = (bits, score as u8);
+        }
+        Ok(slot.1)
+    }
 }
 #[allow(non_snake_case)]
 impl QualityYieldMetricsCollectorFlow {
@@ -142,7 +160,10 @@ impl QualityYieldMetricsCollectorFlow {
             args,
             metrics: QualityYieldMetricsFlow::new(),
             hist: None,
-            scores: Box::new(FlowScoreCache::new()),
+            reads: None,
+            small_matrices: false,
+            warnings: None,
+            scores: Box::new(Scores([(0, 0); 1024])),
         }
     }
     pub fn acceptRecord(
@@ -162,79 +183,68 @@ impl QualityYieldMetricsCollectorFlow {
             return Ok(());
         }
         let info = FlowBasedKeyCodec::getReadGroupInfo(
-            rec.getHeader()
-                .ok_or("NullPointerException: record header is null")?,
+            rec.getHeader().ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "record header is null")
+            })?,
             rec,
         )?;
         if !info.is_flow_platform {
-            return Err("Reads should originate from a flow based platform".into());
+            return Err(exceptions::error(
+                "picard.PicardException",
+                "Reads should originate from a flow based platform",
+            )
+            .into());
         }
         let read = FlowBasedRead::new(rec, info.flow_order.as_deref(), info.max_class, self.args)?;
         m.pf_reads = m.pf_reads.wrapping_add(1);
         m.pf_flows = m.pf_flows.wrapping_add(i64::from(read.getNFlows()));
-        let quals = Self::getFlowQualities(&read, &mut self.scores)?;
+        let quals = Self::getFlowQualities(&read, rec, &mut self.warnings, &mut self.scores)?;
         for &q in &quals {
             m.pf_q20_equivalent_yield = m.pf_q20_equivalent_yield.wrapping_add(i64::from(q));
             m.pf_q20_flows = m.pf_q20_flows.wrapping_add(i64::from(q >= 20));
             m.pf_q30_flows = m.pf_q30_flows.wrapping_add(i64::from(q >= 30));
         }
-        if let Some(hist) = &mut self.hist {
-            let count = ((quals.len() as f32 / CYCLE_LENGTH as f32).ceil()) as usize;
+        if self.hist.is_some() || self.reads.is_some() {
+            let count = (quals.len() as f32 / CYCLE_LENGTH as f32).ceil() as usize;
             if count < quals.len().div_ceil(CYCLE_LENGTH) {
-                return Err("ArrayIndexOutOfBoundsException: cycle".into());
+                return Err(exceptions::without_message(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                )
+                .into());
             }
-            while hist.cycles.len() < count {
-                hist.cycles.push(SeriesStats::new());
-            }
-            for cycle in 0..count {
-                let start = (cycle * CYCLE_LENGTH).min(quals.len());
-                let scores = &quals[start..(start + CYCLE_LENGTH).min(quals.len())];
-                let mut sum = 0i32;
-                for &q in scores {
-                    hist.add_quality(q);
-                    sum += i32::from(q);
-                }
-                let id = if rec.getReadNegativeStrandFlag() {
-                    count - 1 - cycle
-                } else {
-                    cycle
-                };
-                hist.cycles[id].add(f64::from(sum) / scores.len() as f64);
-            }
+        }
+        let reverse = rec.getReadNegativeStrandFlag();
+        if let Some(hist) = &mut self.hist {
+            hist.add(&quals, reverse);
+        } else if let Some(reads) = &mut self.reads {
+            reads.push((quals, reverse));
         }
         Ok(())
     }
     fn getFlowQualities(
         read: &FlowBasedRead<'_>,
-        scores: &mut FlowScoreCache,
+        record: &SAMRecord,
+        warnings: &mut Option<Vec<String>>,
+        scores: &mut Scores,
     ) -> NativeResult<Vec<u8>> {
-        Ok(Self::computeErrorProb(read)?
-            .into_iter()
-            .map(|p| scores.score(p))
-            .collect())
-    }
-    fn computeErrorProb(read: &FlowBasedRead<'_>) -> NativeResult<Vec<f64>> {
-        let mut result = Vec::with_capacity(read.getKey().len());
-        for (i, &key) in read.getKey().iter().enumerate() {
-            let row = read.probability_row(i as i32)?;
-            result.push(Self::row_error(row, key));
-        }
-        Ok(result)
-    }
-    #[inline]
-    fn row_error(row: &[f64], key: i32) -> f64 {
-        // Deliberately preserve getProb's NaN handling and ascending order.
-        let clip = |p: f64| if p <= 1.0 { p } else { 1.0 };
-        let called = if key < 0 {
-            0.0
-        } else {
-            clip(row[(key as usize).min(row.len() - 1)])
+        // Neither of the two happens with a proper read.
+        let mut warn = |text: String| -> NativeResult<()> {
+            let name = record.tryGetReadName()?.unwrap_or("null");
+            if let Some(messages) = warnings {
+                messages.push(format!("{name}: {text}"));
+            } else {
+                lifecycle::log("CollectQualityYieldMetricsFlow").warn([name, ": ", &text]);
+            }
+            Ok(())
         };
-        let mut sum = 0.0;
-        for &p in row {
-            sum += clip(p);
-        }
-        1.0 - called / sum
+        Self::computeErrorProb(read)
+            .enumerate()
+            .map(|(flow, p)| scores.of(p, |text| warn(format!("{text} flow: {flow}"))))
+            .collect()
+    }
+    fn computeErrorProb(read: &FlowBasedRead<'_>) -> impl Iterator<Item = f64> {
+        let (sums, called) = read.sums_and_called();
+        sums.into_iter().zip(called).map(|(sum, p)| 1. - p / sum)
     }
     pub fn finish(&mut self) {
         self.metrics.pf_q20_equivalent_yield /= 20;
@@ -294,18 +304,65 @@ pub struct CollectQualityYieldMetricsFlow<'a> {
     pub histogram: bool,
     pub collector: Option<QualityYieldMetricsCollectorFlow>,
 }
+impl BatchProgram for CollectQualityYieldMetricsFlow<'_> {
+    // Equivalence: EQP-METRIC-BATCHES
+    fn plan(&mut self, _reference: Option<&Arc<ReferenceSequence>>) -> Option<Plan> {
+        let mut local =
+            QualityYieldMetricsCollectorFlow::new(self.secondary, self.supplementary, self.args);
+        local.reads = self.histogram.then(Vec::new);
+        Some(Plan::new(
+            move || Ok(local),
+            |c, r| c.acceptRecord(r, None),
+            |c| Totals::Flow(c.metrics, c.reads.unwrap_or_default()),
+        ))
+    }
+    // Equivalence: EQP-METRIC-BATCHES
+    fn merge(&mut self, counts: single_pass_sam_program::Counts) -> NativeResult<()> {
+        let Totals::Flow(metrics, reads) = counts.0 else {
+            unreachable!("plan and owner agree")
+        };
+        let c = self.collector.as_mut().expect("set up");
+        c.metrics.merge(&metrics)?;
+        if let Some(hist) = &mut c.hist {
+            reads
+                .iter()
+                .for_each(|(scores, reverse)| hist.add(scores, *reverse));
+        }
+        Ok(())
+    }
+}
 #[allow(non_snake_case)]
 impl SinglePassCollector for CollectQualityYieldMetricsFlow<'_> {
+    fn batch_program(&mut self) -> Option<&mut dyn BatchProgram> {
+        let small = self.collector.as_ref()?.small_matrices;
+        small.then_some(self)
+    }
     fn usesNoRefReads(&self) -> bool {
         true
     }
-    fn setup(&mut self, _header: &SAMFileHeader, _input: &str) -> NativeResult<()> {
+    fn onlyReads(&self) -> bool {
+        true
+    }
+    fn setup(&mut self, header: &SAMFileHeader, _input: &str) -> NativeResult<()> {
         IOUtil::assertFileIsWritable(self.output)?;
         let mut c =
             QualityYieldMetricsCollectorFlow::new(self.secondary, self.supplementary, self.args);
-        if self.histogram {
-            c.hist = Some(FlowHistogram::new());
-        }
+        c.hist = self.histogram.then(FlowHistogram::new);
+        // Do not multiply a large matrix by the number of workers.
+        // Leave actual header validation to the first eligible read.
+        c.small_matrices = header.getReadGroups().iter().all(|group| {
+            group.getFlowOrder().is_none_or(|order| {
+                // Some headers spell out all cycles. An exact repeat
+                // has the same bound on the gap between two occurrences
+                // of a base. The codec still receives the full order.
+                let order = order.as_bytes();
+                order.len() <= 8
+                    || (order.len().is_multiple_of(CYCLE_LENGTH)
+                        && order[CYCLE_LENGTH..] == order[..order.len() - CYCLE_LENGTH])
+            }) && group
+                .getAttribute(FlowBasedRead::MAX_CLASS_READ_GROUP_TAG)
+                .is_none_or(|s| s.parse::<u32>().is_ok_and(|v| v <= 32))
+        });
         self.collector = Some(c);
         Ok(())
     }
@@ -327,112 +384,312 @@ impl SinglePassCollector for CollectQualityYieldMetricsFlow<'_> {
             self.headers.addHistogram(hist.bins());
             c.addHistograms(&mut self.headers);
         }
-        Ok(self.headers.writeFile(self.output)?)
+        Ok(self
+            .headers
+            .writeFile(self.output)
+            .map_err(|e| exceptions::metrics_file(self.output, e))?)
+    }
+}
+
+// Equivalence: EQP-FLOW-BATCHES
+// A collector of the single-pass driver. Only the additive counters can
+// be merged this way. Keep the ordered floating-point histograms serial.
+struct FlowJobs<'a, 'b> {
+    output: &'a mut CollectQualityYieldMetricsFlow<'b>,
+    input: PackedRecords,
+    jobs: Ordered<Counts>,
+    held: Option<Hold>,
+    failed: bool,
+    bases: usize,
+    #[cfg(test)]
+    batched: usize,
+}
+struct Counts {
+    metrics: QualityYieldMetricsFlow,
+    warnings: Vec<String>,
+    error: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+impl CollectQualityYieldMetricsFlow<'_> {
+    pub fn run(&mut self, scan: &SinglePassSamProgram<'_>) -> NativeResult<()> {
+        if self.histogram
+            || parallelism::threads() == 1
+            || scan.io.policy == "LENIENT"
+            || !std::path::Path::new(scan.input).is_file()
+            || !scan.input.ends_with(".sam")
+        {
+            return scan.doWork(self);
+        }
+        scan.makeItSo(&mut FlowJobs {
+            output: self,
+            input: PackedRecords::new(),
+            jobs: Ordered::new(),
+            held: None,
+            failed: false,
+            bases: 0,
+            #[cfg(test)]
+            batched: 0,
+        })
+    }
+}
+
+impl FlowJobs<'_, '_> {
+    fn take(&mut self) -> NativeResult<()> {
+        if let Some(result) = self.jobs.take() {
+            for warning in result.warnings {
+                if let Some(line) = lifecycle::log("CollectQualityYieldMetricsFlow").message(
+                    ruhtsjdk::htsjdk::samtools::util::LogLevel::WARNING,
+                    [warning],
+                ) {
+                    line.print()
+                }
+            }
+            if let Some(error) = result.error {
+                self.failed = true;
+                return Err(error);
+            }
+            self.output
+                .collector
+                .as_mut()
+                .expect("setup")
+                .metrics
+                .merge(&result.metrics)?;
+        }
+        Ok(())
+    }
+    // Equivalence: EQP-FLOW-BATCHES
+    fn submit(&mut self) -> NativeResult<()> {
+        if self.input.is_empty() {
+            return Ok(());
+        }
+        if self.jobs.len() >= parallelism::threads().min(6) {
+            self.take()?
+        }
+        let batch = std::mem::take(&mut self.input);
+        self.bases = 0;
+        #[cfg(test)]
+        {
+            self.batched += batch.len();
+        }
+        let (secondary, supplementary, args) = (
+            self.output.secondary,
+            self.output.supplementary,
+            self.output.args,
+        );
+        self.jobs.submit(move || {
+            let mut local = QualityYieldMetricsCollectorFlow::new(secondary, supplementary, args);
+            local.warnings = Some(Vec::new());
+            let mut unpacker = RecordUnpacker::new();
+            let result = (0..batch.len())
+                .try_for_each(|i| local.acceptRecord(unpacker.unpack(&batch, i), None));
+            let error = result
+                .err()
+                .map(|e| -> Box<dyn std::error::Error + Send + Sync> {
+                    match exceptions::throwable(&*e) {
+                        Some(t) => t.into(),
+                        None => e.to_string().into(),
+                    }
+                });
+            Counts {
+                metrics: local.metrics,
+                warnings: local.warnings.unwrap_or_default(),
+                error,
+            }
+        });
+        Ok(())
+    }
+    fn drain(&mut self) -> NativeResult<()> {
+        self.submit()?;
+        while !self.jobs.is_empty() {
+            self.take()?
+        }
+        Ok(())
+    }
+    // Reader and progress lines are barriers. Issue them only after
+    // preceding collectors and their warnings, or discard on failure.
+    fn messages(&mut self, ending: bool) -> NativeResult<()> {
+        let messages = self.held.as_ref().map(Hold::take).unwrap_or_default();
+        if ending || !messages.is_empty() {
+            self.drain()?;
+            let warnings = self.held.as_ref().map(Hold::take).unwrap_or_default();
+            warnings
+                .into_iter()
+                .chain(messages)
+                .for_each(HeldMessage::print);
+        }
+        Ok(())
+    }
+}
+impl Collectors for FlowJobs<'_, '_> {
+    fn setup(&mut self, header: &Arc<SAMFileHeader>, input: &str) -> NativeResult<bool> {
+        self.output.setup(header, input)?;
+        self.held = Some(held_messages::hold());
+        Ok(true)
+    }
+    fn accept(&mut self, r: SAMRecord, reference: Option<&ReferenceSequence>) -> NativeResult<()> {
+        self.messages(false)?;
+        let bases = r.getReadLength();
+        let collector = self.output.collector.as_ref();
+        if !collector.expect("setup").small_matrices
+            || !(1..=4096).contains(&bases)
+            || r.checkReadName().is_err()
+            || !self.input.push(&r)
+        {
+            self.drain()?;
+            return self.output.acceptRead(&r, reference);
+        }
+        self.bases += bases as usize;
+        if self.input.len() >= if cfg!(test) { 7 } else { 128 } || self.bases >= 8192 {
+            self.submit()?
+        }
+        Ok(())
+    }
+    fn complete(&mut self) -> NativeResult<()> {
+        if self.failed {
+            return Ok(());
+        }
+        self.messages(true)?;
+        self.held = None;
+        Ok(())
+    }
+    fn finish(&mut self) -> NativeResult<()> {
+        self.output.finish()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FlowHistogram, FlowScoreCache, round_f64};
+    use super::*;
+    use crate::helpers::bam_projection::tests::{Random, directory, to_bam};
+    use std::fmt::Write;
 
     #[test]
-    fn cached_flow_scores_are_exact_for_repeated_and_colliding_values() {
-        let mut cache = FlowScoreCache::new();
-        let mut check = |p: f64| {
-            let expected = if p == 0. {
-                100
-            } else {
-                round_f64(-10. * p.log10()).clamp(0, 100) as u8
+    fn batches_give_the_metrics_and_the_error_of_a_single_collector() {
+        let directory = directory("flow-yield");
+        let path = |name: &str| directory.join(name).to_string_lossy().into_owned();
+        let (input, output) = (path("reads.sam"), path("metrics.txt"));
+        let mut random = Random(5);
+        let mut failed = 0;
+        for round in 0..60 {
+            let mut text = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n".to_owned();
+            text += "@RG\tID:a\tSM:s\tPL:ULTIMA\tFO:TGCA\tmc:12\n";
+            text += "@RG\tID:b\tSM:s\tPL:ULTIMA\tFO:TGCATGCATGCA\tmc:8\n";
+            text += "@RG\tID:c\tSM:s\tPL:ILLUMINA\n";
+            let reads = random.below(300);
+            // In some rounds one read or two have no flows.
+            let bad =
+                [round % 4 == 3, round % 8 == 7].map(|b| b.then(|| random.below(reads.max(1))));
+            for i in 0..reads {
+                let group = if bad.contains(&Some(i)) {
+                    "c"
+                } else {
+                    ["a", "b"][random.below(2) as usize]
+                };
+                let flags = [0, 0, 0, 16, 256, 512, 2048][random.below(7) as usize];
+                let (mut bases, mut errors) = (String::new(), String::new());
+                for _ in 0..1 + random.below(40) {
+                    let base = b"ACGT"[random.below(4) as usize] as char;
+                    for _ in 0..1 + random.below(4) {
+                        bases.push(base);
+                        write!(errors, ",{}", random.below(3) as i32 - 1).unwrap();
+                    }
+                }
+                let quality = "5".repeat(bases.len());
+                writeln!(
+                    text,
+                    "r{i}\t{flags}\tchr1\t{}\t9\t{}M\t*\t0\t0\t{bases}\t{quality}\tRG:Z:{group}\ttp:B:c{errors}",
+                    i + 1,
+                    bases.len()
+                )
+                .unwrap();
+            }
+            std::fs::write(&input, text).unwrap();
+            let bam = to_bam(std::path::Path::new(&input));
+            let run = |input: &str, histogram: bool, batches: bool| {
+                let scan = SinglePassSamProgram {
+                    input,
+                    io: Default::default(),
+                    assume_sorted: true,
+                    stop_after: 0,
+                };
+                let mut command = CollectQualityYieldMetricsFlow {
+                    output: &output,
+                    headers: MetricsFile::new(),
+                    args: FlowBasedArgumentCollection::new(),
+                    secondary: round % 2 == 0,
+                    supplementary: round % 3 == 0,
+                    histogram,
+                    collector: None,
+                };
+                let result = if batches {
+                    let mut jobs = FlowJobs {
+                        output: &mut command,
+                        input: PackedRecords::new(),
+                        jobs: Ordered::new(),
+                        held: None,
+                        failed: false,
+                        bases: 0,
+                        batched: 0,
+                    };
+                    let result = scan.makeItSo(&mut jobs);
+                    assert!(result.is_err() || jobs.batched == reads as usize);
+                    result
+                } else {
+                    scan.doWork(&mut command)
+                };
+                result.map_err(|e| e.to_string())?;
+                std::fs::read_to_string(&output).map_err(|e| e.to_string())
             };
-            assert_eq!(cache.score(p), expected);
-            assert_eq!(cache.score(p), expected);
-        };
-        for p in [
-            0.0,
-            -0.0,
-            1.0,
-            -1.0,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NAN,
-            f64::from_bits(1),
-        ] {
-            check(p);
-        }
-        for q in 0..=120 {
-            let center = 10f64.powf(-(f64::from(q) + 0.5) / 10.);
-            for v in [center.next_down(), center, center.next_up()] {
-                check(v);
-            }
-        }
-        for i in 0..=65536 {
-            check(f64::from(i) / 65536.);
-        }
-        check(0.0);
-    }
-
-    use ruhtsjdk::htsjdk::samtools::util::Histogram;
-
-    #[test]
-    fn sparse_flow_quality_counts_match_histogram() {
-        let mut hist = FlowHistogram::new();
-        let mut expected = Histogram::withLabels("KEY", "QUAL_COUNT");
-        assert!(hist.bins().isEmpty());
-        for range in [
-            vec![0, 100, 0, 75, 25, 100],
-            (0..=100).cycle().take(1030).collect(),
-        ] {
-            for q in range {
-                hist.add_quality(q);
-                expected.incrementBy(i32::from(q), 1.);
-            }
-            let actual = hist.bins();
-            assert_eq!(actual.getValueLabel(), expected.getValueLabel());
-            assert!(actual.keySet().eq(expected.keySet()));
-            for key in actual.keySet() {
+            let expected = run(&input, false, false);
+            failed += usize::from(expected.is_err());
+            assert_eq!(run(&input, false, true), expected, "{round}");
+            // The jobs of a BAM file, and the histogram in the order of the file
+            for histogram in [false, true] {
+                let expected = run(&input, histogram, false);
                 assert_eq!(
-                    actual.get(key).unwrap().getValue(),
-                    expected.get(key).unwrap().getValue()
+                    run(bam.to_str().unwrap(), histogram, false),
+                    expected,
+                    "{round}"
                 );
             }
         }
+        std::fs::remove_dir_all(directory).unwrap();
+        assert!((5..30).contains(&failed), "{failed}");
     }
-    use super::QualityYieldMetricsCollectorFlow as Collector;
+
     #[test]
-    fn flow_error_rows_keep_clipping_and_sum_order() {
-        let numbers = [
-            0.0,
-            -0.0,
-            1e-22,
-            1e-12,
-            0.05,
-            0.1,
-            0.6,
-            1.0,
-            1.1,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
+    fn scores_that_are_kept_are_those_of_the_formula() {
+        let mut random = Random(9);
+        let mut kept = Scores([(0, 0); 1024]);
+        let mut seen: Vec<f64> = (0..4000)
+            .map(|_| f64::from(random.below(5000)) / 4990. - 1e-4)
+            .collect();
+        seen.extend([
+            0.,
+            -0.,
+            1.,
+            1. - 1e-16,
+            1e-10,
+            1e-11,
             f64::NAN,
-        ];
-        for width in [1, 2, 5, 12, 13, 14, 17, 32, 65] {
-            for first in 0..numbers.len() {
-                let row: Vec<_> = (0..width)
-                    .map(|i| numbers[(first + i) % numbers.len()])
-                    .collect();
-                for key in -1..=width as i32 + 1 {
-                    let mut called = 0.0;
-                    let mut sum = 0.0;
-                    for (i, &raw) in row.iter().enumerate() {
-                        let prob = if raw <= 1.0 { raw } else { 1.0 };
-                        sum += prob;
-                        if i as i32 == key.min(width as i32 - 1) {
-                            called = prob;
-                        }
-                    }
-                    let want = 1.0 - called / sum;
-                    let got = Collector::row_error(&row, key);
-                    assert!(got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()));
-                }
+            f64::INFINITY,
+        ]);
+        for _ in 0..3 {
+            for &p in &seen {
+                let score = round_f64(-10. * log10(p));
+                let expected = if p == 0. {
+                    (100, vec!["zero errorProb on".to_owned()])
+                } else if (0..=100).contains(&score) {
+                    (score as u8, vec![])
+                } else {
+                    let text = format!("qual {score} is out of range on");
+                    (score.clamp(0, 100) as u8, vec![text])
+                };
+                let mut warnings = Vec::new();
+                let found = kept.of(p, |text| {
+                    warnings.push(text);
+                    Ok(())
+                });
+                assert_eq!((found.unwrap(), warnings), expected, "{p}");
             }
         }
     }

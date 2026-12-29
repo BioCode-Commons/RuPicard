@@ -2,8 +2,9 @@
 #![allow(non_snake_case)]
 
 use super::sex::Sex;
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
-use ruhtsjdk::htsjdk::samtools::util::{IOUtil, Log};
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use rupicard_jdk::java::lang::{double::parseDouble, integer::parseInt, j_str::JStr};
 use std::{collections::BTreeMap, fmt, io::Write, path::Path};
 
@@ -73,32 +74,15 @@ impl PedFile {
         self.people.values()
     }
 
-    pub fn into_values(self) -> impl DoubleEndedIterator<Item = PedTrio> + ExactSizeIterator {
-        self.people.into_values()
-    }
-
-    pub fn get(&self, individual: &str) -> Option<&PedTrio> {
-        self.people.get(&JStr::from(individual))
-    }
-
-    pub fn len(&self) -> usize {
-        self.people.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.people.is_empty()
-    }
-
     pub fn write(&self, file: impl AsRef<Path>) -> NativeResult<()> {
         let file = file.as_ref();
-        IOUtil::assertFileIsWritable(file).map_err(|e| format!("{}: {e}", e.className()))?;
-        let mut out = IOUtil::openFileForBufferedWriting(file)
-            .map_err(|e| format!("{}: {e}", e.className()))?;
+        IOUtil::assertFileIsWritable(file)?;
+        let mut out = IOUtil::openFileForBufferedWriting(file)?;
         let error = |_: std::io::Error| {
-            let path = std::path::absolute(file).unwrap_or_else(|_| file.to_owned());
-            format!(
-                "htsjdk.samtools.util.RuntimeIOException: IOException while writing to file {}",
-                path.display()
+            let path = IOUtil::absolutePath(file).unwrap_or_else(|_| file.to_owned());
+            exceptions::error(
+                "htsjdk.samtools.util.RuntimeIOException",
+                format!("IOException while writing to file {}", path.display()),
             )
         };
         for trio in self.values() {
@@ -122,10 +106,10 @@ impl PedFile {
     pub fn fromFile(file: impl AsRef<Path>, is_tab_mode: bool) -> NativeResult<Self> {
         let mut ped = Self::new(is_tab_mode);
         let file = file.as_ref();
-        IOUtil::assertFileIsReadable(file).map_err(|e| format!("{}: {e}", e.className()))?;
-        let log = Log::getInstance("picard.pedigree.PedFile");
-        for line in IOUtil::readLines(file).map_err(|e| format!("{}: {e}", e.className()))? {
-            let line = line.map_err(|e| format!("{}: {e}", e.className()))?;
+        IOUtil::assertFileIsReadable(file)?;
+        let log = crate::helpers::lifecycle::log("picard.pedigree.PedFile");
+        for line in IOUtil::readLines(file)? {
+            let line = line?;
             let fields = ped.split(&line);
             let [family, child, father, mother, code, pheno] = fields.as_slice() else {
                 log.error([
@@ -209,8 +193,9 @@ impl PedTrio {
                 } else {
                     "whitespace"
                 };
-                return Err(format!(
-                    "java.lang.IllegalArgumentException: {label} cannot contain {delimiter}: [{id}]"
+                return Err(exceptions::error(
+                    "java.lang.IllegalArgumentException",
+                    format!("{label} cannot contain {delimiter}: [{id}]"),
                 )
                 .into());
             }

@@ -25,29 +25,22 @@
  */
 
 use super::{
-    abstract_wgs_metrics_collector::{WgsIntervals, bounds, error, null},
+    abstract_wgs_metrics_collector::WgsIntervals,
     mergeable_metric_base::{
         MergeClass, MergeField, MergeRule, MergeSource, MergeValue, MergeableMetricBase,
     },
+    theoretical_sensitivity::TheoreticalSensitivity,
 };
+use crate::helpers::exceptions::{bounds, error, illegal_argument, null, picard_error};
 use ruhtsjdk::htsjdk::samtools::{
     metrics::{MetricBase, MetricField},
     util::{Histogram, IntervalList, QualityUtil},
 };
-use rupicard_jdk::java::{
-    lang::throwable::{JResult, JavaException},
-    util::random::Random,
-};
+use rupicard_jdk::java::lang::throwable::JResult;
 
 const LOG_ODDS_THRESHOLD: f64 = 3.0;
 const CLASS: &str = "picard.analysis.WgsMetrics";
 const NEED_DEPTH: &str = "Depth histogram is required when deriving metrics.";
-fn picard(msg: &str) -> JavaException {
-    error("picard.PicardException", msg)
-}
-fn invalid(msg: String) -> JavaException {
-    error("java.lang.IllegalArgumentException", msg)
-}
 
 #[derive(Default)]
 pub struct WgsMetrics {
@@ -116,7 +109,7 @@ impl WgsMetrics {
         unfilteredBaseQHistogram: Option<Histogram<i32>>,
         theoreticalHetSensitivitySampleSize: i32,
     ) -> JResult<Self> {
-        let intervals=intervals.ok_or_else(||null("Cannot invoke \"htsjdk.samtools.util.IntervalList.uniqued()\" because \"intervals\" is null"))?.borrow().uniqued().map_err(invalid)?;
+        let intervals=intervals.ok_or_else(||null("Cannot invoke \"htsjdk.samtools.util.IntervalList.uniqued()\" because \"intervals\" is null"))?.borrow().uniqued().map_err(illegal_argument)?;
         let mut metrics = Self {
             intervals: Some(intervals),
             highQualityDepthHistogram,
@@ -183,21 +176,21 @@ impl WgsMetrics {
             &self.unfilteredDepthHistogram,
             &other.unfilteredDepthHistogram,
         ) else {
-            return Err(picard(NEED_DEPTH));
+            return Err(picard_error(NEED_DEPTH));
         };
         let mine=self.intervals.as_mut().ok_or_else(||null("Cannot invoke \"htsjdk.samtools.util.IntervalList.getBaseCount()\" because \"this.intervals\" is null"))?;
         let theirs=other.intervals.as_ref().ok_or_else(||null("Cannot invoke \"htsjdk.samtools.util.IntervalList.getBaseCount()\" because \"otherMetric.intervals\" is null"))?;
         let territory = mine.getBaseCount().wrapping_add(theirs.getBaseCount());
         mine.addall(theirs.getIntervals().iter().cloned())
-            .map_err(invalid)?;
-        *mine = mine.uniqued().map_err(invalid)?;
+            .map_err(illegal_argument)?;
+        *mine = mine.uniqued().map_err(illegal_argument)?;
         if mine.getBaseCount() != territory {
-            return Err(picard(
+            return Err(picard_error(
                 "Trying to merge WgsMetrics calculated on intervals that overlap.",
             ));
         }
-        let a = high.getSum().map_err(invalid)? as i64;
-        let b = otherHigh.getSum().map_err(invalid)? as i64;
+        let a = high.getSum().map_err(illegal_argument)? as i64;
+        let b = otherHigh.getSum().map_err(illegal_argument)? as i64;
         let total = a.wrapping_add(b);
         let left = (a as f64 / (1.0 - self.PCT_EXC_TOTAL)) as i64;
         let right = (b as f64 / (1.0 - other.PCT_EXC_TOTAL)) as i64;
@@ -235,11 +228,11 @@ impl WgsMetrics {
             &self.highQualityDepthHistogram,
             &self.unfilteredDepthHistogram,
         ) else {
-            return Err(picard(NEED_DEPTH));
+            return Err(picard_error(NEED_DEPTH));
         };
         if self.unfilteredBaseQHistogram.is_some() && self.theoreticalHetSensitivitySampleSize <= 0
         {
-            return Err(picard(
+            return Err(picard_error(
                 "Sample size is required when a baseQ histogram is given when deriving metrics.",
             ));
         }
@@ -265,10 +258,12 @@ impl WgsMetrics {
             *d = (*d as f64 + bin.getValue()) as i64;
         }
         self.GENOME_TERRITORY = high.getSumOfValues() as i64;
-        self.MEAN_COVERAGE = high.getMean().map_err(invalid)?;
-        self.SD_COVERAGE = high.getStandardDeviation().map_err(invalid)?;
-        self.MEDIAN_COVERAGE = high.getMedian().map_err(invalid)?;
-        self.MAD_COVERAGE = high.getMedianAbsoluteDeviation().map_err(invalid)?;
+        self.MEAN_COVERAGE = high.getMean().map_err(illegal_argument)?;
+        self.SD_COVERAGE = high.getStandardDeviation().map_err(illegal_argument)?;
+        self.MEDIAN_COVERAGE = high.getMedian().map_err(illegal_argument)?;
+        self.MAD_COVERAGE = high
+            .getMedianAbsoluteDeviation()
+            .map_err(illegal_argument)?;
         let pct = |n: usize| {
             array.iter().skip(n).copied().fold(0_i64, i64::wrapping_add) as f64
                 / self.GENOME_TERRITORY as f64
@@ -289,21 +284,21 @@ impl WgsMetrics {
         self.PCT_100X = pct(100);
         if high.getCount() > 0.0 {
             self.FOLD_80_BASE_PENALTY =
-                self.MEAN_COVERAGE / high.getPercentile(0.2).map_err(invalid)?;
+                self.MEAN_COVERAGE / high.getPercentile(0.2).map_err(illegal_argument)?;
             self.FOLD_90_BASE_PENALTY =
-                self.MEAN_COVERAGE / high.getPercentile(0.1).map_err(invalid)?;
+                self.MEAN_COVERAGE / high.getPercentile(0.1).map_err(illegal_argument)?;
             self.FOLD_95_BASE_PENALTY =
-                self.MEAN_COVERAGE / high.getPercentile(0.05).map_err(invalid)?;
+                self.MEAN_COVERAGE / high.getPercentile(0.05).map_err(illegal_argument)?;
         } else {
             self.FOLD_80_BASE_PENALTY = 0.0;
             self.FOLD_90_BASE_PENALTY = 0.0;
             self.FOLD_95_BASE_PENALTY = 0.0;
         }
         if let Some(q) = &self.unfilteredBaseQHistogram {
-            self.HET_SNP_SENSITIVITY = het_snp_sensitivity(
-                depth,
-                q,
-                self.theoreticalHetSensitivitySampleSize as usize,
+            self.HET_SNP_SENSITIVITY = TheoreticalSensitivity::hetSNPSensitivity(
+                &TheoreticalSensitivity::normalizeHistogram(Some(depth))?,
+                &TheoreticalSensitivity::normalizeHistogram(Some(q))?,
+                self.theoreticalHetSensitivitySampleSize,
                 LOG_ODDS_THRESHOLD,
             )?;
             self.HET_SNP_Q = f64::from(QualityUtil::getPhredScoreFromErrorProbability(
@@ -430,73 +425,4 @@ impl MergeableMetricBase for WgsMetrics {
     fn calculateDerivedFields(&mut self) -> JResult<()> {
         WgsMetrics::calculate_derived_fields(self)
     }
-}
-
-// Histogram indices, summation order and all 600 possible rejection draws
-// follow TheoreticalSensitivity for the Java HET SNP calculation.
-fn normalized(h: &Histogram<i32>) -> Vec<f64> {
-    let sum = h.getSumOfValues();
-    (0..h.size())
-        .map(|i| h.get(&i).map_or(0.0, |v| v.getValue() / sum))
-        .collect()
-}
-fn het_snp_sensitivity(
-    depth: &Histogram<i32>,
-    quality: &Histogram<i32>,
-    samples: usize,
-    log_odds: f64,
-) -> JResult<f64> {
-    let distribution = normalized(depth);
-    let n = distribution.len().min(1001);
-    let mut weights = normalized(quality);
-    let mut max = *weights.first().ok_or_else(|| bounds(0, 0))?;
-    for &v in &weights {
-        if v > max {
-            max = v
-        }
-    }
-    if max == 0.0 {
-        return Err(picard("Quality score distribution is empty."));
-    }
-    weights.iter_mut().for_each(|v| *v /= max);
-    let empty = weights.iter().all(|w| w.is_nan());
-    let mut rng = Random::new(51);
-    let mut draw = || {
-        if !empty {
-            for _ in 0..600 {
-                let index = (weights.len() as f64 * rng.nextDouble()) as usize;
-                if rng.nextDouble() < weights[index] {
-                    return index as i32;
-                }
-            }
-        }
-        0
-    };
-    let mut sums: Vec<_> = (0..n).map(|_| Vec::with_capacity(samples)).collect();
-    for _ in 0..samples {
-        let mut sum = 0_i32;
-        for row in &mut sums {
-            row.push(sum);
-            sum = sum.wrapping_add(draw())
-        }
-    }
-    for row in &mut sums {
-        row.sort_unstable()
-    }
-    let mut alt = vec![0.; n];
-    let mut result = 0.;
-    for i in 0..n {
-        let threshold = 10.0 * (i as f64 * std::f64::consts::LOG10_2 + log_odds);
-        for j in (1..i).rev() {
-            alt[j] = (i as f64 * 0.5 / j as f64) * alt[j - 1]
-        }
-        alt[0] = 0.5_f64.powi(i as i32);
-        alt[i] = alt[0];
-        for j in 0..=i {
-            let below = sums[j].partition_point(|&x| threshold > f64::from(x));
-            let above = (samples - below) as f64 / samples as f64;
-            result += distribution[i] * alt[j] * above;
-        }
-    }
-    Ok(result)
 }

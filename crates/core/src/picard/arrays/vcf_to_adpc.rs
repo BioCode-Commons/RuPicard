@@ -5,23 +5,25 @@ use super::illumina::{
     illumina_adpc_file_writer::{IlluminaAdpcFileWriter, Record},
     illumina_genotype::IlluminaGenotype,
 };
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{exceptions, hts_fingerprint::path_uri, lifecycle};
 use crate::picard::{
-    cmdline::command_line_program::NativeResult, vcf::vcf_utils::open_variant_reader,
+    cmdline::command_line_program::{NativeResult, refuse_input, warn_if_replaced},
+    vcf::vcf_utils::open_variant_reader,
 };
 use ruhtsjdk::htsjdk::{
     samtools::util::{IOUtil, Log},
     tribble::{
-        AbstractFeatureReader,
+        AbstractFeatureReader, TribbleException,
         readers::{LineIteratorImpl, PositionalBufferedStream, SynchronousLineReader},
     },
     variant::{
         variantcontext::{Genotype, VariantAttribute, VariantContext},
-        vcf::{VCFCodec, VCFReader},
+        vcf::{VCFCodec, VCFCodecError, VCFReader},
     },
 };
 use rupicard_jdk::java::lang::{double, integer::parseInt, j_str::JStr};
 use std::{
-    error::Error,
     fs::File,
     io::{self, BufWriter, Read, Write},
     path::{self, Path},
@@ -40,13 +42,16 @@ impl VcfToAdpc {
     ) -> NativeResult<i32> {
         // All preflight failures escape doWork. Exceptions starting with the
         // ADPC writer constructor instead become a logged exit code of one.
-        let inputs = IOUtil::unrollFiles(vcfs, IOUtil::VCF_EXTENSIONS)
-            .map_err(|e| format!("{}: {e}", e.className()))?;
-        IOUtil::assertFilesAreReadable(&inputs).map_err(|e| format!("{}: {e}", e.className()))?;
+        let inputs = IOUtil::unrollFiles(vcfs, IOUtil::VCF_EXTENSIONS)?;
+        IOUtil::assertFilesAreReadable(&inputs)?;
         for file in [samples, num_markers, output] {
-            IOUtil::assertFileIsWritable(file).map_err(|e| format!("{}: {e}", e.className()))?;
+            IOUtil::assertFileIsWritable(file)?;
         }
-        let log = Log::getInstance(CLASS);
+        refuse_input(&inputs, output)?;
+        for file in [samples, num_markers] {
+            warn_if_replaced(&inputs, file);
+        }
+        let log = lifecycle::log(CLASS);
         let result = IlluminaAdpcFileWriter::new(output).and_then(|mut writer| {
             let converted = Self::convert(&mut writer, &inputs, samples, num_markers, &log);
             // Java closes the writer even when parsing the next sample or
@@ -55,8 +60,9 @@ impl VcfToAdpc {
         });
         match result {
             Ok(()) => Ok(0),
+            Err(error) if exceptions::is_instance(&*error, "java.lang.Error") => Err(error),
             Err(error) => {
-                log.error([error]);
+                log.errorWithThrowable(&crate::helpers::uncaught::describe(error.as_ref()), [""]);
                 Ok(1)
             }
         }
@@ -79,25 +85,23 @@ impl VcfToAdpc {
             // starts a new iterator even if this reader was exhausted.
             let samples_in_file = reader.getFileHeader().getGenotypeSamples().to_vec();
             for (index, name) in samples_in_file.into_iter().enumerate() {
-                let absolute = path::absolute(file)?;
-                log.info([format!(
-                    "Processing sample: {name} from VCF: {}",
-                    absolute.display()
-                )]);
+                let absolute = absolute_path(file.as_ref());
+                log.infoLazy(|| {
+                    format!("Processing sample: {name} from VCF: {}", absolute.display())
+                });
                 names.push(name);
                 let mut loci = 0i32;
-                let diagnostic = |e| read_error(&absolute, e, refill_gzip);
                 let rows: Box<dyn Iterator<Item = io::Result<VariantContext>> + '_> = if refill_gzip
                 {
-                    Box::new(compressed_records(file).map_err(diagnostic)?)
+                    Box::new(compressed_records(&absolute)?)
                 } else {
-                    Box::new(reader.iterator().map_err(diagnostic)?)
+                    Box::new(reader.iterator()?)
                 };
                 for item in rows {
-                    let context = item.map_err(diagnostic)?;
+                    let context = item?;
                     let score = Self::getContextFloatAttribute(&context, "GC_SCORE")?;
                     let gt=context.getGenotypeByIndex(index as i32)?
-                                .ok_or("java.lang.NullPointerException: Cannot invoke \"htsjdk.variant.variantcontext.Genotype.isCalled()\" because \"genotype\" is null")?;
+                                .ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Cannot invoke \"htsjdk.variant.variantcontext.Genotype.isCalled()\" because \"genotype\" is null"))?;
                     let call = Self::getIlluminaGenotype(gt, &context)?;
                     let x = Self::getUnsignedShortAttributeAsInt(gt, "X")?;
                     let y = Self::getUnsignedShortAttributeAsInt(gt, "Y")?;
@@ -107,17 +111,19 @@ impl VcfToAdpc {
                     loci = loci.wrapping_add(1);
                 }
                 if loci == 0 {
-                    return Err(format!(
-                        "picard.PicardException: Found no records in VCF' {}'",
-                        absolute.display()
+                    return Err(exceptions::error(
+                        "picard.PicardException",
+                        format!("Found no records in VCF' {}'", absolute.display()),
                     )
                     .into());
                 }
                 if let Some(previous) = number_of_loci {
                     if previous != loci {
-                        return Err(
-                            "picard.PicardException: VCFs have differing number of loci".into()
-                        );
+                        return Err(exceptions::error(
+                            "picard.PicardException",
+                            "VCFs have differing number of loci",
+                        )
+                        .into());
                     }
                 } else {
                     number_of_loci = Some(loci);
@@ -154,7 +160,7 @@ impl VcfToAdpc {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(format!("picard.PicardException: Unexpected number of called alleles in variant context {context} found alleles: [{list}]").into());
+            return Err(exceptions::error("picard.PicardException", format!("Unexpected number of called alleles in variant context {context} found alleles: [{list}]")).into());
         };
         if first.basesMatchString(a) {
             if second.basesMatchString(a) {
@@ -171,7 +177,14 @@ impl VcfToAdpc {
                 return Ok(IlluminaGenotype::BB);
             }
         }
-        Err(format!("picard.PicardException: Error matching called alleles to Illumina alleles.  Context: {}",context.toString()?).into())
+        Err(exceptions::error(
+            "picard.PicardException",
+            format!(
+                "Error matching called alleles to Illumina alleles.  Context: {}",
+                context.toString()?
+            ),
+        )
+        .into())
     }
 
     fn getUnsignedShortAttributeAsInt(genotype: &Genotype, key: &str) -> NativeResult<i32> {
@@ -187,12 +200,15 @@ impl VcfToAdpc {
             }
         };
         if n < 0 {
-            return Err(format!("picard.PicardException: Value for key {key} ({n}) is <= 0!  Invalid value for unsigned int").into());
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!("Value for key {key} ({n}) is <= 0!  Invalid value for unsigned int"),
+            )
+            .into());
         }
         if n > i32::from(u16::MAX) {
-            Log::getInstance(CLASS).warn([format!(
-                "Value for key {key} ({n}) is > 65535 (truncating it)"
-            )]);
+            lifecycle::log(CLASS)
+                .warnLazy(|| format!("Value for key {key} ({n}) is > 65535 (truncating it)"));
             return Ok(i32::from(u16::MAX));
         }
         Ok(n)
@@ -208,7 +224,7 @@ impl VcfToAdpc {
 
     fn getRequiredAttribute(genotype: &Genotype, key: &str) -> NativeResult<VariantAttribute> {
         genotype.getAnyAttribute(key).filter(|v|!matches!(v,VariantAttribute::Null)).ok_or_else(||
-            format!("picard.PicardException: Unable to find attribute {key} in VCF Genotype field.  Is this an Arrays VCF file?").into())
+            exceptions::error("picard.PicardException", format!("Unable to find attribute {key} in VCF Genotype field.  Is this an Arrays VCF file?")).into())
     }
 
     fn getContextFloatAttribute(context: &VariantContext, key: &str) -> NativeResult<f32> {
@@ -223,8 +239,16 @@ impl VcfToAdpc {
         context: &'a VariantContext,
         key: &str,
     ) -> NativeResult<&'a VariantAttribute> {
-        context.getAttribute(key).filter(|v|!matches!(v,VariantAttribute::Null)).ok_or_else(||
-            format!("picard.PicardException: Unable to find attribute {key} in VCF.  Is this an Arrays VCF file?").into())
+        context
+            .getAttribute(key)
+            .filter(|v| !matches!(v, VariantAttribute::Null))
+            .ok_or_else(|| {
+                exceptions::error(
+                    "picard.PicardException",
+                    format!("Unable to find attribute {key} in VCF.  Is this an Arrays VCF file?"),
+                )
+                .into()
+            })
     }
 }
 
@@ -318,8 +342,9 @@ fn compressed_records(
     codec
         .readActualHeader(&mut lines)
         .map_err(io::Error::other)?;
+    let file = path.to_owned();
     let mut decoded = lines.filter_map(move |line| {
-        line.and_then(|s| codec.decode(&s).map_err(io::Error::other))
+        line.and_then(|s| codec.decode(&s).map_err(|error| codec_error(&file, error)))
             .transpose()
     });
     // Tribble WFIterator additionally decodes the next feature before
@@ -335,19 +360,16 @@ fn compressed_records(
     }))
 }
 
-fn read_error(file: &Path, error: io::Error, compressed: bool) -> String {
-    let mut message = if compressed && error.kind() == io::ErrorKind::UnexpectedEof {
-        format!(
-            "htsjdk.samtools.util.RuntimeIOException: java.io.EOFException: Unexpected end of ZLIB input stream ({error})"
-        )
-    } else {
-        error.to_string()
+/// Tribble's iterator names the file in the errors of the codec.
+fn codec_error(file: &Path, error: VCFCodecError) -> io::Error {
+    let message = error.to_string();
+    let mut error = match error.className() {
+        "htsjdk.tribble.TribbleException" => TribbleException::new(message),
+        "htsjdk.tribble.TribbleException$InternalCodecException" => {
+            TribbleException::internalCodecException(message)
+        }
+        _ => return io::Error::other(error),
     };
-    let mut source = error.source();
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    format!("{message}, for input source: {}", file.display())
+    error.setSource(path_uri(file).ok().as_deref());
+    io::Error::other(error)
 }

@@ -1,17 +1,27 @@
 //! Direct FASTQ to unaligned SAM, BAM or CRAM conversion.
 #![allow(non_snake_case)]
+use crate::helpers::paths::absolute_path;
 use crate::{
-    helpers::hts_records::AlignmentIo, picard::cmdline::command_line_program::NativeResult,
+    helpers::{
+        arguments::Late,
+        exceptions::{self, sam_exception},
+        hts_records::AlignmentIo,
+        lifecycle::log,
+        progress::progress_logger,
+    },
+    picard::cmdline::command_line_program::NativeResult,
 };
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SAMFileWriter, SAMReadGroupRecord, SAMRecord, SAMTag, SAMTagValue, SAMUtils,
     SortOrder,
     fastq::{FastqExtensions, FastqReader, FastqRecord},
     util::{
-        FastqQualityFormat as Quality, FileContext, IOUtil, Iso8601Date, Log,
+        FastqQualityFormat as Quality, FileContext, IOUtil, Iso8601Date,
         QualityEncodingDetector as Detector, SequenceUtil, SolexaQualityConverter, StringUtil,
     },
 };
+use rupicard_jdk::java::lang::throwable::JavaException;
+use rupicard_jdk::java::lang::throwable::ThrowableRef;
 use std::{
     io::{BufReader, Read},
     path::{Path, PathBuf},
@@ -25,8 +35,9 @@ pub struct FastqToSam<'a> {
     pub output: &'a str,
     pub sequential: bool,
     pub quality: Option<Quality>,
-    pub rg: &'a str,
-    pub sample: &'a str,
+    /// Null gives the header an ID of that text and the reads no tag.
+    pub rg: Option<&'a str>,
+    pub sample: Option<&'a str>,
     pub library: Option<&'a str>,
     pub platform: Option<&'a str>,
     pub unit: Option<&'a str>,
@@ -40,8 +51,8 @@ pub struct FastqToSam<'a> {
     pub order: SortOrder,
     pub min: i32,
     pub max: i32,
-    pub skip: bool,
-    pub allow_empty: bool,
+    pub skip: Late<bool>,
+    pub allow_empty: Late<bool>,
 }
 impl FastqToSam<'_> {
     pub fn parse_quality(s: &str) -> NativeResult<Quality> {
@@ -61,16 +72,20 @@ impl FastqToSam<'_> {
         let mut detector = Detector::new();
         let limit = Detector::DEFAULT_MAX_RECORDS_TO_ITERATE;
         if let Some(second) = second {
-            detector.addFastqReaders(limit, &mut [first, second])?;
+            detector
+                .addFastqReaders(limit, &mut [first, second])
+                .map_err(sam_exception)?;
             second.close();
         } else {
-            detector.addFastqReaders(limit, &mut [first])?;
+            detector
+                .addFastqReaders(limit, &mut [first])
+                .map_err(sam_exception)?;
         }
         first.close();
         let format = detector.generateBestGuess(FileContext::FASTQ, expected)?;
-        let log = Log::getInstance("FastqToSam");
+        let log = log("FastqToSam");
         if detector.isDeterminationAmbiguous()? {
-            log.warnLazy(||"Making ambiguous determination about fastq's quality encoding; more than one format possible based on observed qualities.".to_owned());
+            log.warn(["Making ambiguous determination about fastq's quality encoding; more than one format possible based on observed qualities."]);
         }
         log.infoLazy(|| format!("Auto-detected quality format as: {format}."));
         Ok(format)
@@ -85,11 +100,11 @@ impl FastqToSam<'_> {
             .map(|v| v.getExtension())
             .find(|ext| file.ends_with(&format!("_001{ext}")))
             .ok_or_else(|| {
-                format!(
+                exceptions::picard_error(format!(
                     "Could not parse the FASTQ extension (expected '_001' + '{variants:?}'): {file}"
-                )
+                ))
             })?;
-        let absolute = std::env::current_dir()?.join(base);
+        let absolute = IOUtil::absolutePath(base)?;
         let absolute = absolute.to_string_lossy();
         let stem = &absolute[..absolute.len() - 4 - ext.len()];
         for index in 2.. {
@@ -101,33 +116,37 @@ impl FastqToSam<'_> {
         }
         Ok(result)
     }
-    pub fn customCommandLineValidation(&self) -> NativeResult<bool> {
+    pub fn customCommandLineValidation(&self) -> NativeResult<Option<Vec<String>>> {
         if self.min < 0 {
-            return Err("MIN_Q must be >= 0".into());
+            return Ok(Some(vec!["MIN_Q must be >= 0".into()]));
         }
         if self.max > SAMUtils::MAX_PHRED_SCORE {
-            return Err(format!("MAX_Q must be <= {}", SAMUtils::MAX_PHRED_SCORE).into());
+            return Ok(Some(vec![format!(
+                "MAX_Q must be <= {}",
+                SAMUtils::MAX_PHRED_SCORE
+            )]));
         }
-        // BasicFileAttributes.isOther excludes directories. Their error belongs to the subsequent input check.
+        if self.quality.is_none() && !self.regular_file_input()? {
+            return Ok(Some(vec!["QUALITY_FORMAT must be specified when either of FASTQ or FASTQ2 is not a regular file".into()]));
+        }
+        Ok(None)
+    }
+    /// The field `regularFileInput`. BasicFileAttributes.isOther excludes directories. Their
+    /// error belongs to the subsequent input check.
+    fn regular_file_input(&self) -> NativeResult<bool> {
         let regular = |p: &str| -> NativeResult<bool> {
-            let m = std::fs::metadata(p).map_err(|e| format!("{p}: {e}"))?;
+            let m = std::fs::metadata(p).map_err(|e| no_attributes(p, &e))?;
             Ok(m.is_file() || m.is_dir())
         };
-        let ordinary = regular(self.fastq)? && self.mate.map(regular).transpose()?.unwrap_or(true);
-        if self.quality.is_none() && !ordinary {
-            return Err("QUALITY_FORMAT must be specified when either of FASTQ or FASTQ2 is not a regular file".into());
-        }
-        Ok(ordinary)
+        Ok(regular(self.fastq)? && self.mate.map(regular).transpose()?.unwrap_or(true))
     }
     fn fileToFastqReader(&self, path: &Path) -> NativeResult<Reader> {
-        Ok(FastqReader::withReader(
-            None,
-            IOUtil::openFileForBufferedReading(path)?,
-            self.skip,
-        )?)
+        // An error names the absolute path.
+        let input = IOUtil::openFileForBufferedReading(IOUtil::absolutePath(path)?)?;
+        FastqReader::withReader(None, input, self.skip.clone()?).map_err(sam_exception)
     }
     pub fn doWork(&mut self, io: &AlignmentIo) -> NativeResult<i32> {
-        let regular = self.customCommandLineValidation()?;
+        let regular = self.regular_file_input()?;
         let path = Path::new(self.fastq);
         let mate = self.mate.map(Path::new);
         IOUtil::assertFileIsReadable(path)?;
@@ -135,6 +154,15 @@ impl FastqToSam<'_> {
             IOUtil::assertFileIsReadable(p)?;
         }
         IOUtil::assertFileIsWritable(self.output)?;
+        let files = [Some(path), mate].into_iter().flatten();
+        io.refuse_input(files.clone(), self.output)?;
+        if self.sequential {
+            // Picard looks for the other files of a run after it has opened OUTPUT. A name that
+            // is no first file is reported there.
+            for run in files.flat_map(Self::getSequentialFileList) {
+                io.refuse_input(run, self.output)?;
+            }
+        }
         // Create the writer before probing the first record. Failures must leave the same partial output as Picard.
         let mut writer = io.writer(self.createSamFileHeader()?, false, self.output)?;
         let mut first = self.fileToFastqReader(path)?;
@@ -147,12 +175,12 @@ impl FastqToSam<'_> {
                     self.quality,
                 )?);
             }
-        } else if self.allow_empty {
-            Log::getInstance("FastqToSam").warnLazy(|| {
+        } else if self.allow_empty.clone()? {
+            log("FastqToSam").warnLazy(|| {
                 "Input FASTQ is empty, will write out SAM/BAM file with no reads.".to_owned()
             });
         } else {
-            return Err("Input fastq is empty. Set ALLOW_EMPTY_FASTQ if you still want to write out a file with no reads.".into());
+            return Err(exceptions::error("picard.PicardException", "Input fastq is empty. Set ALLOW_EMPTY_FASTQ if you still want to write out a file with no reads.").into());
         }
         let mut left = Vec::new();
         let mut right = Vec::new();
@@ -165,10 +193,13 @@ impl FastqToSam<'_> {
                     right.push(self.fileToFastqReader(&q)?);
                 }
                 if left.len() != right.len() {
-                    return Err(format!(
-                        "Found {} files for FASTQ and {} files for FASTQ2.",
-                        left.len(),
-                        right.len()
+                    return Err(exceptions::error(
+                        "picard.PicardException",
+                        format!(
+                            "Found {} files for FASTQ and {} files for FASTQ2.",
+                            left.len(),
+                            right.len()
+                        ),
                     )
                     .into());
                 }
@@ -202,19 +233,19 @@ impl FastqToSam<'_> {
             writer
                 .getFileHeader()
                 .ok_or("Missing SAM header")?
-                .tryClone()?,
+                .duplicate(),
         );
         let n = if let Some(b) = b {
             self.doPaired(a, b, writer, &header)?
         } else {
             self.doUnpaired(a, writer, &header)?
         };
-        Log::getInstance("FastqToSam").infoLazy(|| format!("Processed {n} fastq reads"));
+        log("FastqToSam").infoLazy(|| format!("Processed {n} fastq reads"));
         Ok(())
     }
     pub fn createSamFileHeader(&self) -> NativeResult<SAMFileHeader> {
-        let mut rg = SAMReadGroupRecord::new(self.rg);
-        rg.setSample(Some(self.sample));
+        let mut rg = SAMReadGroupRecord::new(self.rg.unwrap_or("null"));
+        rg.setSample(self.sample);
         rg.setLibrary(self.library);
         rg.setPlatform(self.platform);
         rg.setPlatformUnit(self.unit);
@@ -237,39 +268,8 @@ impl FastqToSam<'_> {
  Some(Quality::Standard)=>SAMUtils::fastqToPhredInPlace(quals)?,
  Some(Quality::Solexa)=>SolexaQualityConverter::getSingleton().convertSolexaQualityCharsToPhredBinary(quals)?,
  Some(Quality::Illumina)=>SolexaQualityConverter::getSingleton().convertSolexa_1_3_QualityCharsToPhredBinary(quals),
- None=>return Err("java.lang.NullPointerException: Cannot invoke \"htsjdk.samtools.util.FastqQualityFormat.ordinal()\" because \"version\" is null".into())}
+ None=>return Err(exceptions::error("java.lang.NullPointerException", "Cannot invoke \"htsjdk.samtools.util.FastqQualityFormat.ordinal()\" because \"version\" is null").into())}
         Ok(())
-    }
-    fn record_qualities(&self, read: &FastqRecord) -> NativeResult<Vec<u8>> {
-        let raw = read.getBaseQualityString().unwrap_or_default();
-        if matches!(self.quality, Some(Quality::Standard))
-            && self.min == 0
-            && self.max == SAMUtils::MAX_PHRED_SCORE
-        {
-            // Only bytes 33 through 126 can map into the full Phred range.
-            // A control byte wraps above 93. Every non-ASCII UTF-8 byte
-            // also fails and takes the original UTF-16 conversion path.
-            let scores: Vec<_> = raw.bytes().map(|q| q.wrapping_sub(33)).collect();
-            if scores.iter().copied().max().unwrap_or(0) <= SAMUtils::MAX_PHRED_SCORE as u8 {
-                return Ok(scores);
-            }
-        }
-        // Decode the entire string before checking the requested range so
-        // a later bad character still precedes an earlier range violation.
-        let mut quals = StringUtil::stringToBytes(raw);
-        self.convertQuality(&mut quals, self.quality)?;
-        for &q in &quals {
-            if !(self.min..=self.max).contains(&i32::from(q)) {
-                return Err(format!(
-                    "Base quality {q} is not in the range {}..{} for read {}",
-                    self.min,
-                    self.max,
-                    read.getReadName().unwrap_or("null")
-                )
-                .into());
-            }
-        }
-        Ok(quals)
     }
     fn createSamRecord(
         &self,
@@ -282,8 +282,25 @@ impl FastqToSam<'_> {
         rec.setReadName(name);
         rec.setReadString(read.getReadString());
         rec.setReadUnmappedFlag(true);
-        rec.setAttribute(SAMTag::RG, SAMTagValue::String(self.rg.to_owned()))?;
-        let quals = self.record_qualities(read)?;
+        if let Some(rg) = self.rg {
+            rec.setAttribute(SAMTag::RG, SAMTagValue::String(rg.to_owned()))?;
+        }
+        let mut quals = StringUtil::stringToBytes(read.getBaseQualityString().unwrap_or_default());
+        self.convertQuality(&mut quals, self.quality)?;
+        for &q in &quals {
+            if !(self.min..=self.max).contains(&i32::from(q)) {
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!(
+                        "Base quality {q} is not in the range {}..{} for read {}",
+                        self.min,
+                        self.max,
+                        read.getReadName().unwrap_or("null")
+                    ),
+                )
+                .into());
+            }
+        }
         rec.setBaseQualities(quals);
         if paired {
             rec.setReadPairedFlag(true);
@@ -292,18 +309,19 @@ impl FastqToSam<'_> {
         Ok(rec)
     }
 
-    fn error(&self, reader: &Reader, message: String) -> NativeResult<String> {
+    fn error(&self, reader: &Reader, message: String) -> NativeResult<JavaException> {
         // fileToFastqReader passes a null file label. Preserve the original error path.
-        let file = reader.getFile().ok_or(concat!(
-            "java.lang.NullPointerException: Cannot invoke ",
-            "\"java.io.File.getAbsolutePath()\" because the return value of ",
-            "\"htsjdk.samtools.fastq.FastqReader.getFile()\" is null"
-        ))?;
-        Ok(format!(
+        let file = reader.getFile().ok_or_else(|| {
+            exceptions::null(concat!(
+                "Cannot invoke \"java.io.File.getAbsolutePath()\" because the return value of ",
+                "\"htsjdk.samtools.fastq.FastqReader.getFile()\" is null"
+            ))
+        })?;
+        Ok(exceptions::picard_error(format!(
             "{message} at line {} in file {}",
             reader.getLineNumber(),
-            std::env::current_dir()?.join(file).display()
-        ))
+            absolute_path(file).display()
+        )))
     }
     fn getReadNameTokens<'a>(
         &self,
@@ -334,8 +352,11 @@ impl FastqToSam<'_> {
         let (base1, num1) = self.getReadNameTokens(name1, 1, reader1)?;
         let (base2, num2) = self.getReadNameTokens(name2, 2, reader2)?;
         if base1 != base2 {
-            return Err(format!(
-                "In paired mode, read name 1 ({base1}) does not match read name 2 ({base2})"
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!(
+                    "In paired mode, read name 1 ({base1}) does not match read name 2 ({base2})"
+                ),
             )
             .into());
         }
@@ -367,7 +388,12 @@ impl FastqToSam<'_> {
         Ok(base1)
     }
     fn sam_read_name(read: &FastqRecord) -> NativeResult<&str> {
-        let raw=read.getReadName().ok_or("java.lang.NullPointerException: Cannot invoke \"String.indexOf(String)\" because \"fastqHeader\" is null")?;
+        let raw = read.getReadName().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"String.indexOf(String)\" because \"fastqHeader\" is null",
+            )
+        })?;
         Ok(SequenceUtil::getSamReadNameFromFastqHeader(raw))
     }
     fn doUnpaired(
@@ -376,13 +402,17 @@ impl FastqToSam<'_> {
         writer: &mut dyn SAMFileWriter,
         header: &Arc<SAMFileHeader>,
     ) -> NativeResult<i32> {
+        let mut progress = progress_logger("FastqToSam", 1_000_000, "Processed", "records");
         let mut count = 0_i32;
         while reader.hasNext() {
-            let read = reader.nextRecord()?;
+            let read = reader.nextRecord().map_err(sam_exception)?;
             let name = Self::sam_read_name(&read)?;
             let mut rec = self.createSamRecord(header, name, &read, false)?;
             rec.setReadPairedFlag(false);
+            // All records created from FASTQ are unmapped. No read name
+            // can be requested by a backwards step in this stream.
             writer.addAlignment(rec)?;
+            progress.recordPosition(None, 0);
             count = count.wrapping_add(1);
         }
         Ok(count)
@@ -394,10 +424,11 @@ impl FastqToSam<'_> {
         writer: &mut dyn SAMFileWriter,
         header: &Arc<SAMFileHeader>,
     ) -> NativeResult<i32> {
+        let mut progress = progress_logger("FastqToSam", 1_000_000, "Processed", "records");
         let mut count = 0_i32;
         while reader1.hasNext() && reader2.hasNext() {
-            let read1 = reader1.nextRecord()?;
-            let read2 = reader2.nextRecord()?;
+            let read1 = reader1.nextRecord().map_err(sam_exception)?;
+            let read2 = reader2.nextRecord().map_err(sam_exception)?;
             let name1 = Self::sam_read_name(&read1)?;
             let name2 = Self::sam_read_name(&read2)?;
             let base = self.getBaseName(name1, name2, reader1, reader2)?;
@@ -405,15 +436,47 @@ impl FastqToSam<'_> {
             rec1.setFirstOfPairFlag(true);
             rec1.setSecondOfPairFlag(false);
             writer.addAlignment(rec1)?;
+            progress.recordPosition(None, 0);
             let mut rec2 = self.createSamRecord(header, base, &read2, true)?;
             rec2.setFirstOfPairFlag(false);
             rec2.setSecondOfPairFlag(true);
             writer.addAlignment(rec2)?;
+            progress.recordPosition(None, 0);
             count = count.wrapping_add(1);
         }
         if reader1.hasNext() || reader2.hasNext() {
-            return Err("Input paired fastq files must be the same length".into());
+            return Err(exceptions::error(
+                "picard.PicardException",
+                "Input paired fastq files must be the same length",
+            )
+            .into());
         }
         Ok(count)
+    }
+}
+/// The failure of `Files.readAttributes`, as `PicardHtsPath.isOther` wraps it.
+fn no_attributes(path: &str, error: &std::io::Error) -> ThrowableRef {
+    let absolute = IOUtil::absolutePath(path).unwrap_or_else(|_| path.into());
+    exceptions::runtime_io(exceptions::nio_file(&absolute.to_string_lossy(), error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attributes_that_cannot_be_read_have_the_reason_of_java() {
+        let texts = [
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::PermissionDenied,
+        ]
+        .map(|kind| crate::helpers::uncaught::describe(&no_attributes("/x", &kind.into())));
+        let expected = ["NoSuchFileException", "AccessDeniedException"].map(|name| {
+            format!(
+                "htsjdk.samtools.util.RuntimeIOException: java.nio.file.{name}: /x\n\
+                 Caused by: java.nio.file.{name}: /x"
+            )
+        });
+        assert_eq!(texts, expected);
     }
 }

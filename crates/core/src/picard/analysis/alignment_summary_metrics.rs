@@ -1,8 +1,9 @@
 //! Port of `picard/analysis/AlignmentSummaryMetrics.java` (owner: T11).
 
+use crate::helpers::exceptions;
 use crate::picard::metrics::multilevel_metrics::{MetricBean, MultilevelMetrics, metric_fields};
 
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 
 #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -39,21 +40,21 @@ impl Category {
             .iter()
             .copied()
             .find(|v| v.name() == name)
-            .ok_or_else(|| JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some(
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.IllegalArgumentException",
                     format!(
                         "No enum constant picard.analysis.AlignmentSummaryMetrics.Category.{name}"
-                    )
-                    .into(),
-                ),
+                    ),
+                )
             })
     }
     pub fn value_of_nullable(name: Option<&str>) -> JResult<Self> {
-        Self::valueOf(name.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some("Name is null".into()),
-        })?)
+        Self::valueOf(
+            name.ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "Name is null")
+            })?,
+        )
     }
 }
 

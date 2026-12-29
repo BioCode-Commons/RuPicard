@@ -1,10 +1,7 @@
 //! Port of `picard/sam/util/Pair.java` (owner: U-SAMUTIL).
 
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    object::JavaHash,
-    throwable::{JResult, JavaException},
-};
+use crate::helpers::exceptions::null;
+use rupicard_jdk::java::lang::{j_str::JStr, object::JavaHash, throwable::JResult};
 use std::{any::Any, fmt};
 
 /// Values stored by Picard are Java Comparables. String comparisons must
@@ -12,13 +9,6 @@ use std::{any::Any, fmt};
 pub trait Component: Eq {
     fn compare_component(&self, other: Option<&Self>) -> JResult<i32>;
     fn append_to(&self, out: &mut JStr);
-}
-
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
 }
 
 fn required<T>(value: Option<&T>) -> JResult<&T> {

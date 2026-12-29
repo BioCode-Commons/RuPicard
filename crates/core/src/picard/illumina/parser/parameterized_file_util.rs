@@ -4,25 +4,19 @@
 use super::{
     fakers::file_faker::FileFaker,
     illumina_file_map::{IlluminaFileMap, integer},
-    per_tile_parser::null,
     pos_parser::SupportedIlluminaFormat,
-    readers::m_map_backed_iterator_factory::file_path,
 };
+use crate::helpers::exceptions::{self, Outcome, null};
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
-use rupicard_jdk::java::lang::{
-    integer::parseInt,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{integer::parseInt, throwable::JResult};
 pub use rupicard_jdk::java::util::regex::pattern::Pattern;
 use std::{
-    cell::RefCell,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
 };
 
-pub type SharedTiles = Rc<RefCell<Vec<Option<i32>>>>;
-pub type SharedFaker = Rc<RefCell<dyn FileFaker>>;
+pub type TileList = Vec<Option<i32>>;
+pub type BoxedFaker = Box<dyn FileFaker + Send>;
 
 pub trait FileUtil {
     fn filesAvailable(&self) -> bool;
@@ -36,7 +30,7 @@ pub trait FileUtil {
         expectedTiles: Option<&[Option<i32>]>,
         cycles: Option<&[i32]>,
         format: Option<SupportedIlluminaFormat>,
-    ) -> JResult<Vec<String>>;
+    ) -> Outcome<Vec<String>>;
 }
 
 pub struct ParameterizedFileUtil {
@@ -44,9 +38,9 @@ pub struct ParameterizedFileUtil {
     pub matchPattern: Pattern,
     pub pattern_string: String,
     pub lane: i32,
-    pub tiles: Option<SharedTiles>,
+    pub tiles: Option<TileList>,
     pub base: Option<PathBuf>,
-    pub faker: Option<SharedFaker>,
+    pub faker: Option<BoxedFaker>,
     pub skipEmptyFiles: bool,
 }
 
@@ -55,7 +49,7 @@ pub struct ParameterizedFileUtil {
 struct Fields {
     extension: Option<String>,
     base: Option<PathBuf>,
-    faker: Option<SharedFaker>,
+    faker: Option<BoxedFaker>,
     lane: i32,
     skipEmptyFiles: bool,
 }
@@ -82,7 +76,7 @@ impl ParameterizedFileUtil {
         laneTileRegex: bool,
         extension: Option<&str>,
         base: Option<&Path>,
-        faker: Option<SharedFaker>,
+        faker: Option<BoxedFaker>,
         lane: i32,
         skipEmptyFiles: bool,
     ) -> JResult<Self> {
@@ -100,7 +94,7 @@ impl ParameterizedFileUtil {
         laneTileRegex: bool,
         extension: Option<&str>,
         base: Option<&Path>,
-        faker: Option<SharedFaker>,
+        faker: Option<BoxedFaker>,
         lane: i32,
     ) -> JResult<Self> {
         Self::with_skip(
@@ -117,7 +111,7 @@ impl ParameterizedFileUtil {
         pattern: Option<&str>,
         extension: Option<&str>,
         base: Option<&Path>,
-        faker: Option<SharedFaker>,
+        faker: Option<BoxedFaker>,
         lane: i32,
     ) -> JResult<Self> {
         let fields = Self::fields(extension, base, faker, lane);
@@ -130,7 +124,7 @@ impl ParameterizedFileUtil {
     fn fields(
         extension: Option<&str>,
         base: Option<&Path>,
-        faker: Option<SharedFaker>,
+        faker: Option<BoxedFaker>,
         lane: i32,
     ) -> Fields {
         Self::fields_with_skip(extension, base, faker, lane, Self::DefaultSkipEmptyFiles)
@@ -139,20 +133,20 @@ impl ParameterizedFileUtil {
     fn fields_with_skip(
         extension: Option<&str>,
         base: Option<&Path>,
-        faker: Option<SharedFaker>,
+        faker: Option<BoxedFaker>,
         lane: i32,
         skipEmptyFiles: bool,
     ) -> Fields {
         Fields {
             extension: extension.map(str::to_owned),
-            base: base.map(file_path),
+            base: base.map(IOUtil::filePath),
             faker,
             lane,
             skipEmptyFiles,
         }
     }
 
-    pub fn getTiles(&self) -> Option<SharedTiles> {
+    pub fn getTiles(&self) -> Option<TileList> {
         self.tiles.clone()
     }
 
@@ -163,19 +157,18 @@ impl ParameterizedFileUtil {
         let Some(matches) = self.matchPattern.matches(name)? else {
             return Ok(None);
         };
-        let group = matches.get(1).ok_or_else(|| JavaException {
-            class: "java.lang.IndexOutOfBoundsException",
-            message: Some("No group 1".into()),
+        let group = matches.get(1).ok_or_else(|| {
+            exceptions::error("java.lang.IndexOutOfBoundsException", "No group 1")
         })?;
         parseInt(group.as_ref()).map(Some)
     }
 
     pub fn makeLaneTileRegex(fileNameEndPattern: Option<&str>, lane: i32) -> JResult<String> {
         if lane < 0 {
-            return Err(JavaException {
-                class: "picard.PicardException",
-                message: Some(format!("Lane ({lane}) cannot be negative").into()),
-            });
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!("Lane ({lane}) cannot be negative"),
+            ));
         }
         Ok(format!(
             r"^s_{lane}_(\d{{1,5}}){}$",
@@ -217,7 +210,7 @@ impl ParameterizedFileUtil {
         let directory=directory.ok_or_else(||null(
             r#"Cannot invoke "java.io.File.listFiles(java.io.FilenameFilter)" because "directory" is null"#))?;
         let mut failed = None;
-        let listing = IOUtil::getFilesMatchingRegexp(file_path(directory), |name| {
+        let listing = IOUtil::getFilesMatchingRegexp(IOUtil::filePath(directory), |name| {
             if failed.is_some() {
                 return false;
             }
@@ -245,14 +238,12 @@ impl ParameterizedFileUtil {
         let dir = baseDirectory.ok_or_else(|| {
             null(r#"Cannot invoke "java.io.File.exists()" because "baseDirectory" is null"#)
         })?;
-        let dir = file_path(dir);
+        let dir = IOUtil::filePath(dir);
         if !dir.exists() {
             return Ok(Vec::new());
         }
-        IOUtil::assertDirectoryIsReadable(&dir).map_err(|e| JavaException {
-            class: e.className(),
-            message: Some(e.getMessage().into()),
-        })?;
+        IOUtil::assertDirectoryIsReadable(&dir)
+            .map_err(|e| exceptions::error(e.className(), e.getMessage()))?;
         Self::getFilesMatchingRegexp(Some(&dir), pattern)?
             .ok_or_else(|| null(r#"Cannot read the array length because "files" is null"#))
     }
@@ -283,17 +274,17 @@ impl ParameterizedFileUtil {
                 // Inserting the first TreeMap key compares it with itself.
                 if map.is_empty(){
                     null(r#"Cannot invoke "java.lang.Comparable.compareTo(Object)" because "<parameter1>" is null"#)
-                }else{JavaException{class:"java.lang.NullPointerException",message:None}}
+                }else{exceptions::without_message("java.lang.NullPointerException")}
             })?;
             map.insert(integer(key), Some(Arc::new(file)));
         }
         Ok(map)
     }
 
-    pub fn setTiles(&mut self, tiles: Option<SharedTiles>) {
+    pub fn setTiles(&mut self, tiles: Option<TileList>) {
         self.tiles = tiles;
     }
-    pub fn setTilesForPerRunFile(&mut self, _tiles: Option<SharedTiles>) {}
+    pub fn setTilesForPerRunFile(&mut self, _tiles: &[Option<i32>]) {}
     pub fn checkTileCount(&self) -> bool {
         true
     }
@@ -304,7 +295,6 @@ impl ParameterizedFileUtil {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fakers::filter_file_faker::FilterFileFaker;
     use super::*;
 
     #[test]
@@ -356,32 +346,6 @@ mod tests {
             explicit.fileToTile(Some("+2147483648")).unwrap_err().class,
             "java.lang.NumberFormatException"
         );
-    }
-
-    #[test]
-    fn tiles_and_faker_keep_the_callers_live_handles() {
-        let faker: SharedFaker = Rc::new(RefCell::new(FilterFileFaker::default()));
-        let mut util = ParameterizedFileUtil::with_skip(
-            true,
-            Some(".filter"),
-            None,
-            Some(faker.clone()),
-            1,
-            false,
-        )
-        .unwrap();
-        assert!(Rc::ptr_eq(util.faker.as_ref().unwrap(), &faker));
-        assert!(!util.skipEmptyFiles);
-        assert!(util.getTiles().is_none());
-        let tiles = Rc::new(RefCell::new(vec![Some(8), None]));
-        util.setTiles(Some(tiles.clone()));
-        tiles.borrow_mut().push(Some(-4));
-        util.setTilesForPerRunFile(None);
-        assert!(Rc::ptr_eq(&util.getTiles().unwrap(), &tiles));
-        assert_eq!(util.getTiles().unwrap().borrow().len(), 3);
-        assert!(util.checkTileCount());
-        util.setTiles(None);
-        assert!(util.getTiles().is_none());
     }
 
     #[test]

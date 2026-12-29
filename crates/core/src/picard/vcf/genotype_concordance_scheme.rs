@@ -3,6 +3,7 @@
 use super::genotype_concordance_states::{
     CallState, ContingencyState, TruthAndCallStates, TruthState,
 };
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use std::{cell::Cell, collections::HashSet};
 
@@ -61,7 +62,12 @@ impl GenotypeConcordanceScheme {
         call_state: CallState,
         entries: &[&'static [ContingencyState]],
     ) -> NativeResult<()> {
-        let row: Row = entries.try_into().map_err(|_| "picard.PicardException: Length mismatch between concordanceStateArrays and TruthState.values()")?;
+        let row: Row = entries.try_into().map_err(|_| {
+            exceptions::error(
+                "picard.PicardException",
+                "Length mismatch between concordanceStateArrays and TruthState.values()",
+            )
+        })?;
         self.rows[call_state as usize] = Some(row);
         Ok(())
     }
@@ -114,8 +120,9 @@ impl GenotypeConcordanceScheme {
                         .and_then(|row| row.get(truth as usize))
                         .is_none()
                     {
-                        return Err(format!(
-                            "picard.PicardException: Missing scheme tuple: [{truth}, {call}]"
+                        return Err(exceptions::error(
+                            "picard.PicardException",
+                            format!("Missing scheme tuple: [{truth}, {call}]"),
                         )
                         .into());
                     }

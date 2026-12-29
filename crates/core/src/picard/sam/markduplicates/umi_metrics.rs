@@ -1,9 +1,13 @@
 //! Port of picard/sam/markduplicates/UmiMetrics.java (owner: T17).
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions;
 use crate::picard::util::math_util::LOG_4_BASE_E;
 use ruhtsjdk::htsjdk::samtools::util::QualityUtil;
-use rupicard_jdk::java::lang::{j_str::JStr, throwable::ThrowableRef};
+use rupicard_jdk::java::{
+    lang::{j_str::JStr, math, throwable::ThrowableRef},
+    util::double_stream::sum_sequential,
+};
 use std::collections::BTreeMap;
 
 pub(super) const COLUMNS: &str = concat!(
@@ -88,7 +92,11 @@ impl UmiMetrics {
         observed: Option<&JStr>,
         inferred: Option<&JStr>,
     ) -> Result<(), ThrowableRef> {
-        let null = || ThrowableRef::message("java.lang.NullPointerException", None);
+        let null = || {
+            ThrowableRef::from(exceptions::without_message(
+                "java.lang.NullPointerException",
+            ))
+        };
         let observed = observed.ok_or_else(null)?;
         *self.observedUmis.entry(observed.clone()).or_default() += 1.0;
         // If the second increment fails, Java has already changed the first bin.
@@ -103,23 +111,11 @@ impl UmiMetrics {
     }
     fn effectiveNumberOfBases(observations: &Counts) -> f64 {
         let total = observations.values().fold(0.0, |acc, n| acc + n);
-        // Collectors.summingDouble performs a compensated sequential reduction.
-        let (mut sum, mut correction, mut plain) = (0.0, 0.0, 0.0);
-        for n in observations.values() {
+        // Collectors.summingDouble
+        let entropy = sum_sequential(observations.values().map(|n| {
             let p = n / total;
-            let value = -p * p.ln();
-            let adjusted = value - correction;
-            let next = sum + adjusted;
-            correction = (next - sum) - adjusted;
-            sum = next;
-            plain += value;
-        }
-        let result = sum - correction;
-        let entropy = if result.is_nan() && plain.is_infinite() {
-            plain
-        } else {
-            result
-        };
+            -p * math::log(p)
+        }));
         entropy / LOG_4_BASE_E
     }
 }

@@ -4,10 +4,10 @@
 use super::{
     haplotype_probabilities::{
         Base, Genotype, HaplotypeProbabilities, NUM_GENOTYPES, SharedTriple, equal_blocks,
-        illegal_arg, null_arg,
     },
     snp::NativeSnp,
 };
+use crate::helpers::exceptions::{illegal_argument, null};
 use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::{any::Any, rc::Rc};
 
@@ -40,7 +40,7 @@ pub struct HaplotypeProbabilityOfNormalGivenTumor {
 
 impl HaplotypeProbabilityOfNormalGivenTumor {
     pub fn copy_of(other: Option<&Self>) -> JResult<Self> {
-        let other = other.ok_or_else(|| null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilityOfNormalGivenTumor.getHaplotype()" because "other" is null"#))?;
+        let other = other.ok_or_else(|| null(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilityOfNormalGivenTumor.getHaplotype()" because "other" is null"#))?;
         Ok(Self {
             base: Base::new(other.getHaplotype()),
             transition_matrix: other.transition_matrix.clone(),
@@ -48,7 +48,7 @@ impl HaplotypeProbabilityOfNormalGivenTumor {
         })
     }
     pub fn new(hp_of_tumor: Option<Rc<dyn HaplotypeProbabilities>>, p_loh: f64) -> JResult<Self> {
-        let hp_of_tumor = hp_of_tumor.ok_or_else(|| null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "hpOfTumor" is null"#))?;
+        let hp_of_tumor = hp_of_tumor.ok_or_else(|| null(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "hpOfTumor" is null"#))?;
         Ok(Self {
             base: Base::new(hp_of_tumor.getHaplotype()),
             hp_of_tumor,
@@ -74,9 +74,9 @@ impl HaplotypeProbabilityOfNormalGivenTumor {
     }
     pub fn merge(&self, other: Option<&dyn HaplotypeProbabilities>) -> JResult<&Self> {
         let lhs = self.getHaplotype();
-        let other = other.ok_or_else(|| null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "other" is null"#))?;
+        let other = other.ok_or_else(|| null(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "other" is null"#))?;
         let rhs = other.getHaplotype();
-        let lhs = lhs.ok_or_else(|| null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.equals(Object)" because the return value of "picard.fingerprint.HaplotypeProbabilityOfNormalGivenTumor.getHaplotype()" is null"#))?;
+        let lhs = lhs.ok_or_else(|| null(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.equals(Object)" because the return value of "picard.fingerprint.HaplotypeProbabilityOfNormalGivenTumor.getHaplotype()" is null"#))?;
         if !equal_blocks(&lhs, rhs.as_ref())? {
             let mut msg =
                 JStr::from("Mismatched haplotypes in call to HaplotypeProbabilities.merge(): ");
@@ -87,11 +87,11 @@ impl HaplotypeProbabilityOfNormalGivenTumor {
             } else {
                 msg.push_str("null");
             }
-            return Err(illegal_arg(msg));
+            return Err(illegal_argument(msg));
         }
-        let o = (other as &dyn Any)
-            .downcast_ref::<Self>()
-            .ok_or_else(|| illegal_arg("Can only merge HaplotypeProbabilities of same class."))?;
+        let o = (other as &dyn Any).downcast_ref::<Self>().ok_or_else(|| {
+            illegal_argument("Can only merge HaplotypeProbabilities of same class.")
+        })?;
         self.hp_of_tumor.merge(Some(o.hp_of_tumor.as_ref()))?;
         Ok(self)
     }

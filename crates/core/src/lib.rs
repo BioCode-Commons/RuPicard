@@ -4,3 +4,24 @@
 
 pub mod helpers;
 pub mod picard;
+pub(crate) const ARG_DEFINITIONS: &str = include_str!("../../../layout/args-definitions.tsv");
+pub(crate) const BASE_DISTRIBUTION_BY_CYCLE_R: &[u8] =
+    include_bytes!("../../../crates/core/resources/picard/analysis/baseDistributionByCycle.R");
+pub(crate) const CHECK_R_INSTALLATION_R: &[u8] =
+    include_bytes!("../../../crates/core/resources/picard/analysis/checkRInstallation.R");
+pub(crate) const GC_BIAS_R: &[u8] =
+    include_bytes!("../../../crates/core/resources/picard/analysis/gcBias.R");
+pub(crate) const INSERT_SIZE_HISTOGRAM_R: &[u8] =
+    include_bytes!("../../../crates/core/resources/picard/analysis/insertSizeHistogram.R");
+pub(crate) const MEAN_QUALITY_BY_CYCLE_R: &[u8] =
+    include_bytes!("../../../crates/core/resources/picard/analysis/meanQualityByCycle.R");
+pub(crate) const QUALITY_SCORE_DISTRIBUTION_R: &[u8] =
+    include_bytes!("../../../crates/core/resources/picard/analysis/qualityScoreDistribution.R");
+pub(crate) const READ_LENGTH_DISTRIBUTION_R: &[u8] =
+    include_bytes!("../../../crates/core/resources/picard/analysis/readLengthDistribution.R");
+pub(crate) const RNA_SEQ_COVERAGE_R: &[u8] =
+    include_bytes!("../../../crates/core/resources/picard/analysis/rnaSeqCoverage.R");
+pub(crate) const RRBS_QC_R: &[u8] =
+    include_bytes!("../../../crates/core/resources/picard/analysis/rrbsQc.R");
+pub(crate) const WGS_HISTOGRAM_R: &[u8] =
+    include_bytes!("../../../crates/core/resources/picard/analysis/wgsHistogram.R");

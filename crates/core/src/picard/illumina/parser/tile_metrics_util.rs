@@ -1,71 +1,40 @@
 //! Port of `picard/illumina/parser/TileMetricsUtil.java` (owner: T33A).
 #![allow(non_snake_case)]
+use crate::helpers::exceptions::{self, error, illegal_argument, null};
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{jvm_heap, lifecycle};
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use rupicard_jdk::java::{
-    lang::throwable::{JResult, JavaException, JdkUnsupported},
-    util::hash_map::{ComparableHashMap, HashMap},
+    lang::throwable::JResult,
+    util::hash_map::{JavaHashMap, JavaKey},
 };
 use std::path::{Path, PathBuf};
 
 pub const INTEROP_SUBDIRECTORY_NAME: &str = "InterOp";
 pub const TILE_METRICS_OUT_FILE_NAME: &str = "TileMetricsOut.bin";
 
-#[derive(Debug)]
-pub enum MetricFailure {
-    Java(JavaException),
-    Unsupported(JdkUnsupported),
-}
-impl From<JavaException> for MetricFailure {
-    fn from(e: JavaException) -> Self {
-        Self::Java(e)
-    }
-}
-impl From<JdkUnsupported> for MetricFailure {
-    fn from(e: JdkUnsupported) -> Self {
-        Self::Unsupported(e)
-    }
-}
-
-fn exception(class: &'static str, text: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(text.into().into()),
-    }
-}
-
 // File normalizes consecutive separators but leaves dot components intact.
-fn file_path(original: &Path) -> PathBuf {
-    let mut s = String::new();
-    for c in original.to_string_lossy().chars() {
-        if c != '/' || !s.ends_with('/') {
-            s.push(c);
-        }
-    }
-    if s.len() > 1 && s.ends_with('/') {
-        s.pop();
-    }
-    s.into()
-}
-
 pub fn findTileMetricsFiles(run: Option<&Path>, numCycles: i32) -> JResult<Vec<PathBuf>> {
     let path = run.ok_or_else(|| {
-        exception(
+        error(
             "java.lang.NullPointerException",
             r#"Cannot invoke "java.io.File.toPath()" because "illuminaRunDirectory" is null"#,
         )
     })?;
-    let inter_op = file_path(path).join(INTEROP_SUBDIRECTORY_NAME);
-    let mut paths = vec![inter_op.join(TILE_METRICS_OUT_FILE_NAME)];
-    for n in (1..=numCycles).rev() {
-        paths.push(
-            inter_op
-                .join(format!("C{n}.1"))
-                .join(TILE_METRICS_OUT_FILE_NAME),
-        );
-    }
-    paths.retain(|p| p.exists());
+    let inter_op = IOUtil::filePath(path).join(INTEROP_SUBDIRECTORY_NAME);
+    // Java keeps the path of each cycle in a list: an object of 32 bytes, an array with a header of
+    // 16 bytes, a reference. A damaged number of cycles fills its heap.
+    jvm_heap::reserve(numCycles, inter_op.as_os_str().len() + 52)?;
+    let cycles = (1..=numCycles)
+        .rev()
+        .map(|n| inter_op.join(format!("C{n}.1")));
+    let paths: Vec<_> = std::iter::once(inter_op.clone())
+        .chain(cycles)
+        .map(|folder| folder.join(TILE_METRICS_OUT_FILE_NAME))
+        .filter(|path| path.exists())
+        .collect();
     if paths.is_empty() {
-        return Err(exception(
+        return Err(error(
             "java.lang.IllegalStateException",
             format!(
                 "No {INTEROP_SUBDIRECTORY_NAME} file found in {} or any of its cycle directories.\"",
@@ -99,24 +68,18 @@ fn phasing_name(name: &str) -> bool {
 
 pub fn renderPhasingMetricsFilesFromBasecallingDirectory(
     run: Option<&Path>,
-) -> Result<HashMap<i32, PathBuf>, MetricFailure> {
+) -> JResult<JavaHashMap<i32, PathBuf>> {
     let inter_op = match run {
         None => PathBuf::from(INTEROP_SUBDIRECTORY_NAME),
         Some(p) if p.as_os_str().is_empty() => Path::new("/").join(INTEROP_SUBDIRECTORY_NAME),
-        Some(p) => file_path(p).join(INTEROP_SUBDIRECTORY_NAME),
+        Some(p) => IOUtil::filePath(p).join(INTEROP_SUBDIRECTORY_NAME),
     };
-    let cycles = IOUtil::getFilesMatchingRegexp(inter_op, |s| cycle_digits(s).is_some()).ok_or(
-        JavaException {
-            class: "java.lang.NullPointerException",
-            message: None,
-        },
-    )?;
-    // Sparse cycle numbers can share a bucket even when the table is small.
-    // Build the Java Integer bins before exposing the finished file lookup.
-    let mut result = ComparableHashMap::new();
+    let cycles = IOUtil::getFilesMatchingRegexp(inter_op, |s| cycle_digits(s).is_some())
+        .ok_or_else(|| exceptions::without_message("java.lang.NullPointerException"))?;
+    let mut result = JavaHashMap::new();
     for dir in cycles {
         let files = IOUtil::getFilesMatchingRegexp(&dir, phasing_name).ok_or_else(|| {
-            exception(
+            error(
                 "java.lang.NullPointerException",
                 r#"Cannot read the array length because "filesMatchingRegexp" is null"#,
             )
@@ -124,13 +87,13 @@ pub fn renderPhasingMetricsFilesFromBasecallingDirectory(
         if let Some(first) = files.into_iter().next() {
             let name = dir.file_name().unwrap_or_default().to_string_lossy();
             let digits = cycle_digits(&name).ok_or_else(|| {
-                exception(
+                error(
                     "picard.PicardException",
                     format!("Invalid cycle directory name {name}"),
                 )
             })?;
             let cycle = digits.parse::<i32>().map_err(|_| {
-                exception(
+                error(
                     "java.lang.NumberFormatException",
                     format!("For input string: \"{digits}\""),
                 )
@@ -138,13 +101,13 @@ pub fn renderPhasingMetricsFilesFromBasecallingDirectory(
             result.put(cycle, first);
         }
     }
-    Ok(result.into_lookup_map())
+    Ok(result)
 }
 
 use super::readers::tile_metrics_out_reader::IlluminaTileMetrics;
 
 pub fn renderMetricLocationKey(metric: Option<&IlluminaTileMetrics>) -> JResult<String> {
-    let m=metric.ok_or_else(||exception(
+    let m=metric.ok_or_else(||error(
         "java.lang.NullPointerException",
         r#"Cannot invoke "picard.illumina.parser.readers.TileMetricsOutReader$IlluminaTileMetrics.getLaneNumber()" because "metric" is null"#,
     ))?;
@@ -160,10 +123,7 @@ pub fn computeLinearFit(
     use rupicard_jdk::java::lang::throwable::JavaException;
 
     fn null(message: &str) -> JavaException {
-        JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(message.into()),
-        }
+        exceptions::error("java.lang.NullPointerException", message)
     }
 
     // Math.ulp(float) uses one unit in the last place at the input's
@@ -184,10 +144,7 @@ pub fn computeLinearFit(
     if sampleCount == 0 || sampleCount > xValues.len() as i32 {
         sampleCount = xValues.len() as i32;
     }
-    let bad_length = || JavaException {
-        class: "picard.PicardException",
-        message: Some("Can not compute linear fit.".into()),
-    };
+    let bad_length = || exceptions::error("picard.PicardException", "Can not compute linear fit.");
     if xValues.len() <= 1 {
         return Err(bad_length());
     }
@@ -239,23 +196,21 @@ use super::{
     tile_phasing_value::TilePhasingValue,
     tile_template_read::TileTemplateRead,
 };
+use crate::picard::util::graph_utils::warn_undetermined_order;
 use ruhtsjdk::htsjdk::samtools::{ValidationStringency, util::CollectionUtil};
-use rupicard_jdk::java::{lang::object::JavaHash, util::insertion_map::InsertionMap};
 
-type ResultOf<T> = Result<T, MetricFailure>;
-type LastMetrics = InsertionMap<IlluminaLaneTileCode, IlluminaTileMetrics>;
-type LocationGroups<'a> = InsertionMap<String, Vec<&'a IlluminaTileMetrics>>;
-type CodeGroups<'a> = InsertionMap<i32, Vec<&'a IlluminaTileMetrics>>;
+type LastMetrics = JavaHashMap<IlluminaLaneTileCode, IlluminaTileMetrics>;
+type LocationGroups<'a> = JavaHashMap<String, Vec<&'a IlluminaTileMetrics>>;
+type CodeGroups<'a> = JavaHashMap<i32, Vec<&'a IlluminaTileMetrics>>;
 type Phasing = Vec<Option<TilePhasingValue>>;
-type PhasingByLane = InsertionMap<i32, InsertionMap<i32, Phasing>>;
+type PhasingByLane = JavaHashMap<i32, JavaHashMap<i32, Phasing>>;
 
-fn null(message: &str) -> JavaException {
-    exception("java.lang.NullPointerException", message)
-}
-
-impl JavaHash for IlluminaLaneTileCode {
-    fn java_hash(&self) -> i32 {
+impl JavaKey for IlluminaLaneTileCode {
+    fn hash_code(&self) -> i32 {
         self.hashCode()
+    }
+    fn equals(&self, other: &Self) -> bool {
+        self == other
     }
 }
 
@@ -271,14 +226,14 @@ fn sole<'a>(records: &[&'a IlluminaTileMetrics]) -> JResult<&'a IlluminaTileMetr
             r.hashCode() as u32
         )
     });
-    let error = CollectionUtil::getSoleElement(names).expect_err("record count was checked");
-    Err(exception("java.lang.IllegalArgumentException", error))
+    let text = CollectionUtil::getSoleElement(names).expect_err("record count was checked");
+    Err(illegal_argument(text))
 }
 
 fn determineLastValueForLaneTileMetricsCode(
     reader: &mut TileMetricsOutReader,
 ) -> JResult<LastMetrics> {
-    let mut last = InsertionMap::new();
+    let mut last = JavaHashMap::new();
     while reader.hasNext() {
         let record = reader.next()?;
         last.put(*record.getLaneTileCode(), record);
@@ -286,24 +241,25 @@ fn determineLastValueForLaneTileMetricsCode(
     Ok(last)
 }
 
-fn partitionTileMetricsByLocation(metrics: &LastMetrics) -> ResultOf<LocationGroups<'_>> {
-    let mut result = InsertionMap::new();
-    // Java breaks full-hash ties for these non-comparable keys by JVM
-    // identity in tree bins. Use insertion IDs for that tie only. Public
-    // tile order can vary across Java calls for such collisions.
-    for (_, record) in metrics.ordered_by_insertion_identity()? {
+fn partitionTileMetricsByLocation(metrics: &LastMetrics) -> JResult<LocationGroups<'_>> {
+    let mut result = JavaHashMap::new();
+    // The keys are not Comparable, so equal hash codes can leave the order open.
+    if !metrics.order_is_determined() {
+        warn_undetermined_order();
+    }
+    for (_, record) in metrics.iter() {
         result
-            .get_or_insert_with(renderMetricLocationKey(Some(record))?, Vec::new)
+            .compute_if_absent(renderMetricLocationKey(Some(record))?, |_| Vec::new())
             .push(record);
     }
     Ok(result)
 }
 
 fn partitionTileMetricsByCode<'a>(metrics: &[&'a IlluminaTileMetrics]) -> CodeGroups<'a> {
-    let mut result = InsertionMap::new();
+    let mut result = JavaHashMap::new();
     for &record in metrics {
         result
-            .get_or_insert_with(record.getMetricCode(), Vec::new)
+            .compute_if_absent(record.getMetricCode(), |_| Vec::new())
             .push(record);
     }
     result
@@ -342,10 +298,10 @@ fn getTilePhasingValuesByCode(
                     || missing_q.is_some()
                     || validation == Some(ValidationStringency::STRICT)
                 {
-                    return Err(exception("picard.PicardException", message));
+                    return Err(error("picard.PicardException", message));
                 }
                 if validation == Some(ValidationStringency::LENIENT) {
-                    eprintln!("WARNING\tTileMetricsUtil\t{message}");
+                    lifecycle::log("TileMetricsUtil").warn([message]);
                 }
                 (0.0, 0.0)
             }
@@ -363,23 +319,27 @@ pub fn parseTileMetrics(
     file: Option<&Path>,
     structure: Option<&ReadStructure>,
     validation: Option<ValidationStringency>,
-) -> ResultOf<Vec<Tile>> {
+) -> JResult<Vec<Tile>> {
     let mut reader = TileMetricsOutReader::new(file)?;
     let metrics = determineLastValueForLaneTileMetricsCode(&mut reader)?;
     let groups = partitionTileMetricsByLocation(&metrics)?;
     let mut tiles = Vec::new();
     let dc = Code::DENSITY_ID.get_metrics_code();
     let cc = Code::CLUSTER_ID.get_metrics_code();
-    for (key, records) in groups.ordered(|a, b| Some(a.encode_utf16().cmp(b.encode_utf16())))? {
+    for (key, records) in groups.iter() {
         let codes = partitionTileMetricsByCode(records);
         let (Some(density), Some(clusters)) = (codes.get(&dc), codes.get(&cc)) else {
             let observed = codes
-                .ordered(|a, b| Some(a.cmp(b)))?
-                .into_iter()
+                .iter()
                 .map(|(k, _)| k.to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(exception("picard.PicardException",format!("Expected to find cluster and density record codes ({cc} and {dc}) in records read for tile location {key} (lane:tile), but found only [{observed}].")).into());
+            return Err(error(
+                "picard.PicardException",
+                format!(
+                    "Expected to find cluster and density record codes ({cc} and {dc}) in records read for tile location {key} (lane:tile), but found only [{observed}]."
+                ),
+            ));
         };
         let density = sole(density)?;
         let clusters = sole(clusters)?;
@@ -402,21 +362,21 @@ struct Weights {
 }
 
 fn getTilePhasingValuesByCycle(
-    files: Option<&HashMap<i32, PathBuf>>,
+    files: Option<&JavaHashMap<i32, PathBuf>>,
     structure: Option<&ReadStructure>,
-) -> ResultOf<PhasingByLane> {
+) -> JResult<PhasingByLane> {
     let structure = structure.ok_or_else(|| {
         null(r#"Cannot read field "readLengths" because "readStructure" is null"#)
     })?;
-    let mut output = InsertionMap::new();
+    let mut output = JavaHashMap::new();
     let mut total = 0_i32;
     let mut template = TileTemplateRead::FIRST;
     let descriptors = structure.descriptors();
-    for (index, &length) in structure.read_lengths.borrow().iter().enumerate() {
+    for (index, &length) in structure.read_lengths.iter().enumerate() {
         let descriptor = descriptors
             .get(index)
             .ok_or_else(|| {
-                exception(
+                error(
                     "java.lang.IndexOutOfBoundsException",
                     format!(
                         "Index {index} out of bounds for length {}",
@@ -433,11 +393,11 @@ fn getTilePhasingValuesByCycle(
         let mut x = Vec::new();
         // Both weights are appended for every record. Their groups have
         // the same insertion history. The outer key here is the tile.
-        let mut weights: InsertionMap<i32, InsertionMap<i32, Weights>> = InsertionMap::new();
+        let mut weights: JavaHashMap<i32, JavaHashMap<i32, Weights>> = JavaHashMap::new();
         for cycle in 0..length {
             total = total.wrapping_add(1);
             let files=files.ok_or_else(||null(r#"Cannot invoke "java.util.Map.get(Object)" because "phasingMetricFiles" is null"#))?;
-            if let Some(path) = files.get(&total)? {
+            if let Some(path) = files.get(&total) {
                 x.push(Some((cycle + 1) as f32));
                 let mut reader = EmpiricalPhasingMetricsOutReader::new(Some(path))?;
                 while reader.hasNext() {
@@ -445,23 +405,23 @@ fn getTilePhasingValuesByCycle(
                     let lane = record.laneTileCode.getLaneNumber();
                     let tile = record.laneTileCode.getTileNumber();
                     let group = weights
-                        .get_or_insert_with(tile, InsertionMap::new)
-                        .get_or_insert_with(lane, Weights::default);
+                        .compute_if_absent(tile, |_| JavaHashMap::new())
+                        .compute_if_absent(lane, |_| Weights::default());
                     group.phasing.push(Some(record.phasingWeight));
                     group.prephasing.push(Some(record.prephasingWeight));
                 }
             }
         }
-        for (&tile, lanes) in weights.ordered(|a, b| Some(a.cmp(b)))? {
-            for (&lane, group) in lanes.ordered(|a, b| Some(a.cmp(b)))? {
+        for (&tile, lanes) in weights.iter() {
+            for (&lane, group) in lanes.iter() {
                 let count = group.phasing.len() as i32;
                 let phase = computeLinearFit(Some(&x), Some(&group.phasing), count)?;
                 let pre = computeLinearFit(Some(&x), Some(&group.prephasing), count)?;
                 let value = TilePhasingValue::new(Some(template), phase[0], pre[0]);
                 // The output is deliberately transposed to lane, then tile.
                 output
-                    .get_or_insert_with(lane, InsertionMap::new)
-                    .get_or_insert_with(tile, Vec::new)
+                    .compute_if_absent(lane, |_| JavaHashMap::new())
+                    .compute_if_absent(tile, |_| Vec::new())
                     .push(Some(value));
             }
         }
@@ -474,9 +434,9 @@ fn getTileClusterRecords(
     groups: &LocationGroups<'_>,
     phasing: &PhasingByLane,
     density: f32,
-) -> ResultOf<Vec<Tile>> {
+) -> JResult<Vec<Tile>> {
     let mut tiles = Vec::new();
-    for (_, records) in groups.ordered(|a, b| Some(a.encode_utf16().cmp(b.encode_utf16())))? {
+    for (_, records) in groups.iter() {
         let record = sole(records)?;
         if record.isClusterRecord() {
             let lane = record.getLaneNumber();
@@ -497,9 +457,9 @@ fn getTileClusterRecords(
 
 pub fn parseClusterRecordsFromTileMetrics(
     files: Option<&[Option<PathBuf>]>,
-    phasing_files: Option<&HashMap<i32, PathBuf>>,
+    phasing_files: Option<&JavaHashMap<i32, PathBuf>>,
     structure: Option<&ReadStructure>,
-) -> ResultOf<Vec<Tile>> {
+) -> JResult<Vec<Tile>> {
     let phasing = getTilePhasingValuesByCycle(phasing_files, structure)?;
     let files=files.ok_or_else(||null(r#"Cannot invoke "java.util.Collection.iterator()" because "tileMetricsOutFiles" is null"#))?;
     for path in files {
@@ -512,45 +472,35 @@ pub fn parseClusterRecordsFromTileMetrics(
             return Ok(tiles);
         }
     }
-    let cwd = std::env::current_dir().unwrap_or_default();
     let paths = files
         .iter()
         .flatten()
-        .map(|p| {
-            let path = file_path(p);
-            if path.as_os_str().is_empty() {
-                cwd.display().to_string()
-            } else {
-                cwd.join(path).display().to_string()
-            }
-        })
+        .map(|p| absolute_path(p).display().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    Err(exception(
+    Err(error(
         "java.lang.RuntimeException",
         format!("None of the following input files contained cluster records: {paths}"),
-    )
-    .into())
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Observed with Java 17. All of these cycles share a bucket, which then becomes a tree.
     #[test]
     fn sparse_phasing_cycles_keep_integer_tree_order() {
-        let mut cycles = ComparableHashMap::new();
+        let mut cycles = JavaHashMap::new();
         for cycle in (1..=641).step_by(64) {
             cycles.put(cycle, cycle);
         }
-        let lookup = cycles.into_lookup_map();
-        // Integer keySet iteration in the reference JDK 17 after the same puts.
         assert_eq!(
-            lookup.keySet().unwrap().copied().collect::<Vec<_>>(),
+            cycles.iter().map(|(cycle, _)| *cycle).collect::<Vec<_>>(),
             [193, 1, 65, 129, 257, 321, 385, 449, 513, 577, 641]
         );
-        assert_eq!(lookup.get(&641).unwrap(), Some(&641));
-        assert_eq!(lookup.get(&642).unwrap(), None);
+        assert_eq!(cycles.get(&641), Some(&641));
+        assert_eq!(cycles.get(&642), None);
     }
 
     #[test]
@@ -573,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_bin_ties_keep_each_location_and_code() {
+    fn many_locations_keep_their_codes() {
         let mut last = LastMetrics::new();
         for lane in 1..=24 {
             for code in [100, 102] {

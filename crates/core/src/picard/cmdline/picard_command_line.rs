@@ -1,12 +1,12 @@
 //! Picard's top-level command discovery, usage and command selection.
 use super::{command_line_defaults::CommandLineDefaults, command_line_program::NativeResult};
-use crate::helpers::h_discover::{Feature, PROGRAMS, ProgramClass, Properties};
-use ruhtsjdk::htsjdk::samtools::util::StringUtil;
-use std::{
-    cmp::Ordering,
-    collections::BTreeMap,
-    io::{self, Write},
+use crate::helpers::{
+    exceptions,
+    h_discover::{Feature, PROGRAMS, ProgramClass, Properties},
+    lifecycle::{self, SystemErr},
 };
+use ruhtsjdk::htsjdk::samtools::util::StringUtil;
+use std::{cmp::Ordering, collections::BTreeMap, io::Write};
 
 pub struct PicardCommandLine {
     defaults: CommandLineDefaults,
@@ -73,7 +73,7 @@ impl PicardCommandLine {
                     return Ok(Some(*program));
                 }
                 self.printUsage(&classes, command)?;
-                Self::printUnknown(&classes, name, &mut io::stderr().lock())?;
+                Self::printUnknown(&classes, name, &mut SystemErr)?;
             }
         }
         Ok(None)
@@ -173,9 +173,9 @@ impl PicardCommandLine {
             write!(text, "{white}{line}\n\n{reset}")?;
         }
         if to_stdout {
-            io::stdout().lock().write_all(text.as_bytes())?;
+            lifecycle::system_out().write_all(text.as_bytes())?;
         } else {
-            io::stderr().lock().write_all(text.as_bytes())?;
+            SystemErr.write_all(text.as_bytes())?;
         }
         Ok(())
     }
@@ -196,7 +196,11 @@ impl PicardCommandLine {
         for class in classes {
             let name = class.name;
             if name == command {
-                return Err(format!("Command matches: {command}").into());
+                return Err(exceptions::error(
+                    "java.lang.RuntimeException",
+                    format!("Command matches: {command}"),
+                )
+                .into());
             }
             let d = if name.starts_with(command)
                 || (command.encode_utf16().count() >= MINIMUM_SUBSTRING_LENGTH
@@ -242,14 +246,18 @@ fn discover(programs: &[ProgramClass], packages: &[&str]) -> NativeResult<Vec<Pr
         match props {
             None => missing.push(class.name),
             Some(p) if !p.omit && found.insert(class.name, *class).is_some() => {
-                return Err(format!("Simple class name collision: {}", class.name).into());
+                return Err(exceptions::error(
+                    "java.lang.RuntimeException",
+                    format!("Simple class name collision: {}", class.name),
+                )
+                .into());
             }
             _ => {}
         }
         Ok(())
     })?;
     if !missing.is_empty() {
-        return Err(format!("The following classes are missing the required CommandLineProgramProperties annotation: {}",missing.join(", ")).into());
+        return Err(exceptions::error("java.lang.RuntimeException", format!("The following classes are missing the required CommandLineProgramProperties annotation: {}",missing.join(", "))).into());
     }
     Ok(found.into_values().collect())
 }

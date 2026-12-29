@@ -1,5 +1,6 @@
 //! Port of picard/util/LiftoverUtils.java (owner T23).
 // Copyright (c) 2017 The Broad Institute. See licenses/picard-LICENSE.txt.
+use crate::helpers::{exceptions, lifecycle::log};
 use crate::picard::{
     cmdline::command_line_program::NativeResult,
     vcf::liftover_vcf::{ORIGINAL_ALLELES, ORIGINAL_CONTIG, ORIGINAL_START},
@@ -7,7 +8,7 @@ use crate::picard::{
 use ruhtsjdk::htsjdk::{
     samtools::{
         reference::ReferenceSequence,
-        util::{Interval, Log, SequenceUtil, StringUtil},
+        util::{Interval, SequenceUtil, StringUtil},
     },
     variant::{
         variantcontext::{
@@ -17,6 +18,7 @@ use ruhtsjdk::htsjdk::{
         vcf::VCFConstants,
     },
 };
+use rupicard_jdk::java::lang::double;
 use std::{collections::HashMap, ops::Deref};
 
 pub struct LiftoverUtils;
@@ -42,9 +44,9 @@ pub(crate) fn target_bases(seq: &[u8], start: i32, end: i32) -> NativeResult<&[u
     let offset = start.wrapping_sub(1);
     let count = end.wrapping_sub(start).wrapping_add(1);
     if offset < 0 || count < 0 || (offset as usize + count as usize) > seq.len() {
-        return Err(format!(
-            "java.lang.StringIndexOutOfBoundsException: offset {offset}, count {count}, length {}",
-            seq.len()
+        return Err(exceptions::error(
+            "java.lang.StringIndexOutOfBoundsException",
+            format!("offset {offset}, count {count}, length {}", seq.len()),
         )
         .into());
     }
@@ -115,9 +117,7 @@ impl LiftoverUtils {
                 VariantAttribute::List(strings.into_iter().map(VariantAttribute::String).collect()),
             );
         }
-        let lifted = builder
-            .makeOwned()
-            .map_err(|e| format!("{}: {e}", e.className()))?;
+        let lifted = builder.makeOwned()?;
         Ok(Some(lifted))
     }
 
@@ -156,7 +156,11 @@ impl LiftoverUtils {
         ref_seq: &ReferenceSequence,
     ) -> NativeResult<Option<VariantContextBuilder>> {
         if target.isPositiveStrand() {
-            return Err("java.lang.IllegalArgumentException: This should only be called for negative strand liftovers".into());
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                "This should only be called for negative strand liftovers",
+            )
+            .into());
         }
         let start = target.getStart();
         let stop = target.getEnd();
@@ -205,8 +209,7 @@ impl LiftoverUtils {
             return Ok(old.clone());
         }
         let bases = SequenceUtil::reverseComplement(&old.getBaseString());
-        Ok(Allele::create(bases, old.isReference())
-            .map_err(|e| format!("{}: {e}", e.className()))?)
+        Ok(Allele::create(bases, old.isReference())?)
     }
 
     pub fn fixGenotypes<'a>(
@@ -218,10 +221,7 @@ impl LiftoverUtils {
             return Ok(FixedGenotypes::Original(originals));
         }
         if original_alleles.len() != new_alleles.len() {
-            return Err(format!(
-                "java.lang.IllegalStateException: Error in allele lists: the original and new allele lists are not the same length: {} / {}",
-                allele_list(original_alleles), allele_list(new_alleles)
-            ).into());
+            return Err(exceptions::error("java.lang.IllegalStateException", format!("Error in allele lists: the original and new allele lists are not the same length: {} / {}", allele_list(original_alleles), allele_list(new_alleles))).into());
         }
         // Freeze the same two fields used by Allele equality and hashing.
         fn key(a: &Allele) -> (bool, &[u8]) {
@@ -229,21 +229,23 @@ impl LiftoverUtils {
         }
         let mapping: HashMap<_, _> = original_alleles.iter().map(key).zip(new_alleles).collect();
         let mut fixed = GenotypesContext::withCapacity(originals.size())?;
-        for gt in originals
-            .iterator()
-            .map_err(|e| format!("{}: {e}", e.className()))?
-        {
+        for gt in originals.iterator()? {
             let mut alleles = Vec::with_capacity(gt.getAlleles().len());
             for allele in gt.getAlleles() {
-                let replacement =
-                    if allele.isNoCall() {
-                        allele
-                    } else {
-                        mapping.get(&key(allele)).copied().ok_or_else(|| format!(
-                        "java.lang.IllegalStateException: Allele not found: {allele}, {}/ {}",
-                        allele_list(original_alleles), allele_list(new_alleles)
-                    ))?
-                    };
+                let replacement = if allele.isNoCall() {
+                    allele
+                } else {
+                    mapping.get(&key(allele)).copied().ok_or_else(|| {
+                        exceptions::error(
+                            "java.lang.IllegalStateException",
+                            format!(
+                                "Allele not found: {allele}, {}/ {}",
+                                allele_list(original_alleles),
+                                allele_list(new_alleles)
+                            ),
+                        )
+                    })?
+                };
                 alleles.push(replacement.clone());
             }
             fixed.add(GenotypeBuilder::fromGenotype(gt).alleles(alleles).make())?;
@@ -257,24 +259,22 @@ impl LiftoverUtils {
         annotations_to_drop: &[String],
     ) -> NativeResult<VariantContext> {
         if !vc.isBiallelic() || !vc.isSNP() {
-            return Err(format!(
-                "java.lang.IllegalArgumentException: swapRefAlt can only process biallelic, SNPS, found {}",
-                vc.toString()?
-            ).into());
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!(
+                    "swapRefAlt can only process biallelic, SNPS, found {}",
+                    vc.toString()?
+                ),
+            )
+            .into());
         }
         let mut swapped = VariantContextBuilder::fromVariant(vc);
         swapped.attribute(Self::SWAPPED_ALLELES, true);
         let old = vc.getAlleles();
-        swapped
-            .alleleStrings([old[1].getBaseString(), old[0].getBaseString()])
-            .map_err(|e| format!("{}: {e}", e.className()))?;
+        swapped.alleleStrings([old[1].getBaseString(), old[0].getBaseString()])?;
         let new = swapped.getAlleles()?;
         let mut calls = GenotypesContext::withCapacity(vc.getGenotypes().size())?;
-        for gt in vc
-            .getGenotypes()
-            .iterator()
-            .map_err(|e| format!("{}: {e}", e.className()))?
-        {
+        for gt in vc.getGenotypes().iterator()? {
             let mut alleles = Vec::with_capacity(gt.getAlleles().len());
             for a in gt.getAlleles() {
                 let replacement = if a.isNoCall() {
@@ -284,7 +284,7 @@ impl LiftoverUtils {
                 } else if *a == old[1] {
                     &new[0]
                 } else {
-                    return Err("java.lang.NullPointerException: Cannot invoke \"htsjdk.variant.variantcontext.Allele.isNoCall()\" because \"allele\" is null".into());
+                    return Err(exceptions::error("java.lang.NullPointerException", "Cannot invoke \"htsjdk.variant.variantcontext.Allele.isNoCall()\" because \"allele\" is null").into());
                 };
                 alleles.push(replacement.clone());
             }
@@ -305,28 +305,25 @@ impl LiftoverUtils {
         swapped.genotypes(calls);
 
         for key in vc.getAttributes().keys() {
-            if annotations_to_drop.contains(key) {
+            if annotations_to_drop.iter().any(|name| name == key) {
                 swapped.rmAttribute(key);
-            } else if annotations_to_reverse.contains(key)
+            } else if annotations_to_reverse.iter().any(|name| name == key)
                 && vc.getAttributeAsString(key, "").as_deref()
                     != Some(VCFConstants::MISSING_VALUE_v4)
             {
-                let value = vc
-                    .getAttributeAsDouble(key, -1.0)
-                    .map_err(|e| format!("{}: {e}", e.className()))?;
+                let value = vc.getAttributeAsDouble(key, -1.0)?;
                 // The original comparison excludes NaN from warnings.
                 if !value.is_nan() && !(0.0..=1.0).contains(&value) {
-                    Log::getInstance("picard.util.LiftoverUtils").warn([format!(
-                        "Trying to reverse attribute {key} but found value that isn't between 0 and 1: ({value}) in variant {}. Results might be wrong.",
+                    log("picard.util.LiftoverUtils").warn([format!(
+                        "Trying to reverse attribute {key} but found value that isn't between 0 and 1: ({}) in variant {}. Results might be wrong.",
+                        double::toString(value),
                         vc.toString()?
                     )]);
                 }
                 swapped.attribute(key, 1.0 - value);
             }
         }
-        Ok(swapped
-            .makeOwned()
-            .map_err(|e| format!("{}: {e}", e.className()))?)
+        Ok(swapped.makeOwned()?)
     }
 
     fn referenceAlleleDiffersFromReferenceForIndel(
@@ -336,10 +333,12 @@ impl LiftoverUtils {
         end: i32,
     ) -> NativeResult<bool> {
         let reference = target_bases(ref_seq.getBases(), start, end)?;
-        let allele = alleles
-            .iter()
-            .find(|a| a.isReference())
-            .ok_or("java.lang.IllegalStateException: Error: no reference allele was present")?;
+        let allele = alleles.iter().find(|a| a.isReference()).ok_or_else(|| {
+            exceptions::error(
+                "java.lang.IllegalStateException",
+                "Error: no reference allele was present",
+            )
+        })?;
         Ok(!reference.eq_ignore_ascii_case(allele.getBaseString().as_bytes()))
     }
 
@@ -351,10 +350,14 @@ impl LiftoverUtils {
         ref_seq: &ReferenceSequence,
     ) -> NativeResult<()> {
         if Self::referenceAlleleDiffersFromReferenceForIndel(alleles, ref_seq, start, end)? {
-            return Err(format!(
-                "java.lang.IllegalArgumentException: Reference allele doesn't match reference at {}:{start}-{end}",
-                ref_seq.getName()
-            ).into());
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!(
+                    "Reference allele doesn't match reference at {}:{start}-{end}",
+                    ref_seq.getName()
+                ),
+            )
+            .into());
         }
 
         // Each ordinary allele changes in lockstep. Retain its original
@@ -369,10 +372,11 @@ impl LiftoverUtils {
         loop {
             let before = (left, right);
             if bases.iter().any(|(_, a)| a.is_empty()) {
-                return Err(
-                    "java.lang.ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 0"
-                        .into(),
-                );
+                return Err(exceptions::error(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                    "Index -1 out of bounds for length 0",
+                )
+                .into());
             }
             if right > 1
                 && bases
@@ -391,10 +395,15 @@ impl LiftoverUtils {
                 } else {
                     right
                 };
-                let &extra = ref_seq.getBases().get(index as usize).ok_or_else(|| format!(
-                    "java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}",
-                    ref_seq.length()
-                ))?;
+                let &extra = ref_seq.getBases().get(index as usize).ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        format!(
+                            "Index {index} out of bounds for length {}",
+                            ref_seq.length()
+                        ),
+                    )
+                })?;
                 if extend_left {
                     left = left.wrapping_sub(1);
                 } else {
@@ -425,8 +434,7 @@ impl LiftoverUtils {
         builder.start(i64::from(left)).stop(i64::from(right));
         let mut fixed = alleles.to_vec();
         for (i, bytes) in bases {
-            fixed[i] = Allele::create(bytes, alleles[i].isReference())
-                .map_err(|e| format!("{}: {e}", e.className()))?;
+            fixed[i] = Allele::create(bytes, alleles[i].isReference())?;
         }
         builder.alleles(fixed);
         Ok(())
@@ -454,5 +462,25 @@ impl LiftoverUtils {
             extended.push(base);
         }
         extended
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remap_distinguishes_symbolic_alleles_and_keeps_no_calls() {
+        let original = [Allele::REF_A, Allele::SV_SIMPLE_DEL, Allele::SV_SIMPLE_INS];
+        let lifted = [Allele::REF_T, Allele::SV_SIMPLE_DEL, Allele::SV_SIMPLE_INS];
+        let genotype =
+            GenotypeBuilder::create("s", [Allele::SV_SIMPLE_DEL, Allele::NO_CALL, Allele::REF_A]);
+        let mut calls = GenotypesContext::create();
+        calls.add(genotype).unwrap();
+        let fixed = LiftoverUtils::fixGenotypes(&calls, &original, &lifted).unwrap();
+        assert_eq!(
+            fixed.iterator().unwrap().next().unwrap().getAlleles(),
+            [Allele::SV_SIMPLE_DEL, Allele::NO_CALL, Allele::REF_T]
+        );
     }
 }

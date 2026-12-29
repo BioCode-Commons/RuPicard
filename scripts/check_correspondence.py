@@ -4,15 +4,20 @@
 Paths in picard-files.tsv are unique in both directions. In picard-methods.tsv,
 '-' means pending review, even for a file with a pre-existing implementation.
 Only source declarations count. Compiler-created bridges, Rust adapters, tests
-and helper functions are excluded. A match describes structure only.
+and helper functions are excluded. A match describes structure only. If one
+Java method is split into several Rust functions, their names are joined by '+'.
+The first is the method. The others must be private and called only from it or
+from each other.
 """
 import argparse
 from collections import Counter, defaultdict
 import csv
 from hashlib import sha256
 from pathlib import Path
+import sys
 
-from rust_lex import Source
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rust_items import Items  # noqa: E402
 
 # The source inventory includes an internal microbenchmark and an internal
 # test program group. Neither is a production migration target. src/test is
@@ -34,43 +39,28 @@ def rows(path):
             yield row
 
 
-def rust_symbols(path):
-    """Identify free functions and direct methods, skipping comments and bodies."""
-    src = Source(path.read_text(encoding="utf-8"))
-    tokens = src.toks
-    symbols = defaultdict(list)
-    top = list(src.top_level())
-    for k, i in enumerate(top):
-        if src.is_kw(i, "fn"):
-            symbols[tokens[i + 1].value].append(tokens[i].line)
-        if not (src.is_kw(i, "impl") or src.is_kw(i, "trait")):
-            continue
-        block = next((j for j in top[k + 1:] if src.is_p(j, "{")), None)
-        if block is None:
-            continue
-        # Use the concrete owner after an optional impl<...> and Trait for.
-        start = i + 1
-        depth = 0
-        for j in range(start, block):
-            if src.is_p(j, "<"):
-                depth += 1
-            elif src.is_p(j, ">"):
-                depth -= 1
-                if not depth and src.is_p(start, "<"):
-                    start = j + 1
-            elif not depth and src.is_kw(j, "for"):
-                start = j + 1
-            elif not depth and src.is_kw(j, "where"):
-                break
-        if not src.is_id(start):
-            continue
-        owner = tokens[start].value
-        j = block + 1
-        while j < src.match[block]:
-            if src.is_kw(j, "fn"):
-                symbols[owner + "::" + tokens[j + 1].value].append(tokens[j].line)
-            j = src.match.get(j, j) + 1
-    return symbols
+def rust_functions(path):
+    """The free functions and direct methods of a file, without those of inline modules."""
+    items = Items(path.read_text(encoding="utf-8"))
+    modules = {name + "::" for name, found in items.items.items() if found[0].kind == "mod"}
+    functions = {}
+    for symbol, found in items.items.items():
+        found = [item for item in found if item.kind == "fn"]
+        if found and not any(symbol.startswith(module) for module in modules):
+            functions[symbol] = found
+    return items, functions
+
+
+def check_split(path, items, parts):
+    """The first of several functions is the method. Only it and the others call the others."""
+    bodies = [item.body for item in parts]
+    for part in parts[1:]:
+        require(not part.public, f"{path} {part.symbol} is a part of {parts[0].symbol} and must be private")
+        name = part.symbol.rsplit("::", 1)[-1]
+        # The first use is the definition.
+        uses = [i for i in items.uses(name) if not items.src.is_kw(i - 1, "fn")]
+        require(uses and all(any(a < i < b for a, b in bodies) for i in uses),
+                f"{path} {part.symbol} is a part of {parts[0].symbol} but is not called only from there")
 
 
 def main():
@@ -105,27 +95,35 @@ def main():
     require(sha256(original).hexdigest() == SIGNATURE_SHA256, "frozen Java declarations changed")
     signatures, targets, scanned = set(), set(), {}
     counts = Counter()
+    linked = 0
     for row in rows(layout / "picard-methods.tsv"):
         name, owner = row['java_file'], row['owner']
         decl = (name, owner, row['method'], row['parameters'])
         require(name in files and decl not in signatures, f"unknown file or duplicate signature {decl}")
         signatures.add(decl)
         counts[name] += 1
-        sym = row['rust_symbol']
-        if sym == '-':
+        if row['rust_symbol'] == '-':
             continue
+        linked += 1
         path = files[name]
-        require((path, sym) not in targets, f"multiple source declarations for {path} {sym}")
-        targets.add((path, sym))
         if path not in scanned:
-            scanned[path] = rust_symbols(ROOT / path)
-        lines = scanned[path].get(sym, [])
-        require(len(lines) == 1, f"expected exactly one definition of {path} {sym}, found {lines}")
+            scanned[path] = rust_functions(ROOT / path)
+        names, parts = row['rust_symbol'].split('+'), []
+        items, functions = scanned[path]
+        for sym in names:
+            require((path, sym) not in targets, f"multiple source declarations for {path} {sym}")
+            targets.add((path, sym))
+            found = functions.get(sym, [])
+            lines = [item.line for item in found]
+            require(len(lines) == 1, f"expected exactly one definition of {path} {sym}, found {lines}")
+            parts += found
+        check_split(path, items, parts)
         if args.locations:
-            print(f"{name}:{row['begin']}-{row['end']}\t{owner}.{row['method']}({row['parameters']})\t{path}:{lines[0]}\t{sym}")
+            print(f"{name}:{row['begin']}-{row['end']}\t{owner}.{row['method']}({row['parameters']})\t"
+                  f"{path}:{'+'.join(str(item.line) for item in parts)}\t{row['rust_symbol']}")
     require(counts == expected and len(signatures) == 3790, "declaration inventory changed")
-    missing = len(signatures) - len(targets)
-    print(f"{len(files)} files, {len(signatures)} declarations, {len(targets)} linked, {missing} pending")
+    missing = len(signatures) - linked
+    print(f"{len(files)} files, {len(signatures)} declarations, {linked} linked, {missing} pending")
     require(not args.complete or not missing, "unmapped declarations remain")
 
 

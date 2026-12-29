@@ -1,9 +1,7 @@
 //! Port of `picard/sam/markduplicates/MarkDuplicatesForFlowArgumentCollection.java` (owner: T15).
 
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use crate::helpers::exceptions;
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -33,10 +31,8 @@ impl FLOW_DUPLICATE_SELECTION_STRATEGY {
     }
 
     pub fn valueOf(name: Option<&JStr>) -> JResult<Self> {
-        let name = name.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some("Name is null".into()),
-        })?;
+        let name = name
+            .ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Name is null"))?;
         Self::values()
             .into_iter()
             .find(|candidate| {
@@ -51,17 +47,16 @@ impl FLOW_DUPLICATE_SELECTION_STRATEGY {
                     "MarkDuplicatesForFlowArgumentCollection.FLOW_DUPLICATE_SELECTION_STRATEGY."
                 ));
                 message.push_jstr(name);
-                JavaException {
-                    class: "java.lang.IllegalArgumentException",
-                    message: Some(message),
-                }
+                exceptions::error("java.lang.IllegalArgumentException", message)
             })
     }
 
     pub fn compareTo(self, other: Option<Self>) -> JResult<i32> {
-        let other = other.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(r#"Cannot invoke "Object.getClass()" because "<local2>" is null"#.into()),
+        let other = other.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "Object.getClass()" because "<local2>" is null"#,
+            )
         })?;
         Ok(self.ordinal() - other.ordinal())
     }

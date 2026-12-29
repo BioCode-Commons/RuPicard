@@ -4,8 +4,9 @@
 
 use super::super::vcf_format_converter::open_variant_reader;
 use super::vcf_file_segment::VcfFileSegment;
-use super::vcf_file_segment::file_path;
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::cmdline::command_line_program::NativeResult;
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use ruhtsjdk::htsjdk::samtools::{
     SAMSequenceRecord,
     util::{Interval, OverlapDetector},
@@ -60,8 +61,19 @@ impl OverlapFilter {
         let mut selected = Vec::new();
         for item in self.strategy.forVcf(vcf)? {
             let segment = item?;
-            if (self.keep)(&segment.correspondingInterval()?) {
+            let interval = segment.correspondingInterval()?;
+            if (self.keep)(&interval) {
                 selected.push(segment);
+            } else {
+                lifecycle::log("VcfFileSegmentGenerator").debugLazy(|| {
+                    format!(
+                        "Ignoring segment because it does not overlap with detector, {}::{}:{}-{}",
+                        segment.vcf().file_name().unwrap_or_default().display(),
+                        segment.contig().unwrap_or("null"),
+                        interval.getStart(),
+                        interval.getEnd()
+                    )
+                });
             }
         }
         Ok(Box::new(selected.into_iter().map(Ok)))
@@ -82,7 +94,7 @@ impl ByWholeContig {
     }
 
     pub fn forVcf(&self, vcf: impl AsRef<Path>) -> NativeResult<Segments> {
-        let vcf = file_path(vcf.as_ref());
+        let vcf = IOUtil::filePath(vcf.as_ref());
         let sequences = Self::readSequences(&vcf)?;
         Ok(Box::new(sequences.into_iter().map(move |sequence| {
             Ok(VcfFileSegment::ofWholeSequence(sequence, &vcf))
@@ -100,12 +112,9 @@ impl ByWholeContig {
             }
             error
         })?;
-        let dictionary = reader
-            .getFileHeader()
-            .getSequenceDictionary()
-            .map_err(|e| format!("{}: {e}", e.className()))?;
+        let dictionary = reader.getFileHeader().getSequenceDictionary()?;
         reader.close()?;
-        let dictionary = dictionary.ok_or("java.lang.NullPointerException: Cannot invoke \"htsjdk.samtools.SAMSequenceDictionary.getSequences()\" because \"dict\" is null")?;
+        let dictionary = dictionary.ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Cannot invoke \"htsjdk.samtools.SAMSequenceDictionary.getSequences()\" because \"dict\" is null"))?;
         Ok(dictionary.getSequences().to_vec())
     }
 }
@@ -212,7 +221,7 @@ impl SubdivisionIterator {
     }
 
     pub fn remove(&mut self) -> NativeResult<()> {
-        Err("java.lang.UnsupportedOperationException".into())
+        Err(exceptions::without_message("java.lang.UnsupportedOperationException").into())
     }
 }
 
@@ -232,8 +241,13 @@ impl SubSegment {
         let end = i64::from(self.start)
             .wrapping_add(self.width)
             .min(i64::from(self.basis.stop()?));
-        i32::try_from(end)
-            .map_err(|_| format!("java.lang.IllegalArgumentException: Out of range: {end}").into())
+        i32::try_from(end).map_err(|_| {
+            exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!("Out of range: {end}"),
+            )
+            .into()
+        })
     }
 
     pub fn contig(&self) -> Option<&str> {

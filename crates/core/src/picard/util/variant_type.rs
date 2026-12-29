@@ -1,5 +1,6 @@
 //! Port of `picard/util/VariantType.java` (owner: U-VCFUTIL).
 
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 
 #[allow(non_camel_case_types)]
@@ -27,8 +28,15 @@ impl VariantType {
     }
 
     pub fn getVariantTypeFromOrdinal(ordinal: i32) -> NativeResult<Self> {
-        Self::ALL.get(ordinal as usize).copied().ok_or_else(||format!(
-            "java.lang.ArrayIndexOutOfBoundsException: Index {ordinal} out of bounds for length {}", Self::ALL.len()
-        ).into())
+        Self::ALL.get(ordinal as usize).copied().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                format!(
+                    "Index {ordinal} out of bounds for length {}",
+                    Self::ALL.len()
+                ),
+            )
+            .into()
+        })
     }
 }

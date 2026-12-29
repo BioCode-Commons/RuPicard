@@ -1,97 +1,346 @@
-//! The English spelling produced by java.util.Date.toString for the system clock.
+//! `java.util.Date` in the default time zone: its text, and the instant that a text names.
 //!
-//! Read the local TZif file directly. Date is used for report headers; rereading
-//! the zone avoids retaining a stale offset or mutating process-wide TZ settings.
+//! Zones, their offsets and names are those of Java 17 (`java_behavior::zone_names`), not of the
+//! system. The system only tells which zone is the default. It is asked for every date, so a
+//! changed setting counts at once.
+use java_behavior::zone_names;
 use std::{
     env, fs,
     path::{Component, Path, PathBuf},
+    sync::{Mutex, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const ZONES: &str = "/usr/share/zoneinfo";
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAY: i64 = 86400;
+/// The first year whose dates Java reads by the Gregorian calendar and not by the Julian one, and
+/// the first day that it prints by the Gregorian one, 15 October 1582. Both were observed.
+const GREGORIAN_YEAR: i64 = 1582;
+const GREGORIAN_DAY: i64 = -141_427;
 
 pub fn now_string() -> String {
-    let instant = match SystemTime::now().duration_since(UNIX_EPOCH) {
+    to_string(SystemTime::now())
+}
+
+/// `new Date(time).toString()`.
+pub fn to_string(time: SystemTime) -> String {
+    millis_to_string(seconds(time) * 1000)
+}
+fn seconds(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_secs() as i64,
         Err(e) => -(e.duration().as_secs() as i64) - i64::from(e.duration().subsec_nanos() != 0),
-    };
-    date_string(instant, env::var("TZ").ok().as_deref())
+    }
+}
+fn now_seconds() -> i64 {
+    seconds(SystemTime::now())
 }
 
-/// Offset east of UTC in effect at the requested instant, in seconds.
-/// Look up the supplied instant so a predicted end time can cross a DST transition.
-pub fn local_offset_seconds(instant: i64) -> i32 {
-    local_zone(env::var("TZ").ok().as_deref(), instant)
-        .map(|(offset, _)| offset)
-        .unwrap_or(0)
-}
-
-fn date_string(instant: i64, tz: Option<&str>) -> String {
-    let (offset, name) = local_zone(tz, instant).unwrap_or_else(|| (0, "GMT".to_owned()));
-    let seconds = instant + i64::from(offset);
-    let days = seconds.div_euclid(DAY);
-    let time = seconds.rem_euclid(DAY);
+/// `new Date(millis).toString()`.
+pub fn millis_to_string(millis: i64) -> String {
+    let id = default_zone();
+    let (offset, daylight) = offset_at(&id, millis);
+    let zone = name_in(&id, daylight);
+    let local = millis.div_euclid(1000) + offset;
+    let (days, time) = (local.div_euclid(DAY), local.rem_euclid(DAY));
     let (year, month, day) = calendar(days);
-    let weekday = DAYS[(days + 4).rem_euclid(7) as usize];
-    format!(
-        "{weekday} {} {day:02} {:02}:{:02}:{:02} {name} {year}",
-        MONTHS[month],
-        time / 3600,
-        time / 60 % 60,
-        time % 60
-    )
+    let weekday = &"SunMonTueWedThuFriSat"[(days + 4).rem_euclid(7) as usize * 3..][..3];
+    let month = &"JanFebMarAprMayJunJulAugSepOctNovDec"[month * 3..][..3];
+    let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
+    format!("{weekday} {month} {day:02} {hour:02}:{minute:02}:{second:02} {zone} {year}")
+}
+
+/// The seconds east of UTC in a zone of Java, and whether it is daylight saving time.
+///
+/// The table of zones has the years 1900 to 2100. Outside of them Java 17 does the following
+/// (observed for 632 zones, 40 instants before and 400 after): before 1900 a zone has its
+/// present standard offset. After 2100 a zone that changes every year goes on by the same rule,
+/// so it has the offset of a year in the table with the same calendar; any other keeps its last
+/// offset. Asia/Gaza and Asia/Hebron have no simple rule and differ on some days after 2100.
+fn offset_at(zone: &str, millis: i64) -> (i64, bool) {
+    const START: i64 = -2_208_988_800;
+    const END: i64 = 4_133_980_799;
+    let known = |second: i64| {
+        let (offset, daylight) = zone_names::offset_at(zone, second * 1000).unwrap_or_default();
+        (i64::from(offset / 1000), daylight)
+    };
+    let second = millis.div_euclid(1000);
+    let months = (0..12).map(|month| known(END - month * 30 * DAY));
+    if second < START {
+        let standard = months.into_iter().find(|(_, daylight)| !daylight);
+        return standard.unwrap_or((0, false));
+    }
+    if second <= END {
+        return known(second);
+    }
+    let last = known(END);
+    if months.into_iter().all(|state| state == last) {
+        return last;
+    }
+    let year = calendar((second + last.0).div_euclid(DAY)).0;
+    let january = |year| january(year, false);
+    let shape = |year| (january(year).rem_euclid(7), lengths(year, false));
+    let same = (2072..2100)
+        .rev()
+        .find(|&other| shape(other) == shape(year));
+    let same = same.expect("28 years have all calendars");
+    known(second - (january(year) - january(same)) * DAY)
+}
+
+/// The instant of `new java.util.Date(text)` in milliseconds, or None where
+/// that constructor throws. Written from the public description of
+/// `Date.parse` and compared with Temurin 17 for dates since the year 100.
+pub fn parse(text: &str) -> Option<i64> {
+    let fields = Fields::scan(text)?;
+    let mut year = fields.year?;
+    if year < 100 {
+        // Two digits select a year within 80 years before and 19 after today.
+        let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+        let first = calendar(seconds.div_euclid(DAY)).0 - 80;
+        year += first.div_euclid(100) * 100;
+        if year < first {
+            year += 100;
+        }
+    }
+    let month = fields.month?;
+    // The year of the text decides, also if the month leads into another year.
+    let julian = year < GREGORIAN_YEAR;
+    let year = year + month.div_euclid(12);
+    let days = january(year, julian)
+        + lengths(year, julian)[..month.rem_euclid(12) as usize]
+            .iter()
+            .sum::<i64>()
+        + fields.day?
+        - 1;
+    let clock = [fields.hour, fields.minute, fields.second].map(Option::unwrap_or_default);
+    let local = days * DAY + clock[0] * 3600 + clock[1] * 60 + clock[2];
+    let seconds = match fields.zone {
+        Some(west) => local + west * 60,
+        None => from_local(local),
+    };
+    Some(seconds * 1000)
+}
+
+/// The instant at which a clock in the default time zone shows `local`. Both count seconds, the
+/// second as if the zone were UTC.
+pub fn from_local(local: i64) -> i64 {
+    let zone = default_zone();
+    let offset = |t: i64| offset_at(&zone, t * 1000).0;
+    // The later instant wins around a transition: a repeated hour is
+    // standard time, and a skipped one moves forward.
+    let instants = [local - DAY, local + DAY].map(|t| local - offset(t));
+    let exact = instants.into_iter().filter(|&t| t + offset(t) == local);
+    exact.max().unwrap_or(instants[0].max(instants[1]))
+}
+
+/// The local offset east of UTC in seconds.
+pub fn offset_seconds(millis: i64) -> i32 {
+    offset_at(&default_zone(), millis).0 as i32
+}
+
+/// The short name of the default time zone for daylight or standard time, such as `EDT` and `EST`.
+pub fn zone_short_name(daylight: bool) -> &'static str {
+    name_in(&default_zone(), daylight)
+}
+fn name_in(zone: &str, daylight: bool) -> &'static str {
+    zone_names::abbreviation(zone, daylight).unwrap_or("GMT")
+}
+
+#[derive(Default)]
+struct Fields {
+    year: Option<i64>,
+    /// January is 0.
+    month: Option<i64>,
+    day: Option<i64>,
+    hour: Option<i64>,
+    minute: Option<i64>,
+    second: Option<i64>,
+    /// Minutes west of UTC.
+    zone: Option<i64>,
+}
+
+impl Fields {
+    fn scan(text: &str) -> Option<Self> {
+        let mut fields = Self::default();
+        let mut rest = text;
+        let mut sign = None;
+        while let Some(c) = rest.chars().next() {
+            let tail = &rest[c.len_utf8()..];
+            match c {
+                '(' => {
+                    // Nested comments are ignored, also when left open.
+                    let mut depth = 1;
+                    let end = tail.find(|c| {
+                        depth += i32::from(c == '(') - i32::from(c == ')');
+                        depth == 0
+                    });
+                    rest = end.map_or("", |i| &tail[i + 1..]);
+                }
+                '\0'..=' ' | ',' => rest = tail,
+                '+' | '-' | '/' | ':' => {
+                    sign = Some(c);
+                    rest = tail;
+                }
+                '0'..='9' => {
+                    let end = rest
+                        .find(|c: char| !c.is_ascii_digit())
+                        .unwrap_or(rest.len());
+                    let number = i64::from(rest[..end].parse::<i32>().ok()?);
+                    rest = &rest[end..];
+                    fields.number(number, sign.take(), rest.chars().next())?;
+                }
+                'a'..='z' | 'A'..='Z' => {
+                    let end = rest
+                        .find(|c: char| !c.is_ascii_alphabetic())
+                        .unwrap_or(rest.len());
+                    fields.word(&rest[..end].to_ascii_uppercase())?;
+                    rest = &rest[end..];
+                    sign = None;
+                }
+                _ => return None,
+            }
+        }
+        Some(fields)
+    }
+
+    fn number(&mut self, n: i64, sign: Option<char>, next: Option<char>) -> Option<()> {
+        let blank = next.is_none_or(|c| c <= ' ' || c == ',');
+        let slot = if sign == Some('+') || (sign == Some('-') && self.year.is_some()) {
+            if self.zone.is_some_and(|z| z != 0) {
+                return None;
+            }
+            let minutes = if n < 24 {
+                n * 60
+            } else {
+                n % 100 + n / 100 * 60
+            };
+            self.zone = Some(if sign == Some('+') { -minutes } else { minutes });
+            return Some(());
+        } else if n >= 70 {
+            if self.year.is_some() || !(blank || next == Some('/')) {
+                return None;
+            }
+            &mut self.year
+        } else if next == Some(':') {
+            if self.hour.is_none() {
+                &mut self.hour
+            } else {
+                &mut self.minute
+            }
+        } else if next == Some('/') {
+            if self.month.is_none() {
+                self.month = Some(n - 1).filter(|m| *m >= 0);
+                return self.month.map(|_| ());
+            }
+            &mut self.day
+        } else if !blank && next != Some('-') {
+            return None;
+        } else if self.hour.is_some() && self.minute.is_none() {
+            &mut self.minute
+        } else if self.minute.is_some() && self.second.is_none() {
+            &mut self.second
+        } else if self.day.is_none() {
+            &mut self.day
+        } else if self.month.is_some() {
+            &mut self.year
+        } else {
+            return None;
+        };
+        slot.is_none().then(|| *slot = Some(n))
+    }
+
+    fn word(&mut self, word: &str) -> Option<()> {
+        const DAY_NAMES: [&str; 7] = [
+            "SUNDAY",
+            "MONDAY",
+            "TUESDAY",
+            "WEDNESDAY",
+            "THURSDAY",
+            "FRIDAY",
+            "SATURDAY",
+        ];
+        const MONTH_NAMES: [&str; 12] = [
+            "JANUARY",
+            "FEBRUARY",
+            "MARCH",
+            "APRIL",
+            "MAY",
+            "JUNE",
+            "JULY",
+            "AUGUST",
+            "SEPTEMBER",
+            "OCTOBER",
+            "NOVEMBER",
+            "DECEMBER",
+        ];
+        const ZONE_NAMES: [(&str, i64); 11] = [
+            ("GMT", 0),
+            ("UT", 0),
+            ("UTC", 0),
+            ("EST", 5),
+            ("EDT", 4),
+            ("CST", 6),
+            ("CDT", 5),
+            ("MST", 7),
+            ("MDT", 6),
+            ("PST", 8),
+            ("PDT", 7),
+        ];
+        if word.len() < 2 {
+            return None;
+        }
+        // Of several names with this prefix, the last one counts.
+        let prefix = |name: &&str| name.starts_with(word);
+        if let Some((_, hours)) = ZONE_NAMES.iter().rev().find(|(name, _)| prefix(name)) {
+            self.zone = Some(hours * 60);
+        } else if let Some(month) = MONTH_NAMES.iter().rposition(&prefix) {
+            if self.month.is_some() {
+                return None;
+            }
+            self.month = Some(month as i64);
+        } else if DAY_NAMES.iter().any(prefix) {
+        } else if word == "AM" || word == "PM" {
+            let hour = self.hour.filter(|h| (1..=12).contains(h))?;
+            self.hour = Some(hour % 12 + if word == "PM" { 12 } else { 0 });
+        } else {
+            return None;
+        }
+        Some(())
+    }
 }
 
 // January 1 in days since 1970-01-01. A Gregorian cycle is 146097 days.
-fn january(year: i64) -> i64 {
+fn january(year: i64, julian: bool) -> i64 {
     let n = year - 1;
-    365 * n + n.div_euclid(4) - n.div_euclid(100) + n.div_euclid(400) - 719162
+    let skipped = if julian {
+        2
+    } else {
+        n.div_euclid(100) - n.div_euclid(400)
+    };
+    365 * n + n.div_euclid(4) - skipped - 719162
 }
-fn lengths(y: i64) -> [i64; 12] {
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    [
-        31,
-        28 + i64::from(leap),
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ]
+fn lengths(y: i64, julian: bool) -> [i64; 12] {
+    let leap = y % 4 == 0 && (julian || y % 100 != 0 || y % 400 == 0);
+    let february = 28 + i64::from(leap);
+    [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 }
 fn calendar(days: i64) -> (i64, usize, i64) {
+    let julian = days < GREGORIAN_DAY;
     let mut year = 1970 + (days * 400).div_euclid(146097);
-    while january(year) > days {
+    while january(year, julian) > days {
         year -= 1;
     }
-    while january(year + 1) <= days {
+    while january(year + 1, julian) <= days {
         year += 1;
     }
-    let mut d = days - january(year);
+    let mut d = days - january(year, julian);
     let mut month = 0;
-    let lengths = lengths(year);
+    let lengths = lengths(year, julian);
     while d >= lengths[month] {
         d -= lengths[month];
         month += 1;
     }
     (year, month, d + 1)
-}
-
-#[derive(Clone, Copy)]
-struct Zone<'a> {
-    seconds: i32,
-    tag: &'a str,
-    daylight: bool,
 }
 
 // Counts are untrusted. Slice every table with checked offsets; never allocate
@@ -101,7 +350,8 @@ fn take<'a>(bytes: &mut &'a [u8], count: usize, width: usize) -> Option<&'a [u8]
     *bytes = rest;
     Some(used)
 }
-fn tzif(mut data: &[u8], instant: i64) -> Option<Zone<'_>> {
+/// The seconds east of UTC in a file of the zone database (RFC 8536).
+fn tzif(mut data: &[u8], instant: i64) -> Option<i32> {
     for width in [4, 8] {
         let header = take(&mut data, 1, 44)?;
         if &header[..4] != b"TZif" {
@@ -115,7 +365,7 @@ fn tzif(mut data: &[u8], instant: i64) -> Option<Zone<'_>> {
         let times = take(&mut data, n, width)?;
         let indices = take(&mut data, n, 1)?;
         let types = take(&mut data, k, 6)?;
-        let names = take(&mut data, chars, 1)?;
+        take(&mut data, chars, 1)?;
         take(&mut data, leaps, width + 4)?;
         take(&mut data, standard, 1)?;
         take(&mut data, utc, 1)?;
@@ -149,30 +399,22 @@ fn tzif(mut data: &[u8], instant: i64) -> Option<Zone<'_>> {
         }
         let idx = if lo == 0 { 0 } else { indices[lo - 1] as usize };
         let kind = types.get(idx * 6..idx * 6 + 6)?;
-        let raw = names.get(kind[5] as usize..)?;
-        let end = raw.iter().position(|b| *b == 0)?;
-        return Some(Zone {
-            seconds: i32::from_be_bytes(kind[..4].try_into().ok()?),
-            daylight: kind[4] != 0,
-            tag: std::str::from_utf8(&raw[..end]).ok()?,
-        });
+        return Some(i32::from_be_bytes(kind[..4].try_into().ok()?));
     }
     None
 }
 
-fn name<'a>(text: &mut &'a str) -> Option<&'a str> {
+fn skip_name(text: &mut &str) -> Option<()> {
     if let Some(quoted) = text.strip_prefix('<') {
-        let (name, tail) = quoted.split_once('>')?;
-        *text = tail;
-        return Some(name);
+        *text = quoted.split_once('>')?.1;
+        return Some(());
     }
     let length = text.bytes().take_while(u8::is_ascii_alphabetic).count();
     if length < 3 {
         return None;
     }
-    let (name, tail) = text.split_at(length);
-    *text = tail;
-    Some(name)
+    *text = &text[length..];
+    Some(())
 }
 
 fn clock(s: &mut &str) -> Option<i32> {
@@ -208,8 +450,8 @@ fn transition(rule: &str, year: i64, before: i32) -> Option<i64> {
     if month >= 12 || !(1..=5).contains(&week) || weekday > 6 || fields.next().is_some() {
         return None;
     }
-    let months = lengths(year);
-    let first = january(year) + months[..month].iter().sum::<i64>();
+    let months = lengths(year, false);
+    let first = january(year, false) + months[..month].iter().sum::<i64>();
     let mut d = (i64::from(weekday) - first - 4).rem_euclid(7) + 7 * i64::from(week - 1);
     if d >= months[month] {
         d -= 7;
@@ -219,39 +461,35 @@ fn transition(rule: &str, year: i64, before: i32) -> Option<i64> {
         .then_some((first + d) * DAY + i64::from(seconds - before))
 }
 
-fn posix(mut text: &str, instant: i64) -> Option<Zone<'_>> {
-    let standard = Zone {
-        tag: name(&mut text)?,
-        seconds: -clock(&mut text)?,
-        daylight: false,
-    };
+/// The seconds east of UTC by a rule in the form that POSIX gives to `TZ`.
+fn posix(mut text: &str, instant: i64) -> Option<i32> {
+    skip_name(&mut text)?;
+    let standard = -clock(&mut text)?;
     if text.is_empty() {
         return Some(standard);
     }
-    let tag = name(&mut text)?;
-    let seconds = if text.starts_with(',') {
-        standard.seconds + 3600
+    skip_name(&mut text)?;
+    let summer = if text.is_empty() || text.starts_with(',') {
+        standard + 3600
     } else {
         -clock(&mut text)?
     };
-    let (a, b) = text.strip_prefix(',')?.split_once(',')?;
-    let year = calendar((instant + i64::from(standard.seconds)).div_euclid(DAY)).0;
-    let start = transition(a, year, standard.seconds)?;
-    let end = transition(b, year, seconds)?;
+    // POSIX leaves the rule open if it is missing. The C library takes that of the United States.
+    let rule = if text.is_empty() {
+        ",M3.2.0,M11.1.0"
+    } else {
+        text
+    };
+    let (a, b) = rule.strip_prefix(',')?.split_once(',')?;
+    let year = calendar((instant + i64::from(standard)).div_euclid(DAY)).0;
+    let start = transition(a, year, standard)?;
+    let end = transition(b, year, summer)?;
     let daylight = if start < end {
         (start..end).contains(&instant)
     } else {
         !(end..start).contains(&instant)
     };
-    Some(if daylight {
-        Zone {
-            tag,
-            seconds,
-            daylight,
-        }
-    } else {
-        standard
-    })
+    Some(if daylight { summer } else { standard })
 }
 
 fn gmt(seconds: i32) -> String {
@@ -267,307 +505,169 @@ fn gmt(seconds: i32) -> String {
     )
 }
 
-fn zone_path(id: &str) -> Option<PathBuf> {
-    if id.is_empty() {
-        return Some("/etc/localtime".into());
-    }
-    let id = match id {
-        "PST" => "America/Los_Angeles",
-        "CST" => "America/Chicago",
-        "EST" => "America/Panama",
-        "MST" => "America/Phoenix",
-        "HST" => "Pacific/Honolulu",
-        "IST" => "Asia/Kolkata",
-        "JST" => "Asia/Tokyo",
-        "ACT" => "Australia/Darwin",
-        "AET" => "Australia/Sydney",
-        _ => id,
-    };
+/// The file of the zone database that `TZ` names, by a path or by a name below its directory.
+fn zone_file(id: &str) -> Option<PathBuf> {
     let path = Path::new(id);
     if path.is_absolute() {
         return Some(path.to_owned());
     }
-    if !path
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)))
-    {
+    let mut parts = path.components();
+    if !parts.all(|part| matches!(part, Component::Normal(_))) {
         return None;
     }
-    let root = Path::new(ZONES);
-    let file = root.join(path);
-    if file.is_file() {
-        return Some(file);
-    }
-    // Some distributions omit compatibility symlinks but retain Link entries.
-    let aliases = fs::read_to_string(root.join("tzdata.zi")).ok()?;
-    aliases
-        .lines()
-        .filter(|line| line.starts_with("L "))
-        .find_map(|line| {
-            let mut fields = line.split_whitespace().skip(1);
-            let target = fields.next()?;
-            (fields.next()? == id).then(|| root.join(target))
-        })
+    Some(Path::new(ZONES).join(path)).filter(|file| file.is_file())
 }
 
-fn local_zone(tz: Option<&str>, instant: i64) -> Option<(i32, String)> {
-    let id = tz.unwrap_or("").trim_start_matches(':');
-    if let Some(mut offset) = id.strip_prefix("GMT").filter(|s| s.starts_with(['+', '-'])) {
-        let value = if !offset.contains(':') && offset.len() >= 4 {
-            let (hours, minutes) = offset.split_at_checked(offset.len() - 2)?;
-            format!("{hours}:{minutes}")
-        } else {
-            offset.to_owned()
-        };
-        offset = &value;
-        let seconds = clock(&mut offset)?;
-        if seconds.abs() < 86400 && offset.is_empty() {
-            return Some((
-                seconds,
-                if seconds == 0 {
-                    "GMT+00:00".into()
-                } else {
-                    gmt(seconds)
-                },
-            ));
-        }
-    }
-    let Some(path) = zone_path(id) else {
-        let z = posix(id, instant)?;
-        return Some((z.seconds, gmt(z.seconds)));
-    };
-    let meta = fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > 1_048_576 {
-        return None;
-    }
-    let data = fs::read(&path).ok()?;
-    let canonical = path.canonicalize().unwrap_or(path);
-    let key = canonical
-        .strip_prefix(ZONES)
-        .ok()
-        .and_then(Path::to_str)
-        .unwrap_or(id);
-    let zone = pinned_zone(key, instant, tzif(&data, instant)?);
-    let label = if id.starts_with('/') {
-        gmt(zone.seconds)
-    } else if id == "Pacific/Johnston" {
-        // This alias shares Honolulu's data, but has its own English label.
-        "HAST".to_owned()
-    } else {
-        short_name(key, zone)
-    };
-    Some((zone.seconds, label))
+fn zone_name(path: &Path) -> Option<String> {
+    let id = path.strip_prefix(ZONES).ok()?.to_str()?;
+    Some(id.strip_prefix("posix/").unwrap_or(id).to_owned())
 }
-
-// The pinned JDK carries 2026f; the Sphere image carries 2026c. Apply only
-// these changed civil-time rules to that release, leaving other systems alone.
-fn pinned_zone<'a>(id: &str, instant: i64, zone: Zone<'a>) -> Zone<'a> {
-    let updated = match id {
-        // These Canadian zones kept the spring offset as standard time at
-        // the former November 2026 fallback (first Sunday, 02:00 local).
-        "America/Winnipeg" | "America/Rainy_River" => Zone {
-            seconds: -5 * 3600,
-            tag: "CST",
-            daylight: false,
-        },
-        "America/Inuvik" => Zone {
-            seconds: -6 * 3600,
-            tag: "MST",
-            daylight: false,
-        },
-        // Cuba retained daylight time through the 2026-27 winter.
-        "America/Havana" => Zone {
-            seconds: -4 * 3600,
-            tag: "CDT",
-            daylight: true,
-        },
-        _ => return zone,
-    };
-    let fall = if updated.daylight {
-        "M11.1.0/1"
-    } else {
-        "M11.1.0"
-    };
-    if transition(fall, 2026, updated.seconds).is_none_or(|t| instant < t)
-        || (updated.daylight
-            && transition("M3.2.0/0", 2027, -5 * 3600).is_none_or(|t| instant >= t))
-    {
-        return zone;
+/// The zone that `/etc/localtime` describes: its name below the directory of all zones, or that of a
+/// file there with the same content. Several names can have the same content; the first one that is
+/// no link of the zone database wins, where Java takes the first of the directory.
+fn zone_id(path: &Path, data: &[u8]) -> Option<String> {
+    if let Some(id) = path.canonicalize().ok().as_deref().and_then(zone_name) {
+        return Some(id);
     }
-    if fs::read_to_string(Path::new(ZONES).join("tzdata.zi"))
-        .is_ok_and(|data| data.starts_with("# version 2026c\n"))
-    {
-        updated
-    } else {
-        zone
+    // Reading all zones takes a few milliseconds, and every date asks.
+    static COPIES: Mutex<Vec<(Vec<u8>, Option<String>)>> = Mutex::new(Vec::new());
+    let mut copies = COPIES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, id)) = copies.iter().find(|(copy, _)| copy == data) {
+        return id.clone();
     }
+    let id = same_zone(data);
+    copies.push((data.to_owned(), id.clone()));
+    id
 }
-
-// Modern zoneinfo often labels local time as a number (e.g. "+0545").
-// Date uses the English short display name, and a GMT offset if unnamed.
-fn short_name(id: &str, z: Zone<'_>) -> String {
-    let pair = |standard, summer| if z.daylight { summer } else { standard };
-    let tag = match id {
-        "Asia/Kathmandu" => "NPT",
-        "Asia/Colombo" => "IST",
-        "Asia/Singapore" => "SGT",
-        "Asia/Dubai" | "Asia/Muscat" => "GST",
-        "Asia/Aden" | "Asia/Baghdad" | "Asia/Bahrain" | "Asia/Kuwait" | "Asia/Qatar"
-        | "Asia/Riyadh" => "AST",
-        "Asia/Amman" | "Asia/Damascus" => "EET",
-        "Asia/Istanbul" | "Europe/Istanbul" => "TRT",
-        "Asia/Tehran" => pair("IRST", "IRDT"),
-        "Asia/Yerevan" => "AMT",
-        "Asia/Baku" => "AZT",
-        "Asia/Tbilisi" => "GET",
-        "Asia/Kabul" => "AFT",
-        "Asia/Almaty" => "ALMT",
-        "Asia/Aqtau" | "Asia/Aqtobe" => "AQTT",
-        "Asia/Oral" => "ORAT",
-        "Asia/Qostanay" => "QOST",
-        "Asia/Qyzylorda" => "QYZT",
-        "Asia/Dushanbe" => "TJT",
-        "Asia/Ashgabat" => "TMT",
-        "Asia/Samarkand" | "Asia/Tashkent" => "UZT",
-        "Asia/Yekaterinburg" => "YEKT",
-        "Asia/Dhaka" => "BDT",
-        "Asia/Thimphu" => "BTT",
-        "Asia/Bishkek" => "KGT",
-        "Asia/Omsk" => "OMST",
-        "Asia/Kashgar" | "Asia/Urumqi" => "XJT",
-        "Asia/Yangon" => "MMT",
-        "Asia/Hovd" => "HOVT",
-        "Asia/Bangkok" | "Asia/Ho_Chi_Minh" | "Asia/Phnom_Penh" | "Asia/Vientiane" => "ICT",
-        "Asia/Krasnoyarsk" | "Asia/Novokuznetsk" => "KRAT",
-        "Asia/Novosibirsk" => "NOVT",
-        "Asia/Brunei" => "BNT",
-        "Asia/Irkutsk" => "IRKT",
-        "Asia/Kuala_Lumpur" | "Asia/Kuching" => "MYT",
-        "Asia/Ulaanbaatar" => "ULAT",
-        "Asia/Dili" => "TLT",
-        "Asia/Chita" | "Asia/Khandyga" | "Asia/Yakutsk" => "YAKT",
-        "Asia/Ust-Nera" | "Asia/Vladivostok" => "VLAT",
-        "Asia/Magadan" => "MAGT",
-        "Asia/Sakhalin" => "SAKT",
-        "Asia/Srednekolymsk" => "SRET",
-        "Asia/Anadyr" => "ANAT",
-        "Asia/Kamchatka" => "PETT",
-        "Europe/Minsk" => "MSK",
-        "Europe/Samara" => "SAMT",
-        "Australia/Eucla" => "ACWST",
-        "Australia/Lord_Howe" => pair("LHST", "LHDT"),
-        "Pacific/Palau" => "PWT",
-        "Pacific/Chuuk" | "Pacific/Yap" => "CHUT",
-        "Pacific/Port_Moresby" => "PGT",
-        "Pacific/Bougainville" => "BST",
-        "Pacific/Kosrae" => "KOST",
-        "Pacific/Noumea" => "NCT",
-        "Pacific/Norfolk" => pair("NFT", "NFST"),
-        "Pacific/Pohnpei" => "PONT",
-        "Pacific/Guadalcanal" => "SBT",
-        "Pacific/Efate" => "VUT",
-        "Pacific/Fiji" => "FJT",
-        "Pacific/Tarawa" => "GILT",
-        "Pacific/Kwajalein" | "Pacific/Majuro" => "MHT",
-        "Pacific/Nauru" => "NRT",
-        "Pacific/Funafuti" => "TVT",
-        "Pacific/Wake" => "WAKT",
-        "Pacific/Wallis" => "WFT",
-        "Pacific/Chatham" => pair("CHAST", "CHADT"),
-        "Pacific/Fakaofo" => "TKT",
-        "Pacific/Tongatapu" => "TOT",
-        "Pacific/Apia" => "WSST",
-        "Pacific/Kiritimati" => "LINT",
-        "Pacific/Easter" => pair("EAST", "EASST"),
-        "Pacific/Galapagos" => "GALT",
-        "Pacific/Pitcairn" => "PST",
-        "Pacific/Gambier" => "GAMT",
-        "Pacific/Marquesas" => "MART",
-        "Pacific/Rarotonga" => "CKT",
-        "Pacific/Tahiti" => "TAHT",
-        "Pacific/Niue" => "NUT",
-        "America/Adak" | "America/Atka" => pair("HAST", "HADT"),
-        "America/Scoresbysund" => pair("EGT", "EGST"),
-        "America/Nuuk" => pair("WGT", "WGST"),
-        "America/Noronha" => "FNT",
-        "America/Miquelon" => pair("PMST", "PMDT"),
-        id if id.starts_with("America/Argentina/") => "ART",
-        "America/Araguaina" | "America/Bahia" | "America/Belem" | "America/Fortaleza"
-        | "America/Maceio" | "America/Recife" | "America/Santarem" | "America/Sao_Paulo" => {
-            pair("BRT", "BRST")
-        }
-        "America/Santiago" => pair("CLT", "CLST"),
-        "America/Cayenne" => "GFT",
-        "America/Asuncion" => "PYT",
-        "America/Paramaribo" => "SRT",
-        "America/Montevideo" => "UYT",
-        "America/Boa_Vista"
-        | "America/Campo_Grande"
-        | "America/Cuiaba"
-        | "America/Manaus"
-        | "America/Porto_Velho" => "AMT",
-        "America/La_Paz" => "BOT",
-        "America/Guyana" => "GYT",
-        "America/Caracas" => "VET",
-        "America/Eirunepe" | "America/Porto_Acre" | "America/Rio_Branco" => "ACT",
-        "America/Bogota" => "COT",
-        "America/Guayaquil" => "ECT",
-        "America/Lima" => "PET",
-        "America/Vancouver" => pair("PST", "PDT"),
-        "America/Edmonton" | "America/Inuvik" | "America/Yellowknife" => pair("MST", "MDT"),
-        "America/Winnipeg" | "America/Rainy_River" => pair("CST", "CDT"),
-        "Atlantic/Azores" => pair("AZOT", "AZOST"),
-        "Atlantic/Cape_Verde" => "CVT",
-        "Atlantic/South_Georgia" => "GST",
-        "Atlantic/Stanley" => "FKT",
-        "Africa/Casablanca" | "Africa/El_Aaiun" => {
-            if z.seconds == 0 {
-                "WET"
-            } else {
-                "WEST"
+fn same_zone(data: &[u8]) -> Option<String> {
+    let mut same = Vec::new();
+    let mut directories = vec![PathBuf::from(ZONES)];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory).ok()?.flatten() {
+            let path = entry.path();
+            let skipped = ["posix", "right", "localtime", "posixrules"];
+            if skipped.iter().any(|name| entry.file_name() == *name) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                directories.push(path);
+            } else if meta.len() == data.len() as u64
+                && fs::read(&path).is_ok_and(|other| other == data)
+            {
+                same.extend(zone_name(&path));
             }
         }
-        "Africa/Windhoek" => "WAT",
-        "Antarctica/Troll" => pair("GMT", "CEST"),
-        "Antarctica/Syowa" => "SYOT",
-        "Antarctica/Mawson" => "MAWT",
-        "Antarctica/Vostok" => "VOST",
-        "Antarctica/Davis" => "DAVT",
-        "Antarctica/Casey" => "AWST",
-        "Antarctica/DumontDUrville" => "DDUT",
-        "Antarctica/Palmer" => "CLT",
-        "Antarctica/Rothera" => "ROTT",
-        "Indian/Mauritius" => "MUT",
-        "Indian/Reunion" => "RET",
-        "Indian/Mahe" => "SCT",
-        "Indian/Maldives" => "MVT",
-        "Indian/Kerguelen" => "TFT",
-        "Indian/Chagos" => "IOT",
-        "Indian/Cocos" => "CCT",
-        "Indian/Christmas" => "CXT",
-        _ if z.tag.starts_with(['+', '-']) => return gmt(z.seconds),
-        _ => z.tag,
+    }
+    let database = fs::read_to_string(Path::new(ZONES).join("tzdata.zi")).unwrap_or_default();
+    let is_link = |id: &str| {
+        let mut links = database.lines().filter(|line| line.starts_with("L "));
+        links.any(|line| line.split_whitespace().nth(2) == Some(id))
     };
-    tag.to_owned()
+    same.sort_by_cached_key(|id| (is_link(id), !id.contains('/'), id.clone()));
+    same.into_iter().next()
+}
+
+/// `TimeZone.getDefault().getID()`
+fn default_zone() -> String {
+    zone_at_start(env::var("TZ").ok().as_deref(), now_seconds())
+}
+fn zone_at_start(tz: Option<&str>, now: i64) -> String {
+    const SYSTEM: &str = "/etc/localtime";
+    let tz = tz.filter(|tz| !tz.is_empty());
+    let read = |path: &Path| {
+        let meta = fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() > 1_048_576 {
+            return None;
+        }
+        fs::read(path).ok()
+    };
+    let system = || zone_id(Path::new(SYSTEM), &read(Path::new(SYSTEM))?);
+    let wanted = match tz {
+        Some(tz) => tz.to_owned(),
+        None => system().unwrap_or_else(|| SYSTEM.to_owned()),
+    };
+    let id = wanted.trim_start_matches(':');
+    let id = id.strip_prefix("posix/").unwrap_or(id);
+    if zone_names::abbreviation(id, false).is_some() {
+        return zone_names::default_zone_at(Some(id), None, None, now * 1000);
+    }
+    // A JVM turns a path or a POSIX rule into the fixed offset which holds when it starts, and
+    // has no zone that is a day or more away.
+    let offset = match zone_file(id) {
+        Some(path) => read(&path).and_then(|data| tzif(&data, now)),
+        None => posix(id, now),
+    };
+    offset
+        .filter(|seconds| seconds.abs() < 86400)
+        .map_or_else(|| "GMT".into(), gmt)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn parse_with_an_explicit_zone() {
+        // Instants printed by Temurin 17.
+        for (text, instant) in [
+            ("Sun, 25 Dec 2011 10:11:12 GMT", 1324807872000),
+            ("Sun, 25 Dec 2011 10:11:12 GMT+0430", 1324791672000),
+            ("Sun, 25 Dec 2011 10:11:12 -0830", 1324838472000),
+            ("Sun Dec 25 10:11:12 EST 2011", 1324825872000),
+            (
+                "12/25/2011 (a (nested) comment) 10:00 pm GMT",
+                1324850400000,
+            ),
+            ("13/1/2000 GMT", 978307200000),
+            ("31 Feb 2000 UT", 951955200000),
+            ("12/31/1581 GMT", -12243312000000),
+            ("1/1/1582 GMT", -12244089600000),
+            ("4/7/100 23:15:24 GMT", -59003167476000),
+        ] {
+            assert_eq!(parse(text), Some(instant), "{text}");
+        }
+        for text in [
+            "",
+            "2011-12-25",
+            "0/1/2000",
+            "Dec 25",
+            "25 Dec 2011 13:11 PM",
+            "J 1 1970",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+    }
+    #[test]
     fn calendar_rollover() {
         assert_eq!(calendar(-1), (1969, 11, 31));
         assert_eq!(calendar(11016), (2000, 1, 29));
-        assert_eq!(calendar(january(2100) + 59), (2100, 2, 1));
+        assert_eq!(calendar(january(2100, false) + 59), (2100, 2, 1));
+        assert_eq!(calendar(GREGORIAN_DAY), (1582, 9, 15));
+        assert_eq!(calendar(GREGORIAN_DAY - 1), (1582, 9, 4));
     }
     #[test]
     fn transitions() {
         let rule = "EST5EDT,M3.2.0,M11.1.0";
-        assert_eq!(posix(rule, 1772953199).unwrap().seconds, -18000);
-        assert_eq!(posix(rule, 1772953200).unwrap().seconds, -14400);
+        assert_eq!(posix(rule, 1772953199), Some(-18000));
+        assert_eq!(posix(rule, 1772953200), Some(-14400));
         let south = "AEST-10AEDT,M10.1.0,M4.1.0/3";
-        assert_eq!(posix(south, 1768478400).unwrap().seconds, 39600);
-        assert_eq!(posix(south, 1784116800).unwrap().seconds, 36000);
+        assert_eq!(posix(south, 1768478400), Some(39600));
+        assert_eq!(posix(south, 1784116800), Some(36000));
+    }
+    #[test]
+    fn the_default_zone_is_known_or_a_fixed_offset() {
+        for (tz, zone) in [
+            ("Europe/Paris", "Europe/Paris"),
+            (":posix/Asia/Kolkata", "Asia/Kolkata"),
+            ("GMT+5", "GMT+05:00"),
+            ("EST5EDT,M3.2.0,M11.1.0", "GMT-05:00"),
+            ("XYZ-3:30", "GMT+03:30"),
+            ("No/Such_Zone", "GMT"),
+        ] {
+            assert_eq!(zone_at_start(Some(tz), 1_767_225_600), zone, "{tz}");
+        }
     }
     #[test]
     fn short_or_invalid_header() {

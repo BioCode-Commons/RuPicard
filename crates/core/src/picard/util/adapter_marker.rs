@@ -28,8 +28,9 @@ use super::{
     clipping_utility::{self as clip, AdapterRef, ClippingUtility},
     graph_utils::{GraphKey, map_order},
 };
+use crate::helpers::exceptions::{self, null};
 use ruhtsjdk::htsjdk::samtools::{
-    ReservedTagConstants, SAMRecord,
+    ReservedTagConstants, SAMAttributeError, SAMRecord,
     util::{SequenceUtil, StringUtil, Tuple},
 };
 use rupicard_jdk::java::lang::{
@@ -53,12 +54,6 @@ pub type MarkerArray = Arc<Mutex<Vec<Option<MarkerAdapter>>>>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-fn null(message: &'static str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
 }
 fn narrow(text: &JStr) -> Vec<u8> {
     text.as_units().iter().map(|&c| c as u8).collect()
@@ -98,10 +93,6 @@ impl TruncatedAdapterPair {
             three_bytes,
             order_bytes,
         })
-    }
-    /// Exact UTF-16 view for the nullable private constructor and setter.
-    pub fn name_units(&self) -> Option<&JStr> {
-        self.name.as_ref()
     }
     pub fn setName(&mut self, name: Option<JStr>) {
         self.display_name = name
@@ -185,10 +176,9 @@ impl GraphKey for Key {
     fn graph_hash(&self) -> i32 {
         self.hash
     }
-    fn graph_compare(&self, other: &Self) -> Ordering {
-        // A tree bin with identical full hashes on non-comparable Java
-        // objects can fall back to JVM identity. Do not inject JVM hashes.
-        (&self.five, &self.three).cmp(&(&other.five, &other.three))
+    fn graph_compare(&self, _: &Self) -> Ordering {
+        // Adapter pairs are not Comparable.
+        Ordering::Equal
     }
 }
 fn key(adapter: Option<&MarkerAdapter>) -> JResult<Option<Key>> {
@@ -320,10 +310,10 @@ impl AdapterMarker {
     }
     pub fn setNumAdaptersToKeep(&self, n: i32) -> JResult<&Self> {
         if n <= 0 {
-            return Err(JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some(format!("numAdaptersToKeep should be positive: {n}").into()),
-            });
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!("numAdaptersToKeep should be positive: {n}"),
+            ));
         }
         lock(&self.state).keep = n;
         Ok(self)
@@ -404,19 +394,25 @@ impl AdapterMarker {
         min: i32,
         rate: f64,
     ) -> JResult<Option<MarkerAdapter>> {
-        let snapshot = Snapshot::new(self.getAdapters());
-        let candidate = {
-            let r = read.map(|record| lock(record));
-            ClippingUtility::adapterTrimIlluminaSingleReadWithThresholds(
-                r.as_deref(),
-                min,
-                rate,
-                Some(&snapshot.views),
-            )?
-        };
-        let found = candidate.as_ref().map(|v| snapshot.resolve(v));
+        let found = self.mark_single(read, min, rate)?;
         self.tallyAndFixAdapters(found.as_ref(), Some(&[read.cloned()]))?;
         Ok(found)
+    }
+    fn mark_single(
+        &self,
+        read: Option<&MarkerRead>,
+        min: i32,
+        rate: f64,
+    ) -> JResult<Option<MarkerAdapter>> {
+        let snapshot = Snapshot::new(self.getAdapters());
+        let r = read.map(|record| lock(record));
+        let candidate = ClippingUtility::adapterTrimIlluminaSingleReadWithThresholds(
+            r.as_deref(),
+            min,
+            rate,
+            Some(&snapshot.views),
+        )?;
+        Ok(candidate.as_ref().map(|v| snapshot.resolve(v)))
     }
     pub fn findAdapterPairAndIndexForSingleReadWithThresholds(
         &self,
@@ -473,6 +469,17 @@ impl AdapterMarker {
         min: i32,
         rate: f64,
     ) -> JResult<Option<MarkerAdapter>> {
+        let found = self.mark_pair(first, second, min, rate)?;
+        self.tallyAndFixAdapters(found.as_ref(), Some(&[first.cloned(), second.cloned()]))?;
+        Ok(found)
+    }
+    fn mark_pair(
+        &self,
+        first: Option<&MarkerRead>,
+        second: Option<&MarkerRead>,
+        min: i32,
+        rate: f64,
+    ) -> JResult<Option<MarkerAdapter>> {
         let snapshot = Snapshot::new(self.getAdapters());
         let apply = |x, y| {
             ClippingUtility::adapterTrimIlluminaPairedReadsWithThresholds(
@@ -501,8 +508,58 @@ impl AdapterMarker {
                 apply(x.as_deref(), y.as_deref())?
             }
         };
-        let found = ret.as_ref().map(|v| snapshot.resolve(v));
-        self.tallyAndFixAdapters(found.as_ref(), Some(&[first.cloned(), second.cloned()]))?;
+        Ok(ret.as_ref().map(|v| snapshot.resolve(v)))
+    }
+    // Equivalence: EQP-ADAPTER-ORDER
+    /// The first part of `adapterTrimIllumina...` with one read or a pair. The second one is
+    /// `tallyAndFixAdapters`, before which the caller can still fail without a trace.
+    pub fn mark(&self, reads: &[Option<MarkerRead>]) -> JResult<Option<MarkerAdapter>> {
+        match reads {
+            [read] => self.mark_single(
+                read.as_ref(),
+                self.getMinSingleEndMatchBases(),
+                self.getMaxSingleEndErrorRate(),
+            ),
+            [first, second] => self.mark_pair(
+                first.as_ref(),
+                second.as_ref(),
+                self.getMinPairMatchBases(),
+                self.getMaxPairErrorRate(),
+            ),
+            _ => unreachable!("one read or a pair"),
+        }
+    }
+    /// Whether the marker has made its choice. Its results no longer depend on
+    /// the order of the reads then.
+    pub fn isThresholdReached(&self) -> bool {
+        lock(&self.state).reached
+    }
+    // Equivalence: EQP-ADAPTER-ORDER
+    /// Whether one of the current adapters matches one read or a pair. This neither marks the
+    /// reads nor counts them. If it is false, then the adapters that remain later do not
+    /// match either.
+    pub fn matches(&self, reads: &[Option<MarkerRead>]) -> JResult<bool> {
+        let java = |e: SAMAttributeError| JavaException {
+            class: e.className(),
+            message: e.getMessageOrNull().map(JStr::from),
+        };
+        // The tag can hold a molecular index, which the search overwrites.
+        let mut kept = Vec::new();
+        for read in reads.iter().flatten() {
+            let record = lock(read);
+            let record = record.borrow();
+            let value = record.getAttribute(ReservedTagConstants::XT);
+            kept.push((read, value.map_err(java)?.cloned()));
+        }
+        let found = self.mark(reads)?.is_some();
+        if found {
+            for (read, value) in kept {
+                let restored = lock(read)
+                    .borrow_mut()
+                    .setAttribute(ReservedTagConstants::XT, value);
+                restored.map_err(java)?;
+            }
+        }
         Ok(found)
     }
     pub fn getAdapters(&self) -> MarkerArray {
@@ -625,15 +682,13 @@ impl AdapterMarker {
     pub fn tally(&self, adapter: Option<&MarkerAdapter>, fix: bool) -> JResult<()> {
         Self::tallyFoundAdapter(&mut lock(&self.state), adapter, fix)
     }
-    pub fn fix(&self) -> JResult<()> {
-        Self::fixAlreadySeenReads(&mut lock(&self.state))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::picard::util::illumina_util::IlluminaAdapterPair as Pair;
+    use ruhtsjdk::htsjdk::samtools::SAMTagValue as Value;
     fn stock() -> Vec<Option<AdapterRef>> {
         [Pair::PAIRED_END, Pair::INDEXED, Pair::DUAL_INDEXED]
             .into_iter()
@@ -703,5 +758,21 @@ mod tests {
             }
         });
         assert_eq!(m.progress().1, 50);
+    }
+    #[test]
+    fn a_search_for_adapters_keeps_the_tag() {
+        let m = AdapterMarker::new(Some(&stock())).unwrap();
+        let adapter = lock(&m.getAdapters())[0].clone().unwrap();
+        let mut bases = b"ACGTTGCAAC".to_vec();
+        bases.extend(lock(&adapter).three_bytes.clone().unwrap());
+        for value in [None, Some(Value::from("AGTGCCAT"))] {
+            let mut record = SAMRecord::new(None);
+            record.setReadBases(Some(bases.clone()));
+            record.setAttribute("XT", value.clone()).unwrap();
+            let read = Arc::new(Mutex::new(RefCell::new(record)));
+            assert!(m.matches(&[Some(read.clone())]).unwrap());
+            let read = lock(&read);
+            assert_eq!(read.borrow().getAttribute("XT").unwrap(), value.as_ref());
+        }
     }
 }

@@ -6,8 +6,9 @@ use super::{
     processor::variant_processor::{Accumulator, Builder},
     vcf_format_converter::open_variant_reader,
 };
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::{
-    cmdline::command_line_program::{NativeResult, check_files, local_path},
+    cmdline::command_line_program::{NativeResult, check_files, local_path, warn_if_replaced},
     util::db_snp_bit_set_util::DbSnpBitSetUtil,
 };
 use ruhtsjdk::htsjdk::{
@@ -19,7 +20,7 @@ use ruhtsjdk::htsjdk::{
         utils::SAMSequenceDictionaryExtractor, variantcontext::VariantContext, vcf::VCFReader,
     },
 };
-use rupicard_jdk::java::lang::math::round_f64;
+use rupicard_jdk::java::{io::file::absolute, lang::math::round_f64};
 use std::{
     ops::{Deref, DerefMut},
     sync::Arc,
@@ -43,7 +44,7 @@ enum Collector {
 impl Accumulator<CallingResult> for Collector {
     fn accumulate(&mut self, vc: VariantContext) -> NativeResult<()> {
         match self {
-            Self::Plain(a) => a.accumulate_file_record(vc),
+            Self::Plain(a) => a.accumulate(vc),
             Self::Gvcf(a) => a.accumulate(vc),
         }
     }
@@ -84,11 +85,15 @@ impl CollectVariantCallingMetrics<'_> {
             .target_intervals
             .map(|f| -> NativeResult<_> { Ok(IntervalList::fromPath(local_path(f)?)?.uniqued()?) })
             .transpose()?;
-        let db = Arc::new(DbSnpBitSetUtil::createSnpAndIndelBitSetsFromPath(
+        let log = lifecycle::log("CollectVariantCallingMetrics");
+        log.info(["Loading dbSNP file ..."]);
+        let db = Arc::new(DbSnpBitSetUtil::createSnpAndIndelBitSetsFromPathWithLog(
             Some(self.dbsnp),
             dict.as_ref(),
             intervals.as_ref(),
+            Some(Some(&log)),
         )?);
+        log.info(["Starting iteration of variants."]);
         let as_gvcf = self.gvcf_input;
         let mut builder =
             Builder::<Collector, CallingResult>::generatingAccumulatorsBy(move || {
@@ -114,17 +119,18 @@ impl CollectVariantCallingMetrics<'_> {
             .iter()
             .map(|p| p.to_str().ok_or("Non-UTF8 input"))
             .collect::<Result<Vec<_>, _>>()?;
+        let prefix = absolute(self.output.as_ref())?;
         let detail = format!(
-            "{}.{}",
-            self.output,
+            "{prefix}.{}",
             VariantCallingDetailMetrics::getFileExtension()
         );
         let summary = format!(
-            "{}.{}",
-            self.output,
+            "{prefix}.{}",
             VariantCallingSummaryMetrics::getFileExtension()
         );
-        check_files(&names, Some(&detail))?;
+        // Picard does not check whether it can write the two files.
+        check_files(&names, None)?;
+        warn_if_replaced(&names, &detail);
         write_metrics(
             &self.headers,
             &detail,
@@ -133,7 +139,8 @@ impl CollectVariantCallingMetrics<'_> {
                 .iter()
                 .map(VariantCallingDetailMetrics::as_metric),
         )?;
-        check_files(&names, Some(&summary))?;
+        check_files(&names, None)?;
+        warn_if_replaced(&names, &summary);
         write_metrics(&self.headers, &summary, [result.summary.as_metric()])?;
         Ok(0)
     }
@@ -158,7 +165,8 @@ pub fn write_metrics(
     for row in rows {
         file.addMetric(row);
     }
-    file.writeFile(path)?;
+    file.writeFile(path)
+        .map_err(|e| exceptions::metrics_file(path, e))?;
     Ok(())
 }
 
@@ -415,7 +423,7 @@ impl VariantCallingDetailMetrics {
         if let (Some(left), Some(right)) = (&self.SAMPLE_ALIAS, &other.SAMPLE_ALIAS)
             && left != right
         {
-            return Err(format!("java.lang.IllegalStateException: Field SAMPLE_ALIAS is annotated as @MergeByAssertEquals, but found two different values: {left} & {right}").into());
+            return Err(exceptions::error("java.lang.IllegalStateException", format!("Field SAMPLE_ALIAS is annotated as @MergeByAssertEquals, but found two different values: {left} & {right}")).into());
         }
         if self.SAMPLE_ALIAS.is_none() {
             self.SAMPLE_ALIAS.clone_from(&other.SAMPLE_ALIAS);

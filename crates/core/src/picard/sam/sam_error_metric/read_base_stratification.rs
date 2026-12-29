@@ -1,13 +1,17 @@
 //! Port of `picard/sam/SamErrorMetric/ReadBaseStratification.java` (owner: T31).
 
+use crate::helpers::{
+    exceptions::{self, null, record_error},
+    lifecycle::log,
+};
 use ruhtsjdk::htsjdk::samtools::util::{AlignmentType, RecordAndOffset, SequenceUtil};
+use rupicard_jdk::java::util::formatter::general;
 
 // Native ReadBaseStratification API.
 use ruhtsjdk::htsjdk::samtools::{
     CigarElement, CigarOperator, SAMRecord, reference::SAMLocusAndReference,
 };
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
-use std::io::Write;
 
 pub struct ReadBaseStratification;
 
@@ -26,37 +30,23 @@ impl ReadBaseStratification {
             return Ok(None);
         };
         if element.getOperator() != expected {
-            return Err(JavaException {
-                class: "java.lang.IllegalStateException",
-                message: Some("Wrong CIGAR operator for the given position.".into()),
-            });
+            return Err(exceptions::error(
+                "java.lang.IllegalStateException",
+                "Wrong CIGAR operator for the given position.",
+            ));
         }
         Ok(Some(element.getLength()))
     }
 
     pub fn getIndelElement(at: &RecordAndOffset) -> JResult<Option<CigarElement>> {
-        Self::get_indel_element_for(Some(at.getRecord()), at.getOffset(), at.getAlignmentType())
-    }
-
-    /// Java also permits constructing a RecordAndOffset with a null record.
-    /// The native RecordAndOffset always owns a non-null shared reference.
-    pub fn get_indel_element_for(
-        record: Option<&SAMRecord>,
-        offset: i32,
-        kind: AlignmentType,
-    ) -> JResult<Option<CigarElement>> {
+        let (record, offset, kind) = (at.getRecord(), at.getOffset(), at.getAlignmentType());
         if kind == AlignmentType::Match {
-            let _ = writeln!(
-                std::io::stderr(),
-                "WARNING\tCollectSamErrorMetrics\tThis method is not supported for matching bases."
-            );
+            log("CollectSamErrorMetrics")
+                .warn(["This method is not supported for matching bases."]);
             return Ok(None);
         }
-        let invalid = |message: &str| JavaException {
-            class: "java.lang.IllegalArgumentException",
-            message: Some(message.into()),
-        };
-        let record = record.ok_or_else(|| invalid("record must not be null."))?;
+        let invalid =
+            |message: &str| exceptions::error("java.lang.IllegalArgumentException", message);
         if kind == AlignmentType::Insertion && offset < 0 {
             return Err(invalid("offset must greater than zero for an insertion."));
         }
@@ -69,12 +59,11 @@ impl ReadBaseStratification {
                 class: err.className(),
                 message: err.getMessageOrNull().map(Into::into),
             })?
-            .ok_or_else(|| JavaException {
-                class: "java.lang.NullPointerException",
-                message: Some(
-                    r#"Cannot invoke "htsjdk.samtools.Cigar.isEmpty()" because "cigar" is null"#
-                        .into(),
-                ),
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    r#"Cannot invoke "htsjdk.samtools.Cigar.isEmpty()" because "cigar" is null"#,
+                )
             })?;
         if cigar.isEmpty() {
             return Ok(None);
@@ -122,9 +111,12 @@ pub trait RecordAndOffsetStratifier {
 
 use crate::picard::sam::util::pair::Pair;
 use rupicard_jdk::java::lang::j_str::JStr;
-use std::sync::{
-    LazyLock, Mutex, OnceLock,
-    atomic::{AtomicI32, Ordering},
+use std::{
+    cell::RefCell,
+    sync::{
+        LazyLock, OnceLock,
+        atomic::{AtomicI32, Ordering},
+    },
 };
 
 static LONG_HOMOPOLYMER: AtomicI32 = AtomicI32::new(6);
@@ -133,9 +125,8 @@ static LOCATION_BIN_SIZE: AtomicI32 = AtomicI32::new(2500);
 static BINNED_LIMIT: OnceLock<i32> = OnceLock::new();
 // The Java static GC cache is created on class initialization. The setter
 // affects only subsequently constructed instances.
-static GC_STRATIFIER: LazyLock<Mutex<GCContentStratifier>> = LazyLock::new(|| {
-    Mutex::new(GCContentStratifier::new().expect("the default GC cache size is positive"))
-});
+static GC_STRATIFIER: LazyLock<GCContentStratifier> =
+    LazyLock::new(|| GCContentStratifier::new().expect("the default GC cache size is positive"));
 fn gc_cache_size() -> i32 {
     GC_CACHE_SIZE.load(Ordering::Relaxed)
 }
@@ -170,6 +161,11 @@ pub trait PositionBasedStratifier: RecordAndOffsetStratifier<Stratum = i32> {
 /// values by their original type, before converting them to text.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub enum StratumValue {
+    All,
+    // Common scalar pairs fit in the key itself, with the same lexicographic order as Pair.
+    OrdinalInteger(ReadOrdinality, i32),
+    OrdinalGc(ReadOrdinality, GcContent),
+    Dinucleotide(char, char),
     Integer(i32),
     Base(char),
     Quality(i8),
@@ -188,6 +184,10 @@ pub enum StratumValue {
 impl std::fmt::Display for StratumValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::All => f.write_str("all"),
+            Self::OrdinalInteger(a, b) => write!(f, "{a},{b}"),
+            Self::OrdinalGc(a, b) => write!(f, "{a},{b}"),
+            Self::Dinucleotide(a, b) => write!(f, "{a},{b}"),
             Self::Integer(n) => n.fmt(f),
             Self::Base(n) => n.fmt(f),
             Self::Quality(n) => n.fmt(f),
@@ -206,7 +206,8 @@ impl std::fmt::Display for StratumValue {
 }
 
 type StratumResult = JResult<Option<StratumValue>>;
-pub struct BoxedStratifier(Box<dyn RecordAndOffsetStratifier<Stratum = StratumValue>>);
+/// Threads that count different loci pass their stratifiers back in the end.
+pub struct BoxedStratifier(Box<dyn RecordAndOffsetStratifier<Stratum = StratumValue> + Send>);
 #[allow(non_snake_case)]
 impl RecordAndOffsetStratifier for BoxedStratifier {
     type Stratum = StratumValue;
@@ -218,7 +219,7 @@ impl RecordAndOffsetStratifier for BoxedStratifier {
     }
 }
 impl BoxedStratifier {
-    pub fn new(s: impl RecordAndOffsetStratifier<Stratum = StratumValue> + 'static) -> Self {
+    pub fn new(s: impl RecordAndOffsetStratifier<Stratum = StratumValue> + Send + 'static) -> Self {
         Self(Box::new(s))
     }
 }
@@ -236,7 +237,7 @@ impl<S: RecordAndOffsetStratifier> RecordAndOffsetStratifier for TypedStratifier
         self.inner.getSuffix()
     }
 }
-fn boxed_value<S: RecordAndOffsetStratifier + 'static>(
+fn boxed_value<S: RecordAndOffsetStratifier + Send + 'static>(
     inner: S,
     convert: fn(S::Stratum) -> StratumValue,
 ) -> BoxedStratifier {
@@ -314,8 +315,13 @@ impl RecordAndOffsetStratifier for PairStratifier {
         let a = self.a.stratify(at, l)?;
         // A null left value must not hide an exception from the right side.
         let b = self.b.stratify(at, l)?;
-        Ok(a.zip(b)
-            .map(|(x, y)| StratumValue::Pair(Box::new(Pair::new(Some(x), Some(y))))))
+        use StratumValue as V;
+        Ok(a.zip(b).map(|pair| match pair {
+            (V::Ordinal(a), V::Integer(b)) => V::OrdinalInteger(a, b),
+            (V::Ordinal(a), V::Gc(b)) => V::OrdinalGc(a, b),
+            (V::Base(a), V::Base(b)) => V::Dinucleotide(a, b),
+            (x, y) => V::Pair(Box::new(Pair::new(Some(x), Some(y)))),
+        }))
     }
     fn getSuffix(&self) -> JResult<String> {
         if let Some(s) = &self.suffix {
@@ -329,16 +335,18 @@ impl RecordAndOffsetStratifier for PairStratifier {
     }
 }
 pub struct CollectionStratifier {
-    stratifier: BoxedStratifier,
+    pub(super) stratifier: BoxedStratifier,
 }
 impl CollectionStratifier {
     pub fn new(stratifiers: Vec<BoxedStratifier>) -> JResult<Self> {
         let stratifier = stratifiers
             .into_iter()
             .reduce(|a, b| PairStratifier::new(a, b).boxed())
-            .ok_or_else(|| JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some("Must construct with a non-empty collection of stratifiers.".into()),
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.IllegalArgumentException",
+                    "Must construct with a non-empty collection of stratifiers.",
+                )
             })?;
         Ok(Self { stratifier })
     }
@@ -367,7 +375,7 @@ impl ReadBaseStratification {
         LOCATION_BIN_SIZE.store(n, Ordering::Relaxed)
     }
     pub fn wrapStaticFunction(
-        f: impl FnMut(&RecordAndOffset, &SAMLocusAndReference) -> StratumResult + 'static,
+        f: impl FnMut(&RecordAndOffset, &SAMLocusAndReference) -> StratumResult + Send + 'static,
         suffix: &str,
     ) -> BoxedStratifier {
         BoxedStratifier::new(StaticFunction {
@@ -376,13 +384,13 @@ impl ReadBaseStratification {
         })
     }
     pub fn wrapStaticFunctionAt(
-        mut f: impl FnMut(&RecordAndOffset) -> StratumResult + 'static,
+        mut f: impl FnMut(&RecordAndOffset) -> StratumResult + Send + 'static,
         suffix: &str,
     ) -> BoxedStratifier {
         Self::wrapStaticFunction(move |a, _| f(a), suffix)
     }
     pub fn wrapStaticReadFunction(
-        f: impl FnMut(&SAMRecord) -> StratumResult + 'static,
+        f: impl FnMut(&SAMRecord) -> StratumResult + Send + 'static,
         suffix: &str,
     ) -> BoxedStratifier {
         BoxedStratifier::new(StaticReadFunction {
@@ -413,20 +421,6 @@ fn pair_with_suffix(a: BoxedStratifier, b: BoxedStratifier, suffix: &str) -> Box
     ReadBaseStratification::PairStratifierFactory(a, b, suffix.to_owned()).boxed()
 }
 
-fn leaf_record_error(err: ruhtsjdk::htsjdk::samtools::SAMRecordError) -> JavaException {
-    JavaException {
-        class: err.className(),
-        message: err.getMessageOrNull().map(Into::into),
-    }
-}
-
-fn leaf_null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
-
 #[allow(clippy::upper_case_acronyms)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub enum ReadOrdinality {
@@ -439,13 +433,11 @@ impl ReadOrdinality {
         if !sam.getReadPairedFlag() {
             return Ok(None);
         }
-        Ok(Some(
-            if sam.getFirstOfPairFlag().map_err(leaf_record_error)? {
-                Self::FIRST
-            } else {
-                Self::SECOND
-            },
-        ))
+        Ok(Some(if sam.getFirstOfPairFlag().map_err(record_error)? {
+            Self::FIRST
+        } else {
+            Self::SECOND
+        }))
     }
 }
 
@@ -462,16 +454,16 @@ pub enum ProperPaired {
 impl ProperPaired {
     pub fn of(sam: &SAMRecord) -> JResult<Self> {
         if sam.getReadPairedFlag()
-            && !sam.getMateUnmappedFlag().map_err(leaf_record_error)?
+            && !sam.getMateUnmappedFlag().map_err(record_error)?
             && !sam.getReadUnmappedFlag()
-            && sam.getMateReferenceIndex().map_err(leaf_record_error)?
-                != sam.getReferenceIndex().map_err(leaf_record_error)?
+            && sam.getMateReferenceIndex().map_err(record_error)?
+                != sam.getReferenceIndex().map_err(record_error)?
         {
             return Ok(Self::DISCORDANT);
         }
         if !sam.getReadUnmappedFlag()
-            && sam.getCigarOrNull().map_err(leaf_record_error)?
-                .ok_or_else(|| leaf_null(r#"Cannot invoke "htsjdk.samtools.Cigar.isClipped()" because the return value of "htsjdk.samtools.SAMRecord.getCigar()" is null"#))?
+            && sam.getCigarOrNull().map_err(record_error)?
+                .ok_or_else(|| null(r#"Cannot invoke "htsjdk.samtools.Cigar.isClipped()" because the return value of "htsjdk.samtools.SAMRecord.getCigar()" is null"#))?
                 .isClipped()
             && sam.hasAttribute("SA").map_err(|err| JavaException {
                 class: err.className(),
@@ -481,12 +473,12 @@ impl ProperPaired {
             return Ok(Self::CHIMERIC);
         }
         if sam.getReadUnmappedFlag()
-            || sam.getReadPairedFlag() && sam.getMateUnmappedFlag().map_err(leaf_record_error)?
+            || sam.getReadPairedFlag() && sam.getMateUnmappedFlag().map_err(record_error)?
         {
             return Ok(Self::UNKNOWN);
         }
         // A mapped unpaired record can still reach HTSJDK's checked getter.
-        if !sam.getProperPairFlag().map_err(leaf_record_error)? {
+        if !sam.getProperPairFlag().map_err(record_error)? {
             return Ok(Self::IMPROPER);
         }
         Ok(Self::PROPER)
@@ -539,16 +531,13 @@ impl CycleBin {
                 return Ok(bin);
             }
         }
-        Err(JavaException {
-            class: "java.lang.IllegalArgumentException",
-            message: Some(
-                format!(
-                    "Value for CycleBin must be between 0 and 1 (inclusive), found: {}",
-                    cycle_error_value(value)
-                )
-                .into(),
+        Err(exceptions::error(
+            "java.lang.IllegalArgumentException",
+            format!(
+                "Value for CycleBin must be between 0 and 1 (inclusive), found: {}",
+                general(value)
             ),
-        })
+        ))
     }
 }
 
@@ -557,45 +546,6 @@ impl std::ops::Deref for CycleBin {
 
     fn deref(&self) -> &CycleBounds {
         &Self::BOUNDS[*self as usize]
-    }
-}
-
-// Java Formatter's default %g uses six significant digits, rounding the
-// decimal digits half up before deciding whether to use exponential notation.
-fn cycle_error_value(value: f64) -> String {
-    use rupicard_jdk::java::lang::double;
-    if !value.is_finite() {
-        return double::toString(value);
-    }
-    let sign = if value.is_sign_negative() { "-" } else { "" };
-    let text = double::toString(value.abs());
-    let (mantissa, power) = text.split_once('E').map_or((text.as_str(), 0), |(m, e)| {
-        (m, e.parse::<i32>().expect("decimal exponent"))
-    });
-    let digits = mantissa.replace('.', "");
-    let significant = digits.trim_start_matches('0');
-    let point = mantissa.find('.').unwrap_or(mantissa.len());
-    let mut exponent = power + point as i32 - (digits.len() - significant.len()) as i32 - 1;
-    let mut n = significant
-        .bytes()
-        .chain(std::iter::repeat(b'0'))
-        .take(7)
-        .fold(0_u32, |v, b| 10 * v + u32::from(b - b'0'));
-    n = (n + 5) / 10;
-    if n == 1_000_000 {
-        n /= 10;
-        exponent += 1;
-    }
-    let s = format!("{n:06}");
-    if !(-4..6).contains(&exponent) {
-        format!("{sign}{}.{}e{exponent:+03}", &s[..1], &s[1..])
-    } else if exponent < 0 {
-        format!("{sign}0.{}{s}", "0".repeat((-exponent - 1) as usize))
-    } else if exponent == 5 {
-        format!("{sign}{s}")
-    } else {
-        let point = exponent as usize + 1;
-        format!("{sign}{}.{}", &s[..point], &s[point..])
     }
 }
 
@@ -668,10 +618,10 @@ impl PairOrientation {
         if !sam.getReadPairedFlag() {
             return Ok(None);
         }
-        if sam.getReadUnmappedFlag() || sam.getMateUnmappedFlag().map_err(leaf_record_error)? {
+        if sam.getReadUnmappedFlag() || sam.getMateUnmappedFlag().map_err(record_error)? {
             return Ok(None);
         }
-        let mate_positive = !sam.getMateNegativeStrandFlag().map_err(leaf_record_error)?;
+        let mate_positive = !sam.getMateNegativeStrandFlag().map_err(record_error)?;
         let positive = direction == ReadDirection::POSITIVE;
         if ordinality == Some(ReadOrdinality::FIRST) {
             Self::ofExplicit(positive, mate_positive).map(Some)
@@ -736,17 +686,16 @@ impl std::fmt::Display for Consensus {
 
 fn leaf_base(bases: Option<&[u8]>, index: i32, variable: &str) -> JResult<u8> {
     let bases = bases.ok_or_else(|| {
-        leaf_null(&format!(
+        null(format!(
             "Cannot load from byte/boolean array because {variable} is null"
         ))
     })?;
-    bases
-        .get(index as usize)
-        .copied()
-        .ok_or_else(|| JavaException {
-            class: "java.lang.ArrayIndexOutOfBoundsException",
-            message: Some(format!("Index {index} out of bounds for length {}", bases.len()).into()),
-        })
+    bases.get(index as usize).copied().ok_or_else(|| {
+        exceptions::error(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!("Index {index} out of bounds for length {}", bases.len()),
+        )
+    })
 }
 
 #[allow(non_snake_case)]
@@ -778,10 +727,10 @@ impl ReadBaseStratification {
     ) -> JResult<Option<String>> {
         let capacity = after.wrapping_add(before).wrapping_add(1);
         if capacity < 0 {
-            return Err(JavaException {
-                class: "java.lang.NegativeArraySizeException",
-                message: Some(capacity.to_string().into()),
-            });
+            return Err(exceptions::error(
+                "java.lang.NegativeArraySizeException",
+                capacity.to_string(),
+            ));
         }
         let mut text = String::with_capacity(capacity.min(1024) as usize);
         let mut offset = before.wrapping_neg();
@@ -821,7 +770,7 @@ impl ReadBaseStratification {
     ) -> JResult<Option<i32>> {
         let record = at.getRecord();
         let direction = ReadDirection::of(record)?;
-        let bases = record.getReadBases();
+        let bases = record.tryGetReadBases().map_err(record_error)?;
         if SequenceUtil::isNoCall(locus.getReferenceBase()) {
             return Ok(None);
         }
@@ -865,7 +814,7 @@ impl ReadBaseStratification {
             return Ok(None);
         }
         let base = leaf_base(
-            record.getReadBases(),
+            record.tryGetReadBases().map_err(record_error)?,
             requested,
             r#"the return value of "htsjdk.samtools.SAMRecord.getReadBases()""#,
         )?;
@@ -891,7 +840,7 @@ impl ReadBaseStratification {
         input: i8,
         get_complement: impl Into<Option<bool>>,
     ) -> JResult<char> {
-        let complement = get_complement.into().ok_or_else(|| leaf_null(
+        let complement = get_complement.into().ok_or_else(|| null(
             r#"Cannot invoke "java.lang.Boolean.booleanValue()" because "getComplement" is null"#
         ))?;
         let byte = if complement {
@@ -914,7 +863,7 @@ impl ReadBaseStratification {
     pub const NOT_ALIGNED_ERROR: i32 = -1;
 
     pub fn stratifySoftClippedBases(sam: &SAMRecord) -> JResult<i32> {
-        let Some(cigar) = sam.getCigarOrNull().map_err(leaf_record_error)? else {
+        let Some(cigar) = sam.getCigarOrNull().map_err(record_error)? else {
             return Ok(Self::NOT_ALIGNED_ERROR);
         };
         Ok(cigar
@@ -925,14 +874,7 @@ impl ReadBaseStratification {
     }
 
     pub fn stratifyBaseQuality(at: &RecordAndOffset) -> JResult<i8> {
-        at.getBaseQuality().map_err(|message| JavaException {
-            class: if at.getBaseQualities().is_none() {
-                "java.lang.NullPointerException"
-            } else {
-                "java.lang.ArrayIndexOutOfBoundsException"
-            },
-            message: Some(message.into()),
-        })
+        at.getBaseQuality().map_err(exceptions::record_error)
     }
 
     pub fn stratifyMappingQuality(sam: &SAMRecord) -> JResult<i32> {
@@ -940,8 +882,8 @@ impl ReadBaseStratification {
     }
 
     pub fn stratifyReadGroup(sam: &SAMRecord) -> JResult<Option<String>> {
-        let group = sam.getReadGroup().map_err(leaf_record_error)?
-            .ok_or_else(|| leaf_null(
+        let group = sam.getReadGroup().map_err(record_error)?
+            .ok_or_else(|| null(
                 r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getReadGroupId()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#
             ))?;
         Ok(group.getReadGroupId().map(str::to_owned))
@@ -969,54 +911,50 @@ impl std::fmt::Display for GcContent {
     }
 }
 
-struct CachedGc {
-    read: SAMRecord,
-    value: GcContent,
-    access: u64,
-}
+// Equivalence: EQP-SAM-ERRORS
+/// Nearby loci often visit the same records. Keep only short inputs and successful results.
+/// The address selects a slot. Only equality of all the bytes permits reuse.
+struct Recent<T>(Vec<(Vec<u8>, Option<T>)>);
 
-/// A bounded, per-stratifier cache. HTSJDK hashCode eagerly decodes the
-/// record, so even a zero-sized cache must ask for the hash before loading.
-pub struct GCContentStratifier {
-    limit: usize,
-    cache: std::collections::HashMap<i32, Vec<CachedGc>>,
-    recency: std::collections::BTreeMap<u64, i32>,
-    clock: u64,
-}
-
-impl GCContentStratifier {
-    pub fn new() -> JResult<Self> {
-        let limit = usize::try_from(gc_cache_size()).map_err(|_| JavaException {
-            class: "java.lang.IllegalArgumentException",
-            message: Some("maximum size must not be negative".into()),
-        })?;
-        Ok(Self {
-            limit,
-            cache: std::collections::HashMap::new(),
-            recency: std::collections::BTreeMap::new(),
-            clock: 0,
-        })
+impl<T: Copy> Recent<T> {
+    fn new() -> Self {
+        Self(vec![(Vec::new(), None); 128])
     }
 
-    fn remember(&mut self, hash: i32, read: &SAMRecord, value: GcContent) {
-        if self.limit == 0 {
-            return;
+    fn lookup(&mut self, bytes: &[u8], compute: impl FnOnce() -> JResult<T>) -> JResult<T> {
+        if bytes.len() > 512 {
+            return compute();
         }
-        if self.recency.len() == self.limit
-            && let Some((oldest, old_hash)) = self.recency.pop_first()
+        let address = bytes.as_ptr().addr();
+        let index = ((address >> 4) ^ (address >> 11)) % self.0.len();
+        let (key, value) = &mut self.0[index];
+        if let Some(hit) = *value
+            && key == bytes
         {
-            let bucket = self.cache.get_mut(&old_hash).unwrap();
-            bucket.retain(|entry| entry.access != oldest);
-            if bucket.is_empty() {
-                self.cache.remove(&old_hash);
-            }
+            return Ok(hit);
         }
-        self.cache.entry(hash).or_default().push(CachedGc {
-            read: read.clone(),
-            value,
-            access: self.clock,
-        });
-        self.recency.insert(self.clock, hash);
+        let result = compute()?;
+        key.clear();
+        key.extend_from_slice(bytes);
+        *value = Some(result);
+        Ok(result)
+    }
+}
+
+// Equivalence: EQP-SAM-ERRORS
+#[derive(Clone, Copy)]
+pub struct GCContentStratifier(());
+
+impl GCContentStratifier {
+    /// Fails like the constructor of Java's cache.
+    pub fn new() -> JResult<Self> {
+        if gc_cache_size() < 0 {
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                "maximum size must not be negative",
+            ));
+        }
+        Ok(Self(()))
     }
 }
 
@@ -1029,26 +967,25 @@ fn mid_attribute_error(e: ruhtsjdk::htsjdk::samtools::SAMAttributeError) -> Java
 
 impl RecordStratifier for GCContentStratifier {
     fn stratify_record(&mut self, sam: &SAMRecord) -> JResult<Option<Self::Stratum>> {
-        let hash = sam.hashCode().map_err(leaf_record_error)?;
-        self.clock = self.clock.wrapping_add(1);
-        if let Some(bucket) = self.cache.get_mut(&hash) {
-            for entry in bucket {
-                if sam.equals(&entry.read).map_err(leaf_record_error)? {
-                    self.recency.remove(&entry.access);
-                    entry.access = self.clock;
-                    self.recency.insert(entry.access, hash);
-                    return Ok(Some(entry.value));
-                }
-            }
-        }
+        // Java hashes the record to look it up. That can fail, at malformed tags for example.
+        exceptions::check_hash_code(sam)?;
         // Java wraps exceptions thrown by the loader, but not by key hashing.
-        let bases=sam.getReadBases().ok_or_else(||JavaException{
-    class:"com.google.common.util.concurrent.UncheckedExecutionException",
-    message:Some(r#"java.lang.NullPointerException: Cannot read the array length because "<local2>" is null"#.into()),
-})?;
-        let value = GcContent((100.0 * SequenceUtil::calculateGc(bases)).round() as i32);
-        self.remember(hash, sam, value);
-        Ok(Some(value))
+        let bases = sam.tryGetReadBases().map_err(record_error)?.ok_or_else(|| {
+            exceptions::error(
+                "com.google.common.util.concurrent.UncheckedExecutionException",
+                r#"java.lang.NullPointerException: Cannot read the array length because "<local2>" is null"#,
+            )
+        })?;
+        thread_local! {
+            static GC: RefCell<Recent<GcContent>> = RefCell::new(Recent::new());
+        }
+        GC.with_borrow_mut(|recent| {
+            recent.lookup(bases, || {
+                let percent = (100.0 * SequenceUtil::calculateGc(bases)).round() as i32;
+                Ok(GcContent(percent))
+            })
+        })
+        .map(Some)
     }
 }
 
@@ -1188,14 +1125,17 @@ impl RecordStratifier for NsInReadStratifier {
             } else {
                 "Object"
             };
-            return Err(JavaException{
-        class:"java.lang.ClassCastException",
-        message:Some(format!("class java.lang.{kind} cannot be cast to class java.lang.Integer (java.lang.{kind} and java.lang.Integer are in module java.base of loader 'bootstrap')").into()),
-    });
+            return Err(exceptions::error(
+                "java.lang.ClassCastException",
+                format!(
+                    "class java.lang.{kind} cannot be cast to class java.lang.Integer (java.lang.{kind} and java.lang.Integer are in module java.base of loader 'bootstrap')"
+                ),
+            ));
         }
-        let bases = sam.getReadBases().ok_or_else(|| {
-            leaf_null(r#"Cannot read the array length because "<local4>" is null"#)
-        })?;
+        let bases = sam
+            .tryGetReadBases()
+            .map_err(record_error)?
+            .ok_or_else(|| null(r#"Cannot read the array length because "<local4>" is null"#))?;
         let count = bases.iter().filter(|&&b| SequenceUtil::isNoCall(b)).count() as i32;
         sam.setTransientAttribute(KEY, Some(std::sync::Arc::new(count)));
         Ok(Some(count))
@@ -1274,43 +1214,52 @@ impl RecordAndOffsetStratifier for MismatchesInReadStratifier {
     }
 }
 
+// Equivalence: EQP-SAM-ERRORS
 fn flow_location(
     sam: &SAMRecord,
 ) -> JResult<Option<crate::picard::sam::util::physical_location_int::PhysicalLocationInt>> {
     use crate::picard::sam::util::{
         physical_location_int::PhysicalLocationInt, read_name_parser::ReadNameParser,
     };
-    static PARSER: std::sync::LazyLock<std::sync::Mutex<ReadNameParser>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new(ReadNameParser::new()));
-    let name = sam.getReadName().ok_or_else(|| {
-        leaf_null(r#"Cannot invoke "String.equals(Object)" because "readName" is null"#)
-    })?;
-    let mut location = PhysicalLocationInt::default();
-    let mut parser = PARSER.lock().unwrap_or_else(|e| e.into_inner());
-    match parser.addLocationInformation(name, &mut location) {
-        // Picard ignores the boolean, so a parse miss still uses the default coordinates.
-        Ok(_) => Ok(Some(location)),
-        Err(e)
-            if matches!(
-                e.class,
-                "java.lang.IllegalArgumentException"
-                    | "java.lang.NumberFormatException"
-                    | "java.util.regex.PatternSyntaxException"
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
+    // Java has one for all. What it keeps of the last name is what it would find again.
+    thread_local! {
+        static LOCATIONS: RefCell<Recent<Option<PhysicalLocationInt>>> = RefCell::new(Recent::new());
+        static PARSER: RefCell<ReadNameParser> = RefCell::new(ReadNameParser::new());
     }
+    let name = sam.tryGetReadName().map_err(record_error)?.ok_or_else(|| {
+        null(r#"Cannot invoke "String.equals(Object)" because "readName" is null"#)
+    })?;
+    LOCATIONS.with_borrow_mut(|recent| {
+        recent.lookup(name.as_bytes(), || {
+            let mut location = PhysicalLocationInt::default();
+            let parsed =
+                PARSER.with_borrow_mut(|parser| parser.addLocationInformation(name, &mut location));
+            match parsed {
+                // Picard ignores the boolean, so a parse miss still uses the default coordinates.
+                Ok(_) => Ok(Some(location)),
+                Err(e)
+                    if matches!(
+                        e.class,
+                        "java.lang.IllegalArgumentException"
+                            | "java.lang.NumberFormatException"
+                            | "java.util.regex.PatternSyntaxException"
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            }
+        })
+    })
 }
 
 fn flow_bin(coordinate: i32) -> JResult<i32> {
     let size = location_bin_size();
     if size == 0 {
-        return Err(JavaException {
-            class: "java.lang.ArithmeticException",
-            message: Some("/ by zero".into()),
-        });
+        return Err(exceptions::error(
+            "java.lang.ArithmeticException",
+            "/ by zero",
+        ));
     }
     Ok(coordinate.wrapping_div(size))
 }
@@ -1432,7 +1381,7 @@ impl RecordAndOffsetStratifier for CigarOperatorsInReadStratifier {
         RecordStratifier::stratify_at(self, at, locus)
     }
     fn getSuffix(&self) -> JResult<String> {
-        let op=self.operator.ok_or_else(||leaf_null(
+        let op=self.operator.ok_or_else(||null(
     r#"Cannot invoke "htsjdk.samtools.CigarOperator.name()" because "this.operator" is null"#
 ))?;
         // EQ is the enum name, whereas Display renders its SAM spelling "=".
@@ -1612,28 +1561,22 @@ impl Stratifier {
         }
     }
     pub fn valueOf(name: &str) -> JResult<Self> {
-        Self::values().into_iter().find(|v|v.name()==name).ok_or_else(||JavaException{
-            class:"java.lang.IllegalArgumentException",
-            message:Some(format!("No enum constant picard.sam.SamErrorMetric.ReadBaseStratification.Stratifier.{name}").into()),
-        })
+        Self::values().into_iter().find(|v|v.name()==name).ok_or_else(||exceptions::error("java.lang.IllegalArgumentException", format!("No enum constant picard.sam.SamErrorMetric.ReadBaseStratification.Stratifier.{name}")))
     }
     fn metadata(self) -> (fn() -> BoxedStratifier, &'static str) {
         use ReadBaseStratification as S;
         use StratumValue as V;
         match self {
             Self::ALL => Self::new_entry(
-                || S::wrapStaticReadFunction(|_| Ok(Some(V::Text("all".into()))), "all"),
+                || S::wrapStaticReadFunction(|_| Ok(Some(V::All)), "all"),
                 "Puts all bases in the same stratum.",
             ),
             Self::GC_CONTENT => Self::new_entry(
                 || {
                     S::wrapStaticReadFunction(
                         |sam| {
-                            Ok(GC_STRATIFIER
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .stratify_record(sam)?
-                                .map(V::Gc))
+                            let mut stratifier = *GC_STRATIFIER;
+                            Ok(stratifier.stratify_record(sam)?.map(V::Gc))
                         },
                         "gc",
                     )
@@ -1931,12 +1874,7 @@ mod tests {
     }
 
     #[test]
-    fn null_record_precedes_offset_validation_and_offset_precedes_decoding() {
-        let err = Stratifier::get_indel_element_for(None, -3, Deletion).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "java.lang.IllegalArgumentException: record must not be null."
-        );
+    fn offset_validation_precedes_decoding() {
         let err = Stratifier::getIndelElement(&at("1", -1, Insertion)).unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -1946,7 +1884,9 @@ mod tests {
         assert_eq!(err.class, "java.lang.ArrayIndexOutOfBoundsException");
         let mut record = SAMRecord::new(None);
         record.setCigar(None);
-        let err = Stratifier::get_indel_element_for(Some(&record), 0, Insertion).unwrap_err();
+        let err =
+            Stratifier::getIndelElement(&RecordAndOffset::withAlignmentType(record, 0, Insertion))
+                .unwrap_err();
         assert_eq!(
             err.to_string(),
             r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.Cigar.isEmpty()" because "cigar" is null"#
@@ -2135,9 +2075,23 @@ mod tests {
     }
 
     #[test]
-    fn gc_cache_distinguishes_equal_hashes_and_retains_whole_percent_labels() {
+    fn recent_rechecks_bytes_and_does_not_cache_errors() {
+        let mut recent = Recent::new();
+        let mut key = [b'A'; 512];
+        assert_eq!(recent.lookup(&key, || Ok(1)).unwrap(), 1);
+        assert_eq!(recent.lookup(&key, || unreachable!()).unwrap(), 1);
+        key[511] = b'T';
+        assert!(recent.lookup(&key, || Err(null("missing"))).is_err());
+        assert_eq!(recent.lookup(&key, || Ok(2)).unwrap(), 2);
+        let long = [b'A'; 513];
+        for n in 1..=2 {
+            assert_eq!(recent.lookup(&long, || Ok(n)).unwrap(), n);
+        }
+    }
+
+    #[test]
+    fn gc_differs_for_equal_hashes_and_has_whole_percent_labels() {
         let mut gc = GCContentStratifier::new().unwrap();
-        gc.limit = 2;
         let record = |bases: &[u8]| {
             let mut sam = SAMRecord::new(None);
             sam.setReadBases(bases.to_vec());
@@ -2155,7 +2109,33 @@ mod tests {
         assert_eq!(gc_of(&a).as_double(), 0.5);
         assert_eq!(gc_of(&c).to_string(), "1.0");
         assert_eq!(gc_of(&record(b"GAA")).to_string(), "0.33");
-        assert_eq!(gc.recency.len(), 2);
+    }
+
+    #[test]
+    fn gc_depends_on_the_bases_and_checks_the_record_first() {
+        let mut gc = GCContentStratifier::new().unwrap();
+        let mut read = SAMRecord::new(None);
+        for (name, bases, percent) in [
+            ("one", b"AC", 50),
+            ("two", b"AA", 0),
+            ("three", b"AC", 50),
+            ("four", b"GG", 100),
+        ] {
+            read.setReadName(name);
+            read.setReadBases(bases.to_vec());
+            assert_eq!(
+                gc.stratify_record(&read).unwrap().unwrap().percent(),
+                percent
+            );
+        }
+        read.setCigarString("bad");
+        assert!(gc.stratify_record(&read).is_err());
+        let mut null = SAMRecord::new(None);
+        null.setReadBases(None);
+        assert_eq!(
+            gc.stratify_record(&null).unwrap_err().class,
+            "com.google.common.util.concurrent.UncheckedExecutionException"
+        );
     }
 
     #[test]

@@ -1,11 +1,9 @@
 //! Port of `picard/illumina/CustomAdapterPair.java` (owner: U-ADAPTER).
 
+use crate::helpers::exceptions;
 use crate::picard::util::adapter_pair::AdapterPair;
 use ruhtsjdk::htsjdk::samtools::util::{SequenceUtil, StringUtil};
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 
 #[derive(Debug)]
 pub struct CustomAdapterPair {
@@ -26,9 +24,11 @@ fn bytes(value: &JStr) -> Vec<u8> {
 impl CustomAdapterPair {
     pub fn new(five_prime: Option<JStr>, three_prime: Option<JStr>) -> JResult<Self> {
         let three_prime_bytes = three_prime.as_ref().map(bytes);
-        let five_prime = five_prime.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(r#"Cannot read the array length because "bases" is null"#.into()),
+        let five_prime = five_prime.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                r#"Cannot read the array length because "bases" is null"#,
+            )
         })?;
         let five_prime_bytes = bytes(&five_prime);
         let mut five_prime_read_order_bytes = five_prime_bytes.clone();

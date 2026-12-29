@@ -1,5 +1,6 @@
 //! Port of `picard/sam/SamComparisonMetric.java` (owner: T22).
 
+use crate::helpers::exceptions;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -32,10 +33,7 @@ impl SamComparisonMetric {
     }
 }
 
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 
 /// SamComparison.AlignmentComparison in declaration order.
 #[allow(non_camel_case_types)]
@@ -66,7 +64,7 @@ impl SamComparisonMetric {
     }
     pub fn updateMetric(&mut self, comp: Option<AlignmentComparison>) -> JResult<()> {
         use AlignmentComparison::*;
-        let count=match comp.ok_or_else(||JavaException{class:"java.lang.NullPointerException",message:Some(JStr::from(r#"Cannot invoke "picard.sam.util.SamComparison$AlignmentComparison.ordinal()" because "comp" is null"#))})?{
+        let count=match comp.ok_or_else(||exceptions::error("java.lang.NullPointerException", JStr::from(r#"Cannot invoke "picard.sam.util.SamComparison$AlignmentComparison.ordinal()" because "comp" is null"#)))?{
             UNMAPPED_BOTH=>&mut self.unmapped_both,
             UNMAPPED_LEFT=>&mut self.unmapped_left,
             UNMAPPED_RIGHT=>&mut self.unmapped_right,

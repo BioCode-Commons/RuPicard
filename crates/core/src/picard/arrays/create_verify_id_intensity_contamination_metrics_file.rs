@@ -5,6 +5,11 @@ use super::{
     create_baf_regress_metrics_file::{check_paths, double, integer, space, write_rows},
     verify_id_intensity_contamination_metrics::VerifyIDIntensityContaminationMetrics as Metrics,
 };
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{
+    exceptions::caused,
+    exceptions::{self, picard_error},
+};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{metrics::MetricsFile, util::BufferedLineReader};
 use std::{fs::File, io};
@@ -19,8 +24,9 @@ impl CreateVerifyIDIntensityContaminationMetricsFile {
     pub fn doWork(input: &str, output: &str, headers: &MetricsFile<i32>) -> NativeResult<i32> {
         let output = check_paths(input, output, Self::FILE_EXTENSION)?;
         let read_error = |e: io::Error| {
-            format!(
-                "picard.PicardException: Error parsing VerifyIDIntensity Output\nCaused by: java.io.IOException: {e}"
+            caused(
+                picard_error("Error parsing VerifyIDIntensity Output"),
+                exceptions::error("java.io.IOException", e.to_string()),
             )
         };
         let mut reader = BufferedLineReader::new(File::open(input).map_err(read_error)?);
@@ -74,13 +80,21 @@ impl CreateVerifyIDIntensityContaminationMetricsFile {
         pattern: impl FnOnce(&'a str) -> Option<T>,
         input: &str,
     ) -> NativeResult<T> {
-        let text = line.ok_or("java.lang.NullPointerException: Cannot invoke \"java.lang.CharSequence.length()\" because \"this.text\" is null")?;
+        let text = line.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"java.lang.CharSequence.length()\" because \"this.text\" is null",
+            )
+        })?;
         if let Some(captures) = pattern(text) {
             return Ok(captures);
         }
-        Err(format!(
-            "picard.PicardException: Unrecognized line: {text} in {}",
-            std::env::current_dir()?.join(input).display()
+        Err(exceptions::error(
+            "picard.PicardException",
+            format!(
+                "Unrecognized line: {text} in {}",
+                absolute_path(input.as_ref()).display()
+            ),
         )
         .into())
     }

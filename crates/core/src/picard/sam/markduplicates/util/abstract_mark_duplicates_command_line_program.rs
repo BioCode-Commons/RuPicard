@@ -1,5 +1,6 @@
 //! Port of `picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java` (owner: T15).
 
+use crate::helpers::exceptions;
 use ruhtsjdk::htsjdk::samtools::{PgIdGenerator, SAMFileHeader, SAMProgramRecord, SortOrder};
 use std::collections::BTreeMap;
 
@@ -22,7 +23,7 @@ use ruhtsjdk::htsjdk::samtools::{
     SamReaderFactoryOption, ValidationStringency,
     util::{CloseableIterator, Histogram},
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 pub struct SamHeaderAndIterator<'a> {
@@ -95,7 +96,8 @@ impl CloseableIterator for Overridden<'_> {
 pub struct AbstractMarkDuplicatesCommandLineProgram {
     pub inputs: Vec<String>,
     pub reference: Option<std::path::PathBuf>,
-    pub stringency: ValidationStringency,
+    /// `None` is a null, which fails when the first header is read.
+    pub stringency: Option<ValidationStringency>,
     pub assume_sort_order: Option<SortOrder>,
     pub assume_sorted: bool,
     pub program_record_id: Option<String>,
@@ -112,7 +114,7 @@ impl Default for AbstractMarkDuplicatesCommandLineProgram {
         Self {
             inputs: Vec::new(),
             reference: None,
-            stringency: ValidationStringency::STRICT,
+            stringency: Some(ValidationStringency::STRICT),
             assume_sort_order: None,
             assume_sorted: false,
             program_record_id: Some("MarkDuplicates".into()),
@@ -157,60 +159,49 @@ impl AbstractMarkDuplicatesCommandLineProgram {
             pg.setCommandLine(self.program_group_command_line.as_deref());
             pg.setProgramName(self.program_group_name.as_deref());
             pg.setPreviousProgramGroupId(previous.as_deref());
-            header.addProgramRecord(pg).map_err(|e| JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some(e.into()),
-            })?;
+            header
+                .addProgramRecord(pg)
+                .map_err(|e| exceptions::error("java.lang.IllegalArgumentException", e))?;
             lookup.insert(previous.clone(), id);
         }
         Ok(Some(lookup))
     }
 
+    // Equivalence: EQP-EAGER-SCALARS
     pub fn openInputs<'a>(
         &mut self,
         eagerlyDecode: bool,
         owners: &'a mut InputReaders,
     ) -> NativeResult<SamHeaderAndIterator<'a>> {
-        self.open_inputs(eagerlyDecode, owners, 0, false)
+        self.open_inputs(eagerlyDecode, owners, |reader| {
+            if eagerlyDecode {
+                reader.prepare_eager_scalar_tags();
+            }
+        })
     }
 
-    pub(crate) fn open_mark_pass<'a>(
+    // Equivalence: EQP-PACKED-SCAN
+    /// `openInputs` for the first pass of MarkDuplicates, which needs few fields.
+    pub(crate) fn open_first_pass<'a>(
         &mut self,
-        first: bool,
         owners: &'a mut InputReaders,
     ) -> NativeResult<SamHeaderAndIterator<'a>> {
-        let cpus = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(32);
-        let workers = if cpus >= 3
-            && self.stringency == ValidationStringency::SILENT
-            && self.assume_sort_order.is_none()
-            && !self.assume_sorted
-            && self.inputs.len() == 1
-            && self.inputs[0].ends_with(".bam")
-            && std::fs::metadata(&self.inputs[0])
-                .is_ok_and(|m| m.is_file() && m.len() >= 1024 * 1024)
-        {
-            cpus - if first { 1 } else { 2 }
-        } else {
-            0
-        };
-        let serial = first
-            && cpus < 3
-            && self.stringency == ValidationStringency::SILENT
-            && self.assume_sort_order.is_none()
+        let packed = self.assume_sort_order.is_none()
             && !self.assume_sorted
             && self.inputs.len() == 1
             && self.inputs[0].ends_with(".bam")
             && std::fs::metadata(&self.inputs[0]).is_ok_and(|m| m.is_file());
-        self.open_inputs(first, owners, workers, serial)
+        self.open_inputs(true, owners, |reader| {
+            if packed {
+                reader.prepare_packed_bam_scan(0);
+            }
+        })
     }
     fn open_inputs<'a>(
         &mut self,
         eagerlyDecode: bool,
         owners: &'a mut InputReaders,
-        workers: usize,
-        serial: bool,
+        prepare: impl Fn(&mut FactorySamReader<'static>),
     ) -> NativeResult<SamHeaderAndIterator<'a>> {
         owners.readers.clear();
         owners.merger = None;
@@ -223,9 +214,7 @@ impl AbstractMarkDuplicatesCommandLineProgram {
             }
             factory.referenceSequenceNullable(self.reference.as_deref())?;
             let mut reader = factory.openResource(SamInputResource::of(input))?;
-            if workers > 0 || serial {
-                reader.prepare_packed_bam_scan(workers.saturating_sub(1).min(2));
-            }
+            prepare(&mut reader);
             headers.push(reader.getSharedFileHeader().ok_or("Missing SAM header")?);
             owners.readers.push(reader);
         }
@@ -234,10 +223,10 @@ impl AbstractMarkDuplicatesCommandLineProgram {
             self.assume_sorted = false;
         }
         let Some(first) = headers.first() else {
-            return Err(Box::new(JavaException {
-                class: "java.lang.IndexOutOfBoundsException",
-                message: Some("Index 0 out of bounds for length 0".into()),
-            }));
+            return Err(Box::new(exceptions::error(
+                "java.lang.IndexOutOfBoundsException",
+                "Index 0 out of bounds for length 0",
+            )));
         };
         let order = self
             .assume_sort_order
@@ -247,7 +236,7 @@ impl AbstractMarkDuplicatesCommandLineProgram {
             if self.assume_sort_order.is_none() {
                 return Ok(SamHeaderAndIterator::new(first.clone(), iterator));
             }
-            let mut h = first.tryClone()?;
+            let mut h = first.duplicate();
             h.setSortOrder(order);
             let header = Arc::new(h);
             let records = SamReadIterator::new(Overridden {
@@ -275,6 +264,7 @@ impl AbstractMarkDuplicatesCommandLineProgram {
         keeper: Option<usize>,
         finder: &OpticalDuplicateFinder,
         libs: &mut LibraryIdGenerator,
+        keeper_text: &dyn Fn() -> String,
     ) -> JResult<()> {
         let have = |orientation| {
             ends.iter()
@@ -288,22 +278,33 @@ impl AbstractMarkDuplicatesCommandLineProgram {
                     ReadEnds::FR => forward.push(i),
                     ReadEnds::RF => reverse.push(i),
                     _ => {
-                        return Err(JavaException {
-                            class: "picard.PicardException",
-                            message: Some(
-                                format!("Found an unexpected orientation: {}", end.orientation)
-                                    .into(),
-                            ),
-                        });
+                        return Err(exceptions::error(
+                            "picard.PicardException",
+                            format!("Found an unexpected orientation: {}", end.orientation),
+                        ));
                     }
                 }
             }
-            let a = Self::trackOpticalDuplicatesInList(ends, &forward, keeper, finder, hist)?;
-            let b = Self::trackOpticalDuplicatesInList(ends, &reverse, keeper, finder, hist)?;
+            let a = Self::trackOpticalDuplicatesInList(
+                ends,
+                &forward,
+                keeper,
+                finder,
+                hist,
+                keeper_text,
+            )?;
+            let b = Self::trackOpticalDuplicatesInList(
+                ends,
+                &reverse,
+                keeper,
+                finder,
+                hist,
+                keeper_text,
+            )?;
             a.wrapping_add(b)
         } else {
             let all: Vec<_> = (0..ends.len()).collect();
-            Self::trackOpticalDuplicatesInList(ends, &all, keeper, finder, hist)?
+            Self::trackOpticalDuplicatesInList(ends, &all, keeper, finder, hist, keeper_text)?
         };
         Self::trackDuplicateCounts(ends.len() as i32, count, libs);
         Ok(())
@@ -315,13 +316,14 @@ impl AbstractMarkDuplicatesCommandLineProgram {
         keeper: Option<usize>,
         finder: &OpticalDuplicateFinder,
         hist: &mut Histogram<i16>,
+        keeper_text: &dyn Fn() -> String,
     ) -> JResult<i32> {
         let list: Vec<&dyn PhysicalLocation> = indices
             .iter()
             .map(|&i| &ends[i] as &dyn PhysicalLocation)
             .collect();
         let keeper = keeper.map(|i| &ends[i] as &dyn PhysicalLocation);
-        let flags = finder.findOpticalDuplicates(&list, keeper)?;
+        let flags = finder.findOpticalDuplicates(&list, keeper, keeper_text)?;
         let mut count = 0i32;
         for (&i, flag) in indices.iter().zip(flags) {
             if flag {
@@ -470,9 +472,6 @@ impl DuplicationMetricsFile {
     pub fn addHeader(&mut self, h: impl Into<MetricHeader>) {
         self.headers.push(h.into());
     }
-    pub fn getHeaders(&self) -> &[MetricHeader] {
-        &self.headers
-    }
     pub fn addMetric(&mut self, bean: MetricBase) {
         self.rows.push(MetricRow::Owned(bean));
     }
@@ -502,9 +501,6 @@ impl DuplicationMetricsFile {
     pub fn getHistogram(&self) -> Option<std::cell::Ref<'_, Histogram<f64>>> {
         self.histograms.first()?.as_ref().map(|v| v.borrow())
     }
-    pub fn getHistogramMut(&self) -> Option<std::cell::RefMut<'_, Histogram<f64>>> {
-        self.histograms.first()?.as_ref().map(|v| v.borrow_mut())
-    }
     pub fn getNumHistograms(&self) -> i32 {
         self.histograms.len() as i32
     }
@@ -525,31 +521,8 @@ impl DuplicationMetricsFile {
             file.addHistogram(hist);
         }
         let path = path.as_ref();
-        let io_error = |e: std::io::Error| -> Box<dyn std::error::Error> {
-            format!("Could not write metrics to file: {}: {e}", path.display()).into()
-        };
-        if file.getAllHistograms().iter().all(Option::is_some) {
-            return file.writeFile(path).map_err(io_error);
-        }
-        // Java flushes the table, then buffers the section separator. A
-        // null histogram aborts the write before the next explicit flush.
-        // Prevent Rust's BufWriter::drop from making that separator visible.
-        let sink = std::fs::File::create(path).map_err(io_error)?;
-        let mut output = std::io::BufWriter::with_capacity(8192, sink);
-        let result = file.write(&mut output);
-        let _ = output.into_parts();
-        match result {
-            Err(e)
-                if e.kind() == std::io::ErrorKind::InvalidData
-                    && e.to_string().contains("Histogram.isEmpty()") =>
-            {
-                Err(Box::new(JavaException {
-                    class: "java.lang.NullPointerException",
-                    message: Some(e.to_string().into()),
-                }))
-            }
-            other => other.map_err(io_error),
-        }
+        file.writeFile(path)
+            .map_err(|e| exceptions::metrics_file(path, e).into())
     }
 }
 

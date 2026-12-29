@@ -24,6 +24,7 @@
 //! Port of picard/util/IlluminaUtil.java (owner: U-ADAPTER).
 
 use super::adapter_pair::AdapterPair;
+use crate::helpers::exceptions::{error, null};
 use ruhtsjdk::htsjdk::samtools::util::{
     FormatUtil, SequenceUtil, SolexaQualityConverter, StringUtil,
 };
@@ -37,15 +38,6 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 pub const BARCODE_DELIMITER: &str = "-";
 pub struct IlluminaUtil;
 
-fn error(class: &'static str, message: impl Into<JStr>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
-fn null(message: &'static str) -> JavaException {
-    error("java.lang.NullPointerException", message)
-}
 fn null_qualities() -> JavaException {
     null(r#"Cannot read the array length because "solexaQuals" is null"#)
 }

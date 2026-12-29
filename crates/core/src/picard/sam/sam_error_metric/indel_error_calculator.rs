@@ -71,6 +71,21 @@ impl BaseCalculator for IndelErrorCalculator {
         Ok(())
     }
 
+    fn addCounts(&mut self, other: &Self) {
+        let Self {
+            base,
+            nInsertions,
+            nInsertedBases,
+            nDeletions,
+            nDeletedBases,
+        } = other;
+        BaseErrorCalculator::addCounts(&mut self.base, base);
+        self.nInsertions = self.nInsertions.wrapping_add(*nInsertions);
+        self.nInsertedBases = self.nInsertedBases.wrapping_add(*nInsertedBases);
+        self.nDeletions = self.nDeletions.wrapping_add(*nDeletions);
+        self.nDeletedBases = self.nDeletedBases.wrapping_add(*nDeletedBases);
+    }
+
     fn getSuffix(&self) -> &'static str {
         "indel_error"
     }

@@ -1,19 +1,26 @@
 //! Port of `picard/sam/markduplicates/EstimateLibraryComplexity.java` (owner: T16).
 #![allow(non_snake_case)]
 use super::{
-    elc_duplicates_finder::{Groups, bounds, failure, null},
+    elc_duplicates_finder::{Groups, bounds, null},
     elc_duplicates_finder_resolver::ElcDuplicatesFinderResolver,
     util::{
         abstract_mark_duplicates_command_line_program::AbstractMarkDuplicatesCommandLineProgram as Shared,
         abstract_optical_duplicate_finder_command_line_program::AbstractOpticalDuplicateFinderCommandLineProgram as Optical,
-        read_ends_for_mark_duplicates::End,
     },
 };
+use crate::helpers::exceptions::{error, picard_error, without_message};
 use crate::{
-    helpers::hts_records::AlignmentIo,
+    helpers::{
+        exceptions, hts_records::AlignmentIo, jvm_heap::max_memory, lifecycle::log,
+        progress::progress_logger, work_memory::RunLength,
+    },
     picard::{
         cmdline::command_line_program::NativeResult,
-        sam::duplication_metrics_factory::DuplicationMetricsFactory, util::graph_utils::map_order,
+        sam::{
+            duplication_metrics_factory::DuplicationMetricsFactory,
+            util::physical_location::PhysicalLocation,
+        },
+        util::graph_utils::map_order,
     },
 };
 use ruhtsjdk::htsjdk::samtools::{
@@ -21,31 +28,23 @@ use ruhtsjdk::htsjdk::samtools::{
     metrics::MetricsFile,
     util::{
         Histogram, IOUtil, SequenceUtil, SortingCollection, SortingCollectionCodec, SortingError,
+        StringUtil, fast_hash::FastHashMap,
     },
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::{
+    math,
+    throwable::{JResult, JavaException},
+};
 use std::{
     collections::HashMap,
     io::{self, Read, Write},
     path::PathBuf,
 };
 
-fn exception(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
-}
-fn picard(message: impl Into<String>) -> JavaException {
-    exception("picard.PicardException", message)
-}
-fn npe(message: &str) -> JavaException {
-    exception("java.lang.NullPointerException", message)
-}
 fn byte_at(a: Option<&[u8]>, i: i32) -> JResult<i8> {
     let a = a.ok_or_else(null)?;
     a.get(i as usize).map(|&b| b as i8).ok_or_else(|| {
-        exception(
+        error(
             "java.lang.ArrayIndexOutOfBoundsException",
             format!("Index {i} out of bounds for length {}", a.len()),
         )
@@ -78,7 +77,6 @@ impl Default for EstimateLibraryComplexity {
 impl EstimateLibraryComplexity {
     pub fn new() -> Self {
         // The constructor runs before argument parsing, when the three tags are null.
-        let bytes = PairedReadSequence::getSizeInBytes();
         Self {
             inputs: vec![],
             output: None,
@@ -86,7 +84,7 @@ impl EstimateLibraryComplexity {
             io: AlignmentIo::default(),
             optical: Optical::default(),
             tmp_dirs: vec![std::env::temp_dir()],
-            max_records_in_ram: ((1 << 30) / bytes / 2).min(i32::MAX - 32),
+            max_records_in_ram: Self::constructor_limit(max_memory()),
             min_identical_bases: 5,
             max_diff_rate: 0.03,
             min_mean_quality: 20,
@@ -97,6 +95,11 @@ impl EstimateLibraryComplexity {
             read_one_barcode_tag: None,
             read_two_barcode_tag: None,
         }
+    }
+    fn constructor_limit(max_memory: i64) -> i32 {
+        // The Java cast to int applies to the first quotient and can wrap.
+        ((max_memory / i64::from(PairedReadSequence::getSizeInBytes())) as i32 / 2)
+            .min(i32::MAX - 32)
     }
     pub fn customCommandLineValidation(&mut self) -> Option<Vec<String>> {
         let mut errors = Vec::new();
@@ -131,10 +134,9 @@ impl EstimateLibraryComplexity {
         if (bases.len() as i32) < prefix {
             return Ok(false);
         }
-        for i in 0..prefix {
-            if SequenceUtil::isNoCall(bases[i as usize]) {
-                return Ok(false);
-            }
+        let prefix = usize::try_from(prefix).unwrap_or(0);
+        if bases[..prefix].iter().any(|&b| SequenceUtil::isNoCall(b)) {
+            return Ok(false);
         }
         let len = if self.max_read_length <= 0 {
             bases.len()
@@ -142,24 +144,31 @@ impl EstimateLibraryComplexity {
             bases.len().min(self.max_read_length as usize)
         };
         let mut total = 0i32;
-        for i in 0..len {
-            total = total.wrapping_add(i32::from(byte_at(quals, i as i32)?));
+        if let Some(quals) = quals.and_then(|quals| quals.get(..len)) {
+            for &q in quals {
+                total = total.wrapping_add(i32::from(q as i8));
+            }
+        } else {
+            for i in 0..len {
+                total = total.wrapping_add(i32::from(byte_at(quals, i as i32)?));
+            }
         }
         if len == 0 {
-            return Err(exception("java.lang.ArithmeticException", "/ by zero"));
+            return Err(error("java.lang.ArithmeticException", "/ by zero"));
         }
         Ok(total / len as i32 >= min_quality)
     }
 }
 /// The barcode variant has all three fields, even when one or more are zero.
-/// The two hash arrays are absent until initHashes is called.
+/// The two hash arrays are absent until initHashes is called. All pairs of a sorting run are in
+/// memory, but only those of one group have hashes: they are kept outside of the pair.
 #[derive(Clone)]
 pub struct PairedReadSequence {
     pub quality_ok: bool,
     pub bases: [Option<Vec<u8>>; 2],
-    pub hashes: [Option<Vec<i32>>; 2],
+    pub hashes: Option<Box<[Vec<i32>; 2]>>,
     pub barcodes: Option<[i32; 3]>,
-    pub(super) end: End,
+    pub(super) end: ReadLocation,
 }
 #[allow(non_snake_case)]
 impl PairedReadSequence {
@@ -167,9 +176,9 @@ impl PairedReadSequence {
         Self {
             quality_ok: true,
             bases,
-            hashes: [None, None],
+            hashes: None,
             barcodes,
-            end: location(),
+            end: ReadLocation::new(),
         }
     }
     pub fn set_location(&mut self, rg: i16, tile: i16, x: i32, y: i32) {
@@ -184,22 +193,30 @@ impl PairedReadSequence {
             self.bases[1].as_deref().ok_or_else(null)?,
         ])
     }
+    /// The first `n` bases of a read, or None if it has less.
+    fn first_bases(&self, side: usize, n: i32) -> Option<&[u8]> {
+        self.bases[side].as_deref()?.get(..usize::try_from(n).ok()?)
+    }
+    /// The hashes of the first read, then those of the second; nothing before initHashes.
+    pub(super) fn all_hashes(&self) -> impl DoubleEndedIterator<Item = &i32> {
+        self.hashes.iter().flat_map(|both| both.iter().flatten())
+    }
     pub fn initHashes(&mut self, n: i32, skip: i32, length: i32) -> JResult<()> {
-        for (hashes, read) in self.hashes.iter_mut().zip(&self.bases) {
-            *hashes = Some(Self::getHashes(read.as_deref(), n, skip, length)?);
-        }
+        let [first, second] = &self.bases;
+        let hashes = |read: &Option<Vec<u8>>| Self::getHashes(read.as_deref(), n, skip, length);
+        self.hashes = Some(Box::new([hashes(first)?, hashes(second)?]));
         Ok(())
     }
     fn getHashes(read: Option<&[u8]>, n: i32, skip: i32, length: i32) -> JResult<Vec<i32>> {
-        let size =
-            usize::try_from(n).map_err(|_| failure("java.lang.NegativeArraySizeException"))?;
+        let size = usize::try_from(n)
+            .map_err(|_| without_message("java.lang.NegativeArraySizeException"))?;
         if n == i32::MAX {
-            return Err(failure("java.lang.OutOfMemoryError"));
+            return Err(without_message("java.lang.OutOfMemoryError"));
         }
         let mut hashes = Vec::new();
         hashes
             .try_reserve_exact(size)
-            .map_err(|_| failure("java.lang.OutOfMemoryError"))?;
+            .map_err(|_| without_message("java.lang.OutOfMemoryError"))?;
         for k in 0..n {
             let mut hash = 1i32;
             let mut pos = skip.wrapping_add(k);
@@ -217,21 +234,60 @@ impl PairedReadSequence {
     }
 }
 
-fn location() -> End {
-    End {
-        library: 0,
-        barcode: [0; 3],
-        first: (-1, -1),
-        orientation: 0,
-        second: (-1, -1),
-        tile: -1,
-        x: -1,
-        y: -1,
-        index: 0,
-        mate_index: -1,
-        rg: -1,
-        optical_orientation: 0,
-        score: 0,
+/// The location of a PairedReadSequence, which in Java extends
+/// PhysicalLocationInt and adds the read group and the library.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ReadLocation {
+    library: i16,
+    rg: i16,
+    tile: i16,
+    x: i32,
+    y: i32,
+}
+impl ReadLocation {
+    fn new() -> Self {
+        Self {
+            library: 0,
+            rg: -1,
+            tile: -1,
+            x: -1,
+            y: -1,
+        }
+    }
+}
+#[allow(non_snake_case)]
+impl PhysicalLocation for ReadLocation {
+    fn getReadGroup(&self) -> JResult<i16> {
+        Ok(self.rg)
+    }
+    fn setReadGroup(&mut self, rg: i16) -> JResult<()> {
+        self.rg = rg;
+        Ok(())
+    }
+    fn getLibraryId(&self) -> JResult<i16> {
+        Ok(self.library)
+    }
+    fn setLibraryId(&mut self, lib: i16) -> JResult<()> {
+        self.library = lib;
+        Ok(())
+    }
+    fn getX(&self) -> i32 {
+        self.x
+    }
+    fn setX(&mut self, x: i32) {
+        self.x = x
+    }
+    fn getY(&self) -> i32 {
+        self.y
+    }
+    fn setY(&mut self, y: i32) {
+        self.y = y
+    }
+    fn getTile(&self) -> i16 {
+        self.tile
+    }
+    fn setTile(&mut self, tile: i16) {
+        self.tile = tile
     }
 }
 
@@ -275,7 +331,7 @@ impl PairedReadSequenceWithBarcodes {
         Self(PairedReadSequence::new([None, None], Some([0; 3])))
     }
     pub fn from_read(val: Option<&PairedReadSequence>) -> JResult<Self> {
-        let v = val.ok_or_else(|| picard("val was null"))?;
+        let v = val.ok_or_else(|| picard_error("val was null"))?;
         let mut copy = Self::new();
         let p = &mut copy.0;
         p.set_location(v.getReadGroup(), v.end.tile, v.end.x, v.end.y);
@@ -284,7 +340,7 @@ impl PairedReadSequenceWithBarcodes {
             p.bases[i] = Some(
                 read.as_ref()
                     .ok_or_else(|| {
-                        npe(&format!(
+                        exceptions::null(format!(
                             "Cannot invoke \"[B.clone()\" because \"val.read{}\" is null",
                             i + 1
                         ))
@@ -304,8 +360,34 @@ pub struct PairedReadComparator {
     pub bases: i32,
 }
 impl PairedReadComparator {
+    // Equivalence: EQP-ELC-KEYS
+    /// A number for each pair that compares like `compare`. None if the pair has none.
+    fn key(&self, pair: &PairedReadSequence) -> Option<u64> {
+        let mut key = 0;
+        for side in 0..2 {
+            for &base in pair.first_bases(side, self.bases)? {
+                key = if self.bases <= 5 {
+                    // Bytes from 64 to 127 are in the same order without their two highest bits.
+                    (key << 6) | u64::from(base.checked_sub(64).filter(|&low| low < 64)?)
+                } else if self.bases <= 16 {
+                    (key << 2) | b"ACGT".iter().position(|&b| b == base)? as u64
+                } else {
+                    return None;
+                };
+            }
+        }
+        Some(key)
+    }
+
     pub fn compare(&self, lhs: &PairedReadSequence, rhs: &PairedReadSequence) -> JResult<i32> {
         for side in 0..2 {
+            let ends = [lhs, rhs].map(|pair| pair.first_bases(side, self.bases));
+            if let [Some(a), Some(b)] = ends {
+                if let Some((&a, &b)) = a.iter().zip(b).find(|(a, b)| a != b) {
+                    return Ok(i32::from(a as i8) - i32::from(b as i8));
+                }
+                continue;
+            }
             for i in 0..self.bases {
                 let delta = i32::from(byte_at(lhs.bases[side].as_deref(), i)?)
                     - i32::from(byte_at(rhs.bases[side].as_deref(), i)?);
@@ -360,10 +442,10 @@ impl Clone for PairedReadCodec<'_> {
     }
 }
 fn write_error(_: io::Error) -> JavaException {
-    picard("Error write out read pair.")
+    picard_error("Error write out read pair.")
 }
 fn read_error(_: io::Error) -> JavaException {
-    picard("Exception reading read pair.")
+    picard_error("Exception reading read pair.")
 }
 fn next_bytes<const N: usize>(input: &mut dyn Read) -> JResult<[u8; N]> {
     let mut data = [0; N];
@@ -392,7 +474,7 @@ impl<'a> PairedReadCodec<'a> {
             .map_err(write_error)?;
         for (index, read) in val.bases.iter().enumerate() {
             let bases = read.as_ref().ok_or_else(|| {
-                npe(&format!(
+                exceptions::null(format!(
                     "Cannot read the array length because \"val.read{}\" is null",
                     index + 1
                 ))
@@ -405,35 +487,42 @@ impl<'a> PairedReadCodec<'a> {
     }
     pub fn decode(&mut self) -> JResult<Option<PairedReadSequence>> {
         let input = self.input.as_mut().ok_or_else(null)?;
-        let mut group = [0; 2];
-        if let Err(e) = input.read_exact(&mut group) {
-            if e.kind() == io::ErrorKind::UnexpectedEof {
-                return Ok(None);
+        // Read group, tile, x and y. The stream may end before the read group.
+        let mut head = [0; 12];
+        let mut length = 0;
+        while length < head.len() {
+            match input.read(&mut head[length..]) {
+                Ok(0) if length < 2 => return Ok(None),
+                Ok(0) => return Err(read_error(io::ErrorKind::UnexpectedEof.into())),
+                Ok(n) => length += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(read_error(e)),
             }
-            return Err(read_error(e));
         }
+        let mut head = head.as_slice();
+        let group = i16::from_be_bytes(next_bytes(&mut head)?);
+        let tile = i16::from_be_bytes(next_bytes(&mut head)?);
+        let x = i32::from_be_bytes(next_bytes(&mut head)?);
+        let y = i32::from_be_bytes(next_bytes(&mut head)?);
         let mut p = PairedReadSequence::new([None, None], None);
-        let tile = i16::from_be_bytes(next_bytes(input)?);
-        let x = i32::from_be_bytes(next_bytes(input)?);
-        let y = i32::from_be_bytes(next_bytes(input)?);
-        p.set_location(i16::from_be_bytes(group), tile, x, y);
+        p.set_location(group, tile, x, y);
         for read in &mut p.bases {
             let size = i32::from_be_bytes(next_bytes(input)?);
             if size < 0 {
-                return Err(exception(
+                return Err(error(
                     "java.lang.NegativeArraySizeException",
                     size.to_string(),
                 ));
             }
             if size >= i32::MAX - 1 {
-                return Err(failure("java.lang.OutOfMemoryError"));
+                return Err(without_message("java.lang.OutOfMemoryError"));
             }
             let mut b = vec![0; size as usize];
             // DataInputStream.read(byte[]) performs exactly one read, unlike readFully.
             if size == 0 && input.at_end().map_err(read_error)?
                 || input.read(&mut b).map_err(read_error)? != b.len()
             {
-                return Err(picard(format!(
+                return Err(picard_error(format!(
                     "Could not read {size} bytes from temporary file."
                 )));
             }
@@ -453,7 +542,7 @@ impl PairedReadWithBarcodesCodec<'_> {
     pub fn encode(&mut self, val: &PairedReadSequence) -> JResult<()> {
         let bars = val
             .barcodes
-            .ok_or_else(|| picard("Val was not a PairedReadSequenceWithBarcodes"))?;
+            .ok_or_else(|| picard_error("Val was not a PairedReadSequenceWithBarcodes"))?;
         self.0.encode(val)?;
         let output = self.0.output.as_mut().ok_or_else(null)?;
         for barcode in bars {
@@ -537,12 +626,24 @@ impl EstimateLibraryComplexity {
     {
         let first = iter
             .next()
-            .ok_or_else(|| failure("java.util.NoSuchElementException"))??;
+            .ok_or_else(|| without_message("java.util.NoSuchElementException"))??;
         let mut group = vec![first];
         'outer: while let Some(next) = iter.peek() {
             match next {
                 Err(_) => return Err(Box::new(iter.next().expect("peeked").err().expect("error"))),
                 Ok(next) => {
+                    let ends = [0, 1].map(|side| {
+                        let first = group[0].first_bases(side, self.min_identical_bases)?;
+                        Some(first == next.first_bases(side, self.min_identical_bases)?)
+                    });
+                    match ends {
+                        [Some(true), Some(true)] => {
+                            group.push(iter.next().expect("peeked")?);
+                            continue;
+                        }
+                        [Some(_), Some(_)] => break,
+                        _ => {}
+                    }
                     for i in 0..self.min_identical_bases {
                         for side in 0..2 {
                             if byte_at(group[0].bases[side].as_deref(), i)?
@@ -563,17 +664,23 @@ impl EstimateLibraryComplexity {
         group: &[PairedReadSequence],
         headers: &[SAMReadGroupRecord],
     ) -> JResult<Vec<(String, Vec<usize>)>> {
-        let mut names = Vec::new();
-        let mut indices: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut names: Vec<&str> = Vec::new();
+        let mut indices: Vec<Vec<usize>> = Vec::new();
+        // The place of the library of each read group in the two lists.
+        let mut places: FastHashMap<i16, usize> = FastHashMap::default();
         for (i, p) in group.iter().enumerate() {
             let id = p.getReadGroup();
+            if let Some(&place) = places.get(&id) {
+                indices[place].push(i);
+                continue;
+            }
             let lib = if id == -1 {
                 "Unknown"
             } else {
                 headers
                     .get(id as usize)
                     .ok_or_else(|| {
-                        exception(
+                        error(
                             "java.lang.IndexOutOfBoundsException",
                             format!("Index {id} out of bounds for length {}", headers.len()),
                         )
@@ -581,42 +688,39 @@ impl EstimateLibraryComplexity {
                     .getLibrary()
                     .unwrap_or("Unknown")
             };
-            indices
-                .entry(lib)
-                .or_insert_with(|| {
-                    names.push(lib);
-                    Vec::new()
-                })
-                .push(i);
+            let place = names.iter().position(|&name| name == lib);
+            let place = place.unwrap_or_else(|| {
+                names.push(lib);
+                indices.push(Vec::new());
+                names.len() - 1
+            });
+            places.insert(id, place);
+            indices[place].push(i);
         }
         Ok(map_order(&names)
             .into_iter()
-            .map(|p| {
-                (
-                    names[p].to_owned(),
-                    indices.remove(names[p]).expect("known library"),
-                )
-            })
+            .map(|p| (names[p].to_owned(), std::mem::take(&mut indices[p])))
             .collect())
     }
+    // Equivalence: EQP-SORT-USERS, EQP-ELC-KEYS
     pub fn doWork(&mut self) -> NativeResult<i32> {
-        self.execute().map_err(|e| {
-            super::simple_mark_duplicates_with_mate_cigar::with_exception_class(
-                e,
-                self.io.reference.as_deref(),
-            )
-        })
-    }
-    fn execute(&mut self) -> NativeResult<i32> {
         for input in &self.inputs {
             IOUtil::assertFileIsReadable(input)?;
         }
+        const CLASS: &str = "EstimateLibraryComplexity";
+        let log = log(CLASS);
+        let limit = self.io.max_records.map(|_| self.max_records_in_ram);
+        log.info([
+            "Will store ",
+            &limit.map_or("null".into(), |limit| limit.to_string()),
+            " read pairs in memory before sorting.",
+        ]);
         let mut groups = Vec::new();
         let use_barcodes = self.barcode_tag.is_some()
             || self.read_one_barcode_tag.is_some()
             || self.read_two_barcode_tag.is_some();
         if self.io.max_records.is_none() {
-            return Err(Box::new(npe(
+            return Err(Box::new(exceptions::null(
                 r#"Cannot invoke "java.lang.Integer.intValue()" because "this.MAX_RECORDS_IN_RAM" is null"#,
             )));
         }
@@ -626,6 +730,15 @@ impl EstimateLibraryComplexity {
         let comparator = PairedReadComparator {
             bases: self.min_identical_bases,
         };
+        // A number that the user gives is kept. The default is printed in the
+        // metrics header, but the sorter need not always hold that many pairs.
+        // The order of pairs with the same first bases decides about the groups.
+        let limit = self.max_records_in_ram;
+        let mut length = if limit == Self::constructor_limit(max_memory()) {
+            RunLength::for_ties(Self::constructor_limit)
+        } else {
+            RunLength::with_length(limit, limit)
+        };
         let mut sorter = SortingCollection::newInstanceFromPaths(
             PairCodec(use_barcodes),
             |a, b| {
@@ -633,15 +746,23 @@ impl EstimateLibraryComplexity {
                     .compare(a, b)
                     .expect("accepted pairs contain both complete seeds")
             },
-            self.max_records_in_ram,
+            limit,
             &self.tmp_dirs,
         )?;
-        let mut count = 0i64;
+        let bases = comparator.bases;
+        sorter.sort_runs_by_key(move |pair| PairedReadComparator { bases }.key(pair));
+        sorter.encode_in_pool(move |pair, bytes| {
+            PairCodec(use_barcodes).encode(pair, bytes).map(|()| true)
+        });
+        let mut progress = progress_logger(CLASS, 1_000_000, "Read", "records");
         for file in &self.inputs {
-            let mut pending: HashMap<String, PairedReadSequence> = HashMap::new();
+            let mut pending: FastHashMap<String, PairedReadSequence> = FastHashMap::default();
             let mut reader = self.io.reader(file)?;
             let header = reader.getSharedFileHeader().ok_or_else(null)?;
-            groups.extend_from_slice(header.getReadGroups());
+            let own_groups = header.getReadGroups();
+            groups.extend_from_slice(own_groups);
+            // The place in `groups` of each read group of this file, once it was looked for.
+            let mut places: Vec<Option<i16>> = vec![None; own_groups.len()];
             for row in reader.iterator()? {
                 let rec = row?;
                 if !rec.getReadPairedFlag() {
@@ -651,8 +772,10 @@ impl EstimateLibraryComplexity {
                 if (!first && !rec.getSecondOfPairFlag()?) || rec.isSecondaryOrSupplementary() {
                     continue;
                 }
-                let name = rec.getReadName().ok_or_else(|| {
-                    npe(r#"Cannot invoke "String.equals(Object)" because "readName" is null"#)
+                let name = rec.tryGetReadName()?.ok_or_else(|| {
+                    exceptions::null(
+                        r#"Cannot invoke "String.equals(Object)" because "readName" is null"#,
+                    )
                 })?;
                 let old = pending.remove(name);
                 let fresh = old.is_none();
@@ -669,17 +792,21 @@ impl EstimateLibraryComplexity {
                         if finder.parser.addLocationInformation(name, &mut p.end)?
                             && let Some(rg) = rec.getReadGroup()?
                         {
-                            p.setReadGroup(
-                                groups.iter().position(|g| g == rg).map_or(-1, |i| i as i16),
-                            );
+                            let find =
+                                || groups.iter().position(|g| g == rg).map_or(-1, |i| i as i16);
+                            let own = own_groups.iter().position(|g| std::ptr::eq(g, rg));
+                            p.setReadGroup(match own {
+                                Some(own) => *places[own].get_or_insert_with(find),
+                                None => find(),
+                            });
                         }
                         p
                     }
                 };
-                let mut bases = rec.getReadBases().unwrap_or_default().to_vec();
+                let mut bases = rec.tryGetReadBases()?.unwrap_or_default().to_vec();
                 let valid = self.passesQualityCheck(
                     &bases,
-                    Some(rec.getBaseQualities().unwrap_or_default()),
+                    Some(rec.tryGetBaseQualities()?.unwrap_or_default()),
                     self.min_identical_bases,
                     self.min_mean_quality,
                 )?;
@@ -699,22 +826,28 @@ impl EstimateLibraryComplexity {
                 if fresh {
                     pending.insert(name.to_owned(), pair);
                 } else if pair.bases.iter().all(Option::is_some) && pair.quality_ok {
-                    sorter.add(pair)?
+                    length.add(&mut sorter, pair)?
                 }
-                count = count.wrapping_add(1);
+                progress.record(&rec)?;
             }
             reader.close()?;
         }
+        let count = progress.getCount();
+        log.info([format!(
+            "Finished reading - read {count} records - moving on to scanning for duplicates."
+        )]);
         let mut it = sorter.iterator()?.peekable();
         let mut libraries = Libraries::default();
-        let power = 4f64.powi(self.min_identical_bases.wrapping_mul(2)) as i32;
+        let power = math::pow(4.0, f64::from(self.min_identical_bases.wrapping_mul(2))) as i32;
         if power == 0 {
-            return Err(Box::new(exception(
+            return Err(Box::new(error(
                 "java.lang.ArithmeticException",
                 "/ by zero",
             )));
         }
         let mean = ((count / 2) / i64::from(power)).max(1) as i32;
+        let mut processed = 0i32;
+        let mut last = std::time::Instant::now();
         let mut resolver = ElcDuplicatesFinderResolver::new(
             self.max_diff_rate,
             self.max_read_length,
@@ -725,6 +858,17 @@ impl EstimateLibraryComplexity {
         while it.peek().is_some() {
             let mut group = self.getNextGroup(&mut it)?;
             if group.len() as i32 > mean.wrapping_mul(self.max_group_ratio) {
+                let prefix = |i: usize| {
+                    let bases = group[0].bases[i].as_deref().unwrap_or_default();
+                    StringUtil::bytesToString(&bases[..self.min_identical_bases as usize])
+                };
+                log.warn([format!(
+                    "Omitting group with over {} times the expected mean number of read pairs. Mean={mean}, Actual={}. Prefixes: {} / {}",
+                    self.max_group_ratio,
+                    group.len(),
+                    prefix(0),
+                    prefix(1)
+                )]);
                 continue;
             }
             for (name, slots) in self.splitByLibrary(&group, &groups)? {
@@ -740,6 +884,11 @@ impl EstimateLibraryComplexity {
                 });
                 let mut slots: Vec<_> = slots.into_iter().map(Some).collect();
                 resolver.resolveAndSearch(&mut group, &mut slots, hist)?;
+            }
+            processed = processed.wrapping_add(1);
+            if last.elapsed().as_millis() > 60_000 {
+                log.info([format!("Processed {processed} groups.")]);
+                last = std::time::Instant::now();
             }
         }
         drop(it);
@@ -762,7 +911,9 @@ impl EstimateLibraryComplexity {
             file.addMetric(Shared::bean(&m));
             file.addHistogram(histogram);
         }
-        file.writeFile(self.output.as_deref().ok_or_else(null)?)?;
+        let output = self.output.as_deref().ok_or_else(null)?;
+        file.writeFile(output)
+            .map_err(|e| exceptions::metrics_file(output, e))?;
         Ok(0)
     }
 }
@@ -774,9 +925,21 @@ mod tests {
     #[test]
     fn command_defaults_follow_the_pre_parse_constructor() {
         let mut cmd = EstimateLibraryComplexity::new();
-        assert_eq!(cmd.max_records_in_ram, 1139853);
+        let limit = cmd.max_records_in_ram;
+        assert_eq!(
+            limit,
+            EstimateLibraryComplexity::constructor_limit(max_memory())
+        );
         cmd.barcode_tag = Some("BC".into());
-        assert_eq!(cmd.max_records_in_ram, 1139853);
+        assert_eq!(cmd.max_records_in_ram, limit);
+        // Written by Picard with -Xmx1g, -Xmx3g and -Xmx1g -XX:+UseSerialGC.
+        for (heap, expected) in [
+            (1 << 30, 1139853),
+            (3 << 30, 3419559),
+            (1037959168, 1101867),
+        ] {
+            assert_eq!(EstimateLibraryComplexity::constructor_limit(heap), expected);
+        }
         assert_eq!(
             (
                 PairedReadSequence::getSizeInBytes(),
@@ -838,6 +1001,64 @@ mod tests {
         assert!(codec.decode(&mut &out[..1]).unwrap().is_none());
         assert!(codec.decode(&mut &out[..2]).is_err());
     }
+    #[test]
+    fn keys_compare_like_the_comparator() {
+        // Every pair of bytes in each of the places, and few letters in all of them.
+        let mut random = 5_u32;
+        let mut letter = |letters: &[u8]| {
+            random = random.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            letters[(random >> 16) as usize % letters.len()]
+        };
+        for bases in [1, 5, 6, 16, 17] {
+            let comparator = PairedReadComparator { bases };
+            let mut pairs = Vec::new();
+            for letters in [&b"ACGT"[..], b"ACGTN@az\x7f", b"AC=\x80\xff"] {
+                for _ in 0..60 {
+                    let mut read = |n| Some((0..n).map(|_| letter(letters)).collect::<Vec<_>>());
+                    let mut reads = [read(bases + 1), read(bases)];
+                    if pairs.len() % 2 == 1 {
+                        let PairedReadSequence { bases, .. } = &pairs[pairs.len() - 1];
+                        reads[0].clone_from(&bases[0]);
+                    }
+                    pairs.push(PairedReadSequence::new(reads, None));
+                }
+            }
+            for byte in 0..=255 {
+                let mut read = vec![b'C'; bases as usize];
+                read[bases as usize / 2] = byte;
+                pairs.push(PairedReadSequence::new(
+                    [Some(read.clone()), Some(read)],
+                    None,
+                ));
+            }
+            let mut keyed = 0;
+            for a in &pairs {
+                for b in &pairs {
+                    let sign = (0..2 * bases as usize)
+                        .map(|i| {
+                            let at = |pair: &PairedReadSequence| {
+                                let side = i / bases as usize;
+                                let read = pair.bases[side].as_ref().unwrap();
+                                read[i % bases as usize] as i8
+                            };
+                            at(a).cmp(&at(b))
+                        })
+                        .find(|order| order.is_ne())
+                        .unwrap_or(std::cmp::Ordering::Equal);
+                    assert_eq!(comparator.compare(a, b).unwrap().cmp(&0), sign);
+                    if let (Some(x), Some(y)) = (comparator.key(a), comparator.key(b)) {
+                        assert_eq!(x.cmp(&y), sign);
+                        keyed += 1;
+                    }
+                }
+            }
+            assert_eq!(keyed > 3000, bases < 17, "{bases}: {keyed}");
+        }
+        let short = PairedReadSequence::new([Some(b"ACGT".to_vec()), None], None);
+        assert_eq!(PairedReadComparator { bases: 3 }.key(&short), None);
+        assert_eq!(PairedReadComparator { bases: 5 }.key(&short), None);
+    }
+
     #[test]
     fn signed_comparison_and_early_exit() {
         let a = PairedReadSequence::new([Some(vec![254]), None], None);

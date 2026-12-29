@@ -6,6 +6,7 @@ use super::{
     mendelian_violation_metrics::MendelianViolationMetrics,
     mendelian_violations_by_family::MendelianViolationsByFamily,
 };
+use crate::helpers::{exceptions, progress::SharedProgress};
 use crate::picard::{
     cmdline::command_line_program::NativeResult,
     pedigree::sex::Sex,
@@ -14,16 +15,13 @@ use crate::picard::{
     },
 };
 use ruhtsjdk::htsjdk::{
-    samtools::util::{CollectionUtil, Interval, ProgressLogger},
+    samtools::util::{CollectionUtil, Interval},
     variant::{
         variantcontext::{Genotype, VariantContext, VariantContextBuilder},
         vcf::VCFConstants,
     },
 };
-use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::{collections::HashSet, sync::Arc};
 
 pub struct MendelianViolationDetector {
     skip_chroms: HashSet<String>,
@@ -34,7 +32,7 @@ pub struct MendelianViolationDetector {
     min_dp: i32,
     trios: Vec<MendelianViolationMetrics>,
     par_intervals: Vec<Interval>,
-    logger: Arc<Mutex<ProgressLogger>>,
+    logger: Arc<SharedProgress>,
     family_to_violations: MendelianViolationsByFamily,
 }
 
@@ -49,7 +47,7 @@ impl MendelianViolationDetector {
         min_dp: i32,
         trios: Vec<MendelianViolationMetrics>,
         par_intervals: Vec<Interval>,
-        logger: Arc<Mutex<ProgressLogger>>,
+        logger: Arc<SharedProgress>,
     ) -> Self {
         Self {
             skip_chroms,
@@ -147,10 +145,7 @@ impl Accumulator<DetectorResult> for MendelianViolationDetector {
 
         let chrom = ctx.getContig();
         let pos = ctx.getStart();
-        self.logger
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .recordPosition(Some(chrom), pos);
+        self.logger.recordPosition(Some(chrom), pos);
         if ctx.isFiltered() || !ctx.isVariant() || self.skip_chroms.contains(chrom) {
             return Ok(());
         }
@@ -161,11 +156,7 @@ impl Accumulator<DetectorResult> for MendelianViolationDetector {
                 trio.FATHER.as_deref(),
                 trio.OFFSPRING.as_deref(),
             ];
-            let get = |name: Option<&str>| {
-                ctx.getGenotype(name)
-                    .map(|gt| gt.map(Arc::as_ref))
-                    .map_err(|e| format!("{}: {e}", e.className()))
-            };
+            let get = |name: Option<&str>| ctx.getGenotype(name).map(|gt| gt.map(Arc::as_ref));
             let calls = [
                 get(sample_names[0])?,
                 get(sample_names[1])?,
@@ -173,7 +164,7 @@ impl Accumulator<DetectorResult> for MendelianViolationDetector {
             ];
             let reference = ctx.getReference();
             for gt in calls {
-                let gt = gt.ok_or("java.lang.NullPointerException: Cannot invoke \"htsjdk.variant.variantcontext.Genotype.isHetNonRef()\" because \"gt\" is null")?;
+                let gt = gt.ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Cannot invoke \"htsjdk.variant.variantcontext.Genotype.isHetNonRef()\" because \"gt\" is null"))?;
                 if gt.isHetNonRef()
                     || std::iter::once(reference)
                         .chain(gt.getAlleles())
@@ -204,9 +195,12 @@ impl Accumulator<DetectorResult> for MendelianViolationDetector {
                 let mut first = [0; 2];
                 for (i, a) in kid.getAlleles().iter().enumerate() {
                     let index = ctx.getAlleleIndex(a);
-                    let depth = *ad.get(index as usize).ok_or_else(|| format!(
-                        "java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}",ad.len()
-                    ))?;
+                    let depth = *ad.get(index as usize).ok_or_else(|| {
+                        exceptions::error(
+                            "java.lang.ArrayIndexOutOfBoundsException",
+                            format!("Index {index} out of bounds for length {}", ad.len()),
+                        )
+                    })?;
                     if let Some(slot) = first.get_mut(i) {
                         *slot = depth;
                     }
@@ -240,10 +234,13 @@ impl Accumulator<DetectorResult> for MendelianViolationDetector {
             }
             let denovo = mom.isHomRef() && dad.isHomRef() && !kid.isHomRef();
             let quality = if denovo {
-                let pl = kid.getPL().ok_or("java.lang.NullPointerException: Cannot load from int array because the return value of \"htsjdk.variant.variantcontext.Genotype.getPL()\" is null")?;
-                *pl.first().ok_or(
-                    "java.lang.ArrayIndexOutOfBoundsException: Index 0 out of bounds for length 0",
-                )?
+                let pl = kid.getPL().ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Cannot load from int array because the return value of \"htsjdk.variant.variantcontext.Genotype.getPL()\" is null"))?;
+                *pl.first().ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        "Index 0 out of bounds for length 0",
+                    )
+                })?
             } else {
                 kid.getGQ()
             };
@@ -258,12 +255,7 @@ impl Accumulator<DetectorResult> for MendelianViolationDetector {
             trio.NUM_VARIANT_SITES = trio.NUM_VARIANT_SITES.wrapping_add(1);
             let (violation, count) = if let Some(parent) = parent {
                 // A heterozygous haploid call still contributes a site.
-                if kid.isHet()
-                    || parent.getAlleles().contains(
-                        kid.getAllele(0)
-                            .map_err(|e| format!("{}: {e}", e.className()))?,
-                    )
-                {
+                if kid.isHet() || parent.getAlleles().contains(kid.getAllele(0)?) {
                     continue;
                 }
                 if kid.isHomRef() {
@@ -293,8 +285,7 @@ impl Accumulator<DetectorResult> for MendelianViolationDetector {
             let samples = CollectionUtil::makeSet(sample_names);
             let subset = ctx
                 .getGenotypes()
-                .subsetToOptionalSamples(samples.iter().copied())
-                .map_err(|e| format!("{}: {e}", e.className()))?;
+                .subsetToOptionalSamples(samples.iter().copied())?;
             builder.genotypes(subset);
             builder.attribute(Self::MENDELIAN_VIOLATION_KEY, violation.name());
             for (key, original) in [
@@ -308,11 +299,7 @@ impl Accumulator<DetectorResult> for MendelianViolationDetector {
             }
             self.family_to_violations
                 .get_nullable(&trio.FAMILY_ID)
-                .push(
-                    builder
-                        .makeOwned()
-                        .map_err(|e| format!("{}: {e}", e.className()))?,
-                );
+                .push(builder.makeOwned()?);
         }
         Ok(())
     }
@@ -331,12 +318,8 @@ impl MendelianViolationDetector {
     }
 
     fn isMendelianViolation(p1: &Genotype, p2: &Genotype, off: &Genotype) -> NativeResult<bool> {
-        let a = off
-            .getAllele(0)
-            .map_err(|e| format!("{}: {e}", e.className()))?;
-        let b = off
-            .getAllele(1)
-            .map_err(|e| format!("{}: {e}", e.className()))?;
+        let a = off.getAllele(0)?;
+        let b = off.getAllele(1)?;
         Ok(
             !((p1.getAlleles().contains(a) && p2.getAlleles().contains(b))
                 || (p2.getAlleles().contains(a) && p1.getAlleles().contains(b))),
@@ -349,7 +332,7 @@ impl MendelianViolationDetector {
         pos: i32,
     ) -> NativeResult<bool> {
         for par in par_intervals {
-            let contig = par.getContig().ok_or("java.lang.NullPointerException: Cannot invoke \"String.equals(Object)\" because the return value of \"htsjdk.samtools.util.Interval.getContig()\" is null")?;
+            let contig = par.getContig().ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Cannot invoke \"String.equals(Object)\" because the return value of \"htsjdk.samtools.util.Interval.getContig()\" is null"))?;
             if contig == chr && pos >= par.getStart() && pos <= par.getEnd() {
                 return Ok(true);
             }

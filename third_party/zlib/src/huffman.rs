@@ -1,6 +1,10 @@
 //! RFC 1951 block emission for the BFQ gzip stream. Errors can leave output
 //! ending between blocks. Matching the reference requires the same tree ties,
 //! the same block choice, and the same complete bytes at each such boundary.
+//!
+//! Java compresses with zlib. This file follows the algorithm and the tables of trees.c in zlib
+//! 1.3.1. It is an altered version, written in Rust, and not the original software. Its notice is
+//! in ../LICENSE. The format is that of RFC 1951.
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Token {

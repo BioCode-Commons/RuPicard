@@ -1,6 +1,4 @@
-//! Helper H-TILE (owner: T33A). Donor: `picard/illumina/BasecallsConverter.java`.
-//! Members: TILE_NUMBER_COMPARATOR,getTiledFiles.
-//! Consumers: T33A,T33B,T33C.
+//! The order of the tiles and the search for their files, from `picard/illumina/BasecallsConverter.java`.
 
 use crate::picard::illumina::parser::parameterized_file_util::{ParameterizedFileUtil, Pattern};
 use rupicard_jdk::java::lang::throwable::JResult;
@@ -27,6 +25,3 @@ pub fn get_tiled_files(
 ) -> JResult<Option<Vec<PathBuf>>> {
     ParameterizedFileUtil::getFilesMatchingRegexp(directory, pattern)
 }
-
-// Both public spellings share the same directory and pattern checks.
-pub use get_tiled_files as getTiledFiles;

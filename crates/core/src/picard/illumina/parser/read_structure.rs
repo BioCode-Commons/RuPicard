@@ -1,17 +1,21 @@
 //! Port of `picard/illumina/parser/ReadStructure.java` (owner: T33A).
 
 use super::{range::Range, read_descriptor::ReadDescriptor, read_type::ReadType};
+use crate::helpers::{
+    exceptions::{self, bounds, error, null},
+    jvm_heap,
+};
 use ruhtsjdk::htsjdk::samtools::util::CoordMath;
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::any::Any;
-use std::cell::{Ref, RefCell};
-use std::rc::Rc;
+use std::sync::Arc;
 
-pub type SharedDescriptors = Rc<RefCell<Vec<Option<ReadDescriptor>>>>;
-pub type SharedInts = Rc<RefCell<Vec<i32>>>;
-pub type SharedRanges = Rc<RefCell<Vec<Option<Range>>>>;
+/// Picard never changes these arrays after construction, so the structures
+/// and the readers of all tiles share them.
+pub type SharedDescriptors = Arc<[Option<ReadDescriptor>]>;
+pub type SharedInts = Arc<[i32]>;
+pub type SharedRanges = Arc<[Option<Range>]>;
 
-/// Java exposes an unmodifiable view of the caller's descriptor list.
 /// The cycle counts and range arrays are computed once at construction.
 #[derive(Clone, Debug)]
 pub struct ReadStructure {
@@ -25,28 +29,9 @@ pub struct ReadStructure {
     pub non_skips: Substructure,
 }
 
-fn exception(class: &'static str, message: impl Into<String>) -> JavaException {
-    let message: String = message.into();
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
-
-fn null(message: &str) -> JavaException {
-    exception("java.lang.NullPointerException", message)
-}
-
-fn array_bounds(index: i32, length: usize) -> JavaException {
-    exception(
-        "java.lang.ArrayIndexOutOfBoundsException",
-        format!("Index {index} out of bounds for length {length}"),
-    )
-}
-
 fn list_get<T: Copy>(list: &[T], index: i32) -> JResult<T> {
     list.get(index as usize).copied().ok_or_else(|| {
-        exception(
+        error(
             "java.lang.IndexOutOfBoundsException",
             format!("Index {index} out of bounds for length {}", list.len()),
         )
@@ -78,24 +63,23 @@ impl ReadStructure {
         let descriptors = collection.ok_or_else(|| {
             null("Cannot invoke \"java.util.List.isEmpty()\" because \"collection\" is null")
         })?;
-        let source = descriptors.borrow();
-        if source.is_empty() {
-            return Err(exception(
+        if descriptors.is_empty() {
+            return Err(error(
                 "java.lang.IllegalArgumentException",
                 "ReadStructure does not support 0 length clusters!",
             ));
         }
-        let mut all_ranges = Vec::with_capacity(source.len());
-        let mut lengths = Vec::with_capacity(source.len());
+        let mut all_ranges = Vec::with_capacity(descriptors.len());
+        let mut lengths = Vec::with_capacity(descriptors.len());
         let mut total_cycles = 0_i32;
         let mut groups: [Vec<Option<i32>>; 4] = std::array::from_fn(|_| Vec::new());
         let mut non_skip_indices = Vec::new();
-        for (index, descriptor) in source.iter().enumerate() {
+        for (index, descriptor) in descriptors.iter().enumerate() {
             let descriptor = descriptor
                 .ok_or_else(|| null("Cannot read field \"length\" because \"desc\" is null"))?;
             let length = descriptor.length;
             if length <= 0 {
-                return Err(exception(
+                return Err(error(
                     "java.lang.IllegalArgumentException",
                     format!(
                         "ReadStructure only supports ReadDescriptor lengths > 0, found({length})"
@@ -114,14 +98,13 @@ impl ReadStructure {
                 non_skip_indices.push(Some(index as i32));
             }
         }
-        drop(source);
         let subset = |indices: &[Option<i32>]| {
             Substructure::from_indices(&descriptors, Some(indices), Some(&all_ranges))
         };
         let [templates, barcodes, molecular, skips] = groups;
         Ok(Self {
             total_cycles,
-            read_lengths: Rc::new(RefCell::new(lengths)),
+            read_lengths: lengths.into(),
             sample_barcodes: subset(&barcodes)?,
             templates: subset(&templates)?,
             skips: subset(&skips)?,
@@ -138,11 +121,11 @@ impl ReadStructure {
     }
 
     pub fn get_num_descriptors(&self) -> i32 {
-        self.descriptors.borrow().len() as i32
+        self.descriptors.len() as i32
     }
 
-    pub fn descriptors(&self) -> Ref<'_, [Option<ReadDescriptor>]> {
-        Ref::map(self.descriptors.borrow(), Vec::as_slice)
+    pub fn descriptors(&self) -> &[Option<ReadDescriptor>] {
+        &self.descriptors
     }
 
     pub fn to_string_java(&self) -> JResult<String> {
@@ -161,7 +144,7 @@ impl ReadStructure {
             null("Cannot invoke \"java.lang.CharSequence.length()\" because \"this.text\" is null")
         })?;
         let invalid = || {
-            exception(
+            error(
                 "java.lang.IllegalArgumentException",
                 format!(
                     "{text} cannot be parsed as a ReadStructure! {}",
@@ -194,14 +177,14 @@ impl ReadStructure {
         let mut descriptors = Vec::with_capacity(pieces.len());
         for (digits, kind) in pieces {
             let length = digits.parse::<i32>().map_err(|_| {
-                exception(
+                error(
                     "java.lang.NumberFormatException",
                     format!("For input string: \"{digits}\""),
                 )
             })?;
             descriptors.push(Some(ReadDescriptor::new(length, Some(kind))));
         }
-        Ok(Rc::new(RefCell::new(descriptors)))
+        Ok(descriptors.into())
     }
 
     pub fn equals(&self, other: Option<&dyn Any>) -> JResult<bool> {
@@ -237,7 +220,7 @@ impl ReadStructure {
             "Cannot invoke \"picard.illumina.parser.ReadDescriptor.hashCode()\" because the return value of \"java.util.List.get(int)\" is null",
         ))?.hash_code()
         };
-        let mut result = hash(list_get(&descriptors, 0)?)?;
+        let mut result = hash(list_get(descriptors, 0)?)?;
         for &descriptor in &descriptors[1..] {
             result = result.wrapping_mul(hash(descriptor)?);
         }
@@ -279,13 +262,12 @@ impl Substructure {
         let mut positions = Vec::with_capacity(indices.len());
         let mut lengths = Vec::with_capacity(indices.len());
         let mut ranges = Vec::with_capacity(indices.len());
-        let source = descriptors.borrow();
         // Picard reads all descriptor lengths before touching the range list.
         for &index in indices {
             let pos = index.ok_or_else(|| null(
                 "Cannot invoke \"java.lang.Integer.intValue()\" because the return value of \"java.util.List.get(int)\" is null",
             ))?;
-            let rd = list_get(&source, pos)?.ok_or_else(|| null(
+            let rd = list_get(descriptors, pos)?.ok_or_else(|| null(
                 "Cannot read field \"length\" because the return value of \"java.util.List.get(int)\" is null",
             ))?;
             positions.push(pos);
@@ -301,9 +283,9 @@ impl Substructure {
         Ok(Self {
             descriptors: descriptors.clone(),
             num_descriptors: indices.len() as i32,
-            descriptor_indices: Rc::new(RefCell::new(positions)),
-            descriptor_lengths: Rc::new(RefCell::new(lengths)),
-            cycle_index_ranges: Rc::new(RefCell::new(ranges)),
+            descriptor_indices: positions.into(),
+            descriptor_lengths: lengths.into(),
+            cycle_index_ranges: ranges.into(),
             total_cycles,
         })
     }
@@ -342,36 +324,34 @@ impl Substructure {
 
     pub fn get_cycles(&self) -> JResult<Vec<i32>> {
         let length = usize::try_from(self.total_cycles).map_err(|_| {
-            exception(
+            error(
                 "java.lang.NegativeArraySizeException",
                 self.total_cycles.to_string(),
             )
         })?;
         if self.total_cycles >= i32::MAX - 1 {
-            return Err(exception(
+            return Err(error(
                 "java.lang.OutOfMemoryError",
                 "Requested array size exceeds VM limit",
             ));
         }
+        jvm_heap::reserve(self.total_cycles, size_of::<i32>())?;
         let mut cycles = Vec::new();
         cycles
             .try_reserve_exact(length)
-            .map_err(|_| exception("java.lang.OutOfMemoryError", "Java heap space"))?;
-        for range in self.cycle_index_ranges.borrow().iter() {
+            .map_err(|_| error("java.lang.OutOfMemoryError", "Java heap space"))?;
+        for range in self.cycle_index_ranges.iter() {
             let range = range
                 .ok_or_else(|| null("Cannot read field \"start\" because \"range\" is null"))?;
             let mut i = range.start;
             while i <= range.end {
                 if cycles.len() == length {
-                    return Err(array_bounds(self.total_cycles, length));
+                    return Err(bounds(self.total_cycles, length));
                 }
                 cycles.push(i.wrapping_add(1));
                 i = i.wrapping_add(1);
             }
         }
-        // Callers can replace a range with a shorter one. The tail of the
-        // freshly allocated Java array then remains zero.
-        cycles.resize(length, 0);
         Ok(cycles)
     }
 
@@ -381,7 +361,7 @@ impl Substructure {
         while it.has_next() {
             descriptors.push(it.next_java()?);
         }
-        ReadStructure::from_descriptors(Some(Rc::new(RefCell::new(descriptors))))
+        ReadStructure::from_descriptors(Some(descriptors.into()))
     }
 }
 
@@ -390,12 +370,11 @@ fn indexed_descriptor(
     indices: &SharedInts,
     index: i32,
 ) -> JResult<Option<ReadDescriptor>> {
-    let positions = indices.borrow();
-    let pos = positions
+    let pos = indices
         .get(index as usize)
         .copied()
-        .ok_or_else(|| array_bounds(index, positions.len()))?;
-    list_get(&descriptors.borrow(), pos)
+        .ok_or_else(|| bounds(index, indices.len()))?;
+    list_get(descriptors, pos)
 }
 
 #[derive(Debug)]
@@ -415,7 +394,7 @@ impl IndexedIterator {
     }
 
     pub fn has_next(&self) -> bool {
-        self.index < self.indices.borrow().len() as i32
+        self.index < self.indices.len() as i32
     }
 
     pub fn next_java(&mut self) -> JResult<Option<ReadDescriptor>> {
@@ -426,9 +405,8 @@ impl IndexedIterator {
     }
 
     pub fn remove(&self) -> JResult<()> {
-        Err(JavaException {
-            class: "java.lang.UnsupportedOperationException",
-            message: None,
-        })
+        Err(exceptions::without_message(
+            "java.lang.UnsupportedOperationException",
+        ))
     }
 }

@@ -3,7 +3,8 @@
 #![allow(non_snake_case)]
 
 use super::{diploid_genotype::DiploidGenotype, snp::NativeSnp};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions;
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::rc::Rc;
 
 /// A comparison preserves the caller's SNP, including its shared panel list.
@@ -80,10 +81,7 @@ impl LocusResult {
         self.lRandomSample
     }
     pub fn compareTo(&self, that: Option<&Self>) -> JResult<i32> {
-        let null = |message: &str| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(message.into()),
-        };
+        let null = |message: &str| exceptions::error("java.lang.NullPointerException", message);
         // Java evaluates that.snp before attempting the call on this.snp.
         let that = that.ok_or_else(|| null(r#"Cannot read field "snp" because "that" is null"#))?;
         let snp=self.snp.as_deref().ok_or_else(||null(

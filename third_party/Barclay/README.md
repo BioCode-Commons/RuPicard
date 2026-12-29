@@ -1,10 +1,14 @@
-# Barclay argument parsing and help callbacks
+# Barclay
 
-This local Rust crate implements a subset of Barclay 5.0.0. Its only dependency is the workspace JDK port. See [LICENSE.txt](LICENSE.txt) for the upstream terms.
+This local Rust crate implements the parts of Barclay 5.0.0 used by Picard, and named arguments for other callers. Its only dependency is the workspace JDK port. See [LICENSE.txt](LICENSE.txt) for the upstream terms.
+
+## Command line parsers
+
+`src/command_line_parsers.rs` ports `CommandLineArgumentParser` and `LegacyCommandLineArgumentParser` with their definitions, messages, usage text and command line text. The caller passes the argument definitions and gets the values back from the same fields. Plugins, tagged argument fields and `gatherArgumentValuesOfType` are not ported, because Picard does not use them. The module documentation describes the orders in which values are stored and sets are printed.
 
 ## Named arguments
 
-The `argparser` module parses modern named options, including tagged values and strict booleans. Callers supply `ArgumentSpec` definitions in place of Java reflection. They remain responsible for defaults, value construction, range checks and plugin selection.
+The modules `command_line_argument_parser`, `strict_boolean_converter` and `tagged_argument_parser` below `src/argparser` parse modern named options for callers that are no Picard command, including tagged values and strict booleans. Callers supply `ArgumentSpec` definitions in place of Java reflection. They remain responsible for defaults, value construction, range checks and plugin selection. Picard's commands do not use them.
 
 ## Help callbacks
 

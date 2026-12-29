@@ -23,11 +23,9 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
+use crate::helpers::exceptions::{illegal_argument, null};
 use ruhtsjdk::htsjdk::samtools::util::StringUtil;
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::fmt;
 
 /// The GELI ordinals depend on the original declaration order.
@@ -35,19 +33,6 @@ use std::fmt;
 pub struct DiploidGenotype {
     allele1: u8,
     allele2: u8,
-}
-
-fn invalid(message: impl Into<JStr>) -> JavaException {
-    JavaException {
-        class: "java.lang.IllegalArgumentException",
-        message: Some(message.into()),
-    }
-}
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
 }
 
 #[allow(non_snake_case)]
@@ -108,7 +93,7 @@ impl DiploidGenotype {
             .ok_or_else(|| {
                 let mut text = JStr::from("No enum constant picard.fingerprint.DiploidGenotype.");
                 text.push_jstr(name);
-                invalid(text)
+                illegal_argument(text)
             })
     }
 
@@ -116,7 +101,7 @@ impl DiploidGenotype {
         let bases =
             bases.ok_or_else(|| null("Cannot read the array length because \"bases\" is null"))?;
         let [first, second] = bases else {
-            return Err(invalid(format!(
+            return Err(illegal_argument(format!(
                 "bases must contain 2 and only 2 bases, it actually contained {}",
                 bases.len()
             )));
@@ -133,7 +118,7 @@ impl DiploidGenotype {
             .into_iter()
             .find(|gt| i16::from(gt.allele1) + i16::from(gt.allele2) == sum)
             .ok_or_else(|| {
-                invalid(format!(
+                illegal_argument(format!(
                     "Unknown genotype string [{}], any pair of ACTG case insensitive is acceptable",
                     StringUtil::bytesToString(&[first, second])
                 ))

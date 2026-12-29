@@ -1,8 +1,14 @@
 //! Replace the header using Picard's distinct BAM and record-copy paths.
-use crate::helpers::hts_records::AlignmentIo;
-use crate::picard::cmdline::command_line_program::{NativeResult, check_files, check_output_alias};
+use crate::helpers::{
+    exceptions::{self, sam_exception},
+    hts_records::AlignmentIo,
+    progress::{RecordForms, progress_logger},
+};
+use crate::picard::cmdline::command_line_program::{
+    NativeResult, check_files, check_files_read_before, refuse_input,
+};
 use ruhtsjdk::htsjdk::samtools::{
-    BamFileIoUtils, SAMFileHeader, SamReader, SamReaderFactory, SamReaderType,
+    BamFileIoUtils, SAMFileHeader, SamReader, SamReaderFactory, SamReaderType, SortOrder,
     ValidationStringency,
     cram::{build::CramIO, io::InputStreamUtils, structure::Container},
 };
@@ -14,20 +20,13 @@ pub struct ReplaceSamHeader;
 #[allow(non_snake_case)]
 impl ReplaceSamHeader {
     pub fn doWork(input: &str, source: &str, output: &str, io: &AlignmentIo) -> NativeResult<()> {
-        check_files(&[input, source], Some(output))?;
-        let block_copy = BamFileIoUtils::isBamFile(Some(Path::new(input)));
-        if io.md5 {
-            let digest = format!("{output}.md5");
-            if block_copy {
-                check_output_alias(&[input, source], &digest)?;
-            } else {
-                check_files(&[input, source], Some(&digest))?;
-            }
-        }
+        check_files(&[input], Some(output))?;
+        check_files_read_before(&[source], output)?;
         let header = Self::getHeaderFromFile(source, io)?;
-        if block_copy {
-            if io.index {
-                check_output_alias(&[input, source], &format!("{output}.bai"))?;
+        if BamFileIoUtils::isBamFile(Some(Path::new(input))) {
+            if io.index && header.getSortOrder() == SortOrder::coordinate {
+                // An index that cannot be written is no error, see `GatherBamFiles::doWork`.
+                refuse_input([input], format!("{output}.bai"))?;
             }
             Self::blockCopyReheader(input, output, io, &header)
         } else {
@@ -49,18 +48,22 @@ impl ReplaceSamHeader {
             .ok_or("Missing SAM header")?
             .getSortOrder();
         if order != header.getSortOrder() {
-            return Err(format!(
-                "Sort orders of INPUT ({order}) and HEADER ({}) do not agree.",
-                header.getSortOrder()
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!(
+                    "Sort orders of INPUT ({order}) and HEADER ({}) do not agree.",
+                    header.getSortOrder()
+                ),
             )
             .into());
         }
         let header = Arc::new(header);
         let mut writer = io.writer(header.clone(), true, output)?;
+        let mut progress = progress_logger("ReplaceSamHeader", 1_000_000, "Processed", "records");
         for item in reader.iterator()? {
             let mut rec = item?;
             rec.setHeader(header.clone())?;
-            writer.addAlignment(rec)?;
+            progress.addAndRecord(rec, |r| writer.addAlignment(r))?;
         }
         writer.close()?;
         let _ = reader.close();
@@ -72,8 +75,8 @@ impl ReplaceSamHeader {
         io: &AlignmentIo,
         header: &SAMFileHeader,
     ) -> NativeResult<()> {
-        BamFileIoUtils::reheaderBamFileWithOptions(header, input, output, io.md5, io.index)?;
-        Ok(())
+        BamFileIoUtils::reheaderBamFileWithOptions(header, input, output, io.md5, io.index)
+            .map_err(sam_exception)
     }
     fn getHeaderFromFile(file: &str, io: &AlignmentIo) -> NativeResult<SAMFileHeader> {
         if SamReaderType::CRAM_TYPE.hasValidFileExtension(Some(file)) {

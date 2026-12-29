@@ -4,9 +4,11 @@
 #![allow(non_snake_case)]
 
 use super::variant_accumulator_executor::{MultiThreadedChunkBased, VariantAccumulatorExecutor};
-use super::variant_iterator_producer::{Threadsafe, VariantIteratorProducer, file_uri};
+use super::variant_iterator_producer::{Threadsafe, VariantIteratorProducer};
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::{samtools::util::IntervalList, variant::variantcontext::VariantContext};
+use rupicard_jdk::java::io::file::file_uri;
 use std::{
     path::Path,
     rc::Rc,
@@ -61,11 +63,9 @@ impl<R, A: Accumulator<R>> VariantProcessor<R, A> {
         if let Err(error) = self.executor.awaitCompletion() {
             // A custom executor can signal Java interruption. Other exceptions
             // (including MultiException) must retain their original type.
-            let text = error.to_string();
-            if text == "java.lang.InterruptedException"
-                || text.starts_with("java.lang.InterruptedException: ")
-            {
-                return Err(format!("java.lang.RuntimeException: {text}").into());
+            if exceptions::class_of(&*error) == Some("java.lang.InterruptedException") {
+                let text = error.to_string();
+                return Err(exceptions::error("java.lang.RuntimeException", text).into());
             }
             return Err(error);
         }
@@ -99,9 +99,11 @@ impl<A: Accumulator<R>, R: 'static> Builder<A, R> {
 
     pub fn multithreadingBy(&mut self, thread_count: i32) -> NativeResult<&mut Self> {
         if thread_count < 1 {
-            return Err(
-                "java.lang.IllegalArgumentException: Multithreading value must exceed 0.".into(),
-            );
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                "Multithreading value must exceed 0.",
+            )
+            .into());
         }
         self.thread_count = thread_count;
         Ok(self)
@@ -114,7 +116,7 @@ impl<A: Accumulator<R>, R: 'static> Builder<A, R> {
     ) -> NativeResult<&mut Self> {
         let paths = vcfs
             .into_iter()
-            .map(|f| file_uri(f.as_ref()))
+            .map(|f| Ok(file_uri(f.as_ref())?))
             .collect::<NativeResult<Vec<_>>>()?;
         Ok(self.withInputPaths(paths))
     }
@@ -131,9 +133,11 @@ impl<A: Accumulator<R>, R: 'static> Builder<A, R> {
         intervals: &IntervalList,
     ) -> NativeResult<&mut Self> {
         if self.intervals.is_some() {
-            return Err(
-                "java.lang.IllegalStateException: Already provided an interval list.".into(),
-            );
+            return Err(exceptions::error(
+                "java.lang.IllegalStateException",
+                "Already provided an interval list.",
+            )
+            .into());
         }
         self.intervals = Some(IntervalList::copyOf(intervals)?);
         Ok(self)
@@ -144,7 +148,11 @@ impl<A: Accumulator<R>, R: 'static> Builder<A, R> {
         reducer: impl ResultMerger<R> + 'static,
     ) -> NativeResult<&mut Self> {
         if self.reducer.is_some() {
-            return Err("java.lang.IllegalStateException: Already provided a reducer.".into());
+            return Err(exceptions::error(
+                "java.lang.IllegalStateException",
+                "Already provided a reducer.",
+            )
+            .into());
         }
         self.reducer = Some(Rc::new(reducer));
         Ok(self)
@@ -156,11 +164,18 @@ impl<A: Accumulator<R>, R: 'static> Builder<A, R> {
 
     pub fn build(&self) -> NativeResult<VariantProcessor<R, A>> {
         if self.inputs.is_empty() {
-            return Err("java.lang.IllegalStateException: You need to provided some inputs before building.".into());
+            return Err(exceptions::error(
+                "java.lang.IllegalStateException",
+                "You need to provided some inputs before building.",
+            )
+            .into());
         }
-        let merger = self.reducer.as_ref().ok_or(
-            "java.lang.IllegalStateException: You must provide a reducer before building.",
-        )?;
+        let merger = self.reducer.as_ref().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.IllegalStateException",
+                "You must provide a reducer before building.",
+            )
+        })?;
         let producer = self.composeVcfIteratorProducerFromBuilderArguments()?;
         let executor = MultiThreadedChunkBased::with_generator(
             self.thread_count,

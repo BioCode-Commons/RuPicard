@@ -30,31 +30,20 @@ use super::{
     wgs_metrics_processor::{WgsFilter, WgsMetricFile, WgsPairFilter},
     wgs_metrics_processor_impl::WgsHistograms,
 };
+use crate::helpers::{
+    exceptions::{bounds, error, null},
+    jvm_heap,
+};
 use ruhtsjdk::htsjdk::samtools::{
     reference::ReferenceSequence,
     util::{Histogram, IntervalList, SequenceUtil},
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{cell::RefCell, rc::Rc};
 
 pub type WgsPolicy = Rc<RefCell<CollectWgsMetrics>>;
 pub type WgsIntervals = Rc<RefCell<IntervalList>>;
 
-pub(super) fn error(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
-}
-pub(super) fn null(message: &'static str) -> JavaException {
-    error("java.lang.NullPointerException", message)
-}
-pub(super) fn bounds(index: i32, len: usize) -> JavaException {
-    error(
-        "java.lang.ArrayIndexOutOfBoundsException",
-        format!("Index {index} out of bounds for length {len}"),
-    )
-}
 pub(super) fn bump(array: &mut [i64], index: i32) -> JResult<()> {
     let n = array.len();
     let v = array
@@ -69,7 +58,7 @@ pub(super) fn bump(array: &mut [i64], index: i32) -> JResult<()> {
 pub trait AbstractWgsAddInfo<L> {
     fn addInfo(
         &mut self,
-        info: &mut L,
+        info: &L,
         reference: Option<&ReferenceSequence>,
         referenceBaseN: bool,
     ) -> JResult<()>;
@@ -77,7 +66,7 @@ pub trait AbstractWgsAddInfo<L> {
 impl<L, C: super::wgs_metrics_processor_impl::WgsCollector<L>> AbstractWgsAddInfo<L> for C {
     fn addInfo(
         &mut self,
-        info: &mut L,
+        info: &L,
         reference: Option<&ReferenceSequence>,
         referenceBaseN: bool,
     ) -> JResult<()> {
@@ -99,6 +88,7 @@ pub struct AbstractWgsMetricsCollector {
     pub intervals: Option<WgsIntervals>,
     usingStopAfter: bool,
     pub counter: i64,
+    pub(crate) batches: Option<crate::helpers::wgs_threads::Shared>,
 }
 impl AbstractWgsMetricsCollector {
     pub fn new(
@@ -112,16 +102,8 @@ impl AbstractWgsMetricsCollector {
                 "Coverage cap must be positive.",
             ));
         }
-        let n = coverageCap.wrapping_add(1);
-        if n < 0 {
-            return Err(error("java.lang.NegativeArraySizeException", n.to_string()));
-        }
-        if n > i32::MAX - 2 {
-            return Err(error(
-                "java.lang.OutOfMemoryError",
-                "Requested array size exceeds VM limit",
-            ));
-        }
+        // The two arrays for the depths.
+        let n = jvm_heap::array_length(coverageCap.wrapping_add(1), 2 * size_of::<i64>())?;
         let collectWgsMetrics = policy.ok_or_else(|| {
             null("Cannot read field \"STOP_AFTER\" because \"collectWgsMetrics\" is null")
         })?;
@@ -131,13 +113,14 @@ impl AbstractWgsMetricsCollector {
             coverageCap,
             intervals,
             usingStopAfter,
-            unfilteredDepthHistogramArray: vec![0; n as usize],
-            highQualityDepthHistogramArray: vec![0; n as usize],
+            unfilteredDepthHistogramArray: vec![0; n],
+            highQualityDepthHistogramArray: vec![0; n],
             unfilteredBaseQHistogramArray: vec![0; i8::MAX as usize],
             basesExcludedByBaseq: 0,
             basesExcludedByOverlap: 0,
             basesExcludedByCapping: 0,
             counter: 0,
+            batches: None,
         })
     }
     pub fn addToMetricsFile(
@@ -191,6 +174,11 @@ impl AbstractWgsMetricsCollector {
         }
         hist
     }
+    /// The histograms have an entry for each depth. With -Xmx2g Picard completes with 429 bytes
+    /// for each, and fails with 268.
+    pub(super) fn check_histograms(&self) -> JResult<()> {
+        jvm_heap::reserve(self.highQualityDepthHistogramArray.len() as i32, 250)
+    }
     pub fn getMetrics(
         &self,
         dupe: Option<WgsFilter>,
@@ -198,6 +186,7 @@ impl AbstractWgsMetricsCollector {
         mapq: Option<WgsFilter>,
         pair: Option<WgsPairFilter>,
     ) -> JResult<WgsMetrics> {
+        self.check_histograms()?;
         let policy = self.collectWgsMetrics.borrow();
         let pair = pair.map(|p| -> WgsFilter { p });
         policy.generateWgsMetrics(
@@ -234,6 +223,11 @@ impl AbstractWgsMetricsCollector {
             *a.get(i as usize).ok_or_else(|| bounds(i, a.len()))?,
         ))
     }
+    pub(crate) fn finish_batches(&mut self) {
+        if let Some(batches) = self.batches.take() {
+            batches.borrow_mut().finish(self);
+        }
+    }
     pub fn histograms(&self) -> WgsHistograms<'_> {
         WgsHistograms {
             coverage_cap: self.coverageCap,
@@ -254,7 +248,7 @@ macro_rules! impl_collector {
             }
             fn add_info(
                 &mut self,
-                info: &mut $locus,
+                info: &$locus,
                 r: Option<&ruhtsjdk::htsjdk::samtools::reference::ReferenceSequence>,
                 n: bool,
             ) -> rupicard_jdk::java::lang::throwable::JResult<()> {
@@ -269,6 +263,9 @@ macro_rules! impl_collector {
             fn set_counter(&mut self, n: i64) -> rupicard_jdk::java::lang::throwable::JResult<()> {
                 self.base.setCounter(n);
                 Ok(())
+            }
+            fn finish_batches(&mut self) {
+                self.finish_batches();
             }
             fn histograms(&self) -> super::wgs_metrics_processor_impl::WgsHistograms<'_> {
                 self.base.histograms()

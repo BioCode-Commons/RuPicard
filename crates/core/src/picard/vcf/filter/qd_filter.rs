@@ -19,9 +19,7 @@ impl QdFilter {
 #[allow(non_snake_case)]
 impl VariantFilter for QdFilter {
     fn filter(&self, ctx: &VariantContext) -> NativeResult<Option<&str>> {
-        let qd = ctx
-            .getAttributeAsDouble("QD", -1.0)
-            .map_err(|e| format!("{}: {e}", e.className()))?;
+        let qd = ctx.getAttributeAsDouble("QD", -1.0)?;
         Ok((qd >= 0.0 && qd < self.minimum_qd).then_some(Self::FILTER_NAME))
     }
 

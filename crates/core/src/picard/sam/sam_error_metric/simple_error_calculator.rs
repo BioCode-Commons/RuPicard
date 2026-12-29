@@ -56,6 +56,15 @@ impl BaseCalculator for SimpleErrorCalculator {
         Ok(())
     }
 
+    fn addCounts(&mut self, other: &Self) {
+        let Self {
+            base,
+            nMismatchingBases,
+        } = other;
+        BaseErrorCalculator::addCounts(&mut self.base, base);
+        self.nMismatchingBases = self.nMismatchingBases.wrapping_add(*nMismatchingBases);
+    }
+
     fn getSuffix(&self) -> &'static str {
         "error"
     }

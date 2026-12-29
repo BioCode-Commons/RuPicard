@@ -2,6 +2,7 @@
 // Copyright (c) 2015 The Broad Institute. See licenses/picard-LICENSE.txt.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions::error;
 use crate::picard::{
     fingerprint::{
         clustered_crosscheck_metric::ClusteredCrosscheckMetric, crosscheck_metric::CrosscheckMetric,
@@ -54,7 +55,7 @@ impl ReflectionUtil {
         derived: Option<&mut dyn PublicFields>,
     ) -> JResult<()> {
         let source = base.ok_or_else(|| {
-            failure(
+            error(
                 "java.lang.NullPointerException",
                 r#"Cannot invoke "Object.getClass()" because "base" is null"#,
             )
@@ -75,12 +76,6 @@ enum Target<'a> {
     Same,
 }
 
-fn failure(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
-}
 fn declaring_part(object: &mut dyn PublicFields, owner: TypeId) -> Option<&mut dyn PublicFields> {
     if (*object).type_id() == owner {
         Some(object)
@@ -90,7 +85,7 @@ fn declaring_part(object: &mut dyn PublicFields, owner: TypeId) -> Option<&mut d
 }
 impl PublicField {
     fn denied(&self, reason: String) -> JavaException {
-        failure(
+        error(
             "java.lang.RuntimeException",
             format!("{reason}when trying to access{}", self.name),
         )
@@ -135,7 +130,7 @@ impl PublicField {
                 let part = match target {
                     Target::Same => None,
                     Target::Object(None) => {
-                        return Err(failure(
+                        return Err(error(
                             "java.lang.NullPointerException",
                             r#"Cannot invoke "Object.getClass()" because "<parameter2>" is null"#,
                         ));
@@ -144,10 +139,7 @@ impl PublicField {
                         let class = destination.binary_name();
                         let part =
                             declaring_part(*destination, source.type_id()).ok_or_else(|| {
-                                failure(
-                                    "java.lang.IllegalArgumentException",
-                                    self.assignment(class),
-                                )
+                                error("java.lang.IllegalArgumentException", self.assignment(class))
                             })?;
                         Some(part)
                     }

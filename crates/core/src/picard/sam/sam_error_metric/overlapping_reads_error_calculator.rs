@@ -4,51 +4,83 @@ use super::{
     base_calculator::BaseCalculator,
     base_error_calculator::{BaseErrorCalculator, read_base},
     overlapping_error_metric::OverlappingErrorMetric,
-    read_base_stratification::ReadBaseStratification,
 };
+use crate::helpers::exceptions::{null, record_error};
 use ruhtsjdk::htsjdk::samtools::{
-    SAMRecord, SAMRecordError,
+    SAMRecord,
     reference::SAMLocusAndReference,
-    util::{AlignmentType, LocusInfo, RecordAndOffset, SequenceUtil},
+    util::{LocusInfo, RecordAndOffset, SequenceUtil, fast_hash::FastHashMap},
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{
-    collections::HashMap,
+    cell::RefCell,
     ops::{Deref, DerefMut},
-    sync::{LazyLock, Mutex, MutexGuard},
 };
 
-// Java shares this table across calculator instances, including the initial
-// position of zero. A change of reference alone does not invalidate it.
-#[derive(Default)]
-struct ReadNameSets {
-    position: i32,
-    named: HashMap<String, Vec<RecordAndOffset>>,
+// Equivalence: EQP-SAM-ERROR-BATCHES
+/// The reads of the locus that a calculator has asked for last. Java shares this table across
+/// calculator instances, including the initial position of zero. A change of reference alone does
+/// not invalidate it.
+///
+/// Here each thread has a table. A thread that gets loci from another one starts with
+/// `ReadNameSets::none` and gives back what it has at the end.
+pub struct ReadNameSets {
+    /// `None` differs from the position of every locus.
+    position: Option<i32>,
+    named: FastHashMap<String, Vec<RecordAndOffset>>,
     unnamed: Vec<RecordAndOffset>,
 }
 
-static READ_NAME_SETS: LazyLock<Mutex<ReadNameSets>> = LazyLock::new(Mutex::default);
+thread_local! {
+    static READ_NAME_SETS: RefCell<ReadNameSets> = RefCell::default();
+}
 
-impl ReadNameSets {
-    fn candidates(&mut self, name: Option<&str>) -> &mut Vec<RecordAndOffset> {
-        match name {
-            Some(name) => self.named.entry(name.to_owned()).or_default(),
-            None => &mut self.unnamed,
+/// What Java has when the program starts.
+impl Default for ReadNameSets {
+    fn default() -> Self {
+        Self {
+            position: Some(0),
+            ..Self::none()
         }
     }
 }
 
-fn null_pointer(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
+impl ReadNameSets {
+    pub fn none() -> Self {
+        Self {
+            position: None,
+            named: FastHashMap::default(),
+            unnamed: Vec::new(),
+        }
     }
-}
 
-fn sam_failure(err: SAMRecordError) -> JavaException {
-    JavaException {
-        class: err.className(),
-        message: err.getMessageOrNull().map(Into::into),
+    /// Makes this the table of the thread and returns the one that it had.
+    pub fn install(self) -> Self {
+        READ_NAME_SETS.replace(self)
+    }
+
+    /// The position in the table of this thread.
+    pub fn current() -> Option<i32> {
+        READ_NAME_SETS.with_borrow(|sets| sets.position)
+    }
+
+    /// Whether a calculator has filled this table.
+    pub fn is_filled(&self) -> bool {
+        self.position.is_some()
+    }
+
+    fn candidates(&self, name: Option<&str>) -> &[RecordAndOffset] {
+        match name {
+            Some(name) => self.named.get(name).map_or(&[], Vec::as_slice),
+            None => &self.unnamed,
+        }
+    }
+
+    fn candidates_mut(&mut self, name: Option<&str>) -> &mut Vec<RecordAndOffset> {
+        match name {
+            Some(name) => self.named.entry(name.to_owned()).or_default(),
+            None => &mut self.unnamed,
+        }
     }
 }
 
@@ -82,23 +114,23 @@ impl OverlappingReadsErrorCalculator {
         Self::default()
     }
 
-    pub fn updateReadNameSet(locus: &LocusInfo) {
-        drop(Self::read_name_sets(locus));
-    }
-
-    // Hold the guard through selection so another caller cannot replace the
-    // entire table between refreshing the position and looking up a name.
-    fn read_name_sets(locus: &LocusInfo) -> MutexGuard<'static, ReadNameSets> {
-        let mut sets = READ_NAME_SETS.lock().unwrap_or_else(|err| err.into_inner());
-        if locus.getPosition() != sets.position {
-            sets.named.clear();
-            sets.unnamed.clear();
-            for at in locus.getRecordAndOffsets() {
-                sets.candidates(at.getReadName()).push(at.clone());
+    // Java's updateReadNameSet, and `find` with the table.
+    fn with_read_name_sets<T>(
+        locus: &LocusInfo,
+        find: impl FnOnce(&ReadNameSets) -> JResult<T>,
+    ) -> JResult<T> {
+        READ_NAME_SETS.with_borrow_mut(|sets| {
+            if Some(locus.getPosition()) != sets.position {
+                sets.named.clear();
+                sets.unnamed.clear();
+                for at in locus.getRecordAndOffsets() {
+                    let name = at.getRecord().tryGetReadName().map_err(record_error)?;
+                    sets.candidates_mut(name).push(at.clone());
+                }
+                sets.position = Some(locus.getPosition());
             }
-            sets.position = locus.getPosition();
-        }
-        sets
+            find(sets)
+        })
     }
 }
 
@@ -111,20 +143,17 @@ impl BaseCalculator for OverlappingReadsErrorCalculator {
         let base = read_base(at)?;
         let record = at.getRecord();
 
-        let mate = {
-            let mut sets = Self::read_name_sets(locus.getLocus());
-            let mut first = None;
+        let mate = Self::with_read_name_sets(locus.getLocus(), |sets| {
             // Java takes the first match in a HashSet of object identities.
             // For ambiguous records we retain input order. Distinct eligible
             // mates with different bases can therefore give different scores.
-            for candidate in sets.candidates(record.getReadName()) {
+            for candidate in sets.candidates(record.tryGetReadName().map_err(record_error)?) {
                 if self.areReadsMates(record, candidate.getRecord())? {
-                    first = Some(read_base(candidate)?);
-                    break;
+                    return read_base(candidate).map(Some);
                 }
             }
-            first
-        };
+            Ok(None)
+        })?;
         let Some(mate) = mate else {
             return Ok(());
         };
@@ -150,6 +179,31 @@ impl BaseCalculator for OverlappingReadsErrorCalculator {
         Ok(())
     }
 
+    fn addCounts(&mut self, other: &Self) {
+        let Self {
+            base,
+            nBothDisagreeWithReference,
+            nDisagreeWithRefAndMate,
+            nThreeWaysDisagreement,
+            nTotalBasesWithOverlappingReads,
+        } = other;
+        BaseErrorCalculator::addCounts(&mut self.base, base);
+        for (sum, count) in [
+            (
+                &mut self.nBothDisagreeWithReference,
+                nBothDisagreeWithReference,
+            ),
+            (&mut self.nDisagreeWithRefAndMate, nDisagreeWithRefAndMate),
+            (&mut self.nThreeWaysDisagreement, nThreeWaysDisagreement),
+            (
+                &mut self.nTotalBasesWithOverlappingReads,
+                nTotalBasesWithOverlappingReads,
+            ),
+        ] {
+            *sum = sum.wrapping_add(*count);
+        }
+    }
+
     fn getSuffix(&self) -> &'static str {
         "overlapping_error"
     }
@@ -169,52 +223,24 @@ impl BaseCalculator for OverlappingReadsErrorCalculator {
 #[allow(non_snake_case)]
 impl OverlappingReadsErrorCalculator {
     pub fn areReadsMates(&self, read1: &SAMRecord, read2: &SAMRecord) -> JResult<bool> {
-        let name = read1.getReadName().ok_or_else(|| null_pointer(
+        let name = read1.tryGetReadName().map_err(record_error)?.ok_or_else(|| null(
             r#"Cannot invoke "String.equals(Object)" because the return value of "htsjdk.samtools.SAMRecord.getReadName()" is null"#
         ))?;
         // Only the first record is checked for pairing. HTSJDK can throw on
         // the second record's flags even if later tests would reject it.
-        Ok(Some(name) == read2.getReadName()
+        Ok(Some(name) == read2.tryGetReadName().map_err(record_error)?
             && read1.getReadPairedFlag()
-            && read1.getFirstOfPairFlag().map_err(sam_failure)?
-                != read2.getFirstOfPairFlag().map_err(sam_failure)?
-            && read1.getSecondOfPairFlag().map_err(sam_failure)?
-                != read2.getSecondOfPairFlag().map_err(sam_failure)?
+            && read1.getFirstOfPairFlag().map_err(record_error)?
+                != read2.getFirstOfPairFlag().map_err(record_error)?
+            && read1.getSecondOfPairFlag().map_err(record_error)?
+                != read2.getSecondOfPairFlag().map_err(record_error)?
             && !read1.getReadUnmappedFlag()
             && !read2.getReadUnmappedFlag()
             && !read1.isSecondaryAlignment()
             && !read2.isSecondaryAlignment()
             && read1.getMateAlignmentStart() == read2.getAlignmentStart()
-            && read1.getMateReferenceIndex().map_err(sam_failure)?
-                == read2.getReferenceIndex().map_err(sam_failure)?)
-    }
-
-    /// Java accepts nullable arguments. A missing locus fails after updating
-    /// the base count and reading the base, before accessing the name table.
-    pub fn add_base_nullable(
-        &mut self,
-        at: Option<&RecordAndOffset>,
-        locus: Option<&SAMLocusAndReference>,
-    ) -> JResult<()> {
-        let at = at.ok_or_else(|| null_pointer(
-            r#"Cannot invoke "htsjdk.samtools.util.SamLocusIterator$RecordAndOffset.getAlignmentType()" because "recordAndOffset" is null"#
-        ))?;
-        if let Some(locus) = locus {
-            return self.addBase(at, locus);
-        }
-        // The typed superclass requires a locus even though it only reads
-        // the alignment. Preserve the same mutation and exception order.
-        let increment = match at.getAlignmentType() {
-            AlignmentType::Match => i64::from(!SequenceUtil::isNoCall(read_base(at)?)),
-            AlignmentType::Insertion => ReadBaseStratification::getIndelElement(at)?
-                .map_or(0, |element| i64::from(element.getLength())),
-            AlignmentType::Deletion => 0,
-        };
-        self.nBases = self.nBases.wrapping_add(increment);
-        read_base(at)?;
-        Err(null_pointer(
-            r#"Cannot invoke "htsjdk.samtools.reference.SamLocusAndReferenceIterator$SAMLocusAndReference.getLocus()" because "locusAndRef" is null"#,
-        ))
+            && read1.getMateReferenceIndex().map_err(record_error)?
+                == read2.getReferenceIndex().map_err(record_error)?)
     }
 }
 
@@ -262,28 +288,6 @@ mod tests {
             calc.areReadsMates(&unnamed, &other).unwrap_err().class,
             "java.lang.NullPointerException"
         );
-    }
-
-    #[test]
-    fn null_locus_preserves_partial_count_and_read_failures() {
-        let mut calc = OverlappingReadsErrorCalculator::new();
-        let at = RecordAndOffset::new(record(Some("x"), true, b'C'), 0);
-        assert_eq!(
-            calc.add_base_nullable(None, None).unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-        assert_eq!(calc.nBases, 0);
-        assert_eq!(
-            calc.add_base_nullable(Some(&at), None).unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-        assert_eq!(calc.nBases, 1);
-        let bad = RecordAndOffset::new(record(Some("x"), true, b'C'), -1);
-        assert_eq!(
-            calc.add_base_nullable(Some(&bad), None).unwrap_err().class,
-            "java.lang.ArrayIndexOutOfBoundsException"
-        );
-        assert_eq!(calc.nBases, 1);
     }
 
     #[test]

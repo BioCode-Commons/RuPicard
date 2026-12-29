@@ -27,8 +27,10 @@ use super::{
     metric_accumulation_level::MetricAccumulationLevel,
     rrbs_metrics_collector::RrbsMetricsCollector,
 };
+use crate::helpers::exceptions;
+use crate::helpers::paths::absolute_path;
 use crate::{
-    helpers::hts_records::AlignmentIo,
+    helpers::{hts_records::AlignmentIo, progress::progress_logger},
     picard::{
         cmdline::{
             argumentcollections::reference_argument_collection::ReferenceArgumentCollection,
@@ -44,13 +46,7 @@ use ruhtsjdk::htsjdk::samtools::{
     reference::{ReferenceSequence, ReferenceSequenceFileWalker},
     util::IOUtil,
 };
-use rupicard_jdk::java::{
-    lang::{
-        j_str::JStr,
-        throwable::{JResult, JavaException},
-    },
-    util::hash_set::HashSet,
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 const R_SCRIPT: &str = "picard/analysis/rrbsQc.R";
@@ -86,13 +82,6 @@ impl CollectRrbsMetrics<'_> {
     pub fn makeReferenceArgumentCollection() -> CollectRrbsMetricsReferenceArgumentCollection {
         CollectRrbsMetricsReferenceArgumentCollection::default()
     }
-    pub fn orderedSequenceNames(names: &[String]) -> NativeResult<Vec<String>> {
-        let mut set = HashSet::<String>::new();
-        for value in names {
-            set.add(value.clone()).map_err(|e| format!("{e:?}"))?;
-        }
-        Ok(set.iter().map_err(|e| format!("{e:?}"))?.cloned().collect())
-    }
     pub fn doWork(&mut self) -> NativeResult<i32> {
         if !self.METRICS_FILE_PREFIX.ends_with('.') {
             self.METRICS_FILE_PREFIX.push('.')
@@ -110,19 +99,18 @@ impl CollectRrbsMetrics<'_> {
         let mut reader = io.reader(self.INPUT)?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
         if !self.ASSUME_SORTED && header.getSortOrder() != SortOrder::coordinate {
-            return Err(JavaException {
-                class: "picard.PicardException",
-                message: Some(
-                    format!(
-                        "The input file {} does not appear to be coordinate sorted",
-                        std::path::absolute(self.INPUT)?.display()
-                    )
-                    .into(),
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!(
+                    "The input file {} does not appear to be coordinate sorted",
+                    absolute_path(self.INPUT.as_ref()).display()
                 ),
-            }
+            )
             .into());
         }
-        let mut walker = ReferenceSequenceFileWalker::fromPath(&self.REFERENCE_SEQUENCE)?;
+        let mut walker =
+            ReferenceSequenceFileWalker::fromPath(IOUtil::absolutePath(&self.REFERENCE_SEQUENCE)?)?;
+        let mut progress = progress_logger("CollectRrbsMetrics", 1_000_000, "Processed", "records");
         let mut collector = RrbsMetricsCollector::new(
             &self.METRIC_ACCUMULATION_LEVEL,
             header.getReadGroups(),
@@ -134,6 +122,7 @@ impl CollectRrbsMetrics<'_> {
         let mut reference: Option<ReferenceRef> = None;
         for record in reader.iterator()? {
             let rec = record?;
+            progress.record(&rec)?;
             if rec.getReadUnmappedFlag() || self.isSequenceFiltered(rec.getReferenceName()) {
                 continue;
             }
@@ -175,26 +164,28 @@ impl CollectRrbsMetrics<'_> {
                 );
             }
         }
-        self.summary.writeFile(&summary)?;
-        self.details.writeFile(&details)?;
+        self.summary
+            .writeFile(&summary)
+            .map_err(|e| exceptions::metrics_file(&summary, e))?;
+        self.details
+            .writeFile(&details)
+            .map_err(|e| exceptions::metrics_file(&details, e))?;
         if !self.DO_NOT_CREATE_PLOTS {
             let args = [
                 Some(JStr::from(
-                    std::path::absolute(details)?.to_string_lossy().as_ref(),
+                    IOUtil::absolutePath(details)?.to_string_lossy().as_ref(),
                 )),
                 Some(JStr::from(
-                    std::path::absolute(summary)?.to_string_lossy().as_ref(),
+                    IOUtil::absolutePath(summary)?.to_string_lossy().as_ref(),
                 )),
                 Some(JStr::from(
-                    std::path::absolute(plot)?
+                    IOUtil::absolutePath(plot)?
                         .to_string_lossy()
                         .replace('%', "%%"),
                 )),
             ];
             // The stock command does not inspect R's return code.
-            RExecutor::default()
-                .executeFromClasspath(Some(&JStr::from(R_SCRIPT)), Some(&args))
-                .map_err(|e| e.as_exception())?;
+            RExecutor::default().executeFromClasspath(Some(&JStr::from(R_SCRIPT)), Some(&args))?;
         }
         drop(reader);
         Ok(0)
@@ -233,15 +224,15 @@ impl CollectRrbsMetrics<'_> {
         }
         if !self.DO_NOT_CREATE_PLOTS {
             let r = RExecutor::default();
-            if r.runningInGatkLiteDocker().map_err(|e| e.as_exception())? {
+            if r.runningInGatkLiteDocker()? {
                 errors.push("The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image.".into());
             }
             if let Err(e) = r.executeFromClasspath(
                 Some(&JStr::from("picard/analysis/checkRInstallation.R")),
                 Some(&[]),
             ) {
-                if e.class() != "htsjdk.samtools.SAMException" {
-                    return Err(e.as_exception().into());
+                if !exceptions::is_subclass(e.class(), "htsjdk.samtools.SAMException") {
+                    return Err(e.into());
                 }
                 errors.push(
                     "R is not installed on this machine. It is required for creating the chart."

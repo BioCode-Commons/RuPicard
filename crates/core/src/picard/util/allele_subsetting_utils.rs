@@ -1,6 +1,7 @@
 //! Allele and diploid genotype projection from picard/util/AlleleSubsettingUtils.java.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions::{self, illegal_argument};
 use crate::picard::{
     cmdline::command_line_program::NativeResult, fingerprint::snp::NativeSnp, util::math_util,
 };
@@ -11,26 +12,18 @@ use ruhtsjdk::htsjdk::{
         VariantContextBuilder,
     },
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::borrow::Cow;
 
 pub struct AlleleSubsettingUtils;
 
-fn illegal(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.IllegalArgumentException",
-        message: Some(message.into()),
-    }
-}
-
 fn at(values: &[i32], i: i32) -> JResult<i32> {
-    values
-        .get(i as usize)
-        .copied()
-        .ok_or_else(|| JavaException {
-            class: "java.lang.ArrayIndexOutOfBoundsException",
-            message: Some(format!("Index {i} out of bounds for length {}", values.len()).into()),
-        })
+    values.get(i as usize).copied().ok_or_else(|| {
+        exceptions::error(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!("Index {i} out of bounds for length {}", values.len()),
+        )
+    })
 }
 
 fn index_of(alleles: &[Allele], target: &Allele) -> i32 {
@@ -111,7 +104,7 @@ impl AlleleSubsettingUtils {
         new: &Allele,
     ) -> NativeResult<VariantContext> {
         let Some(i) = original.getAlleles().iter().position(|a| a == old) else {
-            return Err(illegal(&format!(
+            return Err(illegal_argument(format!(
                 "Couldn't find allele {old} in VariantContext {}",
                 original.toString()?
             ))
@@ -151,10 +144,8 @@ impl AlleleSubsettingUtils {
             keep[0].isReference(),
             "First allele must be the reference allele.",
         )?;
-        let original = original.ok_or(JavaException {
-            class: "java.lang.NullPointerException",
-            message: None,
-        })?;
+        let original = original
+            .ok_or_else(|| exceptions::without_message("java.lang.NullPointerException"))?;
         Self::validateTrue(
             keep.iter().all(|a| original.contains(a)),
             "OriginalAlleles must contain allelesToKeep.",
@@ -234,15 +225,21 @@ impl AlleleSubsettingUtils {
         Ok(result)
     }
     fn validateTrue(condition: bool, msg: &str) -> JResult<()> {
-        if condition { Ok(()) } else { Err(illegal(msg)) }
+        if condition {
+            Ok(())
+        } else {
+            Err(illegal_argument(msg))
+        }
     }
     fn nonNull<T>(object: Option<T>, message: &str) -> JResult<T> {
-        object.ok_or_else(|| illegal(message))
+        object.ok_or_else(|| illegal_argument(message))
     }
     fn nonEmpty<'a, T>(collection: Option<&'a [T]>, message: &str) -> JResult<&'a [T]> {
         let collection = Self::nonNull(collection, &format!("The collection is null: {message}"))?;
         if collection.is_empty() {
-            Err(illegal(&format!("The collection is empty: {message}")))
+            Err(illegal_argument(format!(
+                "The collection is empty: {message}"
+            )))
         } else {
             Ok(collection)
         }
@@ -252,6 +249,7 @@ impl AlleleSubsettingUtils {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rupicard_jdk::java::lang::throwable::JavaException;
     #[test]
     fn triangular_indices() {
         let a = [

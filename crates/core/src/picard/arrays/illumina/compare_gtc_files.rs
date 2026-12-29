@@ -2,6 +2,8 @@
 #![allow(non_snake_case)]
 
 use super::infinium_gtc_file::InfiniumGTCFile;
+use crate::helpers::{exceptions, lifecycle};
+use crate::helpers::{exceptions::caused, exceptions::picard_error};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use rupicard_jdk::java::lang::double;
@@ -45,43 +47,9 @@ impl fmt::Display for Scalar<'_> {
             Self::Integer(v) => write!(f, "{v}"),
             Self::Long(v) => write!(f, "{v}"),
             Self::Double(bits) => f.write_str(&double::toString(f64::from_bits(bits))),
-            Self::Float(bits) => f.write_str(&float_text(f32::from_bits(bits))),
+            Self::Float(bits) => f.write_str(&double::floatToString(f32::from_bits(bits))),
         }
     }
-}
-
-fn float_text(value: f32) -> String {
-    if !value.is_finite() || value == 0.0 {
-        return double::toString(f64::from(value));
-    }
-    let sign = if value.is_sign_negative() { "-" } else { "" };
-    let value = value.abs();
-    let exponent = ((value.to_bits() >> 23) as i32) - 127;
-    // The JDK 17 integer conversion keeps extra significant digits for
-    // values above the point where consecutive floats differ by two or more.
-    if (23..=62).contains(&exponent) {
-        let divisor = 10u64.pow((1u64 << (exponent - 25).max(0)).ilog10());
-        let decimal = (value as u64 + divisor / 2) / divisor * divisor;
-        if decimal < 10_000_000 {
-            return format!("{sign}{decimal}.0");
-        }
-        let digits = decimal.to_string();
-        let tail = digits[1..].trim_end_matches('0');
-        return format!(
-            "{sign}{}.{}E{}",
-            &digits[..1],
-            if tail.is_empty() { "0" } else { tail },
-            digits.len() - 1
-        );
-    }
-    if (0.001..10_000_000.0).contains(&value) {
-        return format!("{sign}{value:?}");
-    }
-    let mut text = format!("{value:e}");
-    if !text.contains('.') {
-        text = format!("{value:.1e}");
-    }
-    format!("{sign}{}", text.replace('e', "E"))
 }
 
 trait ArrayElement: Copy {
@@ -105,13 +73,14 @@ impl ArrayElement for f32 {
         }
         // Even equal infinities reach BigDecimal.valueOf and fail there.
         if self.is_infinite() || other.is_infinite() {
-            return Err(r#"java.lang.NumberFormatException: Character I is neither a decimal digit number, decimal point, nor "e" notation exponential mark."#.into());
+            return Err(exceptions::error("java.lang.NumberFormatException", r#"Character I is neither a decimal digit number, decimal point, nor "e" notation exponential mark."#).into());
         }
         // BigDecimal.valueOf widens Float to double before ROUND_DOWN at
         // scale three. Multiplying an f32 significand by 1000 = 125 * 8
         // needs at most 31 bits, so this f64 product is exact. Where adjacent
         // f32s can share a thousandth, the double spelling preserves its side
         // of the boundary. Beyond that range unequal f32s remain distinct.
+        // Checked against java_behavior::decimal for all pairs of adjacent finite floats.
         Ok((f64::from(self) * 1000.0).trunc() == (f64::from(other) * 1000.0).trunc())
     }
 }
@@ -120,12 +89,16 @@ impl CompareGtcFiles {
     pub fn doWork(&mut self, inputs: &[String], bpm: &str, verbosity: &str) -> NativeResult<i32> {
         self.info = matches!(verbosity, "INFO" | "DEBUG");
         self.warnings = verbosity != "ERROR";
-        IOUtil::assertFilesAreReadable(inputs).map_err(|e| format!("{}: {e}", e.className()))?;
-        IOUtil::assertFileIsReadable(bpm).map_err(|e| format!("{}: {e}", e.className()))?;
+        IOUtil::assertFilesAreReadable(inputs)?;
+        IOUtil::assertFileIsReadable(bpm)?;
 
         let open = |index: usize| {
-            let file=inputs.get(index).ok_or_else(||format!(
-                "java.lang.IndexOutOfBoundsException: Index {index} out of bounds for length {}",inputs.len()))?;
+            let file = inputs.get(index).ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.IndexOutOfBoundsException",
+                    format!("Index {index} out of bounds for length {}", inputs.len()),
+                )
+            })?;
             InfiniumGTCFile::new(file, bpm)
         };
         let result = (|| -> NativeResult<i32> {
@@ -136,15 +109,15 @@ impl CompareGtcFiles {
             });
             compared.and(first.close())?;
             for error in &self.errors {
-                eprintln!("ERROR\tCompareGtcFiles\t{error}");
+                lifecycle::log("CompareGtcFiles").error([error]);
             }
             Ok(i32::from(!self.errors.is_empty()))
         })();
         result.map_err(|error| {
-            if error.to_string().starts_with("java.lang.OutOfMemoryError:") {
+            if exceptions::class_of(&*error) == Some("java.lang.OutOfMemoryError") {
                 error
             } else {
-                format!("picard.PicardException: File error: \nCaused by: {error}").into()
+                caused(picard_error("File error: "), error).into()
             }
         })
     }
@@ -154,7 +127,10 @@ impl CompareGtcFiles {
         // order, excluding getClass, dates, sample name/plate/well and entry
         // count. Order determines which missing percentile getter fails first.
         let invocation = |cause: Box<dyn std::error::Error>| {
-            format!("java.lang.reflect.InvocationTargetException\nCaused by: {cause}")
+            caused(
+                exceptions::without_message("java.lang.reflect.InvocationTargetException"),
+                cause,
+            )
         };
         macro_rules! scalar {
             ($getter:ident,$kind:ident) => {
@@ -241,7 +217,8 @@ impl CompareGtcFiles {
     #[allow(dead_code)]
     fn compareVersions(&self, a: i32, b: i32) {
         if a != b && self.warnings {
-            eprintln!("WARNING\tCompareGtcFiles\tFile versions do not match ( {a} vs {b} )");
+            lifecycle::log("CompareGtcFiles")
+                .warnLazy(|| format!("File versions do not match ( {a} vs {b} )"));
         }
     }
 
@@ -337,7 +314,7 @@ impl CompareGtcFiles {
         if !errors.is_empty() {
             self.errors.extend(errors);
         } else if self.info {
-            eprintln!("INFO\tCompareGtcFiles\t{name} IDENTICAL");
+            lifecycle::log("CompareGtcFiles").info([name, " IDENTICAL"]);
         }
     }
 
@@ -351,7 +328,7 @@ impl CompareGtcFiles {
             _ => return false,
         };
         if self.warnings {
-            eprintln!("WARNING\tCompareGtcFiles\tField {name} {message}");
+            lifecycle::log("CompareGtcFiles").warn(["Field ", name, " ", message]);
         }
         true
     }

@@ -9,16 +9,13 @@ use super::{
     picard_hts_path::{PicardHtsPath, ResolvedPath},
     picard_io_utils::PicardIOUtils,
 };
+use crate::helpers::exceptions::raised;
 use ruhtsjdk::htsjdk::{io::IOPath, samtools::util::FileExtensions};
-use rupicard_boundary::wire::JavaString;
 use rupicard_jdk::java::{
     io::file::file_name,
-    lang::{
-        j_str::JStr,
-        throwable::{JavaException, ThrowableRef},
-    },
+    lang::throwable::{JavaException, ThrowableRef},
 };
-use std::{collections::HashSet, ffi::OsString, fs::File, io::Read, path::Path, sync::Arc};
+use std::{collections::HashSet, ffi::OsString, fs::File, io::Read, path::Path};
 
 /// `GOOGLE_CLOUD_STORAGE_FILESYSTEM_SCHEME`.
 pub const GOOGLE_CLOUD_STORAGE_FILESYSTEM_SCHEME: &str = "gs";
@@ -31,43 +28,26 @@ pub const HDFS_SCHEME: &str = "hdfs";
 /// `FILE_SCHEME`.
 pub const FILE_SCHEME: &str = "file";
 
-/// `isGcsUrl(pathSpec)`, from the path's scheme.
-pub fn is_gcs_url(scheme: &JavaString) -> bool {
-    scheme.eq_str(GOOGLE_CLOUD_STORAGE_FILESYSTEM_SCHEME)
-}
-
-/// `isEligibleForPrefetching(...)`, from the path's scheme (None for null).
-pub fn is_eligible_for_prefetching(scheme: Option<&JavaString>) -> bool {
-    scheme.is_some_and(|s| {
-        s.eq_str(GOOGLE_CLOUD_STORAGE_FILESYSTEM_SCHEME)
-            || s.eq_str(HTTP_FILESYSTEM_PROVIDER_SCHEME)
-            || s.eq_str(HTTPS_FILESYSTEM_PROVIDER_SCHEME)
-    })
-}
-
 pub const GCLOUD_PICARD_STAGING_DIRECTORY: &str = "gs://hellbender-test-logs/staging/picard/";
 
 type Result<T> = std::result::Result<T, ThrowableRef>;
 type Cleanup = Box<dyn FnMut(&str, &str) -> Result<()>>;
 
-fn error(class: &'static str, detail: &str) -> ThrowableRef {
-    ThrowableRef::message(class, Some(Arc::new(JStr::from(detail))))
-}
 fn throwable(exc: JavaException) -> ThrowableRef {
-    ThrowableRef::message(exc.class, exc.message.map(Arc::new))
+    exc.into()
 }
 fn invalid(detail: &str) -> ThrowableRef {
-    error("java.lang.IllegalArgumentException", detail)
+    raised("java.lang.IllegalArgumentException", detail)
 }
 fn null(detail: &str) -> ThrowableRef {
-    error("java.lang.NullPointerException", detail)
+    raised("java.lang.NullPointerException", detail)
 }
 
 fn uuid() -> Result<String> {
     let mut data = [0u8; 16];
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut data))
-        .map_err(|e| error("java.security.ProviderException", &e.to_string()))?;
+        .map_err(|e| raised("java.security.ProviderException", e.to_string()))?;
     data[6] = data[6] & 0x0f | 0x40;
     data[8] = data[8] & 0x3f | 0x80;
     let raw = format!("{:032x}", u128::from_be_bytes(data));
@@ -130,7 +110,7 @@ impl PicardBucketUtils {
         let r = self
             .registrations
             .as_mut()
-            .ok_or_else(|| error("java.lang.IllegalStateException", "Shutdown in progress"))?;
+            .ok_or_else(|| raised("java.lang.IllegalStateException", "Shutdown in progress"))?;
         let key = match &path {
             ResolvedPath::Local(p) => (None, p.as_os_str().to_owned()),
             ResolvedPath::Gcs { bucket, path } => (Some(bucket.clone()), OsString::from(path)),
@@ -276,9 +256,9 @@ impl PicardBucketUtils {
             // on the default local filesystem, without an HDFS provider.
             let raw = format!("{location}/{}", child()?);
             if raw.contains('\0') {
-                return Err(error(
+                return Err(raised(
                     "java.nio.file.InvalidPathException",
-                    &format!("Nul character not allowed: {raw}"),
+                    format!("Nul character not allowed: {raw}"),
                 ));
             }
             return Ok(ResolvedPath::Local(file_name(&raw).into()));
@@ -293,9 +273,9 @@ impl PicardBucketUtils {
         })?;
         let mut pieces = url.splitn(4, '/');
         let bucket = pieces.nth(2).ok_or_else(|| {
-            error(
+            raised(
                 "java.lang.ArrayIndexOutOfBoundsException",
-                &format!(
+                format!(
                     "Index 2 out of bounds for length {}",
                     url.split('/').count()
                 ),
@@ -359,23 +339,6 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
     type U = PicardBucketUtils;
 
-    #[test]
-    fn schemes() {
-        let j = JavaString::of;
-        assert!(is_gcs_url(&j("gs")));
-        assert!(!is_gcs_url(&j("GS")));
-        for (s, want) in [
-            ("gs", true),
-            ("http", true),
-            ("https", true),
-            ("hdfs", false),
-            ("file", false),
-            ("", false),
-        ] {
-            assert_eq!(is_eligible_for_prefetching(Some(&j(s))), want, "{s}");
-        }
-        assert!(!is_eligible_for_prefetching(None));
-    }
     #[test]
     fn registration_order_and_identity() {
         let seen = Rc::new(RefCell::new(Vec::new()));

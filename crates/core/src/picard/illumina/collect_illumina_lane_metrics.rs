@@ -6,31 +6,26 @@ use super::{
     illumina_lane_metrics::IlluminaLaneMetrics,
     illumina_phasing_metrics::IlluminaPhasingMetrics,
     parser::{
-        read_structure::ReadStructure,
-        readers::tile_metrics_out_reader::TileMetricsOutReader,
-        tile::Tile,
-        tile_metrics_util::{self as TileMetricsUtil, MetricFailure},
+        read_structure::ReadStructure, readers::tile_metrics_out_reader::TileMetricsOutReader,
+        tile::Tile, tile_metrics_util as TileMetricsUtil,
     },
 };
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::{
     cmdline::command_line_program::NativeResult, metrics::multilevel_metrics::MetricBean,
 };
 use ruhtsjdk::htsjdk::samtools::{ValidationStringency, metrics::MetricsFile, util::IOUtil};
-use rupicard_jdk::java::util::insertion_map::InsertionMap;
+use rupicard_jdk::java::lang::throwable::JavaException;
+use rupicard_jdk::java::util::hash_map::JavaHashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-type LaneTiles = InsertionMap<i32, Vec<Option<Tile>>>;
-fn metric_error(e: MetricFailure) -> Box<dyn std::error::Error> {
-    match e {
-        MetricFailure::Java(e) => e.into(),
-        MetricFailure::Unsupported(e) => e.into(),
-    }
-}
-
+type LaneTiles = JavaHashMap<i32, Vec<Option<Tile>>>;
 #[derive(Default)]
 pub struct CollectIlluminaLaneMetrics {
     pub RUN_DIRECTORY: PathBuf,
-    pub OUTPUT_DIRECTORY: PathBuf,
+    pub OUTPUT_DIRECTORY: Option<PathBuf>,
     pub OUTPUT_PREFIX: String,
     pub READ_STRUCTURE: Option<ReadStructure>,
     pub FILE_EXTENSION: Option<String>,
@@ -48,14 +43,15 @@ impl CollectIlluminaLaneMetrics {
         }
         if self.READ_STRUCTURE.is_none() {
             let run_info = self.RUN_DIRECTORY.join("RunInfo.xml");
-            IOUtil::assertFileIsReadable(&run_info)
-                .map_err(|e| format!("{}: {e}", e.className()))?;
-            self.READ_STRUCTURE =
-                Some(run_structure(&run_info).map_err(|e| format!("picard.PicardException: {e}"))?);
+            IOUtil::assertFileIsReadable(&run_info)?;
+            self.READ_STRUCTURE = Some(run_structure(&run_info).map_err(|e| JavaException {
+                class: "picard.PicardException",
+                message: exceptions::of(&*e).getMessage().map(Arc::unwrap_or_clone),
+            })?);
         }
         IlluminaLaneMetricsCollector::collectLaneMetrics(
             &self.RUN_DIRECTORY,
-            &self.OUTPUT_DIRECTORY,
+            self.OUTPUT_DIRECTORY.as_deref(),
             &self.OUTPUT_PREFIX,
             &mut lanes,
             &mut phasing,
@@ -69,6 +65,8 @@ impl CollectIlluminaLaneMetrics {
 
 pub struct IlluminaLaneMetricsCollector;
 impl IlluminaLaneMetricsCollector {
+    const CLASS: &str = "IlluminaLaneMetricsCollector";
+
     pub fn readLaneTiles(
         run: &Path,
         structure: &ReadStructure,
@@ -78,8 +76,7 @@ impl IlluminaLaneMetricsCollector {
         let files = TileMetricsUtil::findTileMetricsFiles(Some(run), structure.total_cycles)?;
         let tiles = if version == 3 {
             let phasing =
-                TileMetricsUtil::renderPhasingMetricsFilesFromBasecallingDirectory(Some(run))
-                    .map_err(metric_error)?;
+                TileMetricsUtil::renderPhasingMetricsFilesFromBasecallingDirectory(Some(run))?;
             let paths = files.into_iter().map(Some).collect::<Vec<_>>();
             TileMetricsUtil::parseClusterRecordsFromTileMetrics(
                 Some(&paths),
@@ -88,14 +85,15 @@ impl IlluminaLaneMetricsCollector {
             )
         } else {
             TileMetricsUtil::parseTileMetrics(Some(&files[0]), Some(structure), Some(validation))
-        }
-        .map_err(metric_error)?;
-        // groupingBy uses computeIfAbsent and retains the encounter order within a lane.
+        }?;
+        // Collectors.groupingBy
         let mut groups = LaneTiles::new();
         for tile in tiles {
             let lane = tile.get_lane_number();
             if lane > 0 {
-                groups.get_or_insert_with(lane, Vec::new).push(Some(tile));
+                groups
+                    .compute_if_absent(lane, |_| Vec::new())
+                    .push(Some(tile));
             }
         }
         Ok(groups)
@@ -104,7 +102,7 @@ impl IlluminaLaneMetricsCollector {
     #[allow(clippy::too_many_arguments)]
     pub fn collectLaneMetrics(
         run: &Path,
-        output: &Path,
+        output: Option<&Path>,
         prefix: &str,
         lanes: &mut MetricsFile<i32>,
         phasing: &mut MetricsFile<i32>,
@@ -122,8 +120,17 @@ impl IlluminaLaneMetricsCollector {
         let files = TileMetricsUtil::findTileMetricsFiles(Some(run), structure.total_cycles)?;
         let version = TileMetricsOutReader::new(Some(&files[0]))?.getVersion();
         for path in files {
-            if TileMetricsOutReader::new(Some(&path))?.getVersion() != version {
-                return Err(format!("picard.PicardException: Not all tile metrics files match expected version: {version}").into());
+            let file_version = TileMetricsOutReader::new(Some(&path))?.getVersion();
+            if file_version != version {
+                lifecycle::log(Self::CLASS).error([format!(
+                    "File {} version {file_version} does not match expected version {version}.",
+                    absolute_path(&path).display()
+                )]);
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!("Not all tile metrics files match expected version: {version}"),
+                )
+                .into());
             }
         }
         Ok(version)
@@ -131,13 +138,13 @@ impl IlluminaLaneMetricsCollector {
 
     fn writePhasingMetrics(
         groups: &LaneTiles,
-        output: &Path,
+        output: Option<&Path>,
         prefix: &str,
         metrics: &mut MetricsFile<i32>,
         extension: &str,
         version: i32,
     ) -> NativeResult<()> {
-        for (&lane, tiles) in groups.ordered(|a, b| Some(a.cmp(b)))? {
+        for (&lane, tiles) in groups.iter() {
             for row in IlluminaPhasingMetrics::getPhasingMetricsForTiles(
                 i64::from(lane),
                 Some(tiles),
@@ -156,12 +163,12 @@ impl IlluminaLaneMetricsCollector {
 
     fn writeLaneMetrics(
         groups: &LaneTiles,
-        output: &Path,
+        output: Option<&Path>,
         prefix: &str,
         metrics: &mut MetricsFile<i32>,
         extension: &str,
     ) -> NativeResult<()> {
-        for (&lane, tiles) in groups.ordered(|a, b| Some(a.cmp(b)))? {
+        for (&lane, tiles) in groups.iter() {
             let row = IlluminaLaneMetrics {
                 LANE: Some(i64::from(lane)),
                 CLUSTER_DENSITY: Some(Self::calculateLaneDensityFromTiles(tiles)?),
@@ -178,17 +185,25 @@ impl IlluminaLaneMetricsCollector {
 
     fn writeMetrics(
         metrics: &MetricsFile<i32>,
-        output: &Path,
+        output: Option<&Path>,
         prefix: &str,
         extension: &str,
     ) -> NativeResult<()> {
         // java.io.File(parent, child) retains the parent even if child starts with '/'.
         let filename = format!("{prefix}.{extension}");
-        let parent = if output.as_os_str().is_empty() {
-            Path::new("/")
-        } else {
-            output
+        let file = match output {
+            None => IOUtil::filePath(filename),
+            Some(parent) => {
+                let root = parent.as_os_str().is_empty().then_some(Path::new("/"));
+                root.unwrap_or(parent)
+                    .join(filename.trim_start_matches('/'))
+            }
         };
+        lifecycle::log(Self::CLASS).info([format!(
+            "Writing {} lane metrics to {} ...",
+            metrics.getMetrics().len(),
+            file.display()
+        )]);
         // On an incompatible row Java reports the declared field type, even
         // when a boxed value is null. Supply that metadata only for mixed
         // rows and preserve the caller's registration and observable state.
@@ -218,22 +233,8 @@ impl IlluminaLaneMetricsCollector {
         typed
             .as_ref()
             .unwrap_or(metrics)
-            .writeFile(parent.join(filename.trim_start_matches('/')))
-            .map_err(|e| {
-                use ruhtsjdk::htsjdk::samtools::SAMException;
-                use rupicard_jdk::java::lang::throwable::JavaException;
-                if let Some(cause) = e.get_ref().and_then(|c| c.downcast_ref::<SAMException>()) {
-                    JavaException {
-                        class: cause.getClassName(),
-                        message: cause.getMessage().map(Into::into),
-                    }
-                } else {
-                    JavaException {
-                        class: "htsjdk.samtools.SAMException",
-                        message: Some(e.to_string().into()),
-                    }
-                }
-            })?;
+            .writeFile(&file)
+            .map_err(|e| exceptions::metrics_file(&file, e))?;
         Ok(())
     }
 
@@ -308,8 +309,7 @@ fn decode_xml(bytes: &[u8]) -> NativeResult<std::borrow::Cow<'_, str>> {
 
 fn run_structure(path: &Path) -> NativeResult<ReadStructure> {
     use super::parser::{read_descriptor::ReadDescriptor, read_type::ReadType};
-    use rupicard_jdk::java::lang::{integer, j_str::JStr, throwable::JavaException};
-    use std::{cell::RefCell, rc::Rc};
+    use rupicard_jdk::java::lang::{integer, j_str::JStr};
     let input = std::fs::read(path)?;
     let text = decode_xml(&input)?;
     let options = roxmltree::ParsingOptions {
@@ -341,8 +341,9 @@ fn run_structure(path: &Path) -> NativeResult<ReadStructure> {
         let indexed = attr("IsIndexedRead")?.to_uppercase() == "Y";
         let expected = descriptors.len() + 1;
         if number != expected as i32 {
-            return Err(format!(
-                "Read number in RunInfo.xml was out of order: {expected} != {number}"
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!("Read number in RunInfo.xml was out of order: {expected} != {number}"),
             )
             .into());
         }
@@ -353,8 +354,37 @@ fn run_structure(path: &Path) -> NativeResult<ReadStructure> {
         };
         descriptors.push(Some(ReadDescriptor::new(cycles, Some(kind))));
     }
-    Ok(
-        ReadStructure::from_descriptors(Some(Rc::new(RefCell::new(descriptors))))
-            .map_err(message)?,
-    )
+    Ok(ReadStructure::from_descriptors(Some(descriptors.into())).map_err(message)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_run_info_gives_only_the_message_of_its_error() {
+        let folder = std::env::temp_dir().join(format!("run-info-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        for (number, message) in [
+            ("2", "Read number in RunInfo.xml was out of order: 1 != 2"),
+            ("x", "For input string: \"x\""),
+        ] {
+            let read = format!("<Read Number=\"{number}\" NumCycles=\"9\" IsIndexedRead=\"N\"/>");
+            std::fs::write(folder.join("RunInfo.xml"), format!("<R>{read}</R>")).unwrap();
+            let mut command = CollectIlluminaLaneMetrics {
+                RUN_DIRECTORY: folder.clone(),
+                OUTPUT_DIRECTORY: None,
+                OUTPUT_PREFIX: "x".into(),
+                READ_STRUCTURE: None,
+                FILE_EXTENSION: None,
+                VALIDATION_STRINGENCY: ValidationStringency::STRICT,
+                headers: MetricsFile::new(),
+            };
+            let error = exceptions::of(&*command.doWork().unwrap_err());
+            let expected = format!("picard.PicardException: {message}");
+            assert_eq!(error.toString().to_string(), expected);
+            assert!(error.getCause().is_none());
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

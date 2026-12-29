@@ -6,6 +6,7 @@ use super::{
     calling_metric_accumulator::{CallingMetricAccumulator, CallingResult},
     processor::variant_processor::Accumulator,
 };
+use crate::helpers::exceptions;
 use crate::picard::{
     cmdline::command_line_program::NativeResult, util::db_snp_bit_set_util::DbSnpBitSets,
 };
@@ -28,7 +29,14 @@ impl GvcfMetricAccumulator {
     pub fn setup(&mut self, header: &VCFHeader) -> NativeResult<()> {
         let samples = header.getGenotypeSamples();
         let [sample] = samples else {
-            return Err(format!("java.lang.IllegalArgumentException: Expected to have exactly 1 sample in a GVCF, found {}", samples.len()).into());
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!(
+                    "Expected to have exactly 1 sample in a GVCF, found {}",
+                    samples.len()
+                ),
+            )
+            .into());
         };
         // Unlike the regular accumulator, a GVCF does not create a detail
         // for a sample with no qualifying genotype.
@@ -43,8 +51,7 @@ impl Accumulator<CallingResult> for GvcfMetricAccumulator {
         let subset = match self.sample.as_deref() {
             Some(sample) => vc.subContextFromSample(sample),
             None => vc.subContextFromSamples(std::iter::empty::<&str>()),
-        }
-        .map_err(|e| format!("{}: {e}", e.className()))?;
+        }?;
         self.inner.accumulate(subset)
     }
 

@@ -2,10 +2,12 @@
 // Copyright (c) 2012 The Broad Institute. See licenses/picard-LICENSE.txt.
 
 use super::m_map_backed_iterator_factory::{
-    BinaryFileIterator, MMapBackedIteratorFactory, absolute_path, require_file,
+    BinaryFileIterator, MMapBackedIteratorFactory, require_file,
 };
+use crate::helpers::exceptions;
+use crate::helpers::paths::absolute_path;
 use crate::picard::util::unsigned_type_util::u_int_to_long;
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::path::Path;
 
 #[derive(Debug)]
@@ -27,28 +29,26 @@ impl FilterFileReader {
         let header = bb_iterator.get_header_bytes();
         for (index, &byte) in header[..4].iter().enumerate() {
             if byte != 0 {
-                return Err(JavaException {
-                    class: "picard.PicardException",
-                    message: Some(format!(
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!(
                         "The first four bytes of a Filter File should be 0 but byte {index} was {} in file {}",
-                        byte as i8, absolute_path(bb_iterator.get_file()).display()
-                    ).into()),
-                });
+                        byte as i8,
+                        absolute_path(bb_iterator.get_file()).display()
+                    ),
+                ));
             }
         }
         let version = i32::from_le_bytes(header[4..8].try_into().unwrap());
         if version != Self::EXPECTED_VERSION {
-            return Err(JavaException {
-                class: "picard.PicardException",
-                message: Some(
-                    format!(
-                        "Expected version is {} but version found was {version} in file {}",
-                        Self::EXPECTED_VERSION,
-                        absolute_path(bb_iterator.get_file()).display()
-                    )
-                    .into(),
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!(
+                    "Expected version is {} but version found was {version} in file {}",
+                    Self::EXPECTED_VERSION,
+                    absolute_path(bb_iterator.get_file()).display()
                 ),
-            });
+            ));
         }
         let num_clusters = u_int_to_long(i32::from_le_bytes(header[8..12].try_into().unwrap()));
         bb_iterator.assert_total_elements_equal(num_clusters)?;
@@ -76,18 +76,15 @@ impl FilterFileReader {
             Self::PASSED_FILTER => Ok(true),
             Self::FAILED_FILTER => Ok(false),
             // Integer.toHexString promotes a negative byte to a signed int first.
-            _ => Err(JavaException {
-                class: "picard.PicardException",
-                message: Some(
-                    format!(
-                        "Didn't recognize PF Byte (0x{:02x}) for element ({}) in file({})",
-                        i32::from(value),
-                        self.current_cluster,
-                        absolute_path(self.bb_iterator.get_file()).display()
-                    )
-                    .into(),
+            _ => Err(exceptions::error(
+                "picard.PicardException",
+                format!(
+                    "Didn't recognize PF Byte (0x{:02x}) for element ({}) in file({})",
+                    i32::from(value),
+                    self.current_cluster,
+                    absolute_path(self.bb_iterator.get_file()).display()
                 ),
-            }),
+            )),
         }
     }
 
@@ -97,9 +94,8 @@ impl FilterFileReader {
     }
 
     pub fn remove(&self) -> JResult<()> {
-        Err(JavaException {
-            class: "java.lang.UnsupportedOperationException",
-            message: None,
-        })
+        Err(exceptions::without_message(
+            "java.lang.UnsupportedOperationException",
+        ))
     }
 }

@@ -1,5 +1,13 @@
 //! Local path rules shared by fingerprint commands.
-use std::{os::unix::ffi::OsStrExt, path::Path};
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+use rupicard_jdk::java::io::file;
+use std::{io, os::unix::ffi::OsStrExt, path::Path};
+
+/// `path.toUri().toString()`. A Path has no repeated separators. The hash of this
+/// text decides the order of the read groups in the output.
+pub(crate) fn path_uri(path: &Path) -> io::Result<String> {
+    file::path_uri(&IOUtil::filePath(path))
+}
 
 /// Path.of strips trailing separators. Path.toUri adds one to a directory.
 /// SamReader.Type returns extensions without the leading period.

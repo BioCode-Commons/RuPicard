@@ -1,7 +1,8 @@
 //! Port of `picard/illumina/parser/fakers/ClocsFileFaker.java` (owner: T33A).
 
 use super::super::readers::m_map_backed_iterator_factory::ByteBuffer;
-use super::file_faker::{FakerState, FileFaker, null};
+use super::file_faker::{FakerState, FileFaker};
+use crate::helpers::exceptions::null;
 use rupicard_jdk::java::lang::throwable::JResult;
 
 #[derive(Debug, Default)]

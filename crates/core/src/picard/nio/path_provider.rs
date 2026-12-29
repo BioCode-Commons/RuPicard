@@ -1,11 +1,8 @@
 //! Availability means that path configuration succeeded. No service is probed.
 #![allow(non_snake_case)]
 use super::google_storage_utils::GoogleStorageUtils;
-use rupicard_boundary::wire::JavaString;
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use crate::helpers::exceptions;
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::sync::LazyLock;
 
 pub trait ProviderInitializer {
@@ -26,7 +23,7 @@ impl<F: FnMut() -> JResult<()>> ProviderInitializer for Gcs<F> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PathProvider {
-    pub name: JavaString,
+    pub name: JStr,
     pub is_available: bool,
 }
 static GCS: LazyLock<PathProvider> = LazyLock::new(|| {
@@ -37,7 +34,7 @@ static GCS: LazyLock<PathProvider> = LazyLock::new(|| {
 impl PathProvider {
     pub fn new(initializer: &mut impl ProviderInitializer) -> JResult<Self> {
         Ok(Self {
-            name: JavaString::of("GCS"),
+            name: JStr::from("GCS"),
             is_available: initializer.initialize()?,
         })
     }
@@ -58,34 +55,33 @@ impl PathProvider {
     }
     pub fn valueOf(name: Option<&JStr>) -> JResult<&'static Self> {
         let provider = &*GCS;
-        let name = name.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(JStr::from("Name is null")),
+        let name = name.ok_or_else(|| {
+            exceptions::error("java.lang.NullPointerException", JStr::from("Name is null"))
         })?;
-        if name.as_units() == provider.name.units() {
+        if name.as_units() == provider.name.as_units() {
             return Ok(provider);
         }
         let mut message = JStr::from("No enum constant picard.nio.PathProvider.");
         message.push_jstr(name);
-        Err(JavaException {
-            class: "java.lang.IllegalArgumentException",
-            message: Some(message),
-        })
+        Err(exceptions::error(
+            "java.lang.IllegalArgumentException",
+            message,
+        ))
     }
 }
 pub fn values() -> [&'static PathProvider; 1] {
     PathProvider::values()
 }
 
-/// Render the provider segment in enum order without a runtime round trip.
-pub fn banner(providers: &[&PathProvider]) -> JavaString {
+/// The part of the "Executing as" line that names the providers, in enum order.
+pub fn banner(providers: &[&PathProvider]) -> JStr {
     let mut text = Vec::new();
     for (i, p) in providers.iter().enumerate() {
         if i != 0 {
             text.push(b' ' as u16);
         }
         text.extend("Provider ".encode_utf16());
-        text.extend_from_slice(p.name.units());
+        text.extend_from_slice(p.name.as_units());
         text.extend(
             if p.is_available {
                 " is available;"
@@ -95,11 +91,12 @@ pub fn banner(providers: &[&PathProvider]) -> JavaString {
             .encode_utf16(),
         );
     }
-    JavaString(text)
+    JStr::from_units(text)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rupicard_jdk::java::lang::throwable::JavaException;
     #[test]
     fn banner_preserves_order_and_spacing() {
         let absent = PathProvider::new(&mut Gcs(|| {
@@ -111,9 +108,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             banner(&[values()[0], &absent]),
-            JavaString::of("Provider GCS is available; Provider GCS is not available;")
+            JStr::from("Provider GCS is available; Provider GCS is not available;")
         );
-        assert!(banner(&[]).is_empty());
+        assert!(banner(&[]).isEmpty());
     }
     #[test]
     fn missing_class_is_the_only_swallowed_failure() {

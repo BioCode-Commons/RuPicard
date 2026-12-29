@@ -6,7 +6,6 @@ use super::read_ends::ReadEnds;
 use crate::picard::sam::util::physical_location::DelegatesLocation;
 use std::ops::{Deref, DerefMut};
 
-pub(crate) use rupicard_spi::markdup_sort::End;
 /// Read-end state for duplicate scoring and spill records. The two file
 /// indices are signed 64-bit offsets, even when the coordinates fit in i32.
 #[derive(Debug)]

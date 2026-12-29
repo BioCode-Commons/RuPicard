@@ -1,20 +1,21 @@
-# RuPicard dependency allowlist (D-SCOPE). Only the lead edits this file.
+# Packages from crates.io that RuPicard may use. scripts/deps_check.py enforces it.
 #
-# Every non-member package that `cargo metadata --locked --offline
-# --all-features` reports (normal, build and dev, transitive, every target)
-# must be listed here. Only the approved members in layout/members.tsv are
-# exempt. The hard denylist inside scripts/deps_check.py is absolute: no entry
-# here can admit a denylisted crate or native library.
+# Every package that `cargo metadata --locked --offline --all-features` reports
+# (normal, build and dev, transitive, every target) must be listed here, with two
+# exceptions: the workspace members in layout/members.tsv, and RuHTSJDK with the
+# packages below it, whose exact graph is pinned in scripts/deps_check.py.
+# The repository of RuHTSJDK is the only git source. It holds two packages: ruhtsjdk,
+# and java-behavior, a library without dependencies which third_party/JDK uses as well.
 #
-# Allowed in principle: FFI and plumbing for the boundary (jni and similar),
-# hashing for provenance, and test-only crates. Never a crate that implements
-# third-party library behaviour (HTSJDK, Barclay, GKL, commons-*, JDK), and
-# never a compression or format native library.
+# RuPicard and RuHTSJDK implement the behaviour of HTSJDK, Barclay, GKL, the
+# Apache Commons libraries and the JDK themselves. No entry may bring in a crate
+# that does this, or a native compression or sequencing library. The denylist in
+# scripts/deps_check.py refuses those whatever this file says.
 #
 # A crate entry binds the exact identity and the permitted uses:
 #   [[crate]]
-#   name     = "jni"
-#   version  = "0.21.1"                                                 # exact
+#   name     = "example"
+#   version  = "1.2.3"                                                 # exact
 #   source   = "registry+https://github.com/rust-lang/crates.io-index" # as in Cargo.lock
 #   checksum = "<the package's Cargo.lock checksum>"
 #   kinds    = ["normal"]                  # any of "normal", "build", "dev"
@@ -23,7 +24,7 @@
 #
 # A build script inside the workspace needs its own entry:
 #   [[build_script]]
-#   path   = "crates/boundary/build.rs"    # from the repository root
+#   path   = "crates/core/build.rs"    # from the repository root
 #   sha256 = "<sha256 of the file>"
 #   reason = "why it is needed"
 #   native = "why its links key is acceptable"   # required if the package has `links`
@@ -32,12 +33,12 @@
 # dynamic loader, libpthread, libdl, librt, libutil), for ELF NEEDED entries,
 # native-static-libs and -l flags (scripts/build_check.py), needs an entry:
 #   [[native_lib]]
-#   name   = "jvm"
-#   reason = "why"     # libjvm only once the lead approves it for S0A
+#   name   = "example"
+#   reason = "why it is needed"
 # Compression and format libraries are refused whatever the entry says.
 #
-# Git and path sources are never allowlisted. [patch], [replace], source
-# replacement and vendored sources are refused by the checker.
+# Git and path sources cannot be listed here. [patch], [replace], source
+# replacement and vendored sources are refused.
 #
 build_script = []
 
@@ -50,3 +51,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 kinds = ["normal"]
 reason = "Parse RunInfo.xml for CollectIlluminaLaneMetrics with the approved Rust XML reader."
+
+# RuHTSJDK uses it as well. The checker verifies that only core adds an edge
+# to it, with this one feature, and pins the packages below it.
+[[crate]]
+name = "rustix"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+kinds = ["normal"]
+reason = "getrlimit and setrlimit: raise the limit of open files at start, as a JVM does (MaxFDLimit), and keep to it."
+native = "Its build script only compiles small probes for features of the compiler and sets cfg flags; it links nothing."

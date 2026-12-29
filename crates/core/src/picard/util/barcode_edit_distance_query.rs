@@ -1,49 +1,34 @@
 //! Port of `picard/util/BarcodeEditDistanceQuery.java` (owner: T33C).
 // Copyright (c) 2019 The Broad Institute. See licenses/picard-LICENSE.txt.
 
-use super::single_barcode_distance_metric::{SharedBytes, SingleBarcodeDistanceMetric};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
-use std::cell::RefCell;
-use std::rc::Rc;
+use super::single_barcode_distance_metric::SingleBarcodeDistanceMetric;
+use crate::helpers::exceptions;
+use rupicard_jdk::java::lang::throwable::JResult;
 
-/// Each byte array and the array containing the references can be shared independently.
-pub type SharedRows = Rc<RefCell<Vec<Option<SharedBytes>>>>;
-
-#[derive(Debug)]
-pub struct BarcodeEditDistanceQuery {
-    pub barcode_bytes: Option<SharedRows>,
-    pub read_subsequence: Option<SharedRows>,
-    pub qualities: Option<SharedRows>,
+/// The arrays belong to the caller. Each has one entry per barcode of a cluster.
+#[derive(Clone, Copy, Debug)]
+pub struct BarcodeEditDistanceQuery<'a> {
+    pub barcode_bytes: &'a [Vec<u8>],
+    pub read_subsequence: &'a [&'a [u8]],
+    pub qualities: Option<&'a [&'a [u8]]>,
     pub minimum_base_quality: i32,
     pub maximal_interesting_distance: i32,
 }
 
-fn row(rows: Option<&SharedRows>, index: i32, field: &str) -> JResult<Option<SharedBytes>> {
-    let values = rows
-        .ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(
-                format!("Cannot load from object array because \"this.{field}\" is null").into(),
-            ),
-        })?
-        .borrow();
-    usize::try_from(index)
-        .ok()
-        .and_then(|i| values.get(i))
-        .cloned()
-        .ok_or_else(|| JavaException {
-            class: "java.lang.ArrayIndexOutOfBoundsException",
-            message: Some(
-                format!("Index {index} out of bounds for length {}", values.len()).into(),
-            ),
-        })
+fn row<T: AsRef<[u8]>>(rows: &[T], index: usize) -> JResult<&[u8]> {
+    rows.get(index).map(AsRef::as_ref).ok_or_else(|| {
+        exceptions::error(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!("Index {index} out of bounds for length {}", rows.len()),
+        )
+    })
 }
 
-impl BarcodeEditDistanceQuery {
+impl<'a> BarcodeEditDistanceQuery<'a> {
     pub fn new(
-        barcode_bytes: Option<SharedRows>,
-        read_subsequence: Option<SharedRows>,
-        qualities: Option<SharedRows>,
+        barcode_bytes: &'a [Vec<u8>],
+        read_subsequence: &'a [&'a [u8]],
+        qualities: Option<&'a [&'a [u8]]>,
         minimum_base_quality: i32,
         maximal_interesting_distance: i32,
     ) -> Self {
@@ -56,25 +41,19 @@ impl BarcodeEditDistanceQuery {
         }
     }
 
+    #[inline]
     pub fn get_single_barcode_distance_query(
         &self,
-        index: i32,
+        index: usize,
         previous_mismatch_count: i32,
-    ) -> JResult<SingleBarcodeDistanceMetric> {
-        // Index in Java argument order. Missing qualities skip the array access entirely.
-        let barcode = row(self.barcode_bytes.as_ref(), index, "barcodeBytes")?;
-        let read = row(self.read_subsequence.as_ref(), index, "readSubsequence")?;
-        let qualities = match &self.qualities {
-            Some(values) => row(Some(values), index, "qualities")?,
-            None => None,
-        };
-        SingleBarcodeDistanceMetric::new(
-            barcode,
-            read,
-            qualities,
+    ) -> JResult<SingleBarcodeDistanceMetric<'a>> {
+        Ok(SingleBarcodeDistanceMetric::new(
+            row(self.barcode_bytes, index)?,
+            row(self.read_subsequence, index)?,
+            self.qualities.map(|rows| row(rows, index)).transpose()?,
             self.minimum_base_quality,
             self.maximal_interesting_distance
                 .wrapping_sub(previous_mismatch_count),
-        )
+        ))
     }
 }

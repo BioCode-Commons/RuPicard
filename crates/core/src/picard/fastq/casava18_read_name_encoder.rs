@@ -1,8 +1,9 @@
 //! Port of `picard/fastq/Casava18ReadNameEncoder.java` (owner: T33C).
 
 use super::read_name_encoder::{ReadNameEncoder, require_cluster};
+use crate::helpers::exceptions;
 use crate::picard::illumina::parser::cluster_data::ClusterData;
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::borrow::Cow;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,13 +61,8 @@ impl ReadNameEncoder for Casava18ReadNameEncoder {
         name.push(match cluster.is_pf() {
             Some(true) => 'N',
             Some(false) => 'Y',
-            None => return Err(JavaException {
-                class: "java.lang.NullPointerException",
-                message: Some(
-                    r#"Cannot invoke "java.lang.Boolean.booleanValue()" because the return value of "picard.illumina.parser.ClusterData.isPf()" is null"#
-                        .into(),
-                ),
-            }),
+            None => return Err(exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "java.lang.Boolean.booleanValue()" because the return value of "picard.illumina.parser.ClusterData.isPf()" is null"#
+                        )),
         });
         name.push_str(":0:");
         if let Some(barcode) = cluster.get_matched_barcode() {

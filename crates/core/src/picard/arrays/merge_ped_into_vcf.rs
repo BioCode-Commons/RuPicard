@@ -2,14 +2,15 @@
 #![allow(non_snake_case)]
 
 use super::z_call_ped_file::{ZCallPedFile, at, split};
+use crate::helpers::exceptions;
+use crate::helpers::{exceptions::caused, exceptions::picard_error, uncaught::describe};
+use crate::helpers::{lifecycle::err_println, progress::position_logger};
 use crate::picard::{
-    cmdline::command_line_program::NativeResult, vcf::vcf_utils::open_variant_reader,
+    cmdline::command_line_program::{NativeResult, refuse_input},
+    vcf::vcf_utils::open_variant_reader,
 };
 use ruhtsjdk::htsjdk::{
-    samtools::{
-        SAMSequenceDictionary,
-        util::{IOUtil, Log, ProgressLogger},
-    },
+    samtools::{SAMSequenceDictionary, util::IOUtil},
     variant::{
         variantcontext::{
             Allele, GenotypeBuilder, VariantAttribute, VariantAttributes, VariantContext,
@@ -38,7 +39,7 @@ pub struct MergePedIntoVcf;
 
 impl MergePedIntoVcf {
     pub fn doWork(
-        original_vcf: &str,
+        original_vcf: Option<&str>,
         ped_file: &str,
         map_file: &str,
         thresholds_file: &str,
@@ -46,21 +47,25 @@ impl MergePedIntoVcf {
         output: &str,
     ) -> NativeResult<i32> {
         for path in [ped_file, map_file, thresholds_file] {
-            IOUtil::assertFileIsReadable(path).map_err(|e| format!("{}: {e}", e.className()))?;
+            IOUtil::assertFileIsReadable(path)?;
         }
-        IOUtil::assertFileIsWritable(output).map_err(|e| format!("{}: {e}", e.className()))?;
+        IOUtil::assertFileIsWritable(output)?;
+        refuse_input(original_vcf, output)?;
+        // Picard has read the other inputs to the end when it opens OUTPUT.
 
         let result = (|| -> NativeResult<()> {
             let mut thresholds = THRESHOLDS.lock().unwrap_or_else(PoisonError::into_inner);
             Self::parseZCallThresholds(Path::new(thresholds_file), &mut thresholds)?;
             let calls = ZCallPedFile::fromFile(ped_file, map_file)?;
+            let null = r#"Cannot invoke "java.io.File.toPath()" because "file" is null"#;
+            let original_vcf = original_vcf.ok_or_else(|| exceptions::null(null))?;
             let mut reader = open_variant_reader(Path::new(original_vcf), false)?;
             let mut header = reader.getFileHeader().clone();
             if header.getGenotypeSamples().len() > 1 {
-                return Err(
-                    "picard.PicardException: MergePedIntoVCF only works with single-sample VCFs."
-                        .into(),
-                );
+                return Err(exceptions::picard_error(
+                    "MergePedIntoVCF only works with single-sample VCFs.",
+                )
+                .into());
             }
             Self::addAdditionalHeaderFields(
                 &mut header,
@@ -72,23 +77,20 @@ impl MergePedIntoVcf {
             Self::writeVcf(records, output, dictionary, &header, &calls, &thresholds)
         })();
         // Only the preflight is outside the original try/catch. The catch
-        // prints the throwable and its causes, then execution returns zero.
+        // prints an Exception and its causes, then execution returns zero.
         if let Err(error) = result {
-            eprintln!("{error}");
-            let mut source = error.source();
-            while let Some(cause) = source {
-                eprintln!("Caused by: {cause}");
-                source = cause.source();
+            if exceptions::is_instance(&*error, "java.lang.Error") {
+                return Err(error);
             }
+            err_println!("{}", describe(error.as_ref()));
         }
         Ok(0)
     }
 
     fn parseZCallThresholds(path: &Path, thresholds: &mut Thresholds) -> NativeResult<()> {
         // Files.lines reads UTF-8 strictly, with CR, LF and CRLF line breaks.
-        let data = fs::read(path).map_err(|e| {
-            format!("picard.PicardException: Error parsing ZCall Thresholds File\nCaused by: {e}")
-        })?;
+        let data = fs::read(path)
+            .map_err(|e| caused(picard_error("Error parsing ZCall Thresholds File"), e))?;
         let mut rest = data.as_slice();
         while !rest.is_empty() {
             let end = rest
@@ -101,21 +103,30 @@ impl MergePedIntoVcf {
             } else {
                 ending.get(1..).unwrap_or_default()
             };
-            let text=std::str::from_utf8(line).map_err(|e|{
-                let malformed=&line[e.valid_up_to()..];
-                let n=match malformed {
-                    [0xed,0xa0..=0xbf,0x80..=0xbf,..]=>3,
-                    _=>e.error_len().unwrap_or(malformed.len()),
+            let text = std::str::from_utf8(line).map_err(|e| {
+                let malformed = &line[e.valid_up_to()..];
+                let n = match malformed {
+                    [0xed, 0xa0..=0xbf, 0x80..=0xbf, ..] => 3,
+                    _ => e.error_len().unwrap_or(malformed.len()),
                 };
-                format!("java.io.UncheckedIOException: java.nio.charset.MalformedInputException: Input length = {n}")
+                exceptions::error(
+                    "java.io.UncheckedIOException",
+                    format!("java.nio.charset.MalformedInputException: Input length = {n}"),
+                )
             })?;
             let fields = split(text, true);
             let x = at(&fields, 1)?;
             let y = at(&fields, 2)?;
-            let pair=match (x=="NA",y=="NA") {
-                (true,true)=>[".".to_owned(),".".to_owned()],
-                (false,false)=>[x.to_owned(),y.to_owned()],
-                _=>return Err("picard.PicardException: Thresholds should either both exist or both not exist.".into()),
+            let pair = match (x == "NA", y == "NA") {
+                (true, true) => [".".to_owned(), ".".to_owned()],
+                (false, false) => [x.to_owned(), y.to_owned()],
+                _ => {
+                    return Err(exceptions::error(
+                        "picard.PicardException",
+                        "Thresholds should either both exist or both not exist.",
+                    )
+                    .into());
+                }
             };
             thresholds.insert(fields[0].to_owned(), pair);
         }
@@ -166,7 +177,7 @@ impl MergePedIntoVcf {
         calls: &ZCallPedFile,
         thresholds: &Thresholds,
     ) -> NativeResult<()> {
-        let mut progress = ProgressLogger::withFrequency(Log::getInstance(CLASS), 10_000)?;
+        let mut progress = position_logger(CLASS, 10_000, "Processed", "records");
         let mut builder = VariantContextWriterBuilder::new();
         builder
             .setOutputFile(output)?
@@ -185,7 +196,7 @@ impl MergePedIntoVcf {
                         .attribute("zthresh_Y", y.clone());
                 }
                 let original=context.getGenotypeByIndex(0)?
-                    .ok_or("java.lang.NullPointerException: Cannot invoke \"htsjdk.variant.variantcontext.Genotype.getExtendedAttributes()\" because \"originalGenotype\" is null")?;
+                    .ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Cannot invoke \"htsjdk.variant.variantcontext.Genotype.getExtendedAttributes()\" because \"originalGenotype\" is null"))?;
                 let mut attributes = original.getExtendedAttributes();
                 // Match VCFEncoder::buildAlleleStrings, including the no-call
                 // entry and last-index wins, without retaining mutable keys.
@@ -199,29 +210,32 @@ impl MergePedIntoVcf {
                     codes.insert(key(allele), i.to_string());
                 }
                 let pair = calls.getAlleles(id).ok_or_else(|| {
-                    format!("picard.PicardException: No zCall alleles found for snp {id}")
+                    exceptions::error(
+                        "picard.PicardException",
+                        format!("No zCall alleles found for snp {id}"),
+                    )
                 })?;
                 let alleles = Self::buildNewAllelesFromZCall(pair, context.getAttributes())?;
-                fn encode<'m>(
-                    codes: &'m HashMap<(bool, &[u8]), String>,
-                    a: &'m Allele,
-                ) -> &'m str {
+                fn encode<'m>(codes: &'m HashMap<(bool, &[u8]), String>, a: &'m Allele) -> &'m str {
                     codes.get(&key(a)).map_or("null", String::as_str)
                 }
-                let old = |index| {
-                    original
-                        .getAllele(index)
-                        .map_err(|e| format!("{}: {e}", e.className()))
-                };
+                let old = |index| original.getAllele(index);
                 let autocall = format!("{}/{}", encode(&codes, old(0)?), encode(&codes, old(1)?));
                 // The Java decoder uses GenotypeBuilder.NO_ATTRIBUTES for
                 // genotypes without extended fields. Its unmodifiable map
                 // rejects the first put after both old alleles were evaluated.
                 if attributes.is_empty() {
-                    return Err("java.lang.UnsupportedOperationException".into());
+                    return Err(exceptions::without_message(
+                        "java.lang.UnsupportedOperationException",
+                    )
+                    .into());
                 }
                 attributes.insert("GTA".to_owned(), autocall.into());
-                let zcall = format!("{}/{}", encode(&codes, &alleles[0]), encode(&codes, &alleles[1]));
+                let zcall = format!(
+                    "{}/{}",
+                    encode(&codes, &alleles[0]),
+                    encode(&codes, &alleles[1])
+                );
                 attributes.insert("GTZ".to_owned(), zcall.into());
                 let sample = original
                     .getSampleName()
@@ -232,11 +246,7 @@ impl MergePedIntoVcf {
                 builder.genotypeList([gt]);
                 progress.recordPosition(Some("0"), 0);
                 VariantContextUtils::calculateChromosomeCountsForBuilder(&mut builder, false)?;
-                writer.add(
-                    builder
-                        .make()
-                        .map_err(|e| format!("{}: {e}", e.className()))?,
-                )?;
+                writer.add(builder.make()?)?;
             }
             Ok(())
         })();
@@ -254,12 +264,18 @@ impl MergePedIntoVcf {
     ) -> NativeResult<Vec<Allele>> {
         // The PED reader has already required one UTF-16 code unit per field.
         let mut codes = pair.chars();
-        let first = codes
-            .next()
-            .ok_or("java.lang.StringIndexOutOfBoundsException: String index out of range: 0")?;
-        let second = codes
-            .next()
-            .ok_or("java.lang.StringIndexOutOfBoundsException: String index out of range: 1")?;
+        let first = codes.next().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.StringIndexOutOfBoundsException",
+                "String index out of range: 0",
+            )
+        })?;
+        let second = codes.next().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.StringIndexOutOfBoundsException",
+                "String index out of range: 1",
+            )
+        })?;
         let text = |key: &str| match attributes.get(key) {
             None | Some(VariantAttribute::Null) => "null".to_owned(),
             Some(value) => value.to_string(),
@@ -277,7 +293,11 @@ impl MergePedIntoVcf {
             'A' => Self::formatAllele(a),
             'B' => Self::formatAllele(b),
             '0' => Ok(Allele::NO_CALL),
-            _ => Err(format!("picard.PicardException: Illegal allele: {code}").into()),
+            _ => Err(exceptions::error(
+                "picard.PicardException",
+                format!("Illegal allele: {code}"),
+            )
+            .into()),
         }
     }
 
@@ -290,6 +310,6 @@ impl MergePedIntoVcf {
         } else {
             Allele::create(text, false)
         };
-        Ok(result.map_err(|e| format!("{}: {e}", e.className()))?)
+        Ok(result?)
     }
 }

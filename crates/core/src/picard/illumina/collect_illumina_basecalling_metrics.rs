@@ -4,54 +4,28 @@
 use super::{
     illumina_basecalling_metrics::IlluminaBasecallingMetrics,
     parser::{
-        cluster_data::ClusterData,
-        illumina_data_provider_factory::IlluminaDataProviderFactory,
-        illumina_data_type::IlluminaDataType,
-        read_structure::ReadStructure,
-        readers::{
-            bcl_quality_evaluation_strategy::BclQualityEvaluationStrategy, cbcl_reader::CbclFailure,
-        },
+        cluster_data::ClusterData, illumina_data_provider_factory::IlluminaDataProviderFactory,
+        illumina_data_type::IlluminaDataType, read_structure::ReadStructure,
+        readers::bcl_quality_evaluation_strategy::BclQualityEvaluationStrategy,
     },
 };
+use crate::helpers::exceptions;
+use crate::helpers::exceptions::{caused, picard_error};
 use crate::picard::{
-    cmdline::command_line_program::NativeResult,
-    metrics::multilevel_metrics::MetricBean,
-    util::tabbed_text_file_with_header_parser::{HeaderError, TabbedTextFileWithHeaderParser},
+    cmdline::command_line_program::NativeResult, metrics::multilevel_metrics::MetricBean,
+    util::tabbed_text_file_with_header_parser::TabbedTextFileWithHeaderParser,
 };
 use ruhtsjdk::htsjdk::samtools::{
     metrics::MetricsFile,
     util::{Histogram, IOUtil},
 };
+use rupicard_jdk::java::{
+    lang::{double::parseDouble, j_str::JStr},
+    text::decimal_format::{self, with_pattern},
+};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const BARCODE_NAME_COLUMN: &str = "barcode_name";
 const BARCODE_SEQUENCE_COLUMN_NAME_STUB: &str = "barcode_sequence_";
-fn reader_error(e: CbclFailure) -> Box<dyn std::error::Error> {
-    match e {
-        CbclFailure::Java(e) => e.into(),
-        CbclFailure::Unsupported(e) => e.into(),
-    }
-}
-fn sheet_error(e: HeaderError) -> Box<dyn std::error::Error> {
-    if let HeaderError::Parser(crate::picard::util::abstract_input_parser::ParseError::Wide {
-        width,
-        ..
-    }) = &e
-    {
-        return format!("picard.PicardException: {e}\nCaused by: java.lang.ArrayIndexOutOfBoundsException: Index {width} out of bounds for length {width}").into();
-    }
-    let class = match e {
-        HeaderError::Parser(_) | HeaderError::PicardException(_) => "picard.PicardException",
-        HeaderError::NoSuchElementException(_) => "java.util.NoSuchElementException",
-        HeaderError::NullPointerException => "java.lang.NullPointerException",
-        HeaderError::ArrayIndexOutOfBoundsException { .. } => {
-            "java.lang.ArrayIndexOutOfBoundsException"
-        }
-        HeaderError::NumberFormatException(_) => "java.lang.NumberFormatException",
-        HeaderError::UnsupportedOperationException => "java.lang.UnsupportedOperationException",
-        HeaderError::ConcurrentModificationException => "java.util.ConcurrentModificationException",
-    };
-    format!("{class}: {e}").into()
-}
 #[derive(Default)]
 pub struct CollectIlluminaBasecallingMetrics {
     pub basecalls_dir: Option<String>,
@@ -71,13 +45,20 @@ impl CollectIlluminaBasecallingMetrics {
     }
     pub fn doWork(&mut self) -> NativeResult<i32> {
         let base = self.basecalls_dir.as_deref().map(Path::new);
-        IOUtil::assertDirectoryIsReadableNullable(base)
-            .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
-        let base = base
-            .ok_or("java.lang.IllegalArgumentException: Cannot check readability of null file.")?;
-        let lane = || {
-            self.lane.ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because "this.LANE" is null"#)
-        };
+        IOUtil::assertDirectoryIsReadableNullable(base)?;
+        let base = base.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.IllegalArgumentException",
+                "Cannot check readability of null file.",
+            )
+        })?;
+        let lane =
+            || {
+                self.lane.ok_or_else(|| exceptions::error(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "java.lang.Integer.intValue()" because "this.LANE" is null"#,
+            ))
+            };
         let output = self.output.get_or_insert_with(|| {
             base.join(format!(
                 "LANE{}_basecalling_metrics",
@@ -87,36 +68,30 @@ impl CollectIlluminaBasecallingMetrics {
             .to_string_lossy()
             .into_owned()
         });
-        IOUtil::assertFileIsWritable(output.as_str())
-            .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
+        IOUtil::assertFileIsWritable(output.as_str())?;
         let read = ReadStructure::parse(self.read_structure.as_deref())?;
         let strategy = Arc::new(BclQualityEvaluationStrategy::new(
             BclQualityEvaluationStrategy::ILLUMINA_ALLEGED_MINIMUM_QUALITY,
         ));
         let mut requested = vec![Some(IlluminaDataType::Position), Some(IlluminaDataType::PF)];
         let factory = if let Some(input) = self.input.as_deref() {
-            IOUtil::assertFileIsReadable(input)
-                .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
-            let parser = TabbedTextFileWithHeaderParser::file(input).map_err(sheet_error)?;
-            let iter = parser.iterator().map_err(sheet_error)?;
-            while iter.hasNext().map_err(sheet_error)? {
-                let row = iter.next().map_err(sheet_error)?;
-                let name = row.getField(BARCODE_NAME_COLUMN).map_err(sheet_error)?;
+            IOUtil::assertFileIsReadable(input)?;
+            let parser = TabbedTextFileWithHeaderParser::file(input)?;
+            let iter = parser.iterator()?;
+            while iter.hasNext()? {
+                let row = iter.next()?;
+                let name = row.getField(BARCODE_NAME_COLUMN)?;
                 let mut barcode = String::new();
                 for i in 1..=read.sample_barcodes.length() {
                     let label = format!("{BARCODE_SEQUENCE_COLUMN_NAME_STUB}{i}");
-                    barcode.push_str(
-                        row.getField(label.as_str())
-                            .map_err(sheet_error)?
-                            .unwrap_or("null"),
-                    );
+                    barcode.push_str(row.getField(label.as_str())?.unwrap_or("null"));
                     // Picard records the first non-empty prefix even when a second index follows.
                     if self.barcode_length == 0 {
                         self.barcode_length = barcode.encode_utf16().count();
                     }
                 }
                 if !barcode.is_empty() {
-                    let value=self.lane.ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because "laneNumber" is null"#)?;
+                    let value=self.lane.ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "java.lang.Integer.intValue()" because "laneNumber" is null"#))?;
                     let counts = IlluminaMetricCounts::new(Some(&barcode), name, value);
                     self.barcode_to_metric_counts.insert(barcode, counts);
                 }
@@ -147,24 +122,25 @@ impl CollectIlluminaBasecallingMetrics {
         Ok(0)
     }
     fn setupDataProvider(&mut self, factory: &IlluminaDataProviderFactory) -> NativeResult<()> {
-        for tile in factory.getAvailableTiles() {
-            let mut provider = factory
-                .makeDataProviderForTile(tile)
-                .map_err(reader_error)?;
-            while provider.hasNext().map_err(reader_error)? {
-                let cluster = provider.next().map_err(reader_error)?;
-                self.addCluster(cluster.as_ref())?;
+        for &tile in factory.getAvailableTiles() {
+            let mut provider = factory.makeDataProviderForTile(tile)?;
+            while provider.hasNext()? {
+                self.addCluster(&provider.next()?)?;
             }
             provider.close()?;
         }
         Ok(())
     }
-    fn addCluster(&mut self, cluster: Option<&ClusterData>) -> NativeResult<()> {
-        let cluster=cluster.ok_or(r#"java.lang.NullPointerException: Cannot invoke "picard.illumina.parser.ClusterData.getMatchedBarcode()" because "cluster" is null"#)?;
+    fn addCluster(&mut self, cluster: &ClusterData) -> NativeResult<()> {
         let barcode = cluster
             .get_matched_barcode()
             .unwrap_or(&self.unmatched_barcode);
-        let value=self.lane.ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because "laneNumber" is null"#)?;
+        let value = self.lane.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "java.lang.Integer.intValue()" because "laneNumber" is null"#,
+            )
+        })?;
         let map = &mut self.barcode_to_metric_counts;
         let counts = match map.get_mut(barcode) {
             Some(v) => v,
@@ -172,7 +148,7 @@ impl CollectIlluminaBasecallingMetrics {
                 .entry(barcode.to_owned())
                 .or_insert_with(|| IlluminaMetricCounts::new(Some(barcode), None, value)),
         };
-        let pf=cluster.is_pf().ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()" because the return value of "picard.illumina.parser.ClusterData.isPf()" is null"#)?;
+        let pf=cluster.is_pf().ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "java.lang.Boolean.booleanValue()" because the return value of "picard.illumina.parser.ClusterData.isPf()" is null"#))?;
         counts.incrementClusterCount(cluster.get_tile(), pf);
         Ok(())
     }
@@ -211,8 +187,11 @@ impl CollectIlluminaBasecallingMetrics {
             Ok(())
         })();
         result.map_err(|e| {
-            format!("picard.PicardException: Error writing output file {output}\nCaused by: {e}")
-                .into()
+            caused(
+                picard_error(format!("Error writing output file {output}")),
+                e,
+            )
+            .into()
         })
     }
 }
@@ -250,8 +229,9 @@ impl IlluminaMetricCounts {
             ((if x - lo >= 0.5 { lo + 1. } else { lo }) as i64) as f64
         }
         fn percent(x: f64) -> NativeResult<f64> {
-            // DecimalFormat("#.##") rounds to nearest even, followed by Double.valueOf.
-            Ok(format!("{:.2}", x * 100.).parse::<f64>()?)
+            // An infinite value gives "∞", which Double.valueOf refuses as in Java.
+            let text = decimal_format::format(&with_pattern("#.##"), x * 100.);
+            Ok(parseDouble(&JStr::from(text.as_str()))?)
         }
         let m = &mut self.metrics;
         let mean = self.all.getMeanBinSize();

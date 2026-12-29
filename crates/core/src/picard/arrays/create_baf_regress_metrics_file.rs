@@ -2,12 +2,17 @@
 // Copyright (c) 2020 The Broad Institute. See licenses/picard-LICENSE.txt.
 
 use super::baf_regress_metrics::BafRegressMetrics;
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{
+    exceptions::caused,
+    exceptions::{self, picard_error},
+};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
     metrics::{Header, MetricsFile},
     util::{BufferedLineReader, FormatUtil, FormatValue, IOUtil},
 };
-use rupicard_jdk::java::lang::{double::parseDouble, integer::parseInt, j_str::JStr};
+use rupicard_jdk::java::lang::{double::parseDouble, integer::parseInt, j_str::JStr, math};
 use std::{
     fs::File,
     io::{self, BufWriter, Write},
@@ -25,18 +30,25 @@ impl CreateBafRegressMetricsFile {
     pub fn doWork(input: &str, output: &str, headers: &MetricsFile<i32>) -> NativeResult<i32> {
         let output = check_paths(input, output, Self::FILE_EXTENSION)?;
         let read_error = |e: io::Error| {
-            format!(
-                "picard.PicardException: Error parsing bafRegress Output\nCaused by: java.io.IOException: {e}"
+            caused(
+                picard_error("Error parsing bafRegress Output"),
+                exceptions::error("java.io.IOException", e.to_string()),
             )
         };
         let mut reader = BufferedLineReader::new(File::open(input).map_err(read_error)?);
-        let header = reader.readLine().map_err(read_error)?.ok_or(
-            "java.lang.NullPointerException: Cannot invoke \"String.equals(Object)\" because \"line\" is null"
-        )?;
+        let header = reader.readLine().map_err(read_error)?.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"String.equals(Object)\" because \"line\" is null",
+            )
+        })?;
         if header != HEADER {
-            return Err(format!(
-                "picard.PicardException: Unrecognized header line: '{header}' in {}",
-                std::env::current_dir()?.join(input).display()
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!(
+                    "Unrecognized header line: '{header}' in {}",
+                    absolute_path(input.as_ref()).display()
+                ),
             )
             .into());
         }
@@ -50,10 +62,12 @@ impl CreateBafRegressMetricsFile {
                 entries.insert(0, "");
             }
             let [sample, estimate, stderr, tval, pval, rate, nhom] = entries.as_slice() else {
-                return Err(format!(
-                    "picard.PicardException: Error parsing bafRegress Output\nCaused by: java.io.IOException: Invalid number of entries ({}) in line: {line}",
+                let cause = format!(
+                    "Invalid number of entries ({}) in line: {line}",
                     entries.len()
-                ).into());
+                );
+                let cause = exceptions::error("java.io.IOException", cause);
+                return Err(caused(picard_error("Error parsing bafRegress Output"), cause).into());
             };
             let estimate = double(estimate)?;
             let stderr = double(stderr)?;
@@ -66,7 +80,7 @@ impl CreateBafRegressMetricsFile {
                 TVAL: tval,
                 PVAL: pval,
                 // Math.log10 accepts signed zero, negative inputs and NaN.
-                LOG10_PVAL: pval.log10(),
+                LOG10_PVAL: math::log10(pval),
                 CALL_RATE: double(rate)?,
                 NHOM: integer(nhom)?,
             });
@@ -84,7 +98,7 @@ impl CreateBafRegressMetricsFile {
 
 // These two array commands share the FileReader and numeric conventions.
 pub(super) fn check_paths(input: &str, prefix: &str, extension: &str) -> NativeResult<String> {
-    IOUtil::assertFileIsReadable(input).map_err(|e| format!("{}: {e}", e.className()))?;
+    IOUtil::assertFileIsReadable(input)?;
     // java.io.File removes trailing separators except on the root itself.
     let trimmed = prefix.trim_end_matches('/');
     let basename = if !prefix.is_empty() && trimmed.is_empty() {
@@ -93,7 +107,7 @@ pub(super) fn check_paths(input: &str, prefix: &str, extension: &str) -> NativeR
         trimmed
     };
     let output = format!("{basename}.{extension}");
-    IOUtil::assertFileIsWritable(&output).map_err(|e| format!("{}: {e}", e.className()))?;
+    IOUtil::assertFileIsWritable(&output)?;
     Ok(output)
 }
 
@@ -131,10 +145,10 @@ pub(super) fn write_rows<const N: usize>(
 ) -> NativeResult<()> {
     type Report = MetricsFile<i32>;
     let file = File::create(path).map_err(|_| {
-        let absolute = std::env::current_dir().unwrap_or_default().join(path);
-        format!(
-            "htsjdk.samtools.SAMException: Could not write metrics to file: {}",
-            absolute.display()
+        let absolute = absolute_path(path.as_ref());
+        exceptions::error(
+            "htsjdk.samtools.SAMException",
+            format!("Could not write metrics to file: {}", absolute.display()),
         )
     })?;
     let mut writer = BufWriter::new(file);
@@ -169,6 +183,11 @@ pub(super) fn write_rows<const N: usize>(
         writer.write_all(b"\n\n")?;
         writer.flush()
     };
-    write().map_err(|_| "htsjdk.samtools.SAMException: Could not write metrics file.")?;
+    write().map_err(|_| {
+        exceptions::error(
+            "htsjdk.samtools.SAMException",
+            "Could not write metrics file.",
+        )
+    })?;
     Ok(())
 }

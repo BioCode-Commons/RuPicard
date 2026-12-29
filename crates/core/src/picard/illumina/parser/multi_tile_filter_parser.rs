@@ -9,17 +9,18 @@ use super::{
     readers::filter_file_reader::FilterFileReader,
     tile_index::TileIndex,
 };
+use crate::helpers::exceptions::Outcome;
 use rupicard_jdk::java::lang::throwable::JResult;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-pub type MultiTileFilterParser<'a> = MultiTileParser<'a, FilterInput>;
+pub type MultiTileFilterParser = MultiTileParser<FilterInput>;
 
 pub struct FilterInput(FilterFileReader);
 
-impl<'a> MultiTileFilterParser<'a> {
+impl MultiTileFilterParser {
     pub fn new(
-        tileIndex: Option<&'a TileIndex>,
-        requestedTiles: Option<&'a [Option<i32>]>,
+        tileIndex: Option<Arc<TileIndex>>,
+        requestedTiles: Option<&[Option<i32>]>,
         filterFile: Option<&Path>,
     ) -> JResult<Self> {
         Self::fromIndex(tileIndex, requestedTiles, &[IlluminaDataType::PF], |_| {
@@ -31,8 +32,8 @@ impl<'a> MultiTileFilterParser<'a> {
 impl MultiTileReader for FilterInput {
     type Data = FilterRecord;
 
-    fn readNext(parser: &mut MultiTileFilterParser<'_>) -> JResult<FilterRecord> {
-        parser.reader.0.next().map(FilterRecord)
+    fn readNext(parser: &mut MultiTileFilterParser) -> Outcome<FilterRecord> {
+        Ok(FilterRecord(parser.reader.0.next()?))
     }
 
     fn skipRecords(&mut self, numToSkip: i32) -> JResult<()> {

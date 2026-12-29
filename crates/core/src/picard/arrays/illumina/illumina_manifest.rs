@@ -4,12 +4,10 @@ use super::{
     build37_extended_illumina_manifest::EXTENDED,
     illumina_manifest_record::{ColumnMap, Fields, IlluminaManifestRecord},
 };
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::{
     cmdline::command_line_program::NativeResult,
-    util::{
-        abstract_input_parser::ParseError, basic_input_parser::BasicInputParser,
-        csv_input_parser::CsvInputParser,
-    },
+    util::{basic_input_parser::BasicInputParser, csv_input_parser::CsvInputParser},
 };
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use rupicard_jdk::java::lang::{integer::parseInt, j_str::JStr};
@@ -47,14 +45,6 @@ const COLUMNS: &[&str] = &[
 ];
 
 pub(super) type Parser = Rc<RefCell<Option<BasicInputParser>>>;
-pub(super) fn parser_error(error: ParseError) -> Box<dyn std::error::Error> {
-    match error {
-        ParseError::Exhausted => "java.util.NoSuchElementException".into(),
-        ParseError::Remove => format!("java.lang.UnsupportedOperationException: {error}").into(),
-        ParseError::Wide{width,..} => format!("picard.PicardException: {error}\nCaused by: java.lang.ArrayIndexOutOfBoundsException: Index {width} out of bounds for length {width}").into(),
-        _=>format!("picard.PicardException: {error}").into(),
-    }
-}
 pub(super) fn borrow_parser(parser: &Parser) -> RefMut<'_, BasicInputParser> {
     RefMut::map(parser.borrow_mut(), |p| {
         p.as_mut().expect("initialized manifest parser")
@@ -129,7 +119,7 @@ impl IlluminaManifest {
         Self::open(file.as_ref(), Some(assays), false)
     }
     pub(super) fn open(file: &Path, assays: Option<i32>, extended: bool) -> NativeResult<Self> {
-        IOUtil::assertFileIsReadable(file).map_err(|e| format!("{}: {e}", e.className()))?;
+        IOUtil::assertFileIsReadable(file)?;
         let mut m = Self {
             file: file.into(),
             header: vec![],
@@ -154,9 +144,7 @@ impl IlluminaManifest {
         Self::advanceDataStream(&mut input, "[Assay]")?;
         let line = Self::readLineFromStream(&mut input)?;
         self.validateManifestRecordHeader(&line)?;
-        self.setManifestFileParser(
-            CsvInputParser::streams(false, vec![Box::new(input)]).map_err(parser_error)?,
-        );
+        self.setManifestFileParser(CsvInputParser::streams(false, vec![Box::new(input)])?);
         Ok(())
     }
     pub fn iterator(&self) -> ManifestIterator {
@@ -171,13 +159,32 @@ impl IlluminaManifest {
         }
     }
     fn readHeader(&mut self) -> NativeResult<()> {
-        let mut parser = CsvInputParser::streams(false, vec![Box::new(File::open(&self.file)?)])
-            .map_err(parser_error)?;
-        while parser.has_next().map_err(parser_error)? {
-            let row = parser.next_fields().map_err(parser_error)?;
-            let tag=row.first().ok_or("java.lang.ArrayIndexOutOfBoundsException: Index 0 out of bounds for length 0")?.as_deref().ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.trim()" because "row[0]" is null"#)?.trim_matches(|c|c<=' ');
+        let mut parser = CsvInputParser::streams(false, vec![Box::new(File::open(&self.file)?)])?;
+        while parser.has_next()? {
+            let row = parser.next_fields()?;
+            let tag = row
+                .first()
+                .ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        "Index 0 out of bounds for length 0",
+                    )
+                })?
+                .as_deref()
+                .ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.NullPointerException",
+                        r#"Cannot invoke "String.trim()" because "row[0]" is null"#,
+                    )
+                })?
+                .trim_matches(|c| c <= ' ');
             let field = || {
-                row.get(1).cloned().ok_or_else(||format!("java.lang.ArrayIndexOutOfBoundsException: Index 1 out of bounds for length {}",row.len()))
+                row.get(1).cloned().ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        format!("Index 1 out of bounds for length {}", row.len()),
+                    )
+                })
             };
             let stop = tag == "Loci Count";
             match tag {
@@ -212,18 +219,21 @@ impl IlluminaManifest {
         let mut map = ColumnMap::new();
         for (i, col) in columns.iter().enumerate() {
             if !valid.contains(&col.as_str()) {
-                return Err(format!(
-                    "picard.PicardException: Unrecognized Column '{col}' in Manifest file: {}",
-                    self.file.display()
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!(
+                        "Unrecognized Column '{col}' in Manifest file: {}",
+                        self.file.display()
+                    ),
                 )
                 .into());
             }
             map.insert(col.clone(), i as i32);
         }
         if !map.contains_key("RefStrand") {
-            eprintln!(
-                "WARNING\tIlluminaManifest\tIllumina Manifest does not contain 'RefStrand' - we will attempt to calculate it"
-            );
+            lifecycle::log("IlluminaManifest").warn([
+                "Illumina Manifest does not contain 'RefStrand' - we will attempt to calculate it",
+            ]);
         }
         self.columns = columns;
         self.lookup = Rc::new(map);
@@ -240,7 +250,9 @@ impl IlluminaManifest {
         let mut bytes = vec![];
         stream.read_until(b'\n', &mut bytes)?;
         if bytes.pop() != Some(b'\n') {
-            return Err("picard.PicardException: Unexpected end of file".into());
+            return Err(
+                exceptions::error("picard.PicardException", "Unexpected end of file").into(),
+            );
         }
         Ok(bytes.into_iter().map(char::from).collect())
     }
@@ -300,11 +312,7 @@ impl ManifestIterator {
     pub fn hasNext(&mut self) -> NativeResult<bool> {
         if self.first {
             self.first = false;
-            self.line = Some(
-                borrow_parser(&self.parser)
-                    .next_fields()
-                    .map_err(parser_error)?,
-            );
+            self.line = Some(borrow_parser(&self.parser).next_fields()?);
         }
         Ok(self.count < self.assays
             && IlluminaManifestRecord::isValidManifestRecordLine(self.width, self.line.as_deref())?)
@@ -315,8 +323,8 @@ impl ManifestIterator {
         let index = self.count;
         self.count = self.count.wrapping_add(1);
         let mut parser = borrow_parser(&self.parser);
-        let next = if parser.has_next().map_err(parser_error)? {
-            Some(parser.next_fields().map_err(parser_error)?)
+        let next = if parser.has_next()? {
+            Some(parser.next_fields()?)
         } else {
             None
         };
@@ -326,8 +334,5 @@ impl ManifestIterator {
             current.map(|f| Rc::new(RefCell::new(f))),
             index,
         )
-    }
-    pub fn remove(&self) -> NativeResult<()> {
-        Err("java.lang.UnsupportedOperationException: remove".into())
     }
 }

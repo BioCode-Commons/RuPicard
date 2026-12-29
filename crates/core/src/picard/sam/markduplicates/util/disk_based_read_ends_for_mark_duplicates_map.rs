@@ -3,14 +3,15 @@
 use super::{
     read_ends_for_mark_duplicates::ReadEndsForMarkDuplicates,
     read_ends_for_mark_duplicates_codec::{
-        ReadEndsForMarkDuplicatesCodec as PlainCodec, missing_stream,
+        ReadEndsForMarkDuplicatesCodec as PlainCodec, caused_by_stream,
     },
     read_ends_for_mark_duplicates_map::ReadEndsForMarkDuplicatesMap,
     read_ends_for_mark_duplicates_with_barcodes::ReadEndsForMarkDuplicatesWithBarcodes,
     read_ends_for_mark_duplicates_with_barcodes_codec::ReadEndsForMarkDuplicatesWithBarcodesCodec as BarcodeCodec,
 };
+use crate::helpers::exceptions::{Outcome, null, picard_error};
 use ruhtsjdk::htsjdk::samtools::{CoordinateSortedPairInfoMap, PairInfoCodec, PairInfoMapError};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::{JavaException, ThrowableRef};
 use std::io::{self, Read, Write};
 
 /// A resident record keeps its runtime type. The configured codec determines
@@ -27,7 +28,7 @@ pub struct DiskBasedReadEndsForMarkDuplicatesMap {
 }
 
 impl DiskBasedReadEndsForMarkDuplicatesMap {
-    pub fn new<'a>(max_open_files: i32, codec: impl Into<EndCodec<'a>>) -> JResult<Self> {
+    pub fn new<'a>(max_open_files: i32, codec: impl Into<EndCodec<'a>>) -> Outcome<Self> {
         let settings = match codec.into() {
             EndCodec::Plain(c) => SpillCodec {
                 barcoded: false,
@@ -54,13 +55,14 @@ impl DiskBasedReadEndsForMarkDuplicatesMap {
         &mut self,
         mate_sequence_index: i32,
         key: &String,
-    ) -> JResult<Option<Record>> {
+    ) -> Outcome<Option<Record>> {
         // Java compares the initial sentinel before allocating its resident map.
         // After the first load, -2 behaves like an ordinary sequence index.
         if !self.initialized && mate_sequence_index == -2 {
-            return Err(missing_stream(
+            return Err(null(
                 r#"Cannot invoke "java.util.Map.remove(Object)" because "this.mapInRam" is null"#,
-            ));
+            )
+            .into());
         }
         self.initialized = true;
         let result = self.pair_info_map.remove(mate_sequence_index, key);
@@ -80,15 +82,16 @@ impl DiskBasedReadEndsForMarkDuplicatesMap {
 
 #[allow(non_snake_case)]
 impl ReadEndsForMarkDuplicatesMap<Record> for DiskBasedReadEndsForMarkDuplicatesMap {
-    fn remove(&mut self, mate_sequence_index: i32, key: &str) -> JResult<Option<Record>> {
+    fn remove(&mut self, mate_sequence_index: i32, key: &str) -> Outcome<Option<Record>> {
         self.remove_prepared(mate_sequence_index, &key.to_owned())
     }
 
-    fn put(&mut self, mate_sequence_index: i32, key: String, read_ends: Record) -> JResult<()> {
+    fn put(&mut self, mate_sequence_index: i32, key: String, read_ends: Record) -> Outcome<()> {
         if !self.initialized && mate_sequence_index == -2 {
-            return Err(missing_stream(
+            return Err(null(
                 r#"Cannot invoke "java.util.Map.containsKey(Object)" because "this.mapInRam" is null"#,
-            ));
+            )
+            .into());
         }
         // Modified UTF-8 uses at most twice as many bytes as UTF-8.
         // Only report a length error after the map actually tries to spill.
@@ -116,23 +119,25 @@ fn no_stream(error: &PairInfoMapError) -> bool {
     matches!(error, PairInfoMapError::IllegalState(s) if s == "No open file available for pair information")
 }
 
-fn map_error(error: PairInfoMapError) -> JavaException {
+fn map_error(error: PairInfoMapError) -> ThrowableRef {
     if let PairInfoMapError::Io(e) = &error
-        && let Some(cause) = e.get_ref().and_then(|e| e.downcast_ref::<JavaException>())
+        && let Some(cause) = e.get_ref().and_then(|e| e.downcast_ref::<ThrowableRef>())
     {
         return cause.clone();
     }
     // Java constructs a DataOutputStream around the null stream returned
     // by the zero-capacity cache, and fails on the first writeUTF.
     if no_stream(&error) {
-        return missing_stream(
+        return null(
             r#"Cannot invoke "java.io.OutputStream.write(byte[], int, int)" because "this.out" is null"#,
-        );
+        )
+        .into();
     }
     JavaException {
         class: error.className(),
         message: error.getMessage().map(Into::into),
     }
+    .into()
 }
 
 pub enum EndCodec<'a> {
@@ -156,18 +161,14 @@ pub struct Codec<'a> {
     ends: EndCodec<'a>,
 }
 
-fn loading_error(_: io::Error) -> JavaException {
-    JavaException {
-        class: "picard.PicardException",
-        message: Some("Error loading ReadEndsForMarkDuplicatesMap from disk".into()),
-    }
+fn loading_error(cause: io::Error) -> ThrowableRef {
+    let exception = picard_error("Error loading ReadEndsForMarkDuplicatesMap from disk");
+    caused_by_stream(exception, cause)
 }
 
-fn spilling_error(_: io::Error) -> JavaException {
-    JavaException {
-        class: "picard.PicardException",
-        message: Some("Error spilling ReadEndsForMarkDuplicatesMap to disk.".into()),
-    }
+fn spilling_error(cause: io::Error) -> ThrowableRef {
+    let exception = picard_error("Error spilling ReadEndsForMarkDuplicatesMap to disk.");
+    caused_by_stream(exception, cause)
 }
 
 #[allow(non_snake_case)]
@@ -191,47 +192,38 @@ impl<'a> Codec<'a> {
         self.base().setOutputStream(output);
     }
 
-    fn input(&mut self) -> JResult<&mut (dyn Read + 'a)> {
-        self.base().getInputStream().ok_or_else(|| missing_stream(
+    fn input(&mut self) -> Outcome<&mut (dyn Read + 'a)> {
+        let stream = self.base().getInputStream();
+        stream.ok_or_else(|| null(
             r#"Cannot invoke "java.io.DataInputStream.readUTF()" because the return value of "picard.sam.markduplicates.util.ReadEndsForMarkDuplicatesCodec.getInputStream()" is null"#,
-        ))
+        ).into())
     }
 
-    fn output(&mut self) -> JResult<&mut (dyn Write + 'a)> {
-        self.base().getOutputStream().ok_or_else(|| missing_stream(
+    fn output(&mut self) -> Outcome<&mut (dyn Write + 'a)> {
+        let stream = self.base().getOutputStream();
+        stream.ok_or_else(|| null(
             r#"Cannot invoke "java.io.DataOutputStream.writeUTF(String)" because the return value of "picard.sam.markduplicates.util.ReadEndsForMarkDuplicatesCodec.getOutputStream()" is null"#,
-        ))
+        ).into())
     }
 
-    pub fn decode(&mut self) -> JResult<(String, Option<Record>)> {
+    pub fn decode(&mut self) -> Outcome<(String, Option<Record>)> {
         let key = read_utf(self.input()?).map_err(loading_error)?;
         Ok((key, self.read_record()?))
     }
 
-    pub fn encode(&mut self, key: &str, read_ends: &Record) -> JResult<()> {
+    pub fn encode(&mut self, key: &str, read_ends: &Record) -> Outcome<()> {
         write_utf(self.output()?, key).map_err(spilling_error)?;
         self.write_record(read_ends)
     }
 
-    /// Preserve arbitrary Java strings, including unpaired UTF-16 surrogates.
-    pub fn decode_units(&mut self) -> JResult<(Vec<u16>, Option<Record>)> {
-        let key = read_utf_units(self.input()?).map_err(loading_error)?;
-        Ok((key, self.read_record()?))
-    }
-
-    pub fn encode_units(&mut self, key: &[u16], read_ends: &Record) -> JResult<()> {
-        write_utf_units(self.output()?, key).map_err(spilling_error)?;
-        self.write_record(read_ends)
-    }
-
-    fn read_record(&mut self) -> JResult<Option<Record>> {
+    fn read_record(&mut self) -> Outcome<Option<Record>> {
         match &mut self.ends {
             EndCodec::Plain(c) => Ok(c.decode()?.map(Record::Plain)),
             EndCodec::Barcoded(c) => Ok(c.decode()?.map(Record::Barcoded)),
         }
     }
 
-    fn write_record(&mut self, value: &Record) -> JResult<()> {
+    fn write_record(&mut self, value: &Record) -> Outcome<()> {
         match (&mut self.ends, value) {
             (EndCodec::Plain(c), Record::Plain(v)) => c.encode(v),
             (EndCodec::Plain(c), Record::Barcoded(v)) => c.encode(&v.read),
@@ -279,14 +271,11 @@ impl PairInfoCodec<String, Option<Record>> for SpillCodec {
         write_utf(output, key)
             .map_err(spilling_error)
             .map_err(io::Error::other)?;
-        Err(io::Error::other(if self.barcoded {
-            JavaException {
-                class: "picard.PicardException",
-                message: Some("Read was not a ReadEndsForMarkDuplicatesWithBarcodes".into()),
-            }
+        Err(io::Error::other(ThrowableRef::from(if self.barcoded {
+            picard_error("Read was not a ReadEndsForMarkDuplicatesWithBarcodes")
         } else {
-            missing_stream(r#"Cannot read field "score" because "read" is null"#)
-        }))
+            null(r#"Cannot read field "score" because "read" is null"#)
+        })))
     }
 
     fn decode(&mut self, input: &mut dyn Read) -> io::Result<(String, Option<Record>)> {
@@ -298,10 +287,10 @@ impl PairInfoCodec<String, Option<Record>> for SpillCodec {
 
 // DataOutputStream.writeUTF counts modified UTF-8 bytes, encoding each UTF-16
 // code unit independently. Java checks the full length before writing a prefix.
-fn write_key(out: &mut dyn Write, units: impl Iterator<Item = u16>) -> io::Result<()> {
-    let mut buf = Vec::with_capacity(2 + units.size_hint().0.min(65535));
+fn write_utf(out: &mut dyn Write, key: &str) -> io::Result<()> {
+    let mut buf = Vec::with_capacity(2 + key.len().min(65535));
     buf.extend_from_slice(&[0, 0]);
-    for c in units {
+    for c in key.encode_utf16() {
         match c {
             1..=127 => buf.push(c as u8),
             0..=2047 => buf.extend_from_slice(&[0xc0 | (c >> 6) as u8, 0x80 | (c as u8 & 63)]),
@@ -321,14 +310,6 @@ fn write_key(out: &mut dyn Write, units: impl Iterator<Item = u16>) -> io::Resul
     let len = (buf.len() - 2) as u16;
     buf[..2].copy_from_slice(&len.to_be_bytes());
     out.write_all(&buf)
-}
-
-fn write_utf(out: &mut dyn Write, key: &str) -> io::Result<()> {
-    write_key(out, key.encode_utf16())
-}
-
-fn write_utf_units(out: &mut dyn Write, key: &[u16]) -> io::Result<()> {
-    write_key(out, key.iter().copied())
 }
 
 // Read the complete payload before interpreting the first character. In
@@ -375,11 +356,31 @@ mod tests {
         write_utf(&mut buf, "\0\u{1f9ec}").unwrap();
         assert_eq!(buf, [0, 8, 192, 128, 237, 160, 190, 237, 183, 172]);
         let units = [0xd800, 0, 0xdc00];
-        write_utf_units(&mut buf, &units).unwrap();
+        buf.extend_from_slice(&[0, 8, 237, 160, 128, 192, 128, 237, 176, 128]);
         let mut input = &buf[..];
         assert_eq!(read_utf(&mut input).unwrap(), "\0\u{1f9ec}");
         assert_eq!(read_utf_units(&mut input).unwrap(), units);
         assert!(input.is_empty());
+    }
+    #[test]
+    fn a_failure_of_the_disk_is_the_cause() {
+        use crate::helpers::uncaught::describe;
+        let end = io::Error::from(io::ErrorKind::UnexpectedEof);
+        assert_eq!(
+            describe(&loading_error(end)),
+            "picard.PicardException: Error loading ReadEndsForMarkDuplicatesMap from disk\n\
+             Caused by: java.io.EOFException"
+        );
+        let full = io::Error::from_raw_os_error(28);
+        assert_eq!(
+            describe(&spilling_error(full)),
+            "picard.PicardException: Error spilling ReadEndsForMarkDuplicatesMap to disk.\n\
+             Caused by: java.io.IOException: No space left on device"
+        );
+        // An exception of the codec comes out of the map of HTSJDK as it was.
+        let codec = ThrowableRef::from(picard_error("x"));
+        let error = PairInfoMapError::Io(io::Error::other(codec));
+        assert_eq!(describe(&map_error(error)), "picard.PicardException: x");
     }
     #[test]
     fn length_is_in_bytes_and_overflow_writes_nothing() {

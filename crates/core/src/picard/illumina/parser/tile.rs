@@ -2,6 +2,7 @@
 // Copyright (c) 2014 The Broad Institute. See licenses/picard-LICENSE.txt.
 
 use super::{tile_phasing_value::TilePhasingValue, tile_template_read::TileTemplateRead};
+use crate::helpers::exceptions;
 use ruhtsjdk::htsjdk::samtools::util::CollectionUtil;
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::collections::BTreeMap;
@@ -17,10 +18,7 @@ pub struct Tile {
 }
 
 fn null_pointer() -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: None,
-    }
+    exceptions::without_message("java.lang.NullPointerException")
 }
 
 impl Tile {
@@ -84,12 +82,12 @@ impl Tile {
         // groupingBy checks every element and key before any uniqueness checks.
         for &value in values {
             let value = value.ok_or_else(null_pointer)?;
-            let read = value
-                .get_tile_template_read()
-                .ok_or_else(|| JavaException {
-                    class: "java.lang.NullPointerException",
-                    message: Some("element cannot be mapped to a null key".into()),
-                })?;
+            let read = value.get_tile_template_read().ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    "element cannot be mapped to a null key",
+                )
+            })?;
             let index = read.ordinal() as usize;
             counts[index] += 1;
             groups[index] = Some(value);
@@ -98,9 +96,8 @@ impl Tile {
             if count > 1 {
                 // Only the class names are stable in Java's object rendering.
                 let names = std::iter::repeat_n("picard.illumina.parser.TilePhasingValue", count);
-                CollectionUtil::getSoleElement(names).map_err(|message| JavaException {
-                    class: "java.lang.IllegalArgumentException",
-                    message: Some(message.into()),
+                CollectionUtil::getSoleElement(names).map_err(|message| {
+                    exceptions::error("java.lang.IllegalArgumentException", message)
                 })?;
             }
         }

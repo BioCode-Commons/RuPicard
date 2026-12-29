@@ -62,6 +62,9 @@ impl CollectHsMetrics {
     }
 }
 impl CollectTargetedMetrics for CollectHsMetrics {
+    fn className(&self) -> &'static str {
+        "CollectHsMetrics"
+    }
     fn getProbeIntervals(&self) -> NativeResult<IntervalList> {
         for f in &self.BAIT_INTERVALS {
             IOUtil::assertFileIsReadable(f)?

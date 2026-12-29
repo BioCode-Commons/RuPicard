@@ -287,6 +287,9 @@ dependencies = [
 [[package]]
 name = "commons-math"
 version = "0.1.0"
+dependencies = [
+ "rupicard-jdk",
+]
 
 [[package]]
 name = "concurrent-queue"
@@ -776,6 +779,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "java-behavior"
+version = "0.1.0"
+source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=d9abc269bdf15b56344f84e72a1a748fb6935f94#d9abc269bdf15b56344f84e72a1a748fb6935f94"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1096,12 +1104,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pxfm"
-version = "0.1.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
-
-[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1177,7 +1179,7 @@ dependencies = [
 [[package]]
 name = "ruhtsjdk"
 version = "0.1.0"
-source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=426f75a449f6fe4b7d99fc71d44314b6c2620665#426f75a449f6fe4b7d99fc71d44314b6c2620665"
+source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=d9abc269bdf15b56344f84e72a1a748fb6935f94#d9abc269bdf15b56344f84e72a1a748fb6935f94"
 dependencies = [
  "base64 0.22.1",
  "boa_engine",
@@ -1185,12 +1187,12 @@ dependencies = [
  "bzip2",
  "crc32fast",
  "flate2",
+ "java-behavior",
  "libdeflater",
  "lzma-rust2",
  "md-5",
  "memchr",
  "nix",
- "pxfm",
  "rustix",
  "serde_json",
  "sha1",
@@ -1205,9 +1207,9 @@ dependencies = [
 name = "rupicard"
 version = "0.0.0"
 dependencies = [
- "rupicard-boundary",
+ "rupicard-barclay",
  "rupicard-core",
- "rupicard-spi",
+ "rupicard-jdk",
 ]
 
 [[package]]
@@ -1216,10 +1218,6 @@ version = "0.0.0"
 dependencies = [
  "rupicard-jdk",
 ]
-
-[[package]]
-name = "rupicard-boundary"
-version = "0.0.0"
 
 [[package]]
 name = "rupicard-commons-compress"
@@ -1241,14 +1239,13 @@ dependencies = [
  "roxmltree",
  "ruhtsjdk",
  "rupicard-barclay",
- "rupicard-boundary",
  "rupicard-commons-io",
  "rupicard-commons-lang",
  "rupicard-gcs-nio",
  "rupicard-htsjdk",
  "rupicard-jdk",
- "rupicard-spi",
  "rupicard-zlib",
+ "rustix",
 ]
 
 [[package]]
@@ -1266,33 +1263,23 @@ dependencies = [
 name = "rupicard-htsjdk"
 version = "0.0.0"
 dependencies = [
- "commons-math",
  "rupicard-jdk",
 ]
 
 [[package]]
 name = "rupicard-jdk"
 version = "0.0.0"
+dependencies = [
+ "java-behavior",
+]
 
 [[package]]
 name = "rupicard-lapack"
 version = "0.1.0"
 
 [[package]]
-name = "rupicard-model"
-version = "0.0.0"
-
-[[package]]
 name = "rupicard-ojalgo"
 version = "0.1.0"
-
-[[package]]
-name = "rupicard-spi"
-version = "0.0.0"
-dependencies = [
- "commons-math",
- "rupicard-boundary",
-]
 
 [[package]]
 name = "rupicard-zlib"

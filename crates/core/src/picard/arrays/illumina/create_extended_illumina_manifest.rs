@@ -10,6 +10,13 @@ use super::{
     illumina_manifest::IlluminaManifest,
     infinium_egt_file::InfiniumEGTFile,
 };
+use crate::helpers::lifecycle;
+use crate::helpers::progress::position_logger;
+const CLASS: &str = "CreateExtendedIlluminaManifest";
+use crate::helpers::{
+    exceptions::caused,
+    exceptions::{self, picard_error},
+};
 use crate::picard::{
     cmdline::command_line_program::NativeResult,
     vcf::by_interval_list_variant_context_iterator::ByIntervalListVariantContextIterator,
@@ -22,6 +29,7 @@ use ruhtsjdk::htsjdk::{
     tribble::{TribbleException, annotation::Strand},
     variant::{utils::SAMSequenceDictionaryExtractor, vcf::VCFFileReader},
 };
+use rupicard_jdk::java::io::file::absolute;
 use rupicard_jdk::java::util::date::now_string;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -52,30 +60,14 @@ pub struct CreateExtendedIlluminaManifest<'a> {
     pub chains: &'a [String],
 }
 
-// java.io.File.getAbsolutePath preserves embedded dot components.
-fn absolute(path: &str) -> NativeResult<String> {
-    let path = if Path::new(path).is_absolute() {
-        path.to_owned()
-    } else {
-        std::env::current_dir()?.join(path).display().to_string()
-    };
-    let mut result = String::with_capacity(path.len());
-    for part in path.split('/').filter(|s| !s.is_empty()) {
-        result.push('/');
-        result.push_str(part);
-    }
-    if result.is_empty() {
-        result.push('/');
-    }
-    Ok(result)
-}
-
 fn output(path: &str) -> NativeResult<BufWriter<File>> {
-    let file=File::create(path).map_err(|e|{
- let desc=e.to_string();
- let reason=desc.split(" (os error ").next().unwrap_or(&desc);
- format!("picard.PicardException: {path} ({reason})\nCaused by: java.io.FileNotFoundException: {path} ({reason})")
- })?;
+    let file = File::create(path).map_err(|e| {
+        let text = format!("{path} ({})", exceptions::reason(&e));
+        caused(
+            picard_error(text.as_str()),
+            exceptions::error("java.io.FileNotFoundException", text.as_str()),
+        )
+    })?;
     Ok(BufWriter::new(file))
 }
 
@@ -83,7 +75,7 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
     pub fn makeReferenceArgumentCollection(file: &'a str) -> ReferenceArgumentCollection<'a> {
         ReferenceArgumentCollection(file)
     }
-    pub fn customCommandLineValidation(&self) -> NativeResult<()> {
+    pub fn customCommandLineValidation(&self) -> NativeResult<Option<Vec<String>>> {
         for path in std::iter::once(self.input)
             .chain(self.cluster)
             .chain(self.db)
@@ -95,7 +87,7 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
                     .map(String::as_str),
             )
         {
-            IOUtil::assertFileIsReadable(path).map_err(|e| format!("{}: {e}", e.className()))?;
+            IOUtil::assertFileIsReadable(path)?;
         }
         let mut errors = Vec::new();
         if self.target != Creator::BUILD_37 {
@@ -119,17 +111,14 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
                 }
             }
         }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("\n").into())
-        }
+        let errors: Vec<_> = errors.into_iter().map(str::to_owned).collect();
+        Ok((!errors.is_empty()).then_some(errors))
     }
 
     pub fn doWork(&self) -> NativeResult<i32> {
         let reference = self.reference.getReferenceFile();
         let dict = SAMSequenceDictionaryExtractor::extractDictionary(reference)
-            .map_err(|e| format!("htsjdk.samtools.SAMException: {e}"))?;
+            .map_err(exceptions::sam_exception)?;
         // Picard opens the target first and opens each supported build in argument
         // order, even when a later entry replaces the reader for the same build.
         let mut readers = BTreeMap::new();
@@ -147,40 +136,52 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
             .chain(self.bad)
             .chain(std::iter::once(self.report))
         {
-            IOUtil::assertFileIsWritable(path).map_err(|e| format!("{}: {e}", e.className()))?;
+            IOUtil::assertFileIsWritable(path)?;
         }
-        let dict = dict.ok_or("java.lang.NullPointerException: missing reference dictionary")?;
+        let dict = dict.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "missing reference dictionary",
+            )
+        })?;
         let mut sites = [
             IntervalList::withDictionary(dict.clone()),
             IntervalList::withDictionary(dict),
         ];
         let mut creator = Creator::from_readers(self.target, readers, chains);
         let mut records = Vec::new();
+        let log = lifecycle::log(CLASS);
+        let mut progress = position_logger(CLASS, 10_000, "Processed", "records");
+        log.info(["Phase 1.  First Pass through the manifest.  Build coordinate map for dupe flagging and make SNP and indel-specific interval lists for parsing dbSnp"]);
         let mut first = manifest.iterator();
         while first.hasNext()? {
+            progress.recordPosition(Some("0"), 0);
             let r = creator.createRecord(&first.next()?)?;
             if !r.isFail() {
                 let length = r.getAlleleA()?.length().max(r.getAlleleB()?.length());
-                let chr = r
-                    .getB37Chr()
-                    .ok_or("java.lang.NullPointerException: missing b37Chr")?;
-                let pos = r
-                    .getB37Pos()
-                    .ok_or("java.lang.NullPointerException: missing b37Pos")?;
+                let chr = r.getB37Chr().ok_or_else(|| {
+                    exceptions::error("java.lang.NullPointerException", "missing b37Chr")
+                })?;
+                let pos = r.getB37Pos().ok_or_else(|| {
+                    exceptions::error("java.lang.NullPointerException", "missing b37Pos")
+                })?;
                 sites[usize::from(!r.isSnp())]
                     .add(Interval::new(chr, pos, pos.wrapping_add(length)))
-                    .map_err(|e| format!("java.lang.IllegalArgumentException: {e}"))?;
+                    .map_err(|e| {
+                        exceptions::error("java.lang.IllegalArgumentException", e.to_string())
+                    })?;
             }
             records.push(r);
         }
         for list in &mut sites {
-            list.sort();
+            list.sort().map_err(exceptions::illegal_argument)?;
         }
+        log.info(["Phase 2.  Parse dbSnpVCF and build SNP and indel-specific locus to rsId maps"]);
         let rs = if let Some(db) = self.db {
-            [
-                Self::generateLocusToRsidMap(db, &sites[0])?,
-                Self::generateLocusToRsidMap(db, &sites[1])?,
-            ]
+            log.info(["SNP-specific"]);
+            let snps = Self::generateLocusToRsidMap(db, &sites[0])?;
+            log.info(["indel-specific"]);
+            [snps, Self::generateLocusToRsidMap(db, &sites[1])?]
         } else {
             [HashMap::new(), HashMap::new()]
         };
@@ -192,7 +193,10 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
         let mut stats = ManifestStatistics::new(self.target);
         let result = (|| -> NativeResult<()> {
             self.writeExtendedIlluminaManifestHeaders(&manifest, &mut out)?;
+            log.info(["Phase 3.  Generate the Extended Illumina Manifest"]);
+            let mut progress = position_logger(CLASS, 10_000, "Processed", "records");
             for r in &mut records {
+                progress.recordPosition(Some("0"), 0);
                 // Picard queries the unshifted source locus even after a successful liftover.
                 let locus = format!("{}.{}", r.getChr()?, r.getPosition());
                 r.setRsId(rs[usize::from(!r.isSnp())].get(&locus).cloned());
@@ -223,13 +227,16 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
         let mut s = format!(
             "CreateExtendedIlluminaManifest (version: 2.0) Report For: {name}\nGenerated on: {}\nUsing Illumina Manifest: {}\n",
             now_string(),
-            absolute(self.input)?
+            absolute(Path::new(self.input))?
         );
         if self.duplicates {
             s.push_str("Duplicates were flagged\n");
         }
         if let Some(path) = self.cluster {
-            s.push_str(&format!("Using Illumina EGT: {}\n", absolute(path)?));
+            s.push_str(&format!(
+                "Using Illumina EGT: {}\n",
+                absolute(Path::new(path))?
+            ));
         }
         s.push('\n');
         let inferred = !creator.isRefStrandDefinedInManifest();
@@ -253,14 +260,18 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
     }
 
     fn flagDuplicates(&self, records: &[Record]) -> NativeResult<BTreeSet<i32>> {
+        lifecycle::log(CLASS).info(["Loading the egt file for duplicate resolution"]);
         let path = self.cluster.ok_or("java.lang.NullPointerException")?;
         let file = InfiniumEGTFile::new(path).map_err(|e| -> Box<dyn std::error::Error> {
-            if e.is::<std::io::Error>() || e.to_string().starts_with("java.io.") {
-                format!(
-                    "picard.PicardException: Error reading cluster file '{}'\nCaused by: {e}",
-                    absolute(path).unwrap_or_else(|_| path.to_owned())
-                )
-                .into()
+            if exceptions::is_instance(&*e, "java.io.IOException") {
+                {
+                    let path = absolute(Path::new(path)).unwrap_or_else(|_| path.to_owned());
+                    caused(
+                        picard_error(format!("Error reading cluster file '{}'", path)),
+                        e,
+                    )
+                    .into()
+                }
             } else {
                 e
             }
@@ -281,12 +292,12 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
         let mut groups: BTreeMap<String, Vec<&Record>> = BTreeMap::new();
         for r in records {
             let reference = r.getSnpRefAllele().unwrap_or("null");
-            let a = r
-                .getSnpAlleleA()
-                .ok_or("java.lang.NullPointerException: missing allele A")?;
-            let b = r
-                .getSnpAlleleB()
-                .ok_or("java.lang.NullPointerException: missing allele B")?;
+            let a = r.getSnpAlleleA().ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "missing allele A")
+            })?;
+            let b = r.getSnpAlleleB().ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "missing allele B")
+            })?;
             let pos = r
                 .getB37Pos()
                 .map_or_else(|| "null".to_owned(), |v| v.to_string());
@@ -307,8 +318,7 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
         for group in groups.values().filter(|g| g.len() > 1) {
             let mut best = None;
             for record in group {
-                let &score=record.getName().and_then(|name|scores.get(name)).ok_or(
- r#"java.lang.NullPointerException: Cannot invoke "java.lang.Float.floatValue()" because the return value of "java.util.Map.get(Object)" is null"#)?;
+                let &score=record.getName().and_then(|name|scores.get(name)).ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "java.lang.Float.floatValue()" because the return value of "java.util.Map.get(Object)" is null"#))?;
                 if best.is_none_or(|(_, s): (_, f32)| {
                     !s.is_nan() && (score.is_nan() || score.total_cmp(&s).is_gt())
                 }) {
@@ -329,7 +339,7 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
         writeln!(
             out,
             "## The following assays were marked by CreateExtendedIlluminaManifest as Unparseable (input file: {})\n#IlmnId,Name,GenomeBuild,Chr,MapInfo,FailureFlag",
-            absolute(self.input)?
+            absolute(Path::new(self.input))?
         )?;
         for r in records.iter().filter(|r| r.isFail()) {
             writeln!(
@@ -351,34 +361,21 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
         path: &str,
         sites: &IntervalList,
     ) -> NativeResult<HashMap<String, String>> {
+        let mut progress = position_logger(CLASS, 10_000, "Processed", "records");
         let mut ids = HashMap::new();
         let mut reader = VCFFileReader::withRequirement(path, true).map_err(|e| {
             // RuHTSJDK carries the Java feature-reader error inside an io::Error.
-            let Some(failure) = e
-                .get_ref()
-                .and_then(|err| err.downcast_ref::<TribbleException>())
-            else {
-                return format!("java.io.IOException: {e}");
-            };
-            let mut message = failure.toString();
-            let mut cause = failure.getCause();
-            while let Some(err) = cause {
-                message.push_str("\nCaused by: ");
-                if let Some(t) = err.downcast_ref::<TribbleException>() {
-                    message.push_str(&t.toString());
-                } else if err.is::<std::io::Error>() {
-                    message.push_str("java.io.IOException: ");
-                    message.push_str(&err.to_string());
-                } else {
-                    message.push_str(&err.to_string());
-                }
-                cause = err.source();
+            let failure = e.get_ref();
+            if failure.is_some_and(|e| e.is::<TribbleException>()) {
+                return e.into();
             }
-            message
+            let error = exceptions::error("java.io.IOException", e.to_string());
+            Box::<dyn std::error::Error>::from(error)
         })?;
         let mut rows = ByIntervalListVariantContextIterator::new(&mut reader, sites)?;
         while rows.hasNext() {
             let vc = rows.next()?;
+            progress.recordPosition(Some(vc.getContig()), vc.getStart());
             for pos in vc.getStart()..=vc.getEnd() {
                 ids.insert(format!("{}.{pos}", vc.getContig()), vc.getID().to_owned());
             }
@@ -391,13 +388,15 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
         manifest: &IlluminaManifest,
         out: &mut impl Write,
     ) -> NativeResult<()> {
-        let (last, header) = manifest
-            .getHeaderContents()
-            .split_last()
-            .ok_or("java.lang.IndexOutOfBoundsException: Index -1 out of bounds for length 0")?;
+        let (last, header) = manifest.getHeaderContents().split_last().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.IndexOutOfBoundsException",
+                "Index -1 out of bounds for length 0",
+            )
+        })?;
         let width = header
             .first()
-            .ok_or("java.lang.NegativeArraySizeException: -1")?
+            .ok_or_else(|| exceptions::error("java.lang.NegativeArraySizeException", "-1"))?
             .len();
         let add = Self::addHeaderLine;
         for row in header {
@@ -412,18 +411,18 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
         )?;
         pair(
             Header::EXTENDED_MANIFEST_TARGET_REFERENCE_HEADER_NAME,
-            absolute(self.reference.getReferenceFile())?,
+            absolute(Path::new(self.reference.getReferenceFile()))?,
         )?;
         if let Some(path) = self.cluster {
             pair(
                 Header::EXTENDED_MANIFEST_CLUSTER_FILE_HEADER_NAME,
-                absolute(path)?,
+                absolute(Path::new(path))?,
             )?;
         }
         if let Some(path) = self.db {
             pair(
                 Header::EXTENDED_MANIFEST_DBSNP_FILE_HEADER_NAME,
-                absolute(path)?,
+                absolute(Path::new(path))?,
             )?;
         }
         if !self.builds.is_empty() {
@@ -438,8 +437,8 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
             )];
             for ((build, path), chain) in self.builds.iter().zip(self.references).zip(self.chains) {
                 builds.push(Some(build.clone()));
-                refs.push(Some(absolute(path)?));
-                chains.push(Some(absolute(chain)?));
+                refs.push(Some(absolute(Path::new(path))?));
+                chains.push(Some(absolute(Path::new(chain))?));
             }
             for row in [builds, refs, chains] {
                 add(out, width, &row)?;
@@ -462,7 +461,14 @@ impl<'a> CreateExtendedIlluminaManifest<'a> {
         fields: &[Option<String>],
     ) -> NativeResult<()> {
         if fields.len() > width {
-            return Err(format!("java.lang.ArrayIndexOutOfBoundsException: arraycopy: last destination index {} out of bounds for object array[{width}]",fields.len()).into());
+            return Err(exceptions::error(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                format!(
+                    "arraycopy: last destination index {} out of bounds for object array[{width}]",
+                    fields.len()
+                ),
+            )
+            .into());
         }
         for i in 0..width {
             if i != 0 {
@@ -518,9 +524,11 @@ impl ManifestStatistics {
                     Flag::SOURCE_SEQUENCE_INVALID | Flag::INDEL_NOT_FOUND | Flag::INDEL_CONFLICT,
                 ) => {}
                 _ => {
-                    return Err(
-                        format!("picard.PicardException: Unhandled Flag: {}", flag.name()).into(),
-                    );
+                    return Err(exceptions::error(
+                        "picard.PicardException",
+                        format!("Unhandled Flag: {}", flag.name()),
+                    )
+                    .into());
                 }
             }
         } else if r.isAmbiguous() {

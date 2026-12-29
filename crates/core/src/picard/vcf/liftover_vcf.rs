@@ -1,36 +1,39 @@
 //! Port of picard/vcf/LiftoverVcf.java (owner: T23).
 #![allow(non_snake_case)]
 
-use super::vcf_format_converter::{VariantOutput, open_variant_reader};
+use super::{sort_vcf::Sorter, vcf_format_converter::open_variant_reader};
+use crate::helpers::paths::absolute_path;
+use crate::helpers::progress::position_logger;
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::{
-    cmdline::command_line_program::{NativeResult, check_files},
+    cmdline::command_line_program::{
+        NativeResult, OutputFiles, check_files, check_files_read_before,
+    },
     util::liftover_utils::{LiftoverUtils, target_bases},
 };
+use ruhtsjdk::htsjdk::samtools::util::{Log, LogLevel};
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMSequenceDictionary, SamReaderFactory, ValidationStringency,
         liftover::LiftOver,
         reference::{ReferenceSequence, ReferenceSequenceFileWalker},
-        util::{IOUtil, Interval, SortingCollection, SortingError},
+        util::{IOUtil, Interval},
     },
     variant::{
         variantcontext::{
             VariantContext, VariantContextBuilder,
-            writer::{Options, VariantContextWriterBuilder},
+            writer::{Options, VariantContextWriter, VariantContextWriterBuilder},
         },
         vcf::{
-            VCFFilterHeaderLine, VCFHeader, VCFHeaderLine, VCFHeaderLineCount, VCFHeaderLineError,
-            VCFHeaderLineType as Type, VCFInfoHeaderLine, VCFReader, VCFRecordCodec,
+            VCFFilterHeaderLine, VCFHeader, VCFHeaderLine, VCFHeaderLineCount,
+            VCFHeaderLineType as Type, VCFInfoHeaderLine, VCFReader,
         },
     },
 };
+use rupicard_jdk::java::io::file::file_uri;
+use rupicard_jdk::java::text::decimal_format::{self, with_pattern};
 use std::{
-    cell::Cell,
     collections::{BTreeMap, HashMap},
-    fmt::Write,
-    fs,
-    path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -59,7 +62,8 @@ pub struct LiftoverVcf<'a> {
     pub tags_to_drop: Vec<String>,
     pub disable_sort: bool,
     pub create_index: bool,
-    pub max_records_in_ram: i32,
+    /// Used only to sort the records.
+    pub max_records_in_ram: Option<i32>,
     pub tmp_dirs: &'a [String],
 }
 
@@ -68,33 +72,6 @@ impl<'a> ReferenceArguments<'a> {
     pub fn getReferenceFile(&self) -> &'a str {
         self.0
     }
-}
-
-// File.toURI uses a single slash after the scheme and retains dot components.
-fn reference_uri(path: &str) -> NativeResult<String> {
-    let file = Path::new(path);
-    let mut absolute = if file.is_absolute() {
-        PathBuf::from("/")
-    } else {
-        std::env::current_dir()?
-    };
-    for part in path.split('/').filter(|part| !part.is_empty()) {
-        absolute.push(part);
-    }
-    let mut uri = String::from("file:");
-    for ch in absolute.to_string_lossy().chars() {
-        if ch.is_ascii_alphanumeric()
-            || "-_.!~*'();/:@&=+$,".contains(ch)
-            || (!ch.is_ascii() && !ch.is_control() && !ch.is_whitespace())
-        {
-            uri.push(ch);
-        } else {
-            for byte in ch.encode_utf8(&mut [0; 4]).bytes() {
-                write!(uri, "%{byte:02X}")?;
-            }
-        }
-    }
-    Ok(uri)
 }
 
 fn accepted(
@@ -162,62 +139,28 @@ fn rejected(mut h: VCFHeader) -> NativeResult<VCFHeader> {
     Ok(h)
 }
 
-type Compare = Box<dyn Fn(&VariantContext, &VariantContext) -> i32>;
-struct Sorter {
-    records: SortingCollection<VariantContext, VCFRecordCodec, Compare>,
-    failure: Rc<Cell<Option<VCFHeaderLineError>>>,
-}
-
-fn checked<T>(
-    failure: &Cell<Option<VCFHeaderLineError>>,
-    result: Result<T, SortingError>,
-) -> NativeResult<T> {
-    if let Some(error) = failure.take() {
-        return Err(error.into());
+/// The last loop of `doWork`.
+fn write_sorted(mut sorter: Sorter, writer: &mut dyn VariantContextWriter) -> NativeResult<()> {
+    let done = sorter.records.doneAdding();
+    sorter.checked(done)?;
+    let log = lifecycle::log("LiftoverVcf");
+    let mut progress = position_logger("LiftoverVcf", 1_000_000, "written", "records");
+    log.info(["Writing out sorted records to final VCF."]);
+    for row in sorter.iterator()? {
+        let context = row?;
+        let place = progress.place(&context);
+        writer.add(context)?;
+        place.record();
     }
-    Ok(result?)
-}
-
-impl Sorter {
-    fn new(job: &LiftoverVcf<'_>, header: Arc<VCFHeader>) -> NativeResult<Self> {
-        let allow = job.allow_missing_fields
-            || SamReaderFactory::makeDefault().validationStringency()
-                != ValidationStringency::STRICT;
-        let codec = VCFRecordCodec::withMissingFields(Arc::clone(&header), allow)?;
-        let order = header.getVCFRecordComparator()?;
-        let failure = Rc::new(Cell::new(None));
-        let reported = Rc::clone(&failure);
-        let compare: Compare = Box::new(move |a, b| {
-            order.compare(a, b).unwrap_or_else(|err| {
-                reported.set(Some(err));
-                0
-            })
-        });
-        let dirs = if job.tmp_dirs.is_empty() {
-            vec![IOUtil::getDefaultTmpDir()]
-        } else {
-            job.tmp_dirs.iter().map(PathBuf::from).collect()
-        };
-        for d in &dirs {
-            let _ = fs::create_dir_all(d);
-        }
-        let records =
-            SortingCollection::newInstanceFromPaths(codec, compare, job.max_records_in_ram, dirs)?;
-        Ok(Self { records, failure })
-    }
-    fn write(mut self, writer: &mut VariantOutput) -> NativeResult<()> {
-        checked(&self.failure, self.records.doneAdding())?;
-        for row in checked(&self.failure, self.records.iterator())? {
-            writer.add(checked(&self.failure, row)?)?;
-        }
-        self.records.cleanup();
-        Ok(())
-    }
+    sorter.records.cleanup();
+    Ok(())
 }
 
 struct Outputs {
-    accepted: VariantOutput,
-    rejected: VariantOutput,
+    accepted: Box<dyn VariantContextWriter>,
+    rejected: Box<dyn VariantContextWriter>,
+    /// Both writers have one file.
+    shared: bool,
     sorter: Option<Sorter>,
     failed: i64,
     mismatch: i64,
@@ -239,8 +182,10 @@ impl Outputs {
             input,
             dict,
             job.write_original_position,
-            &reference_uri(reference)?,
+            &file_uri(reference.as_ref())?,
         )?);
+        let mut files = OutputFiles::default();
+        files.add(job.output);
         let mut builder = VariantContextWriterBuilder::new();
         // Picard enables indexing for all sorted output, even with CREATE_INDEX=false.
         builder
@@ -251,8 +196,9 @@ impl Outputs {
             .modifyOption(Options::INDEX_ON_THE_FLY, !job.disable_sort)
             .setOutputFile(job.output)?
             .setReferenceDictionary(Some(dict.clone()));
-        let mut good = VariantOutput::build(&mut builder, job.output)?;
+        let mut good = builder.build()?;
         good.writeHeader(&header)?;
+        files.add(job.reject);
         let mut builder = VariantContextWriterBuilder::new();
         builder
             .setOutputFile(job.reject)?
@@ -261,16 +207,32 @@ impl Outputs {
                 Options::ALLOW_MISSING_FIELDS_IN_HEADER,
                 job.allow_missing_fields,
             );
-        let mut bad = VariantOutput::build(&mut builder, job.reject)?;
-        bad.writeHeader(&rejected(input.clone())?)?;
+        let mut bad = builder.build()?;
+        // The copy constructor of VCFHeader drops the version, so VCF 4.3 input is written as 4.2.
+        bad.writeHeader(&rejected(VCFHeader::copy(input))?)?;
+        let log = lifecycle::log("LiftoverVcf");
         let sorter = if job.disable_sort {
+            log.info([
+                "Lifting variants over and writing the output file. Variants will not be sorted.",
+            ]);
             None
         } else {
-            Some(Sorter::new(job, header)?)
+            log.info(["Lifting variants over and sorting (not yet writing the output file.)"]);
+            let allow_missing = job.allow_missing_fields
+                || SamReaderFactory::makeDefault().validationStringency()
+                    != ValidationStringency::STRICT;
+            let max_records = job.max_records_in_ram;
+            Some(Sorter::new(
+                &header,
+                allow_missing,
+                max_records,
+                job.tmp_dirs,
+            )?)
         };
         Ok(Self {
             accepted: good,
             rejected: bad,
+            shared: files.is_shared(),
             sorter,
             failed: 0,
             mismatch: 0,
@@ -282,45 +244,66 @@ impl Outputs {
         })
     }
 
+    fn accept(&mut self, variant: VariantContext) -> NativeResult<()> {
+        self.accepted.add(variant)?;
+        if self.shared {
+            self.accepted.settle()?;
+        }
+        Ok(())
+    }
+    fn reject(&mut self, variant: VariantContext) -> NativeResult<()> {
+        self.rejected.add(variant)?;
+        if self.shared {
+            self.rejected.settle()?;
+        }
+        Ok(())
+    }
+
     fn report(&self, recover: bool) {
-        eprintln!("Processed {} variants.", self.total);
-        eprintln!("{} variants failed to liftover.", self.failed);
-        eprintln!(
-            "{} variants lifted over but had mismatching reference alleles after lift over.",
-            self.mismatch
-        );
-        eprintln!(
-            "{:.4}% of variants were not successfully lifted over and written to the output.",
-            100.0 * (self.failed + self.mismatch) as f64 / self.total as f64
-        );
-        let names = self
-            .source
-            .keys()
-            .chain(self.rejects.keys())
-            .collect::<std::collections::BTreeSet<_>>();
-        eprintln!("liftover success by source contig:");
-        for name in names {
-            let ok = self.source.get(name).copied().unwrap_or_default();
-            let n = ok + self.rejects.get(name).copied().unwrap_or_default();
-            eprintln!("{name}: {ok} / {n} ({:.4}%)", 100.0 * ok as f64 / n as f64);
+        let log = lifecycle::log("LiftoverVcf");
+        if Log::isEnabled(LogLevel::INFO) {
+            let format = with_pattern("0.0000%");
+            let percentage = |rate| decimal_format::format(&format, rate);
+            log.info([format!("Processed {} variants.", self.total)]);
+            log.info([format!("{} variants failed to liftover.", self.failed)]);
+            log.info([format!(
+                "{} variants lifted over but had mismatching reference alleles after lift over.",
+                self.mismatch
+            )]);
+            log.info([format!(
+                "{} of variants were not successfully lifted over and written to the output.",
+                percentage((self.failed + self.mismatch) as f64 / self.total as f64)
+            )]);
+            let names = self
+                .source
+                .keys()
+                .chain(self.rejects.keys())
+                .collect::<std::collections::BTreeSet<_>>();
+            log.info(["liftover success by source contig:"]);
+            for name in names {
+                let ok = self.source.get(name).copied().unwrap_or_default();
+                let n = ok + self.rejects.get(name).copied().unwrap_or_default();
+                log.info([format!(
+                    "{name}: {ok} / {n} ({})",
+                    percentage(ok as f64 / n as f64)
+                )]);
+            }
+            log.info(["lifted variants by target contig:"]);
+            for (name, count) in &self.dest {
+                log.info([format!("{name}: {count}")]);
+            }
+            if self.dest.is_empty() {
+                log.info(["no successfully lifted variants"]);
+            }
+            if recover {
+                log.info([format!(
+                    "{} variants were lifted by swapping REF/ALT alleles.",
+                    self.swapped
+                )]);
+            }
         }
-        eprintln!("lifted variants by target contig:");
-        for (name, count) in &self.dest {
-            eprintln!("{name}: {count}");
-        }
-        if self.dest.is_empty() {
-            eprintln!("no successfully lifted variants");
-        }
-        if recover {
-            eprintln!(
-                "{} variants were lifted by swapping REF/ALT alleles.",
-                self.swapped
-            );
-        } else {
-            eprintln!(
-                "{} variants with a swapped REF/ALT were identified, but were not recovered.",
-                self.swapped
-            );
+        if !recover {
+            log.warnLazy(|| format!("{} variants with a swapped REF/ALT were identified, but were not recovered.  See RECOVER_SWAPPED_REF_ALT and associated caveats.", self.swapped));
         }
     }
 }
@@ -331,40 +314,39 @@ impl<'a> LiftoverVcf<'a> {
     }
 
     pub fn doWork(&self) -> NativeResult<i32> {
+        let log = lifecycle::log("LiftoverVcf");
         let reference = self.makeReferenceArgumentCollection().getReferenceFile();
-        let paths = [self.input, reference, self.chain];
-        check_files(&paths, Some(self.output))?;
-        check_files(&paths, Some(self.reject))?;
+        for output in [self.output, self.reject] {
+            check_files(&[self.input, reference], Some(output))?;
+            check_files_read_before(&[self.chain], output)?;
+        }
         if self.create_index && self.disable_sort {
-            eprintln!("CREATE_INDEX=true and DISABLE_SORT=true are mutually exclusive.");
+            log.error(["CREATE_INDEX=true and DISABLE_SORT=true are mutually exclusive."]);
             return Ok(1);
         }
         let mut chain = LiftOver::new(self.chain)?;
         chain.setShouldLogFailedIntervalsBelowThreshold(self.log_failed_intervals);
         let mut reader = open_variant_reader(self.input, false)?;
-        let mut walker = ReferenceSequenceFileWalker::fromFile(reference)?;
-        let Some(dict) = walker.getSequenceDictionary().cloned() else {
-            eprintln!(
+        log.info(["Loading up the target reference genome."]);
+        let mut walker = ReferenceSequenceFileWalker::fromFile(IOUtil::absolutePath(reference)?)?;
+        let Some(dict) = walker.getSequenceDictionary()?.cloned() else {
+            log.error([format!(
                 "Reference {} must have an associated Dictionary .dict file in the same directory.",
-                std::path::absolute(reference)?.display()
-            );
+                absolute_path(reference.as_ref()).display()
+            )]);
             return Ok(1);
         };
         let mut references = HashMap::new();
         for rec in dict.getSequences() {
-            let seq = walker.get(rec.getSequenceIndex())?;
             references.insert(
                 rec.getSequenceName().unwrap_or_default().to_owned(),
-                ReferenceSequence::new(
-                    seq.getName(),
-                    rec.getSequenceIndex(),
-                    seq.getBases().to_vec(),
-                ),
+                walker.takeSequence(rec.getSequenceIndex())?,
             );
         }
         walker.close()?;
         drop(walker);
         let mut out = Outputs::open(self, reader.getFileHeader(), &dict, reference)?;
+        let mut progress = position_logger("LiftoverVcf", 1_000_000, "read", "records");
         for row in reader.iterator()? {
             // Preserve the invalid field from the codec as well as the
             // reader's last valid position on a failed look-ahead.
@@ -395,12 +377,17 @@ impl<'a> LiftoverVcf<'a> {
             let contig = target.getContig().unwrap_or_default();
             let Some(seq) = references.get(contig) else {
                 Self::rejectVariant(&mut out, &ctx, NO_TARGET)?;
-                eprintln!(
-                    "Encountered a contig, {contig} that is not part of the target reference."
-                );
+                let message = || {
+                    format!(
+                        "Encountered a contig, {contig} that is not part of the target reference."
+                    )
+                };
                 if !self.warn_on_missing_contig {
+                    log.errorLazy(message);
                     return Ok(1);
                 }
+                log.warnLazy(message);
+                progress.recordPosition(Some(ctx.getContig()), ctx.getStart());
                 continue;
             };
             if let Some(lifted) = LiftoverUtils::liftVariant(
@@ -414,19 +401,20 @@ impl<'a> LiftoverVcf<'a> {
             } else {
                 Self::rejectVariant(&mut out, &ctx, CANNOT_LIFT)?;
             }
+            progress.recordPosition(Some(ctx.getContig()), ctx.getStart());
         }
         out.report(self.recover_swapped);
         out.rejected.close()?;
         reader.close()?;
         if let Some(sorter) = out.sorter {
-            sorter.write(&mut out.accepted)?;
+            write_sorted(sorter, &mut out.accepted)?;
         }
         out.accepted.close()?;
         Ok(0)
     }
 
     fn rejectVariant(out: &mut Outputs, ctx: &VariantContext, reason: &str) -> NativeResult<()> {
-        out.rejected.add(
+        out.reject(
             VariantContextBuilder::fromVariant(ctx)
                 .filter(reason)?
                 .make()?,
@@ -452,9 +440,9 @@ impl<'a> LiftoverVcf<'a> {
         Self::trackLiftedVariantContig(&mut out.source, source.getContig());
         Self::trackLiftedVariantContig(&mut out.dest, to_add.getContig());
         if let Some(sorter) = &mut out.sorter {
-            checked(&sorter.failure, sorter.records.add(to_add))?;
+            sorter.add(to_add)?;
         } else {
-            out.accepted.add(to_add)?;
+            out.accept(to_add)?;
         }
         Ok(())
     }
@@ -467,7 +455,15 @@ impl<'a> LiftoverVcf<'a> {
         source: &VariantContext,
     ) -> NativeResult<()> {
         if seq.getName() != vc.getContig() {
-            return Err(format!("java.lang.IllegalStateException: The contig of the VariantContext, {} doesnt match the ReferenceSequence: {}",vc.getContig(),seq.getName()).into());
+            return Err(exceptions::error(
+                "java.lang.IllegalStateException",
+                format!(
+                    "The contig of the VariantContext, {} doesnt match the ReferenceSequence: {}",
+                    vc.getContig(),
+                    seq.getName()
+                ),
+            )
+            .into());
         }
         let bases = target_bases(seq.getBases(), vc.getStart(), vc.getEnd())?;
         if bases.eq_ignore_ascii_case(vc.getReference().getBases()) {
@@ -492,7 +488,7 @@ impl<'a> LiftoverVcf<'a> {
             .collect::<Vec<_>>()
             .join(",");
         let alleles = format!("{}->{alts}", vc.getReference());
-        out.rejected.add(
+        out.reject(
             VariantContextBuilder::fromVariant(source)
                 .filter(REF_MISMATCH)?
                 .attribute("AttemptedLocus", locus)
@@ -502,5 +498,61 @@ impl<'a> LiftoverVcf<'a> {
         out.mismatch += 1;
         Self::trackLiftedVariantContig(&mut out.rejects, source.getContig());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// Alleles that are their own reverse complements stay equal. Picard's BCF writer does not
+    /// find them among those of the genotypes, unless the records went through a temporary file.
+    /// See KNOWN-CONDITIONS: here the file is written.
+    #[test]
+    fn bcf_output_of_palindromes_is_written() {
+        let folder = std::env::temp_dir().join(format!("liftover-bcf-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+        fs::write(path("r.fa"), ">t\nCCCCATCCCC\n").unwrap();
+        fs::write(path("r.fa.fai"), "t\t10\t3\t10\t11\n").unwrap();
+        fs::write(path("r.dict"), "@HD\tVN:1.5\n@SQ\tSN:t\tLN:10\n").unwrap();
+        fs::write(path("c.chain"), "chain 1 c 10 + 0 10 t 10 - 0 10 1\n10\n\n").unwrap();
+        let record = "c\t5\t.\tAT\tGC\t.\t.\t.\tGT\t0/1\n";
+        let text = "##fileformat=VCFv4.2\n##contig=<ID=c,length=10>\n\
+            ##FORMAT=<ID=GT,Number=1,Type=String,Description=\"x\">\n\
+            #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ts\n";
+        fs::write(path("in.vcf"), format!("{text}{record}{record}")).unwrap();
+        let run = |output: &str, max_records: i32, disable_sort: bool| {
+            let folder = [path("")];
+            let job = LiftoverVcf {
+                input: &path("in.vcf"),
+                reference: &path("r.fa"),
+                chain: &path("c.chain"),
+                output: &path(output),
+                reject: &path("reject.vcf"),
+                warn_on_missing_contig: false,
+                log_failed_intervals: false,
+                write_original_position: false,
+                write_original_alleles: false,
+                min_match: 1.0,
+                allow_missing_fields: false,
+                recover_swapped: false,
+                tags_to_reverse: Vec::new(),
+                tags_to_drop: Vec::new(),
+                disable_sort,
+                create_index: false,
+                max_records_in_ram: Some(max_records),
+                tmp_dirs: &folder,
+            };
+            job.doWork().map_err(|e| e.to_string())
+        };
+        assert_eq!(run("memory.bcf", 100, false), Ok(0));
+        assert_eq!(run("unsorted.bcf", 100, true), Ok(0));
+        assert_eq!(run("disk.bcf", 1, false), Ok(0));
+        let memory = fs::read(path("memory.bcf")).unwrap();
+        assert!(memory == fs::read(path("disk.bcf")).unwrap());
+        assert_eq!(run("o.vcf", 100, false), Ok(0));
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

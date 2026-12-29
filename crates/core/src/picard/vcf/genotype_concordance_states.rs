@@ -1,13 +1,17 @@
 //! Port of `picard/vcf/GenotypeConcordanceStates.java` (owner: T26).
 
 use super::genotype_concordance_state_codes::GenotypeConcordanceStateCodes as Code;
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
+use rupicard_jdk::java::lang::throwable::JavaException;
 use std::{any::Any, collections::HashMap, sync::LazyLock};
 
 pub static TRUTH_MAP: LazyLock<HashMap<i32, TruthState>> = LazyLock::new(TruthState::getCodeMap);
 pub static CALL_MAP: LazyLock<HashMap<i32, CallState>> = LazyLock::new(CallState::getCodeMap);
 
-const ILLEGAL_STATE: &str = "java.lang.IllegalStateException: Shouldn't be here.";
+fn illegal_state() -> JavaException {
+    exceptions::error("java.lang.IllegalStateException", "Shouldn't be here.")
+}
 
 #[allow(non_camel_case_types)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -106,7 +110,7 @@ impl TruthState {
         match allele_idx {
             0 => Ok(Self::HOM_REF),
             1 => Ok(Self::HOM_VAR1),
-            _ => Err(ILLEGAL_STATE.into()),
+            _ => Err(illegal_state().into()),
         }
     }
 
@@ -114,7 +118,7 @@ impl TruthState {
         match (allele0idx, allele1idx) {
             (0, 1) | (1, 0) => Ok(Self::HET_REF_VAR1),
             (1, 2) | (2, 1) => Ok(Self::HET_VAR1_VAR2),
-            _ => Err(ILLEGAL_STATE.into()),
+            _ => Err(illegal_state().into()),
         }
     }
 }
@@ -242,7 +246,7 @@ impl CallState {
             1 => Ok(Self::HOM_VAR1),
             2 => Ok(Self::HOM_VAR2),
             3 => Ok(Self::HOM_VAR3),
-            _ => Err(ILLEGAL_STATE.into()),
+            _ => Err(illegal_state().into()),
         }
     }
 
@@ -256,7 +260,7 @@ impl CallState {
             (1, 3) => Ok(Self::HET_VAR1_VAR3),
             // Picard represents both pairs with the same symbolic call.
             (2, 3) | (3, 4) => Ok(Self::HET_VAR3_VAR4),
-            _ => Err(ILLEGAL_STATE.into()),
+            _ => Err(illegal_state().into()),
         }
     }
 }

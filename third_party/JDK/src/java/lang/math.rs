@@ -1,20 +1,19 @@
 // Imported from BioCode-Commons/RuGATK 5ad05b3 staging/j1; relicensed MIT by the owner for RuPicard.
-//! `java.lang.Math`: the exactly specified members that a Phase 1a J1 mapping row maps here
-//! (B4J fix round, M3/M4): `abs(double)`, `abs(int)`, `ceil`, `floor`, `max` and `min` over
+//! `java.lang.Math`: the exactly specified members that Picard's code needs:
+//! `abs(double)`, `abs(int)`, `ceil`, `floor`, `max` and `min` over
 //! `double`, `int` and `long`, `round(double)` and `sqrt`.
 //!
 //! Overloads carry the Rust type of their arguments as a suffix (`abs_i32`, `abs_f64`, ...).
-//! The native log10 path takes a processor-specific reciprocal estimator.
+//! `exp`, `expm1`, `log`, `log10`, `log1p` and `pow` come from `java_behavior`.
 //!
-//! NaN results (lead ruling L20): stock Java 17 returns different payloads for a signaling-NaN
+//! NaN results: stock Java 17 returns different payloads for a signaling-NaN
 //! argument of `ceil`, `floor`, `min` and `max` depending on the execution tier (interpreter or
 //! JIT), so the payload of such a result is not a stable stock behaviour. The functions below
 //! return some NaN; vectors compare these results as "both NaN". A Picard observation of their raw
 //! bits (`Double.doubleToRawLongBits`) is audited per command.
 #![allow(non_snake_case)]
 
-pub use super::math_exp::{exp_f64, pow_two_f64};
-pub use super::math_log10::{pow_negative_halves_with_reciprocal, log_with_reciprocal, log10_with_reciprocal};
+pub use java_behavior::math::{exp, expm1, log, log1p, log10, pow};
 
 /// `Math.abs(int)`: `abs(Integer.MIN_VALUE)` is `Integer.MIN_VALUE`.
 #[inline]

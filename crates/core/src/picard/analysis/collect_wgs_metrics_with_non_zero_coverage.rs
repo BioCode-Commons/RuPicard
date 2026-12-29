@@ -29,6 +29,10 @@ use super::{
     collect_wgs_metrics::{CollectWgsMetrics, WgsMode},
     wgs_metrics::WgsMetrics,
 };
+use crate::helpers::{
+    exceptions::{self, error, null},
+    lifecycle,
+};
 use ruhtsjdk::htsjdk::samtools::util::Histogram;
 use rupicard_jdk::java::lang::throwable::JResult;
 
@@ -131,8 +135,8 @@ impl CollectWgsMetricsWithNonZeroCoverage {
     }
 }
 use super::{
-    abstract_wgs_metrics_collector::{WgsPolicy, bump, error, null},
-    collect_wgs_metrics::WgsMetricsCollector,
+    abstract_wgs_metrics_collector::{WgsPolicy, bump},
+    collect_wgs_metrics::{WgsLocus, WgsMetricsCollector},
     wgs_metrics_processor::{WgsFilter, WgsMetricFile, WgsPairFilter},
     wgs_metrics_processor_impl::{WgsCollector, WgsHistograms},
 };
@@ -141,7 +145,7 @@ use ruhtsjdk::htsjdk::samtools::{
     FactorySamReader,
     metrics::{MetricBase, MetricField},
     reference::ReferenceSequence,
-    util::{AbstractLocusInfo, EdgingRecordAndOffset, EdgingRecordType, IOUtil, LocusInfo},
+    util::{AbstractLocusInfo, EdgingRecordAndOffset, EdgingRecordType, IOUtil},
 };
 use rupicard_jdk::java::lang::j_str::JStr;
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::SystemTime};
@@ -181,28 +185,27 @@ impl CollectWgsMetricsWithNonZeroCoverage {
             samReader: None,
         }
     }
-    pub fn customCommandLineValidation(&self) -> JResult<Option<Vec<String>>> {
+    pub fn customCommandLineValidation(
+        &self,
+    ) -> crate::picard::cmdline::command_line_program::NativeResult<Option<Vec<String>>> {
         if self.CHART_OUTPUT.is_none() {
             return Ok(None);
         }
         let executor = RExecutor::default();
-        if executor
-            .runningInGatkLiteDocker()
-            .map_err(|e| e.as_exception())?
-        {
+        if executor.runningInGatkLiteDocker()? {
             return Ok(Some(vec!["The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image.".into()]));
         }
         if let Err(e) = executor.executeFromClasspath(
             Some(&JStr::from("picard/analysis/checkRInstallation.R")),
             Some(&[]),
         ) {
-            if e.class() == "htsjdk.samtools.SAMException" {
+            if exceptions::is_subclass(e.class(), "htsjdk.samtools.SAMException") {
                 return Ok(Some(vec![
                     "R is not installed on this machine. It is required for creating the chart."
                         .into(),
                 ]));
             }
-            return Err(e.as_exception());
+            return Err(e.into());
         }
         Ok(None)
     }
@@ -238,15 +241,14 @@ impl CollectWgsMetricsWithNonZeroCoverage {
             } else {
                 ""
             };
-            if !self
-                .collector
-                .as_ref()
-                .expect("initialized collector")
-                .areHistogramsEmpty()?
-            {
+            let collector = self.collector.as_ref().expect("initialized collector");
+            if collector.areHistogramsEmpty()? {
+                lifecycle::log("CollectWgsMetricsWithNonZeroCoverage")
+                    .warn(["No valid bases found in input file. No plot will be produced."]);
+            } else {
                 let output =
-                    std::path::absolute(cfg.OUTPUT.as_ref().ok_or("Missing required OUTPUT")?)?;
-                let chart = std::path::absolute(chart)?;
+                    IOUtil::absolutePath(cfg.OUTPUT.as_ref().ok_or("Missing required OUTPUT")?)?;
+                let chart = IOUtil::absolutePath(chart)?;
                 let name = cfg
                     .INPUT
                     .as_ref()
@@ -258,12 +260,10 @@ impl CollectWgsMetricsWithNonZeroCoverage {
                     Some(JStr::from(name.to_string_lossy().as_ref())),
                     Some(JStr::from(subtitle)),
                 ];
-                let status = RExecutor::default()
-                    .executeFromClasspath(
-                        Some(&JStr::from("picard/analysis/wgsHistogram.R")),
-                        Some(&args),
-                    )
-                    .map_err(|e| e.as_exception())?;
+                let status = RExecutor::default().executeFromClasspath(
+                    Some(&JStr::from("picard/analysis/wgsHistogram.R")),
+                    Some(&args),
+                )?;
                 if status != 0 {
                     return Err(error(
                         "picard.PicardException",
@@ -321,6 +321,7 @@ impl WgsMetricsWithNonZeroCoverageCollector {
         mapq: Option<WgsFilter>,
         pair: Option<WgsPairFilter>,
     ) -> JResult<()> {
+        self.ordinary.base.check_histograms()?;
         self.highQualityDepthHistogram = Some(self.getDepthHistogram());
         self.highQualityDepthHistogramNonZero = Some(self.getDepthHistogramNonZero());
         let base = &mut self.ordinary.base;
@@ -392,7 +393,7 @@ trait NonZeroLocus {
         n: bool,
     ) -> JResult<()>;
 }
-impl NonZeroLocus for LocusInfo {
+impl NonZeroLocus for WgsLocus {
     fn collect_into(
         &self,
         ordinary: &mut WgsMetricsCollector,
@@ -437,7 +438,7 @@ impl<L: NonZeroLocus> WgsCollector<L> for WgsMetricsWithNonZeroCoverageCollector
     fn reference_base_n(&mut self, pos: i32, r: Option<&ReferenceSequence>) -> JResult<bool> {
         self.ordinary.base.isReferenceBaseN(pos, r)
     }
-    fn add_info(&mut self, info: &mut L, r: Option<&ReferenceSequence>, n: bool) -> JResult<()> {
+    fn add_info(&mut self, info: &L, r: Option<&ReferenceSequence>, n: bool) -> JResult<()> {
         info.collect_into(&mut self.ordinary, r, n)
     }
     fn time_to_stop(&mut self, n: i64) -> JResult<bool> {
@@ -446,6 +447,9 @@ impl<L: NonZeroLocus> WgsCollector<L> for WgsMetricsWithNonZeroCoverageCollector
     fn set_counter(&mut self, n: i64) -> JResult<()> {
         self.ordinary.base.setCounter(n);
         Ok(())
+    }
+    fn finish_batches(&mut self) {
+        self.ordinary.base.finish_batches();
     }
     fn histograms(&self) -> WgsHistograms<'_> {
         self.ordinary.base.histograms()

@@ -1,6 +1,7 @@
 //! Port of `picard/nio/GATKUtils.java` (owner: S0C).
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions;
 use rupicard_jdk::java::lang::{
     j_str::JStr,
     throwable::{JResult, JavaException},
@@ -32,12 +33,11 @@ impl GATKUtils {
         if let Some(value) = object {
             return Ok(value);
         }
-        let get = message.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(
-                r#"Cannot invoke "java.util.function.Supplier.get()" because "message" is null"#
-                    .into(),
-            ),
+        let get = message.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "java.util.function.Supplier.get()" because "message" is null"#,
+            )
         })?;
         Self::nonNull_message(None, get()?)
     }

@@ -1,72 +1,47 @@
 //! Native PF-failure summary and optional per-read metrics for one Illumina lane.
 // Copyright (c) 2014 The Broad Institute. See licenses/picard-LICENSE.txt.
 #![allow(non_snake_case, non_upper_case_globals)]
+use crate::helpers::{
+    exceptions::{self, Outcome, error, null},
+    lifecycle, open_files,
+    uncaught::describe,
+};
 use crate::picard::{
     cmdline::command_line_program::NativeResult,
-    illumina::parser::{
-        illumina_data_provider_factory::{IlluminaDataProviderFactory, Provider},
-        illumina_data_type::IlluminaDataType as Data,
-        read_data::{ReadData, SharedBytes},
-        read_structure::ReadStructure,
-        readers::{
-            bcl_quality_evaluation_strategy::BclQualityEvaluationStrategy as Strategy,
-            cbcl_reader::CbclFailure,
+    illumina::{
+        extract_illumina_barcodes::for_each_tile,
+        parser::{
+            illumina_data_provider_factory::IlluminaDataProviderFactory,
+            illumina_data_type::IlluminaDataType as Data, read_data::ReadData,
+            read_structure::ReadStructure,
+            readers::bcl_quality_evaluation_strategy::BclQualityEvaluationStrategy as Strategy,
         },
     },
 };
+use ruhtsjdk::htsjdk::samtools::util::parallelism::java_processors;
 use ruhtsjdk::htsjdk::samtools::{
     metrics::{MetricBase, MetricField, MetricsFile},
-    util::{FormatValue as Value, IOUtil},
+    util::{FormatValue as Value, IOUtil, Log},
 };
 use rupicard_jdk::java::{
-    lang::throwable::{JResult, JavaException},
+    lang::throwable::{JResult, ThrowableRef},
     util::random::Random,
 };
 use std::{
+    hash::{BuildHasher, RandomState},
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicI64, Ordering},
-    },
-    time::{SystemTime, UNIX_EPOCH},
+    sync::Arc,
+    time::SystemTime,
 };
 
-fn error(class: &'static str, msg: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(msg.into().into()),
-    }
-}
-fn npe(s: &str) -> JavaException {
-    error("java.lang.NullPointerException", s)
-}
-fn cbcl(e: CbclFailure) -> JavaException {
-    match e {
-        CbclFailure::Java(e) => e,
-        CbclFailure::Unsupported(e) => {
-            error("java.lang.UnsupportedOperationException", e.to_string())
-        }
-    }
-}
-// JDK 17 Random() combines a per-construction seed uniquifier with the clock.
-// There is a separate generator for every extractor, including P=0 and P=1.
+/// `new Random()`, which has another seed in each run and for each extractor.
 fn random() -> Random {
-    static SEED: AtomicI64 = AtomicI64::new(8682522807148012);
-    let mut old = SEED.load(Ordering::Relaxed);
-    loop {
-        let next = old.wrapping_mul(1181783497276652981);
-        match SEED.compare_exchange_weak(old, next, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => {
-                return Random::new(
-                    next ^ (SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_nanos() as i64),
-                );
-            }
-            Err(value) => old = value,
-        }
-    }
+    let seed = RandomState::new().hash_one((SystemTime::now(), std::process::id()));
+    Random::new(seed as i64)
+}
+
+fn log() -> Log {
+    lifecycle::log("CollectHiSeqXPfFailMetrics")
 }
 
 pub struct CollectHiSeqXPfFailMetrics {
@@ -110,11 +85,12 @@ impl CollectHiSeqXPfFailMetrics {
         }
         (!errors.is_empty()).then_some(errors)
     }
+    // Equivalence: EQP-TILE-JOBS
     pub fn doWork(&mut self) -> NativeResult<i32> {
         // READ_STRUCTURE is initialized before argument parsing in the original.
         let read = ReadStructure::parse(Some("24T"))?;
         let lane = self.LANE.ok_or_else(|| {
-            npe(r#"Cannot invoke "java.lang.Integer.intValue()" because "this.LANE" is null"#)
+            null(r#"Cannot invoke "java.lang.Integer.intValue()" because "this.LANE" is null"#)
         })?;
         let requests = [
             Some(Data::BaseCalls),
@@ -141,69 +117,76 @@ impl CollectHiSeqXPfFailMetrics {
         let count = if self.NUM_PROCESSORS > 0 {
             self.NUM_PROCESSORS
         } else {
-            (std::thread::available_parallelism().map_or(1, usize::from) as i32)
-                .wrapping_add(self.NUM_PROCESSORS)
+            (java_processors() as i32).wrapping_add(self.NUM_PROCESSORS)
         };
+        log().info([format!(
+            "Processing with {count} PerTilePFMetricsExtractor(s)."
+        )]);
         if count <= 0 {
-            return Err(JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: None,
-            }
-            .into());
+            return Err(exceptions::without_message("java.lang.IllegalArgumentException").into());
         }
+        let empty = |tile: Option<i32>| {
+            (
+                PFFailSummaryMetric::new(tile.map(|n| n.to_string())),
+                Vec::new(),
+            )
+        };
         let mut slots: Vec<_> = factory
             .getAvailableTiles()
             .iter()
-            .map(|t| {
-                (
-                    PFFailSummaryMetric::new(t.map(|n| n.to_string())),
-                    Vec::new(),
-                )
-            })
+            .copied()
+            .map(empty)
             .collect();
-        // Java inserts a tile into both maps before constructing its extractor.
-        // If construction fails, a subsequent doWork still sees that empty tile
-        // and the previously initialized prefix in their original positions.
-        let mut initialized = 0;
-        let outcome = (|| -> NativeResult<i32> {
-            let mut jobs = Vec::with_capacity(slots.len());
-            for (tile, (s, d)) in factory.getAvailableTiles().iter().zip(&mut slots) {
-                initialized += 1;
-                jobs.push(PerTilePFMetricsExtractor::new(
-                    tile,
-                    s,
-                    d,
-                    &factory,
-                    self.PROB_EXPLICIT_READS,
-                )?);
+        let tiles = factory.getAvailableTiles().iter();
+        let mut jobs: Vec<_> = tiles
+            .zip(&mut slots)
+            .map(|(&tile, (summary, details))| {
+                let p = self.PROB_EXPLICIT_READS;
+                PerTilePFMetricsExtractor::new(tile, summary, details, &factory, p)
+            })
+            .collect::<JResult<_>>()?;
+        let workers = open_files::workers(count as usize, factory.openFiles()?);
+        let results = for_each_tile(&mut jobs, workers, |job| {
+            job.run();
+            Ok(())
+        });
+        for (job, result) in jobs.iter_mut().zip(results) {
+            if let Err(e) = result {
+                job.fail(e);
             }
-            for group in jobs.chunks_mut(count as usize) {
-                if group.len() == 1 {
-                    group[0].run()
-                } else if PerTilePFMetricsExtractor::run_group(group).is_err() {
-                    return Ok(2);
-                }
+        }
+        let unopened = jobs
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, job)| job.unopened.take().map(|error| (i, error)));
+        let failed = jobs.iter().any(|job| job.exception.is_some());
+        drop(jobs);
+        // Picard installs empty entries through the failing tile before it
+        // starts any worker. A reused command still sees those entries.
+        if let Some((i, _)) = unopened {
+            slots.truncate(i + 1);
+            for (slot, &tile) in slots.iter_mut().zip(factory.getAvailableTiles()) {
+                *slot = empty(tile);
             }
-            let mut failed = false;
-            for job in &jobs {
-                if let Some(e) = job.getException() {
-                    eprintln!("{e}");
-                    failed = true;
-                }
-            }
-            Ok(if failed { 4 } else { 0 })
-        })();
+        }
         // LinkedHashMap replaces an existing tile without moving its first slot.
-        for pair in slots.into_iter().take(initialized) {
+        for pair in slots {
             if let Some(old) = self.tiles.iter_mut().find(|p| p.0.TILE == pair.0.TILE) {
                 *old = pair
             } else {
                 self.tiles.push(pair)
             }
         }
-        let status = outcome?;
-        if status != 0 {
-            return Ok(status);
+        if let Some((_, error)) = unopened {
+            return Err(error.into());
+        }
+        log().info([format!(
+            "Processed {} tiles.",
+            factory.getAvailableTiles().len()
+        )]);
+        if failed {
+            log().error(["Abandoning metrics calculation because one or more PerTilePFMetricsExtractors failed."]);
+            return Ok(4);
         }
         let metrics = || {
             let mut out = MetricsFile::<i32>::new();
@@ -219,7 +202,9 @@ impl CollectHiSeqXPfFailMetrics {
             }
         }
         if self.PROB_EXPLICIT_READS > 0.0 {
-            details.writeFile(&detailed)?
+            details
+                .writeFile(&detailed)
+                .map_err(|e| exceptions::metrics_file(&detailed, e))?
         }
         let mut total = PFFailSummaryMetric::new(Some("All".into()));
         for (s, _) in &self.tiles {
@@ -232,19 +217,21 @@ impl CollectHiSeqXPfFailMetrics {
             s.calculateDerivedFields();
             report.addMetric(s.row());
         }
-        report.writeFile(&summary)?;
+        report
+            .writeFile(&summary)
+            .map_err(|e| exceptions::metrics_file(&summary, e))?;
         Ok(0)
     }
     pub fn countEquals(array: Option<&[u8]>, toCount: i8) -> JResult<i32> {
         Ok(array
-            .ok_or_else(|| npe(r#"Cannot read the array length because "<local3>" is null"#))?
+            .ok_or_else(|| null(r#"Cannot read the array length because "<local3>" is null"#))?
             .iter()
             .filter(|&&x| x as i8 == toCount)
             .count() as i32)
     }
     pub fn countGreaterThan(array: Option<&[u8]>, threshold: i8) -> JResult<i32> {
         Ok(array
-            .ok_or_else(|| npe(r#"Cannot read the array length because "<local3>" is null"#))?
+            .ok_or_else(|| null(r#"Cannot read the array length because "<local3>" is null"#))?
             .iter()
             .filter(|&&x| x as i8 > threshold)
             .count() as i32)
@@ -255,175 +242,88 @@ pub struct PerTilePFMetricsExtractor<'a> {
     tile: i32,
     summaryMetric: &'a mut PFFailSummaryMetric,
     detailedMetrics: &'a mut Vec<PFFailDetailedMetric>,
-    exception: Option<JavaException>,
-    provider: Provider<'a>,
+    factory: &'a IlluminaDataProviderFactory,
+    exception: Option<ThrowableRef>,
+    /// The failure to open the tile's files.
+    unopened: Option<ThrowableRef>,
     pWriteDetailed: f64,
     random: Random,
 }
 impl<'a> PerTilePFMetricsExtractor<'a> {
     pub fn new(
-        tile: &'a Option<i32>,
+        tile: Option<i32>,
         summaryMetric: &'a mut PFFailSummaryMetric,
         detailedMetrics: &'a mut Vec<PFFailDetailedMetric>,
         factory: &'a IlluminaDataProviderFactory,
         pWriteDetailed: f64,
     ) -> JResult<Self> {
-        let random = random();
-        let provider = factory.makeDataProviderForTile(tile).map_err(cbcl)?;
         Ok(Self {
-            tile: tile.ok_or_else(|| npe("tile"))?,
+            tile: tile.ok_or_else(|| null("tile"))?,
             summaryMetric,
             detailedMetrics,
+            factory,
             exception: None,
-            provider,
+            unopened: None,
             pWriteDetailed,
-            random,
+            random: random(),
         })
     }
-    pub fn getException(&self) -> Option<&JavaException> {
+    pub fn getException(&self) -> Option<&ThrowableRef> {
         self.exception.as_ref()
     }
+    // The provider holds readers that cannot change threads, so each worker
+    // opens the tiles that it processes.
     pub fn run(&mut self) {
-        let mut totals = PFFailSummaryMetric::empty();
-        let details = &mut *self.detailedMetrics;
-        let tile = self.tile;
-        let mut random = self.random.clone();
-        let probability = self.pWriteDetailed;
-        let result = Self::read(&mut self.provider, &mut totals, |x, y, b, q| {
-            let c = ReadClassifier::from_arrays(b, q);
-            Some(tally(
-                details,
-                tile,
-                x,
-                y,
-                c,
-                random.nextDouble() < probability,
-            ))
-        });
-        self.random = random;
-        self.summaryMetric.merge(&totals);
-        if let Err(e) = result {
-            self.exception = Some(e)
-        }
-        let _ = self.provider.close();
-    }
-
-    // The provider keeps non-Send handles to the factory's shared parser state.
-    // Keep these handles on their creating thread. Only owned copies of the failed
-    // records cross the bounded queue, with one RNG and one result list per tile.
-    fn run_group(group: &mut [Self]) -> std::io::Result<()> {
-        use std::sync::mpsc::sync_channel;
-        std::thread::scope(|scope| {
-            let mut workers = Vec::with_capacity(group.len());
-            for job in group.iter() {
-                let (tx, rx) = sync_channel::<Vec<FailedRead>>(2);
-                let tile = job.tile;
-                let probability = job.pWriteDetailed;
-                let mut random = job.random.clone();
-                let task = std::thread::Builder::new().spawn_scoped(scope, move || {
-                    let mut details = Vec::new();
-                    let mut summary = PFFailSummaryMetric::empty();
-                    for block in rx {
-                        for r in block {
-                            let c = ReadClassifier::from_arrays(&r.bases, &r.qualities);
-                            let class = tally(
-                                &mut details,
-                                tile,
-                                r.x,
-                                r.y,
-                                c,
-                                random.nextDouble() < probability,
-                            );
-                            increment(&mut summary, class);
-                        }
-                    }
-                    (summary, details, random)
-                })?;
-                workers.push((tx, task));
+        let mut provider = match self.factory.makeDataProviderForTile(Some(self.tile)) {
+            Ok(provider) => provider,
+            Err(e) => {
+                self.unopened = Some(e);
+                return;
             }
-            for (job, (tx, _)) in group.iter_mut().zip(&workers) {
-                let mut block = Vec::with_capacity(256);
-                let result = Self::read(&mut job.provider, job.summaryMetric, |x, y, b, q| {
-                    block.push(FailedRead {
-                        x,
-                        y,
-                        bases: b.to_vec(),
-                        qualities: q.to_vec(),
-                    });
-                    if block.len() == 256 {
-                        let _ = tx.send(std::mem::replace(&mut block, Vec::with_capacity(256)));
+        };
+        log().info([format!("Extracting PF metrics for tile {}", self.tile)]);
+        let result = (|| -> Outcome {
+            let summary = &mut *self.summaryMetric;
+            while provider.hasNext()? {
+                let c = provider.next()?;
+                summary.READS = summary.READS.wrapping_add(1);
+                let pf=c.is_pf().ok_or_else(||null(r#"Cannot invoke "java.lang.Boolean.booleanValue()" because the return value of "picard.illumina.parser.ClusterData.isPf()" is null"#))?;
+                if !pf {
+                    summary.PF_FAIL_READS = summary.PF_FAIL_READS.wrapping_add(1);
+                    let class = ReadClassifier::new(c.get_read(0)?)?;
+                    if self.random.nextDouble() < self.pWriteDetailed {
+                        self.detailedMetrics.push(PFFailDetailedMetric::new(
+                            Some(self.tile),
+                            c.get_x(),
+                            c.get_y(),
+                            class.numNs,
+                            class.numQGtTwo,
+                            Some(class.failClass),
+                        ));
                     }
-                    None
-                });
-                if !block.is_empty() {
-                    let _ = tx.send(block);
-                }
-                if let Err(e) = result {
-                    job.exception = Some(e)
-                }
-                let _ = job.provider.close();
-            }
-            for (job, (tx, task)) in group.iter_mut().zip(workers) {
-                drop(tx);
-                if let Ok((summary, mut rows, random)) = task.join() {
-                    job.summaryMetric.merge(&summary);
-                    job.detailedMetrics.append(&mut rows);
-                    job.random = random;
+                    increment(summary, class.failClass);
                 }
             }
             Ok(())
-        })
-    }
-    fn read(
-        provider: &mut Provider<'_>,
-        m: &mut PFFailSummaryMetric,
-        mut classify: impl FnMut(i32, i32, &[u8], &[u8]) -> Option<PfFailReason>,
-    ) -> JResult<()> {
-        while provider.hasNext().map_err(cbcl)? {
-            let c = provider.next().map_err(cbcl)?;
-            m.READS = m.READS.wrapping_add(1);
-            let c=c.ok_or_else(||npe(r#"Cannot invoke "picard.illumina.parser.ClusterData.isPf()" because "cluster" is null"#))?;
-            let pf=c.is_pf().ok_or_else(||npe(r#"Cannot invoke "java.lang.Boolean.booleanValue()" because the return value of "picard.illumina.parser.ClusterData.isPf()" is null"#))?;
-            if !pf {
-                m.PF_FAIL_READS = m.PF_FAIL_READS.wrapping_add(1);
-                let read = c.get_read(0)?;
-                let (bases, qualities) =
-                    ReadClassifier::arrays(read.as_ref().map(|x| x.borrow()).as_deref())?;
-                if let Some(reason) =
-                    classify(c.get_x(), c.get_y(), bases.borrow(), qualities.borrow())
-                {
-                    increment(m, reason);
-                }
-            }
+        })();
+        if let Err(e) = result {
+            self.fail(e);
         }
-        Ok(())
+        let _ = provider.close();
     }
-}
-struct FailedRead {
-    x: i32,
-    y: i32,
-    bases: Vec<u8>,
-    qualities: Vec<u8>,
-}
-fn tally(
-    rows: &mut Vec<PFFailDetailedMetric>,
-    tile: i32,
-    x: i32,
-    y: i32,
-    c: ReadClassifier,
-    write: bool,
-) -> PfFailReason {
-    if write {
-        rows.push(PFFailDetailedMetric::new(
-            Some(tile),
-            x,
-            y,
-            c.numNs,
-            c.numQGtTwo,
-            Some(c.failClass),
-        ))
+    /// The catch clause of `run`. An `Error` is no `Exception`: it stays in a `Future` that Picard
+    /// never asks, so the command ends as if the tile were complete.
+    fn fail(&mut self, e: ThrowableRef) {
+        if exceptions::is_instance(&e, "java.lang.Error") {
+            log().warn([format!("Tile {} could not be read to its end: {}. As in Picard, the metrics are written without the rest of it.", self.tile, describe(&e))]);
+            return;
+        }
+        log().errorWithThrowable(
+            &describe(&e),
+            [format!("Error processing tile {}", self.tile)],
+        );
+        self.exception = Some(e);
     }
-    c.failClass
 }
 fn increment(m: &mut PFFailSummaryMetric, class: PfFailReason) {
     let count = match class {
@@ -449,19 +349,11 @@ pub struct ReadClassifier {
     pub failClass: PfFailReason,
 }
 impl ReadClassifier {
-    pub fn new(read: Option<&ReadData>) -> JResult<Self> {
-        let (bases, qualities) = Self::arrays(read)?;
-        Ok(Self::from_arrays(bases.borrow(), qualities.borrow()))
-    }
-    fn arrays(read: Option<&ReadData>) -> JResult<(SharedBytes, SharedBytes)> {
-        let read=read.ok_or_else(||npe(r#"Cannot invoke "picard.illumina.parser.ReadData.getBases()" because "read" is null"#))?;
-        let bases=read.get_bases().ok_or_else(||npe(r#"Cannot read the array length because the return value of "picard.illumina.parser.ReadData.getBases()" is null"#))?;
+    pub fn new(read: &ReadData) -> JResult<Self> {
+        let bases=read.get_bases().ok_or_else(||null(r#"Cannot read the array length because the return value of "picard.illumina.parser.ReadData.getBases()" is null"#))?;
         let qualities = read
             .get_qualities()
-            .ok_or_else(|| npe(r#"Cannot read the array length because "<local3>" is null"#))?;
-        Ok((bases, qualities))
-    }
-    fn from_arrays(bases: &[u8], qualities: &[u8]) -> Self {
+            .ok_or_else(|| null(r#"Cannot read the array length because "<local3>" is null"#))?;
         let length = bases.len() as i32;
         let numNs = CollectHiSeqXPfFailMetrics::countEquals(Some(bases), b'.' as i8)
             .expect("present bases");
@@ -476,11 +368,11 @@ impl ReadClassifier {
         } else {
             PfFailReason::UNKNOWN
         };
-        Self {
+        Ok(Self {
             numNs,
             numQGtTwo,
             failClass,
-        }
+        })
     }
 }
 #[derive(Default, Debug, Clone)]
@@ -606,4 +498,82 @@ impl PFFailSummaryMetric {
             ],
         )
     }
+}
+
+#[test]
+fn failed_open_leaves_empty_entries_through_the_failing_tile() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("pf-tiles-{}", std::process::id()));
+    let base = root.join("BaseCalls");
+    let lane = base.join("L001");
+    fs::create_dir_all(root.join("L001")).unwrap();
+    for cycle in 1..=24 {
+        let dir = lane.join(format!("C{cycle}.1"));
+        fs::create_dir_all(&dir).unwrap();
+        for tile in [1101, 1102, 1103] {
+            fs::write(dir.join(format!("s_1_{tile}.bcl")), [1, 0, 0, 0, 40]).unwrap();
+        }
+    }
+    for tile in [1101, 1102, 1103] {
+        fs::write(
+            lane.join(format!("s_1_{tile}.filter")),
+            [0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0],
+        )
+        .unwrap();
+        fs::write(
+            root.join(format!("L001/s_1_{tile}.locs")),
+            [
+                1, 0, 0, 0, 0, 0, 128, 63, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        )
+        .unwrap();
+    }
+    let mut command = CollectHiSeqXPfFailMetrics {
+        BASECALLS_DIR: base.display().to_string(),
+        OUTPUT: root.join("counts").display().to_string(),
+        LANE: Some(1),
+        NUM_PROCESSORS: 2,
+        PROB_EXPLICIT_READS: 1.0,
+        ..Default::default()
+    };
+    let damaged = lane.join("C2.1/s_1_1102.bcl");
+    fs::write(&damaged, [1, 0, 0]).unwrap();
+    assert!(
+        command
+            .doWork()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid header")
+    );
+    let rows = |cmd: &CollectHiSeqXPfFailMetrics| {
+        cmd.tiles
+            .iter()
+            .map(|(s, d)| (s.TILE.clone().unwrap(), s.READS, d.len()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(&command),
+        [("1101".into(), 0, 0), ("1102".into(), 0, 0)]
+    );
+    fs::write(&damaged, [1, 0, 0, 0, 40]).unwrap();
+    assert_eq!(command.doWork().unwrap(), 0);
+    assert_eq!(
+        rows(&command),
+        [
+            ("1101".into(), 1, 1),
+            ("1102".into(), 1, 1),
+            ("1103".into(), 1, 1)
+        ]
+    );
+    fs::write(&damaged, [1, 0, 0]).unwrap();
+    assert!(command.doWork().is_err());
+    assert_eq!(
+        rows(&command),
+        [
+            ("1101".into(), 0, 0),
+            ("1102".into(), 0, 0),
+            ("1103".into(), 1, 1)
+        ]
+    );
+    fs::remove_dir_all(root).unwrap();
 }

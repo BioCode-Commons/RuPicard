@@ -26,9 +26,7 @@ impl VariantFilter for FisherStrandFilter {
     }
 
     fn filter(&self, ctx: &VariantContext) -> NativeResult<Option<&str>> {
-        let fs = ctx
-            .getAttributeAsDouble("FS", 0.0)
-            .map_err(|e| format!("{}: {e}", e.className()))?;
+        let fs = ctx.getAttributeAsDouble("FS", 0.0)?;
         Ok((fs > self.max_phred_scale_p_value).then_some("StrandBias"))
     }
 }

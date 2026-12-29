@@ -1,11 +1,10 @@
 //! Port of `picard/annotation/Gene.java` (owner: T29).
 use super::annotation_exception::AnnotationException;
 use super::locus_function::LocusFunction;
+use crate::helpers::exceptions;
+use crate::helpers::exceptions::{bounds, error, null};
 
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::{
     cell::{Cell, RefCell},
     ops::Deref,
@@ -13,26 +12,8 @@ use std::{
     sync::Arc,
 };
 
-fn failure(class: &'static str, message: impl Into<JStr>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
-fn null(message: &str) -> JavaException {
-    failure("java.lang.NullPointerException", message)
-}
-fn bounds(index: i32, len: usize) -> JavaException {
-    failure(
-        "java.lang.ArrayIndexOutOfBoundsException",
-        format!("Index {index} out of bounds for length {len}"),
-    )
-}
 fn hash_step(prev: i32, value: i32) -> i32 {
     prev.wrapping_mul(31).wrapping_add(value)
-}
-fn text(value: Option<&JStr>) -> JStr {
-    value.cloned().unwrap_or_else(|| "null".into())
 }
 
 /// Transcripts retain the enclosing interval. Only the transcript state is
@@ -98,9 +79,9 @@ impl PicardGene {
         let mut map = self.0.transcripts.borrow_mut();
         if map.contains(&name) {
             let mut message = JStr::from("Transcript ");
-            message.push_jstr(&text(name.as_ref()));
+            message.push_value(&name.as_ref());
             message.push_str(" for gene ");
-            message.push_jstr(&text(self.getName()));
+            message.push_value(&self.getName());
             message.push_str(" appears more than once");
             return Err(AnnotationException::new(Some(Arc::new(message))).as_exception());
         }
@@ -181,10 +162,9 @@ pub struct GeneIterator {
 impl GeneIterator {
     fn check(&self, map: &TranscriptMap) -> JResult<()> {
         if map.version != self.expected {
-            Err(JavaException {
-                class: "java.util.ConcurrentModificationException",
-                message: None,
-            })
+            Err(exceptions::without_message(
+                "java.util.ConcurrentModificationException",
+            ))
         } else {
             Ok(())
         }
@@ -194,10 +174,10 @@ impl GeneIterator {
     }
     pub fn next_java(&mut self) -> JResult<GeneTranscript> {
         self.check(&self.gene.0.transcripts.borrow())?;
-        let state = self.entries.next().ok_or(JavaException {
-            class: "java.util.NoSuchElementException",
-            message: None,
-        })?;
+        let state = self
+            .entries
+            .next()
+            .ok_or_else(|| exceptions::without_message("java.util.NoSuchElementException"))?;
         self.last = Some(state.clone());
         Ok(GeneTranscript {
             gene: self.gene.clone(),
@@ -205,10 +185,10 @@ impl GeneIterator {
         })
     }
     pub fn remove(&mut self) -> JResult<()> {
-        let t = self.last.as_ref().ok_or(JavaException {
-            class: "java.lang.IllegalStateException",
-            message: None,
-        })?;
+        let t = self
+            .last
+            .as_ref()
+            .ok_or_else(|| exceptions::without_message("java.lang.IllegalStateException"))?;
         let mut map = self.gene.0.transcripts.borrow_mut();
         self.check(&map)?;
         map.rows.remove_from_iterator(&t.name);
@@ -272,13 +252,10 @@ impl GeneTranscript {
         n: i32,
     ) -> JResult<Self> {
         if n < 0 {
-            return Err(failure(
-                "java.lang.NegativeArraySizeException",
-                n.to_string(),
-            ));
+            return Err(error("java.lang.NegativeArraySizeException", n.to_string()));
         }
         if n >= i32::MAX - 1 {
-            return Err(failure(
+            return Err(error(
                 "java.lang.OutOfMemoryError",
                 "Requested array size exceeds VM limit",
             ));
@@ -300,20 +277,15 @@ impl GeneTranscript {
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.state, &other.state)
     }
+    /// Java's field is a public array. Picard writes to its elements in `addExon` only, so a copy
+    /// taken after the last `addExon` keeps the values of the array.
     pub fn exons(&self) -> Vec<Option<Exon>> {
         self.exons.borrow().clone()
-    }
-    /// A write to a public array slot does not recalculate the cached length.
-    pub fn set_exon(&self, index: i32, exon: Option<Exon>) -> JResult<()> {
-        let mut a = self.exons.borrow_mut();
-        let n = a.len();
-        *a.get_mut(index as usize).ok_or_else(|| bounds(index, n))? = exon;
-        Ok(())
     }
     pub fn addExon(&self, start: i32, end: i32) -> JResult<Exon> {
         let mut a = self.exons.borrow_mut();
         let slot = a.iter_mut().find(|x| x.is_none()).ok_or_else(|| {
-            failure(
+            error(
                 "java.lang.IllegalStateException",
                 "Attempting to add more exons that exist for transcript.",
             )
@@ -346,45 +318,44 @@ impl GeneTranscript {
     pub fn getGene(&self) -> PicardGene {
         self.gene.clone()
     }
+    // Equivalence: EQP-TRANSCRIPTS
     pub fn assignLocusFunctionForRange(
         &self,
         start: i32,
         functions: Option<&mut [Option<LocusFunction>]>,
     ) -> JResult<()> {
-        let a = functions.ok_or_else(|| {
-            null("Cannot read the array length because \"locusFunctions\" is null")
-        })?;
-        let limit = self
-            .transcriptionEnd
-            .min(start.wrapping_add(a.len() as i32).wrapping_sub(1));
-        let mut pos = start.max(self.transcriptionStart);
-        let n = a.len();
-        while pos <= limit {
-            let i = pos.wrapping_sub(start);
-            let dst = a.get_mut(i as usize).ok_or_else(|| bounds(i, n))?;
-            let prev=dst.ok_or_else(||null("Cannot invoke \"picard.annotation.LocusFunction.ordinal()\" because \"locusFunctions[...]\" is null"))?;
-            if prev <= LocusFunction::Coding {
-                let next = if !self.inExon(pos)? {
-                    LocusFunction::Intronic
-                } else if self.utr(pos) {
-                    LocusFunction::Utr
-                } else {
-                    LocusFunction::Coding
-                };
-                if next > prev {
-                    *dst = Some(next)
-                }
-            }
-            pos = pos.wrapping_add(1);
-        }
-        Ok(())
+        self.loci(&self.exons.borrow()).assign(start, functions)
     }
+
+    pub(crate) fn snapshot(&self) -> Loci<'static> {
+        self.loci(&self.exons.borrow()).snapshot()
+    }
+    fn loci<'a>(&self, exons: &'a [Option<Exon>]) -> Loci<'a> {
+        Loci {
+            exons: exons.into(),
+            transcriptionStart: self.transcriptionStart,
+            transcriptionEnd: self.transcriptionEnd,
+            codingStart: self.codingStart,
+            codingEnd: self.codingEnd,
+        }
+    }
+    // Equivalence: EQP-TRANSCRIPTS
     pub fn addCoverageCounts(
         &self,
         genome_start: i32,
         genome_end: i32,
         mut coverage: Option<&mut [i32]>,
     ) -> JResult<()> {
+        if genome_start >= genome_end {
+            return Ok(());
+        }
+        if let Some(counts) = coverage.as_deref_mut()
+            && self.add_exon_coverage(genome_start, genome_end, counts)
+        {
+            return Ok(());
+        }
+        // Keep the per-position path for partial transcripts, overlapping
+        // exons, wrapped lengths and short or missing coverage arrays.
         for i in genome_start..genome_end {
             let base = self.getTranscriptCoordinate(i)?;
             if base > 0 {
@@ -399,6 +370,45 @@ impl GeneTranscript {
             }
         }
         Ok(())
+    }
+
+    // Equivalence: EQP-TRANSCRIPTS
+    // See EQP-TRANSCRIPTS. Check the entire
+    // layout before writing so a failed check can use the original loop.
+    fn add_exon_coverage(&self, start: i32, end: i32, counts: &mut [i32]) -> bool {
+        let exons = self.exons.borrow();
+        let mut previous = None;
+        let mut length = 0_i64;
+        for exon in exons.iter() {
+            let Some(e) = exon else { return false };
+            if e.start > e.end || previous.is_some_and(|last| last >= e.start) {
+                return false;
+            }
+            length += i64::from(e.end) - i64::from(e.start) + 1;
+            previous = Some(e.end);
+        }
+        if length > i64::from(i32::MAX) || length as usize > counts.len() {
+            return false;
+        }
+
+        let mut offset = 0;
+        for e in exons.iter().flatten() {
+            if e.start >= end {
+                break;
+            }
+            // Exons are closed, whereas addCoverageCounts excludes end.
+            let lo = start.max(e.start);
+            let hi = (end - 1).min(e.end);
+            if lo <= hi {
+                let first = offset + (lo - e.start) as usize;
+                let last = offset + (hi - e.start) as usize;
+                for count in &mut counts[first..=last] {
+                    *count = count.wrapping_add(1);
+                }
+            }
+            offset += e.size() as usize;
+        }
+        true
     }
     pub fn getTranscriptCoordinate(&self, pos: i32) -> JResult<i32> {
         let mut offset = 0i32;
@@ -418,15 +428,23 @@ impl GeneTranscript {
         locus < self.codingStart || locus > self.codingEnd
     }
     pub fn inExon(&self, locus: i32) -> JResult<bool> {
-        for e in self.exons.borrow().iter() {
+        Self::in_remaining_exons(locus, &mut self.exons.borrow().as_slice())
+    }
+
+    // Equivalence: EQP-TRANSCRIPTS
+    // Only discard a prefix that ends before this and all later positions.
+    // Do not inspect a later (possibly null) exon after an early return.
+    fn in_remaining_exons(locus: i32, remaining: &mut &[Option<Exon>]) -> JResult<bool> {
+        while let Some((exon, tail)) = remaining.split_first() {
             let e =
-                e.ok_or_else(|| null("Cannot read field \"start\" because \"exon\" is null"))?;
+                exon.ok_or_else(|| null("Cannot read field \"start\" because \"exon\" is null"))?;
             if e.start > locus {
                 return Ok(false);
             }
-            if self.inRange(e.start, e.end, locus) {
+            if e.start <= locus && locus <= e.end {
                 return Ok(true);
             }
+            *remaining = tail;
         }
         Ok(false)
     }
@@ -465,6 +483,63 @@ impl GeneTranscript {
     }
 }
 
+/// The immutable fields read by assignLocusFunctionForRange.
+#[allow(non_snake_case)]
+pub(crate) struct Loci<'a> {
+    exons: std::borrow::Cow<'a, [Option<Exon>]>,
+    transcriptionStart: i32,
+    transcriptionEnd: i32,
+    codingStart: i32,
+    codingEnd: i32,
+}
+
+impl Loci<'_> {
+    pub(crate) fn snapshot(&self) -> Loci<'static> {
+        Loci {
+            exons: self.exons.to_vec().into(),
+            transcriptionStart: self.transcriptionStart,
+            transcriptionEnd: self.transcriptionEnd,
+            codingStart: self.codingStart,
+            codingEnd: self.codingEnd,
+        }
+    }
+
+    // Equivalence: EQP-TRANSCRIPTS
+    pub(crate) fn assign(
+        &self,
+        start: i32,
+        functions: Option<&mut [Option<LocusFunction>]>,
+    ) -> JResult<()> {
+        let a = functions.ok_or_else(|| {
+            null("Cannot read the array length because \"locusFunctions\" is null")
+        })?;
+        let limit = self
+            .transcriptionEnd
+            .min(start.wrapping_add(a.len() as i32).wrapping_sub(1));
+        let mut pos = start.max(self.transcriptionStart);
+        let mut remaining = self.exons.as_ref();
+        let n = a.len();
+        while pos <= limit {
+            let i = pos.wrapping_sub(start);
+            let dst = a.get_mut(i as usize).ok_or_else(|| bounds(i, n))?;
+            let prev=dst.ok_or_else(||null("Cannot invoke \"picard.annotation.LocusFunction.ordinal()\" because \"locusFunctions[...]\" is null"))?;
+            if prev <= LocusFunction::Coding {
+                let next = if !GeneTranscript::in_remaining_exons(pos, &mut remaining)? {
+                    LocusFunction::Intronic
+                } else if pos < self.codingStart || pos > self.codingEnd {
+                    LocusFunction::Utr
+                } else {
+                    LocusFunction::Coding
+                };
+                if next > prev {
+                    *dst = Some(next)
+                }
+            }
+            pos = pos.wrapping_add(1);
+        }
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,7 +563,7 @@ mod tests {
     fn transcript_identity_cache_and_iterator_invalidation() {
         let g = gene();
         let t = g.addTranscript(None, 1, 10, 2, 6, 2).unwrap();
-        let e = t.addExon(5, 7).unwrap();
+        t.addExon(5, 7).unwrap();
         let mut it = g.iterator();
         assert!(it.next_java().unwrap().ptr_eq(&t));
         let err = g.addTranscript(None, 1, 10, 2, 6, -2).err().unwrap();
@@ -499,8 +574,6 @@ mod tests {
         assert!(t.isSoloTranscript());
         assert!(!u.ptr_eq(&t));
         assert!(u.getGene().ptr_eq(&g));
-        t.set_exon(1, Some(e)).unwrap();
-        assert_eq!(t.length(), 3);
         let mut other = g.iterator();
         g.addTranscript(Some("q".into()), 0, 0, 0, 0, 0).unwrap();
         assert_eq!(
@@ -534,6 +607,52 @@ mod tests {
         assert_eq!(e.class, "java.lang.ArrayIndexOutOfBoundsException");
         assert_eq!(counts, [i32::MIN, 1]);
     }
+    #[test]
+    fn transcript_intervals_match_individual_positions() {
+        use LocusFunction::*;
+        for spans in [
+            [(2, 3), (4, 7), (11, 12)],
+            [(3, 6), (5, 9), (11, 12)],
+            [(6, 9), (2, 4), (10, 12)],
+            [(2, 2), (6, 5), (11, 12)],
+        ] {
+            let tx = gene()
+                .addTranscript(Some("tx".into()), 2, 12, 4, 10, 3)
+                .unwrap();
+            for (start, end) in spans {
+                tx.addExon(start, end).unwrap();
+            }
+            for start in 0..=14 {
+                for end in start..=15 {
+                    let mut counts = vec![i32::MAX; tx.length() as usize];
+                    let mut expected = counts.clone();
+                    let mut functions = vec![Some(Intergenic); (end - start) as usize];
+                    let mut labels = functions.clone();
+                    for i in start..end {
+                        let base = tx.getTranscriptCoordinate(i).unwrap();
+                        if base > 0 {
+                            expected[(base - 1) as usize] = i32::MIN;
+                        }
+                        if (2..=12).contains(&i) {
+                            labels[(i - start) as usize] = Some(if !tx.inExon(i).unwrap() {
+                                Intronic
+                            } else if tx.utr(i) {
+                                Utr
+                            } else {
+                                Coding
+                            });
+                        }
+                    }
+                    tx.addCoverageCounts(start, end, Some(&mut counts)).unwrap();
+                    tx.assignLocusFunctionForRange(start, Some(&mut functions))
+                        .unwrap();
+                    assert_eq!(counts, expected);
+                    assert_eq!(functions, labels);
+                }
+            }
+        }
+    }
+
     #[test]
     fn entry_equality_excludes_interval_and_exons() {
         let a = gene()

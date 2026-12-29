@@ -42,49 +42,6 @@ impl StandardOptionDefinitions {
     pub const USE_ORIGINAL_QUALITIES_SHORT_NAME: &str = "OQ";
     /// `ALTERNATE_QUALITY_ATTRIBUTE_SHORT_NAME`.
     pub const ALTERNATE_QUALITY_ATTRIBUTE_SHORT_NAME: &str = "AQA";
-    /// Public field names and values in declaration order.
-    pub const FIELDS: [(&str, &str); 19] = [
-        ("INPUT_SHORT_NAME", Self::INPUT_SHORT_NAME),
-        ("OUTPUT_SHORT_NAME", Self::OUTPUT_SHORT_NAME),
-        ("REFERENCE_SHORT_NAME", Self::REFERENCE_SHORT_NAME),
-        ("SAMPLE_ALIAS_SHORT_NAME", Self::SAMPLE_ALIAS_SHORT_NAME),
-        ("LIBRARY_NAME_SHORT_NAME", Self::LIBRARY_NAME_SHORT_NAME),
-        (
-            "EXPECTED_INSERT_SIZE_SHORT_NAME",
-            Self::EXPECTED_INSERT_SIZE_SHORT_NAME,
-        ),
-        ("LANE_SHORT_NAME", Self::LANE_SHORT_NAME),
-        (
-            "SEQUENCE_DICTIONARY_SHORT_NAME",
-            Self::SEQUENCE_DICTIONARY_SHORT_NAME,
-        ),
-        ("METRICS_FILE_SHORT_NAME", Self::METRICS_FILE_SHORT_NAME),
-        ("ASSUME_SORTED_SHORT_NAME", Self::ASSUME_SORTED_SHORT_NAME),
-        (
-            "ASSUME_SORT_ORDER_SHORT_NAME",
-            Self::ASSUME_SORT_ORDER_SHORT_NAME,
-        ),
-        ("PF_READS_ONLY_SHORT_NAME", Self::PF_READS_ONLY_SHORT_NAME),
-        (
-            "MINIMUM_MAPPING_QUALITY_SHORT_NAME",
-            Self::MINIMUM_MAPPING_QUALITY_SHORT_NAME,
-        ),
-        ("READ_GROUP_ID_SHORT_NAME", Self::READ_GROUP_ID_SHORT_NAME),
-        (
-            "PROGRAM_RECORD_ID_SHORT_NAME",
-            Self::PROGRAM_RECORD_ID_SHORT_NAME,
-        ),
-        ("MINIMUM_LOD_SHORT_NAME", Self::MINIMUM_LOD_SHORT_NAME),
-        ("SORT_ORDER_SHORT_NAME", Self::SORT_ORDER_SHORT_NAME),
-        (
-            "USE_ORIGINAL_QUALITIES_SHORT_NAME",
-            Self::USE_ORIGINAL_QUALITIES_SHORT_NAME,
-        ),
-        (
-            "ALTERNATE_QUALITY_ATTRIBUTE_SHORT_NAME",
-            Self::ALTERNATE_QUALITY_ATTRIBUTE_SHORT_NAME,
-        ),
-    ];
 }
 
 // Keep the module-level names used by existing command definitions.

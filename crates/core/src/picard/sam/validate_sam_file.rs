@@ -1,19 +1,17 @@
 //! Port of picard/sam/ValidateSamFile.java (owner: T22).
+use crate::helpers::{arguments::Late, exceptions, lifecycle::log};
 use crate::picard::{
-    cmdline::command_line_program::NativeResult,
-    util::graph_utils::{map_order, map_order_with_capacity},
+    cmdline::command_line_program::{NativeResult, refuse_input},
+    util::graph_utils::map_order,
 };
 use ruhtsjdk::htsjdk::samtools::{
-    PairInfoOrder, SAMFileHeader, SAMTagValue, SAMValidationErrorType, SamFileValidator, SamReader,
+    SAMFileHeader, SAMTagValue, SAMValidationErrorType, SamFileValidator, SamReader,
     SamReaderFactory, SamReaderFactoryOption, SamReaderType, SamValidationHooks,
     ValidationStringency,
     reference::{ReferenceSequenceFile, ReferenceSequenceFileFactory},
-    util::IOUtil,
+    util::{IOUtil, Log},
 };
-use rupicard_jdk::java::{
-    lang::{double::floatToString, j_str::JStr},
-    util::hash_map::StringValueMap,
-};
+use rupicard_jdk::java::lang::double::floatToString;
 use std::{
     fs::File,
     io::{self, Write},
@@ -37,10 +35,12 @@ impl ReturnTypes {
 }
 
 pub struct ValidateSamFile {
-    pub input: PathBuf,
-    pub output: Option<PathBuf>,
+    /// A path of another file system fails where Picard opens it, and `doWork` catches that.
+    pub input: Option<Late<PathBuf>>,
+    pub output: Option<Late<PathBuf>>,
     pub reference: Option<PathBuf>,
-    pub summary: bool,
+    /// `MODE == SUMMARY`. A null is neither mode.
+    pub summary: Option<bool>,
     pub ignore: Vec<SAMValidationErrorType>,
     pub max_output: Option<i32>,
     pub ignore_warnings: bool,
@@ -67,35 +67,56 @@ impl ValidateSamFile {
             })
             .collect()
     }
-    pub fn doWork(&mut self) -> i32 {
+    /// Picard catches every Exception here, but no Error.
+    pub fn doWork(&mut self) -> NativeResult<i32> {
+        // Picard opens OUTPUT before it reads them.
+        if let Some(Ok(output)) = &self.output {
+            let input = self.input.iter().flatten();
+            refuse_input(input.chain(&self.reference), output)?;
+        }
         match self.validate() {
-            Ok(result) => result.value(),
+            Ok(result) => Ok(result.value()),
+            Err(e) if exceptions::is_instance(&*e, "java.lang.Error") => Err(e),
             Err(e) => {
-                eprintln!("{e}");
-                ReturnTypes::FAILED.value()
+                let message = exceptions::of(&*e).getMessage();
+                let message = message.map_or_else(|| "null".into(), |text| text.to_string());
+                log("ValidateSamFile").error([message]);
+                Ok(ReturnTypes::FAILED.value())
             }
         }
     }
     fn validate(&mut self) -> NativeResult<ReturnTypes> {
-        IOUtil::assertFileIsReadable(&self.input)?;
+        let null =
+            r#"Cannot invoke "picard.nio.PicardHtsPath.toPath()" because "this.INPUT" is null"#;
+        let input = &self.input.clone().ok_or(null)??;
+        IOUtil::assertFileIsReadable(input)?;
         let mut fasta = if let Some(path) = &self.reference {
             IOUtil::assertFileIsReadable(path)?;
             Some(ReferenceSequenceFileFactory::getReferenceSequenceFile(
-                path,
+                IOUtil::absolutePath(path)?,
             )?)
         } else {
+            Log::getInstance("ValidateSamFile").warn([
+                "NM validation cannot be performed without the reference. All other validations will still occur.",
+            ]);
             None
         };
-        let mut out = Report(match &self.output {
-            Some(p) => Box::new(File::create(p)?),
-            None => Box::new(io::stdout()),
+        let mut out = Report(match self.output.clone().transpose()? {
+            Some(p) => {
+                // PicardHtsPath makes the path absolute, and the message shows it.
+                let p = IOUtil::absolutePath(p)?;
+                Box::new(
+                    File::create(&p).map_err(|e| exceptions::nio_file(&p.to_string_lossy(), &e))?,
+                )
+            }
+            None => Box::new(crate::helpers::lifecycle::system_out()),
         });
         let mut factory = SamReaderFactory::makeDefault();
         let mut reader = factory
             .referenceSequenceNullable(self.reference.as_deref())?
             .setValidationStringency(ValidationStringency::SILENT)
             .enable([SamReaderFactoryOption::VALIDATE_CRC_CHECKSUMS])
-            .openPath(&self.input)?;
+            .openPath(input)?;
         if !matches!(
             reader.r#type()?,
             SamReaderType::BAM_TYPE | SamReaderType::BAM_CSI_TYPE
@@ -113,23 +134,27 @@ impl ValidateSamFile {
         validator.setSkipMateValidation(self.skip_mate);
         validator.setBisulfiteSequenced(self.bisulfite);
         validator.setIgnoreWarnings(self.ignore_warnings);
-        let limit = if self.summary {
+        let summary = self.summary == Some(true);
+        let limit = if summary {
             0
         } else {
-            self.max_output.ok_or("MAX_OUTPUT is null")?
+            self.max_output.ok_or(
+                r#"Cannot invoke "java.lang.Integer.intValue()" because "this.MAX_OUTPUT" is null"#,
+            )?
         };
-        validator.setVerbose(!self.summary, limit);
+        validator.setVerbose(!summary, limit);
         // ValidateSamFile requests EXHAUSTIVE even when LESS_EXHAUSTIVE was specified.
         if self.validate_index {
             validator.setValidateIndex(true);
         }
-        if IOUtil::isRegularPath(&self.input) {
-            validator.validateBamFileTermination(&self.input)?;
+        if IOUtil::isRegularPath(input) {
+            validator.validateBamFileTermination(input)?;
         }
         let source = fasta
             .as_mut()
             .map(|r| r.as_mut() as &mut dyn ReferenceSequenceFile);
-        let result = if self.summary {
+        let null = r#"Cannot invoke "picard.sam.ValidateSamFile$Mode.ordinal()" because "this.MODE" is null"#;
+        let result = if self.summary.ok_or(null)? {
             validator.validateSamFileSummary(&mut reader, source)?
         } else {
             validator.validateSamFileVerbose(&mut reader, source)?
@@ -143,7 +168,11 @@ impl ValidateSamFile {
             (false, true, true) => ReturnTypes::WARNINGS,
             (false, false, true) => ReturnTypes::ERRORS_WARNINGS,
             (false, false, false) => ReturnTypes::ERRORS,
-            (false, true, false) => ReturnTypes::FAILED,
+            (false, true, false) => {
+                log("ValidateSamFile")
+                    .error(["SAM file validation fails without warnings or errors."]);
+                ReturnTypes::FAILED
+            }
         })
     }
 }
@@ -161,121 +190,12 @@ impl Write for Report {
     }
 }
 
-// The validator requests the same iteration order for in-memory pending
-// records and the map used while switching references on disk.
-#[derive(Default)]
-struct MateOrder {
-    names: StringValueMap<String>,
-    // A single pending name has no relative ordering. Materialize its Java
-    // map entry only if a second distinct name arrives before the mate.
-    single: String,
-    occupied: bool,
-    // Removal only borrows the UTF-16 lookup key. Keep one buffer for
-    // successive probes without sharing any key stored in the Java map.
-    probe: Vec<u16>,
-    references: Vec<i32>,
-    capacity: usize,
-}
-impl MateOrder {
-    fn lookup_key(&mut self, key: &str, put: bool) -> Option<JStr> {
-        let mut units = if put {
-            Vec::with_capacity(key.len())
-        } else {
-            std::mem::take(&mut self.probe)
-        };
-        units.clear();
-        if key.is_ascii() {
-            units.extend(key.bytes().map(u16::from));
-        } else {
-            units.extend(key.encode_utf16());
-        }
-        Some(JStr::from_units(units))
-    }
-}
-impl PairInfoOrder<String> for MateOrder {
-    fn update(&mut self, key: &String, put: bool) -> io::Result<()> {
-        if self.names.is_empty() {
-            if !self.occupied {
-                if put {
-                    self.single.clone_from(key);
-                    self.occupied = true;
-                }
-                return Ok(());
-            }
-            if self.single == *key {
-                self.occupied = put;
-                return Ok(());
-            }
-            if !put {
-                return Ok(());
-            }
-            // Insert in the original order, including after clear(), which
-            // retains the previous table size and resize threshold.
-            self.occupied = false;
-            let first = std::mem::take(&mut self.single);
-            self.names.put(Some(JStr::from(&first)), first);
-        }
-        let name = self.lookup_key(key, put);
-        if put {
-            self.names.put(name, key.clone());
-        } else {
-            self.names.remove(&name);
-            if let Some(name) = name {
-                self.probe = name.into_units();
-            }
-        }
-        Ok(())
-    }
-    fn keys(&mut self, clear: bool) -> io::Result<Option<Vec<String>>> {
-        if self.occupied {
-            self.occupied = !clear;
-            return Ok(Some(vec![self.single.clone()]));
-        }
-        let names = self.names.values().cloned().collect();
-        if clear {
-            self.names.clear();
-        }
-        Ok(Some(names))
-    }
-    fn updateReference(&mut self, index: i32, put: bool) -> io::Result<()> {
-        if put {
-            if !self.references.contains(&index) {
-                self.references.push(index);
-                self.capacity = self.capacity.max(16);
-                if self.references.len() > self.capacity / 4 * 3 {
-                    self.capacity *= 2;
-                }
-            }
-        } else if let Some(i) = self.references.iter().position(|&k| k == index) {
-            self.references.remove(i);
-        }
-        Ok(())
-    }
-    fn references(&mut self, active: Option<i32>) -> io::Result<Option<Vec<i32>>> {
-        // new HashSet<>(references.keySet()), followed by an optional add.
-        let mut refs: Vec<i32> = map_order_with_capacity(&self.references, self.capacity.max(16))
-            .into_iter()
-            .map(|i| self.references[i])
-            .collect();
-        let initial = ((refs.len() as f32 / 0.75) as usize + 1).max(16);
-        if let Some(k) = active
-            && !refs.contains(&k)
-        {
-            refs.push(k);
-        }
-        Ok(Some(
-            map_order_with_capacity(&refs, initial)
-                .into_iter()
-                .map(|i| refs[i])
-                .collect(),
-        ))
-    }
-}
 struct Hooks;
 impl SamValidationHooks for Hooks {
-    type Order = MateOrder;
-    fn pairOrder(&mut self) -> MateOrder {
-        MateOrder::default()
+    type Order = ();
+    fn pairOrder(&mut self) {}
+    fn allow_batches(&self) -> bool {
+        true
     }
     fn versionList(&mut self) -> io::Result<String> {
         let v = SAMFileHeader::ACCEPTABLE_VERSIONS;

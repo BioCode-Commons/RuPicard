@@ -5,7 +5,7 @@ use crate::picard::util::{
     barcode_edit_distance_query::BarcodeEditDistanceQuery,
     single_barcode_distance_metric::SingleBarcodeDistanceMetric,
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 
 /// The three anonymous enum subclasses each override the single-barcode operation.
 trait SingleDistance {
@@ -92,20 +92,7 @@ impl DistanceMetric {
         }
     }
 
-    pub fn distance(&self, edit_distance: Option<&BarcodeEditDistanceQuery>) -> JResult<i32> {
-        let query = edit_distance.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(
-                r#"Cannot read field "barcodeBytes" because "editDistance" is null"#.into(),
-            ),
-        })?;
-        let barcodes = query.barcode_bytes.as_ref().ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(
-                r#"Cannot read the array length because "editDistance.barcodeBytes" is null"#
-                    .into(),
-            ),
-        })?;
+    pub fn distance(&self, query: &BarcodeEditDistanceQuery<'_>) -> JResult<i32> {
         let distance0 = match self.kind {
             Kind::Hamming => Hamming::distance0,
             Kind::LenientHamming => LenientHamming::distance0,
@@ -113,7 +100,7 @@ impl DistanceMetric {
         };
         // A cutoff can leave later rows unvisited, even if they would have thrown.
         let mut mismatches = 0_i32;
-        for j in 0..barcodes.borrow().len() as i32 {
+        for j in 0..query.barcode_bytes.len() {
             let single = query.get_single_barcode_distance_query(j, mismatches)?;
             mismatches = mismatches.wrapping_add(distance0(&single)?);
             if mismatches > query.maximal_interesting_distance {

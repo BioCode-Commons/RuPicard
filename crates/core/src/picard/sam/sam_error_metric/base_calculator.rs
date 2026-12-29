@@ -12,4 +12,8 @@ pub trait BaseCalculator {
     fn getMetric(&self) -> Self::Metric;
 
     fn addBase(&mut self, at: &RecordAndOffset, locus: &SAMLocusAndReference) -> JResult<()>;
+
+    /// Adds the counts of a calculator of the same class. Then this one is as if it had got the
+    /// bases of both.
+    fn addCounts(&mut self, other: &Self);
 }

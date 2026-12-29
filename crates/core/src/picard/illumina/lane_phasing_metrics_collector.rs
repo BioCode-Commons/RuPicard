@@ -2,16 +2,10 @@
 // Copyright (c) 2014 The Broad Institute. See licenses/picard-LICENSE.txt.
 
 use super::parser::{tile::Tile, tile_template_read::TileTemplateRead};
+use crate::helpers::exceptions::null;
 use crate::picard::util::math_util;
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::collections::BTreeMap;
-
-fn null(message: &'static str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
 
 #[derive(Debug)]
 pub struct LanePhasingMetricsCollector {

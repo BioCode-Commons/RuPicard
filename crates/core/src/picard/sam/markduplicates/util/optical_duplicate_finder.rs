@@ -1,14 +1,16 @@
 //! Port of `picard/sam/markduplicates/util/OpticalDuplicateFinder.java` (owner: T15).
 
-use super::read_ends_for_mark_duplicates::End;
+use crate::helpers::{lifecycle::log, progress::progress_logger};
 use crate::picard::{
     sam::util::physical_location::PhysicalLocation,
     util::graph_utils::{find_rep_node, join_nodes, map_order},
 };
+use ruhtsjdk::htsjdk::samtools::util::ProgressLogger;
 use rupicard_jdk::java::lang::throwable::JResult;
 use std::collections::BTreeMap;
 
 use crate::picard::sam::util::read_name_parser::ReadNameParser;
+const CLASS: &str = "OpticalDuplicateFinder";
 const DEFAULT_REGEX: &str = ReadNameParser::DEFAULT_READ_NAME_REGEX;
 
 /// Coordinates are supplied by the caller. The regex controls whether optical
@@ -32,8 +34,8 @@ fn same(a: &dyn PhysicalLocation, b: &dyn PhysicalLocation) -> bool {
 }
 
 // Evaluating the log arguments can fail for locations without a read group.
-fn progress(loc: &dyn PhysicalLocation) -> JResult<()> {
-    let _ = (loc.getReadGroup()?, loc.getX());
+fn record(progress: &mut ProgressLogger, loc: &dyn PhysicalLocation) -> JResult<()> {
+    progress.recordPosition(Some(&loc.getReadGroup()?.to_string()), loc.getX());
     Ok(())
 }
 
@@ -70,10 +72,12 @@ impl OpticalDuplicateFinder {
         }
     }
 
+    /// `keeper_text` is `toString()` of the keeper.
     pub fn findOpticalDuplicates(
         &self,
         list: &[&dyn PhysicalLocation],
         keeper: Option<&dyn PhysicalLocation>,
+        keeper_text: &dyn Fn() -> String,
     ) -> JResult<Vec<bool>> {
         let mut flags = vec![false; list.len()];
         if self.parser.read_name_regex.is_none()
@@ -84,6 +88,14 @@ impl OpticalDuplicateFinder {
         }
         let actual = Self::keeperOrNull(list, keeper);
         let log_progress = list.len() as i64 > i64::from(self.big_duplicate_set_size);
+        if log_progress {
+            let log = log(CLASS);
+            log.info([format!("Large duplicate set. size = {}", list.len())]);
+            log.debugLazy(|| {
+                let text = actual.map_or_else(|| "null".into(), |_| keeper_text());
+                format!("About to compare to keeper:{text}")
+            });
+        }
         // This cutoff tests the original keeper argument. An external keeper
         // can select the fast path even when it is absent from the list.
         let cutoff = if keeper.is_none() { 3 } else { 4 };
@@ -108,12 +120,16 @@ impl OpticalDuplicateFinder {
                 *flag = Self::closeEnough(k, other, distance)?;
             }
         }
+        let mut rest = log_progress.then(|| {
+            log(CLASS).debug(["Done with comparing to keeper, now the rest."]);
+            progress_logger(CLASS, 1_000, "compared", "ReadEnds to others")
+        });
         for (i, &lhs) in list.iter().enumerate() {
             if keeper.is_some_and(|k| same(k, lhs)) {
                 continue;
             }
-            if log_progress {
-                progress(lhs)?;
+            if let Some(progress) = &mut rest {
+                record(progress, lhs)?;
             }
             for (j, &rhs) in list.iter().enumerate().skip(i + 1) {
                 if keeper.is_some_and(|k| same(k, rhs)) || flags[i] && flags[j] {
@@ -135,6 +151,12 @@ impl OpticalDuplicateFinder {
         flags: &mut [bool],
         log_progress: bool,
     ) -> JResult<()> {
+        let mut keeper_progress = log_progress.then(|| {
+            log(CLASS).debug(["Building adjacency graph for duplicate group"]);
+            progress_logger(CLASS, 10_000, "compared", "ReadEnds to keeper")
+        });
+        let mut rest =
+            log_progress.then(|| progress_logger(CLASS, 1_000, "compared", "ReadEnds to others"));
         let mut components: Vec<usize> = (0..list.len()).collect();
         let mut groups = BTreeMap::<i32, Vec<usize>>::new();
         let mut keeper_index = None;
@@ -155,13 +177,18 @@ impl OpticalDuplicateFinder {
             Self::fillGraphFromAGroup(
                 list,
                 group,
-                log_progress,
+                keeper_progress.as_mut(),
                 self.optical_duplicate_pixel_distance,
                 &mut components,
             )?;
         }
         // Keep Java's component-map traversal for ties and repeated
         // identities, even though the component labels are now indexed.
+        if log_progress {
+            log(CLASS).debug([
+                "Finished building adjacency graph for duplicate group, moving onto clustering",
+            ]);
+        }
         let mut representative = vec![None; list.len()];
         let keeper_cluster = keeper_index.map(|k| {
             let component = find_rep_node(&mut components, k);
@@ -176,8 +203,8 @@ impl OpticalDuplicateFinder {
             let i = order.as_ref().map_or(position, |o| o[position]);
             let component = find_rep_node(&mut components, i);
             let current = list[i];
-            if log_progress {
-                progress(current)?;
+            if let Some(progress) = &mut rest {
+                record(progress, current)?;
             }
             let chosen = &mut representative[component];
             if let Some(previous) = *chosen
@@ -203,13 +230,13 @@ impl OpticalDuplicateFinder {
     fn fillGraphFromAGroup(
         list: &[&dyn PhysicalLocation],
         group: &[usize],
-        log_progress: bool,
+        mut progress: Option<&mut ProgressLogger>,
         distance: i32,
         components: &mut [usize],
     ) -> JResult<()> {
         for (position, &i) in group.iter().enumerate() {
-            if log_progress {
-                progress(list[i])?;
+            if let Some(progress) = &mut progress {
+                record(progress, list[i])?;
             }
             for &j in &group[position + 1..] {
                 if Self::closeEnoughShort(list[i], list[j], distance) {
@@ -255,43 +282,6 @@ impl OpticalDuplicateFinder {
     }
 }
 
-// Existing callers store coordinates on the temporary sorting record.
-#[allow(non_snake_case)]
-impl PhysicalLocation for End {
-    fn getReadGroup(&self) -> JResult<i16> {
-        Ok(self.rg)
-    }
-    fn setReadGroup(&mut self, rg: i16) -> JResult<()> {
-        self.rg = rg;
-        Ok(())
-    }
-    fn getLibraryId(&self) -> JResult<i16> {
-        Ok(self.library)
-    }
-    fn setLibraryId(&mut self, lib: i16) -> JResult<()> {
-        self.library = lib;
-        Ok(())
-    }
-    fn getX(&self) -> i32 {
-        self.x
-    }
-    fn setX(&mut self, x: i32) {
-        self.x = x
-    }
-    fn getY(&self) -> i32 {
-        self.y
-    }
-    fn setY(&mut self, y: i32) {
-        self.y = y
-    }
-    fn getTile(&self) -> i16 {
-        self.tile
-    }
-    fn setTile(&mut self, tile: i16) {
-        self.tile = tile
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{OpticalDuplicateFinder as Finder, PhysicalLocation};
@@ -309,15 +299,17 @@ mod tests {
         let list: [&dyn PhysicalLocation; 3] = [&a, &b, &c];
         let f = Finder::with_distance(Some(".*"), 60, false);
         assert_eq!(
-            f.findOpticalDuplicates(&list, None).unwrap(),
+            f.findOpticalDuplicates(&list, None, &String::new).unwrap(),
             [true, false, true]
         );
         assert_eq!(
-            f.findOpticalDuplicates(&list, Some(&external)).unwrap(),
+            f.findOpticalDuplicates(&list, Some(&external), &String::new)
+                .unwrap(),
             [false, true, true]
         );
         assert_eq!(
-            f.findOpticalDuplicates(&list, Some(&c)).unwrap(),
+            f.findOpticalDuplicates(&list, Some(&c), &String::new)
+                .unwrap(),
             [true, true, false]
         );
     }
@@ -327,11 +319,14 @@ mod tests {
         let (a, b) = (loc(i32::MIN), loc(0));
         let list: [&dyn PhysicalLocation; 2] = [&a, &b];
         let mut f = Finder::with_distance(Some(".*"), 0, false);
-        assert_eq!(f.findOpticalDuplicates(&list, None).unwrap(), [false, true]);
+        assert_eq!(
+            f.findOpticalDuplicates(&list, None, &String::new).unwrap(),
+            [false, true]
+        );
         for max in [0, -1] {
             f.setMaxDuplicateSetSize(max);
             assert_eq!(
-                f.findOpticalDuplicates(&list, None).unwrap(),
+                f.findOpticalDuplicates(&list, None, &String::new).unwrap(),
                 [false, false]
             );
         }

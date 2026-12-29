@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 use super::estimate_library_complexity::PairedReadSequence;
 use super::util::optical_duplicate_finder::OpticalDuplicateFinder;
+use crate::helpers::exceptions::without_message;
 use crate::picard::sam::util::physical_location::PhysicalLocation;
 use ruhtsjdk::htsjdk::samtools::util::Histogram;
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
@@ -35,17 +36,11 @@ impl Groups {
     }
 }
 
-pub(super) fn failure(class: &'static str) -> JavaException {
-    JavaException {
-        class,
-        message: None,
-    }
-}
 pub(super) fn null() -> JavaException {
-    failure("java.lang.NullPointerException")
+    without_message("java.lang.NullPointerException")
 }
 pub(super) fn bounds() -> JavaException {
-    failure("java.lang.ArrayIndexOutOfBoundsException")
+    without_message("java.lang.ArrayIndexOutOfBoundsException")
 }
 
 /// Slots index a stable pool. Two slots may refer to the same object.
@@ -100,7 +95,10 @@ impl<'a> ElcDuplicatesFinder<'a> {
             .iter()
             .map(|&i| &rows[i].end as &dyn PhysicalLocation)
             .collect();
-        for flag in finder.findOpticalDuplicates(&locs, Some(&rows[keeper].end))? {
+        // Java prints the hash code of the object behind the `@`.
+        let text =
+            || "picard.sam.markduplicates.EstimateLibraryComplexity$PairedReadSequence@".into();
+        for flag in finder.findOpticalDuplicates(&locs, Some(&rows[keeper].end), &text)? {
             if flag {
                 hist.optical.increment(n);
             }

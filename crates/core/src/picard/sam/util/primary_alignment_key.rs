@@ -1,17 +1,16 @@
 //! Primary alignment identity and query-name ordering.
 //!
-//! The enum component of Objects.hash is process-local. The exact integer
-//! returned by a separate JVM is not reproducible from SAM fields alone.
+//! In Java the enum component of `hashCode` is an identity hash, which differs
+//! between processes. It is unobservable: the only collections of these keys
+//! are the LinkedHashMaps of SamComparison, which iterate in insertion order
+//! and find a key by `equals`. The ordinal takes its place here.
 #![allow(non_snake_case)]
+use crate::helpers::exceptions::{self, null};
 use ruhtsjdk::htsjdk::samtools::SAMRecord;
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::{
     any::Any,
-    hash::{BuildHasher, Hash, Hasher, RandomState},
-    sync::LazyLock,
+    hash::{Hash, Hasher},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,23 +19,6 @@ enum PairStatus {
     Unpaired,
     First,
     Second,
-}
-
-// These three stable Rust singleton addresses play the role of the Java
-// enum objects. No Java identity or bucket order is supplied by a caller.
-static CONSTANTS: [PairStatus; 3] = [PairStatus::Unpaired, PairStatus::First, PairStatus::Second];
-static IDENTITIES: LazyLock<[i32; 3]> = LazyLock::new(|| {
-    let hasher = RandomState::new();
-    std::array::from_fn(|i| {
-        (hasher.hash_one(std::ptr::from_ref(&CONSTANTS[i])) & 0x7fff_ffff) as i32
-    })
-});
-
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(JStr::from(message)),
-    }
 }
 
 /// Native Eq and Hash allow lookup of valid SAM keys. Use equals and
@@ -52,26 +34,19 @@ impl PrimaryAlignmentKey {
         let pairStatus = Self::status(rec)?;
         Ok(Self {
             pairStatus,
-            readName: rec.getReadName().map(JStr::from),
-        })
-    }
-
-    /// Raw UTF-16 for callers whose Java name cannot be represented by str.
-    pub fn with_name_units(rec: &SAMRecord, name: Option<JStr>) -> JResult<Self> {
-        Ok(Self {
-            pairStatus: Self::status(rec)?,
-            readName: name,
+            readName: rec
+                .tryGetReadName()
+                .map_err(exceptions::record_error)?
+                .map(JStr::from),
         })
     }
 
     fn status(rec: &SAMRecord) -> JResult<PairStatus> {
         if rec.isSecondaryOrSupplementary() {
-            return Err(JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some(JStr::from(
-                    "PrimaryAligmentKey cannot be a secondary or suplementary alignment",
-                )),
-            });
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                JStr::from("PrimaryAligmentKey cannot be a secondary or suplementary alignment"),
+            ));
         }
         Ok(if !rec.getReadPairedFlag() {
             PairStatus::Unpaired
@@ -90,7 +65,7 @@ impl PrimaryAlignmentKey {
         31_i32
             .wrapping_add(name)
             .wrapping_mul(31)
-            .wrapping_add(IDENTITIES[self.pairStatus as usize])
+            .wrapping_add(self.pairStatus as i32)
     }
     pub fn equals(&self, o: Option<&dyn Any>) -> JResult<bool> {
         let Some(that) = o.and_then(|v| v.downcast_ref::<Self>()) else {

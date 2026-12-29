@@ -2,6 +2,4 @@
 //! RuPicard crate `rupicard-htsjdk`.
 #![forbid(unsafe_code)]
 
-pub mod format_util;
-pub mod metrics_file;
 pub mod quality_util;

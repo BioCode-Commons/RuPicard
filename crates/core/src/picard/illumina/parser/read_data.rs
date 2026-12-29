@@ -1,44 +1,13 @@
 //! Port of `picard/illumina/parser/ReadData.java` (owner: T33A).
 
 use super::read_type::ReadType;
-use ruhtsjdk::htsjdk::samtools::{SAMRecordBuffer, SAMRecordBufferMut};
-/// A fixed-length Java byte array. Clones share edits with records.
-/// Finish an edit before reading the changed array through another handle.
-#[derive(Debug, Clone)]
-pub struct SharedBytes(SAMRecordBuffer);
-impl PartialEq for SharedBytes {
-    fn eq(&self, other: &Self) -> bool {
-        self.borrow() == other.borrow()
-    }
-}
-impl Eq for SharedBytes {}
-impl std::borrow::Borrow<[u8]> for SharedBytes {
-    fn borrow(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-}
-impl SharedBytes {
-    pub fn new(v: Vec<u8>) -> Self {
-        Self(SAMRecordBuffer::new(v))
-    }
-    // Keep the ReadData handle API available without importing Borrow
-    // at call sites that also use Rc<RefCell<_>>. Borrow<[u8]> is implemented above.
-    #[allow(clippy::should_implement_trait)]
-    pub fn borrow(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-    pub fn borrow_mut(&mut self) -> SAMRecordBufferMut<'_> {
-        self.0.edit()
-    }
-    pub fn buffer(&self) -> SAMRecordBuffer {
-        self.0.clone()
-    }
-}
 
-#[derive(Debug, Default)]
+/// The calls of one read of a cluster. Unlike Java's arrays, the bytes are
+/// owned: a record moves from the parser to the output without sharing.
+#[derive(Clone, Debug, Default)]
 pub struct ReadData {
-    bases: Option<SharedBytes>,
-    qualities: Option<SharedBytes>,
+    bases: Option<Vec<u8>>,
+    qualities: Option<Vec<u8>>,
     read_type: Option<ReadType>,
 }
 
@@ -54,20 +23,33 @@ impl ReadData {
         }
     }
 
-    pub fn get_bases(&self) -> Option<SharedBytes> {
-        self.bases.clone()
+    pub fn get_bases(&self) -> Option<&[u8]> {
+        self.bases.as_deref()
     }
 
-    pub fn set_bases(&mut self, bases: Option<SharedBytes>) {
+    pub fn set_bases(&mut self, bases: Option<Vec<u8>>) {
         self.bases = bases;
     }
 
-    pub fn get_qualities(&self) -> Option<SharedBytes> {
-        self.qualities.clone()
+    pub fn take_bases(&mut self) -> Option<Vec<u8>> {
+        self.bases.take()
     }
 
-    pub fn set_qualities(&mut self, qualities: Option<SharedBytes>) {
+    pub fn get_qualities(&self) -> Option<&[u8]> {
+        self.qualities.as_deref()
+    }
+
+    /// FASTQ trimming and quality conversion edit the owned arrays in place.
+    pub(in super::super) fn arrays_mut(&mut self) -> (Option<&mut Vec<u8>>, Option<&mut Vec<u8>>) {
+        (self.bases.as_mut(), self.qualities.as_mut())
+    }
+
+    pub fn set_qualities(&mut self, qualities: Option<Vec<u8>>) {
         self.qualities = qualities;
+    }
+
+    pub fn take_qualities(&mut self) -> Option<Vec<u8>> {
+        self.qualities.take()
     }
 
     pub fn get_read_type(&self) -> Option<ReadType> {

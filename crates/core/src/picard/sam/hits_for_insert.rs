@@ -3,7 +3,10 @@
 #![allow(non_snake_case)]
 
 use ruhtsjdk::htsjdk::samtools::{SAMRecord, SAMRecordError, SAMTagValue};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::{
+    lang::throwable::{JResult, JavaException},
+    util::arrays,
+};
 use std::{cell::RefCell, rc::Rc};
 
 pub type RecordRef = Rc<RefCell<SAMRecord>>;
@@ -64,7 +67,8 @@ impl HitsForInsert {
         Ok(self
             .getRepresentativeRead()?
             .borrow()
-            .getReadName()
+            .tryGetReadName()
+            .map_err(record_failure)?
             .map(str::to_owned))
     }
     pub fn isPaired(&self) -> JResult<bool> {
@@ -252,102 +256,9 @@ impl HitIndexComparator {
 
 type Compare = fn(Option<&RecordRef>, Option<&RecordRef>) -> JResult<i32>;
 
-/// Preserve completed sorted runs when a comparator rejects a later record.
-/// Like ArrayList.sort, discover a natural run before binary insertion.
-pub(super) fn sort_records(rows: &mut [Option<RecordRef>], cmp: Compare) -> JResult<()> {
-    let mut length = rows.len();
-    if length < 2 {
-        return Ok(());
-    }
-    let mut extra = 0;
-    while length >= 32 {
-        extra |= length & 1;
-        length >>= 1;
-    }
-    let minimum = length + extra;
-    let mut runs = Vec::new();
-    let mut low = 0;
-    while low < rows.len() {
-        let mut end = low + 1;
-        if end < rows.len() {
-            let descending = cmp(rows[end].as_ref(), rows[low].as_ref())? < 0;
-            end += 1;
-            while end < rows.len()
-                && (cmp(rows[end].as_ref(), rows[end - 1].as_ref())? < 0) == descending
-            {
-                end += 1;
-            }
-            if descending {
-                rows[low..end].reverse();
-            }
-        }
-        let target = (low + minimum).min(rows.len());
-        while end < target {
-            let (mut l, mut r) = (low, end);
-            while l < r {
-                let mid = (l + r) / 2;
-                if cmp(rows[end].as_ref(), rows[mid].as_ref())? < 0 {
-                    r = mid;
-                } else {
-                    l = mid + 1;
-                }
-            }
-            rows[l..=end].rotate_right(1);
-            end += 1;
-        }
-        runs.push((low, end - low));
-        low = end;
-        while runs.len() > 1 {
-            let mut i = runs.len() - 2;
-            if i > 0 && runs[i - 1].1 <= runs[i].1 + runs[i + 1].1
-                || i > 1 && runs[i - 2].1 <= runs[i - 1].1 + runs[i].1
-            {
-                if runs[i - 1].1 < runs[i + 1].1 {
-                    i -= 1;
-                }
-            } else if runs[i].1 > runs[i + 1].1 {
-                break;
-            }
-            merge_runs(rows, &mut runs, i, cmp)?;
-        }
-    }
-    while runs.len() > 1 {
-        let mut i = runs.len() - 2;
-        if i > 0 && runs[i - 1].1 < runs[i + 1].1 {
-            i -= 1;
-        }
-        merge_runs(rows, &mut runs, i, cmp)?;
-    }
-    Ok(())
-}
-fn merge_runs(
-    rows: &mut [Option<RecordRef>],
-    runs: &mut Vec<(usize, usize)>,
-    i: usize,
-    cmp: Compare,
-) -> JResult<()> {
-    let (from, len) = runs[i];
-    let (middle, next) = runs.remove(i + 1);
-    let end = middle + next;
-    runs[i].1 += next;
-    if cmp(rows[middle].as_ref(), rows[middle - 1].as_ref())? >= 0 {
-        return Ok(());
-    }
-    let first = rows[from..from + len].to_vec();
-    let (mut left, mut right) = (0, middle);
-    for k in from..end {
-        if left == len {
-            break;
-        }
-        if right < end && cmp(rows[right].as_ref(), first[left].as_ref())? < 0 {
-            rows[k] = rows[right].clone();
-            right += 1;
-        } else {
-            rows[k] = first[left].clone();
-            left += 1;
-        }
-    }
-    Ok(())
+/// `Collections.sort`. A comparator that rejects a record leaves the list half sorted.
+pub(super) fn sort_records(rows: &mut [Option<RecordRef>], compare: Compare) -> JResult<()> {
+    arrays::sort_by(rows, |a, b| compare(a.as_ref(), b.as_ref()))
 }
 
 #[cfg(test)]

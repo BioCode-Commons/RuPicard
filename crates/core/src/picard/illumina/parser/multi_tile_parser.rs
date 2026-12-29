@@ -6,72 +6,56 @@ use super::{
     illumina_data::IlluminaData,
     illumina_data_type::IlluminaDataType,
     illumina_parser::IlluminaParser,
-    tile_index::{TileIndex, TileIndexIterator, TileIndexRecord},
+    tile_index::{TileIndex, TileIndexRecord},
 };
+use crate::helpers::exceptions::{self, Outcome, null, picard_error};
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
-use std::{rc::Rc, slice::Iter};
+use std::{sync::Arc, vec::IntoIter};
 
 /// Implemented by the fixed-length record readers. The LOCS reader needs
 /// the same parser cursor as its caller when it asks for the next tile.
 pub trait MultiTileReader: Sized {
     type Data: IlluminaData;
-    fn readNext(parser: &mut MultiTileParser<'_, Self>) -> JResult<Self::Data>;
+    fn readNext(parser: &mut MultiTileParser<Self>) -> Outcome<Self::Data>;
     fn skipRecords(&mut self, numToSkip: i32) -> JResult<()>;
     fn close(&mut self);
 }
 
-pub struct MultiTileParser<'a, R> {
-    tileIndex: &'a TileIndex,
-    tileIndexIterator: TileIndexIterator,
-    requestedTilesIterator: Iter<'a, Option<i32>>,
+pub struct MultiTileParser<R> {
+    tileIndex: Arc<TileIndex>,
+    /// The position of the tile index iterator.
+    nextIndexRecord: usize,
+    requestedTilesIterator: IntoIter<Option<i32>>,
     supportedTypes: &'static [IlluminaDataType],
     nextRecordIndex: i32,
     nextClusterInTile: i32,
-    currentTile: Option<Rc<TileIndexRecord>>,
+    currentTile: Option<TileIndexRecord>,
     pub(super) reader: R,
 }
 
-pub(super) fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
-
-fn picard_error(message: String) -> JavaException {
-    JavaException {
-        class: "picard.PicardException",
-        message: Some(message.into()),
-    }
-}
-
 fn exhausted() -> JavaException {
-    JavaException {
-        class: "java.util.NoSuchElementException",
-        message: None,
-    }
+    exceptions::without_message("java.util.NoSuchElementException")
 }
 
-impl<'a, R: MultiTileReader> MultiTileParser<'a, R> {
+impl<R: MultiTileReader> MultiTileParser<R> {
     /// Defer opening the concrete reader until both iterators exist, just
     /// as the superclass constructor runs before the subclass opens a file.
     pub fn fromIndex(
-        tileIndex: Option<&'a TileIndex>,
-        requestedTiles: Option<&'a [Option<i32>]>,
+        tileIndex: Option<Arc<TileIndex>>,
+        requestedTiles: Option<&[Option<i32>]>,
         supportedTypes: &'static [IlluminaDataType],
         open: impl FnOnce(&[Option<i32>]) -> JResult<R>,
     ) -> JResult<Self> {
         let tileIndex = tileIndex.ok_or_else(|| null(
             r#"Cannot invoke "picard.illumina.parser.TileIndex.iterator()" because "tileIndex" is null"#,
         ))?;
-        let tileIndexIterator = tileIndex.iterator();
         let requestedTiles = requestedTiles.ok_or_else(|| {
             null(r#"Cannot invoke "java.util.List.iterator()" because "requestedTiles" is null"#)
         })?;
         Ok(Self {
             tileIndex,
-            tileIndexIterator,
-            requestedTilesIterator: requestedTiles.iter(),
+            nextIndexRecord: 0,
+            requestedTilesIterator: Vec::from(requestedTiles).into_iter(),
             supportedTypes,
             nextRecordIndex: 0,
             nextClusterInTile: 0,
@@ -82,18 +66,16 @@ impl<'a, R: MultiTileReader> MultiTileParser<'a, R> {
 
     fn hasCluster(&self) -> bool {
         self.currentTile
-            .as_ref()
             .is_some_and(|t| self.nextClusterInTile < t.num_clusters_in_tile)
     }
 
     pub fn remove(&self) -> JResult<()> {
-        Err(JavaException {
-            class: "java.lang.UnsupportedOperationException",
-            message: None,
-        })
+        Err(exceptions::without_message(
+            "java.lang.UnsupportedOperationException",
+        ))
     }
 
-    pub fn readNext(&mut self) -> JResult<R::Data> {
+    pub fn readNext(&mut self) -> Outcome<R::Data> {
         R::readNext(self)
     }
 
@@ -102,18 +84,19 @@ impl<'a, R: MultiTileReader> MultiTileParser<'a, R> {
     }
 }
 
-impl<R: MultiTileReader> IlluminaParser for MultiTileParser<'_, R> {
+impl<R: MultiTileReader> IlluminaParser for MultiTileParser<R> {
     type Data = R::Data;
 
-    fn seekToTile(&mut self, oneBasedTileNumber: i32) -> JResult<()> {
-        while self.tileIndexIterator.has_next() {
-            let next = self.tileIndexIterator.next_java()?;
+    fn seekToTile(&mut self, oneBasedTileNumber: i32) -> Outcome {
+        while let Some(&next) = self.tileIndex.records().get(self.nextIndexRecord) {
+            self.nextIndexRecord += 1;
             if next.tile > oneBasedTileNumber {
                 // The overshooting entry has already been consumed.
                 return Err(picard_error(format!(
                     "Cannot seek backwards: next tile {} > tile sought {oneBasedTileNumber}",
                     next.tile
-                )));
+                ))
+                .into());
             }
             if next.tile == oneBasedTileNumber {
                 self.currentTile = Some(next);
@@ -129,7 +112,8 @@ impl<R: MultiTileReader> IlluminaParser for MultiTileParser<'_, R> {
             return Err(picard_error(format!(
                 "Seem to be in wrong position {} > {first}",
                 self.nextRecordIndex
-            )));
+            ))
+            .into());
         }
         self.skipRecords(first.wrapping_sub(self.nextRecordIndex))?;
         self.nextRecordIndex = first;
@@ -137,9 +121,9 @@ impl<R: MultiTileReader> IlluminaParser for MultiTileParser<'_, R> {
         Ok(())
     }
 
-    fn next(&mut self) -> JResult<Self::Data> {
+    fn next(&mut self) -> Outcome<Self::Data> {
         if !self.hasNext()? {
-            return Err(exhausted());
+            return Err(exhausted().into());
         }
         let record = self.readNext()?;
         self.nextClusterInTile = self.nextClusterInTile.wrapping_add(1);
@@ -147,9 +131,9 @@ impl<R: MultiTileReader> IlluminaParser for MultiTileParser<'_, R> {
         Ok(record)
     }
 
-    fn hasNext(&mut self) -> JResult<bool> {
+    fn hasNext(&mut self) -> Outcome<bool> {
         while !self.hasCluster() {
-            let Some(&tile) = self.requestedTilesIterator.next() else {
+            let Some(tile) = self.requestedTilesIterator.next() else {
                 return Ok(false);
             };
             // Unboxing happens after next(), so null still consumes one request.
@@ -161,9 +145,9 @@ impl<R: MultiTileReader> IlluminaParser for MultiTileParser<'_, R> {
         Ok(true)
     }
 
-    fn getTileOfNextCluster(&mut self) -> JResult<i32> {
+    fn getTileOfNextCluster(&mut self) -> Outcome<i32> {
         if !self.hasNext()? {
-            return Err(exhausted());
+            return Err(exhausted().into());
         }
         if let Some(tile) = &self.currentTile
             && self.nextClusterInTile < tile.num_clusters_in_tile
@@ -177,10 +161,11 @@ impl<R: MultiTileReader> IlluminaParser for MultiTileParser<'_, R> {
             .as_slice()
             .first()
             .ok_or_else(exhausted)?;
-        next.ok_or_else(|| {
+        let tile = next.ok_or_else(|| {
             self.requestedTilesIterator.next();
             null(r#"Cannot invoke "java.lang.Integer.intValue()" because the return value of "htsjdk.samtools.util.PeekIterator.peek()" is null"#)
-        })
+        })?;
+        Ok(tile)
     }
 
     fn verifyData(&self, tiles: Option<&[Option<i32>]>, _cycles: Option<&[i32]>) -> JResult<()> {
@@ -230,13 +215,13 @@ mod tests {
             fixture
         }
 
-        fn index(rows: &[(i32, i32)]) -> TileIndex {
+        fn index(rows: &[(i32, i32)]) -> Option<Arc<TileIndex>> {
             let mut bytes = Vec::new();
             for &(tile, count) in rows {
                 bytes.extend(tile.to_le_bytes());
                 bytes.extend(count.to_le_bytes());
             }
-            TileIndex::new(&Self::file(&bytes).0).unwrap()
+            Some(Arc::new(TileIndex::new(&Self::file(&bytes).0).unwrap()))
         }
 
         fn filter(records: &[u8]) -> Self {
@@ -259,14 +244,14 @@ mod tests {
         let file = Fixture::filter(&[0, 255, 1, 0]);
         let requested = [Some(1), None, Some(3), Some(4)];
         let mut parser =
-            MultiTileFilterParser::new(Some(&index), Some(&requested), Some(&file.0)).unwrap();
+            MultiTileFilterParser::new(index.clone(), Some(&requested), Some(&file.0)).unwrap();
         assert_eq!(parser.supportedTypes(), &[IlluminaDataType::PF]);
         assert_eq!(
-            parser.hasNext().unwrap_err().class,
+            parser.hasNext().unwrap_err().class(),
             "java.lang.NullPointerException"
         );
         assert_eq!(parser.getTileOfNextCluster().unwrap(), 3);
-        assert_eq!(parser.next().unwrap_err().class, "picard.PicardException");
+        assert_eq!(parser.next().unwrap_err().class(), "picard.PicardException");
         assert_eq!(parser.getTileOfNextCluster().unwrap(), 3);
         parser.close();
         assert!(parser.next().unwrap().is_pf());
@@ -274,7 +259,7 @@ mod tests {
         assert!(!parser.next().unwrap().isPf());
         assert!(!parser.hasNext().unwrap());
         assert_eq!(
-            parser.next().unwrap_err().class,
+            parser.next().unwrap_err().class(),
             "java.util.NoSuchElementException"
         );
         assert_eq!(
@@ -288,28 +273,28 @@ mod tests {
         let index = Fixture::index(&[(1, 3), (2, 1), (3, 2)]);
         let file = Fixture::filter(&[1]);
         let mut parser =
-            MultiTileFilterParser::new(Some(&index), Some(&[]), Some(&file.0)).unwrap();
+            MultiTileFilterParser::new(index.clone(), Some(&[]), Some(&file.0)).unwrap();
         assert_eq!(
-            parser.seekToTile(0).unwrap_err(),
-            picard_error("Cannot seek backwards: next tile 1 > tile sought 0".into())
+            parser.seekToTile(0).unwrap_err().as_exception(),
+            picard_error("Cannot seek backwards: next tile 1 > tile sought 0")
         );
         assert_eq!(
-            parser.seekToTile(1).unwrap_err(),
-            picard_error("Cannot seek backwards: next tile 2 > tile sought 1".into())
+            parser.seekToTile(1).unwrap_err().as_exception(),
+            picard_error("Cannot seek backwards: next tile 2 > tile sought 1")
         );
         assert_eq!(
-            parser.seekToTile(3).unwrap_err().class,
+            parser.seekToTile(3).unwrap_err().class(),
             "java.lang.IllegalArgumentException"
         );
         assert_eq!(parser.getTileOfNextCluster().unwrap(), 3);
         assert!(parser.next().unwrap().isPf());
         assert_eq!(
-            parser.next().unwrap_err().class,
+            parser.next().unwrap_err().class(),
             "java.util.NoSuchElementException"
         );
         assert!(parser.hasNext().unwrap());
         assert_eq!(
-            parser.seekToTile(999).unwrap_err().class,
+            parser.seekToTile(999).unwrap_err().class(),
             "java.lang.IllegalArgumentException"
         );
     }
@@ -319,10 +304,10 @@ mod tests {
         let index = Fixture::index(&[(1, i32::MAX), (2, 1), (3, 1)]);
         let file = Fixture::filter(&[0]);
         let mut parser =
-            MultiTileFilterParser::new(Some(&index), Some(&[Some(3)]), Some(&file.0)).unwrap();
+            MultiTileFilterParser::new(index.clone(), Some(&[Some(3)]), Some(&file.0)).unwrap();
         assert_eq!(
-            parser.hasNext().unwrap_err(),
-            picard_error("Seem to be in wrong position 0 > -2147483648".into())
+            parser.hasNext().unwrap_err().as_exception(),
+            picard_error("Seem to be in wrong position 0 > -2147483648")
         );
         assert_eq!(parser.getTileOfNextCluster().unwrap(), 3);
         assert!(!parser.next().unwrap().isPf());
@@ -345,7 +330,7 @@ mod tests {
         let file = Fixture::file(&bytes);
         let requested = [Some(100), Some(102), Some(103)];
         let mut parser =
-            MultiTileLocsParser::new(Some(&index), Some(&requested), Some(&file.0), -7).unwrap();
+            MultiTileLocsParser::new(index.clone(), Some(&requested), Some(&file.0), -7).unwrap();
         assert_eq!(parser.supportedTypes(), &[IlluminaDataType::Position]);
         let record = parser.next().unwrap();
         assert_eq!(
@@ -358,7 +343,7 @@ mod tests {
         assert_eq!(parser.getTileOfNextCluster().unwrap(), 103);
         parser.close();
         assert_eq!(
-            parser.next().unwrap_err().class,
+            parser.next().unwrap_err().class(),
             "java.lang.NullPointerException"
         );
         assert_eq!(parser.getTileOfNextCluster().unwrap(), 103);

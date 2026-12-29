@@ -7,55 +7,40 @@ use super::{
     util::predicate_filter_decorating_closable_iterator::{
         CloseableSource, FilterError, PredicateFilterDecoratingClosableIterator,
     },
-    vcf_file_segment::file_path,
     vcf_path_segment::VcfPathSegment,
     vcf_path_segment_generator::VcfPathSegmentGenerator,
 };
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::cmdline::command_line_program::{NativeResult, local_path};
 use ruhtsjdk::htsjdk::{
     io::HtsPath,
-    samtools::util::{Interval, IntervalList, OverlapDetector},
+    samtools::util::{Interval, IntervalList, Log, LogLevel, OverlapDetector},
     tribble::{CloseableTribbleIterator, TribbleException},
     variant::{
         variantcontext::VariantContext,
         vcf::{VCFCodecError, VCFFileReader, VCFReader},
     },
 };
+use rupicard_jdk::java::io::file::file_uri;
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::ThrowableRef};
 use std::{
     collections::HashMap,
     error::Error,
-    fmt::Write,
+    fmt::{self, Write},
     ops::Range,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
 pub const ONE_HUNDRED_MILLION: i64 = 100_000_000;
 
-/// Java File.toURI() preserves dot components and uses an empty authority.
-pub(super) fn file_uri(path: &Path) -> NativeResult<String> {
-    let path = std::env::current_dir()?.join(file_path(path));
-    let mut uri = String::from("file:");
-    for ch in path.to_string_lossy().chars() {
-        if ch.is_ascii_alphanumeric()
-            || "-_.!~*'();/:@&=+$,".contains(ch)
-            || (!ch.is_ascii() && !ch.is_control() && !ch.is_whitespace())
-        {
-            uri.push(ch);
-        } else {
-            for byte in ch.encode_utf8(&mut [0; 4]).bytes() {
-                write!(uri, "%{byte:02X}")?;
-            }
-        }
-    }
-    if path.is_dir() && !uri.ends_with('/') {
-        uri.push('/');
-    }
-    Ok(uri)
+/// The logger of the class in Java
+fn log() -> Log {
+    lifecycle::log("Threadsafe")
 }
 
 fn file_paths(vcfs: Vec<PathBuf>) -> NativeResult<Vec<String>> {
-    vcfs.iter().map(|p| file_uri(p)).collect()
+    Ok(vcfs.iter().map(|p| file_uri(p)).collect::<Result<_, _>>()?)
 }
 
 pub trait VariantIteratorProducer {
@@ -114,12 +99,14 @@ struct Span {
     index: usize,
 }
 
+// Equivalence: EQP-VARIANT-SEGMENTS
 /// Both unique intervals and validated segments are disjoint. Keeping them
 /// ordered by start also orders their ends, so two binary searches suffice.
 #[derive(Debug, Default)]
 struct Regions(HashMap<String, Vec<Span>>);
 
 impl Regions {
+    // Equivalence: EQP-VARIANT-SEGMENTS
     fn overlapping(&self, contig: &str, start: i32, stop: i32) -> &[Span] {
         let Some(spans) = self.0.get(contig) else {
             return &[];
@@ -132,6 +119,7 @@ impl Regions {
         &spans[first..last]
     }
 
+    // Equivalence: EQP-VARIANT-SEGMENTS
     fn insert(&mut self, interval: &Interval, index: usize) {
         let (start, stop) = (interval.getStart(), interval.getEnd());
         if start > stop {
@@ -167,6 +155,7 @@ impl Threadsafe {
         Self::withIntervals(segmenter, vcfs, None)
     }
 
+    // Equivalence: EQP-VARIANT-SEGMENTS
     pub fn withIntervals(
         segmenter: impl Into<VcfPathSegmentGenerator>,
         vcfs: Vec<String>,
@@ -217,7 +206,7 @@ impl Threadsafe {
                     .iter()
                     .map(|s| segments[s.index].toString())
                     .collect::<NativeResult<Vec<_>>>()?;
-                return Err(format!("java.lang.IllegalArgumentException: Provided segmenting strategy produced overlapping intervals; {} overlaps with: {}",segment.toString()?,names.join(", ")).into());
+                return Err(exceptions::error("java.lang.IllegalArgumentException", format!("Provided segmenting strategy produced overlapping intervals; {} overlaps with: {}", segment.toString()?,names.join(", "))).into());
             }
             per_file[file].insert(&interval, index);
             segment_files.push(file);
@@ -241,9 +230,12 @@ impl Threadsafe {
         index: usize,
     ) -> NativeResult<SegmentIterator<'a>> {
         let segment = self.segments.get(index).ok_or_else(|| {
-            format!(
-                "java.lang.IndexOutOfBoundsException: Index {index} out of bounds for length {}",
-                self.segments.len()
+            exceptions::error(
+                "java.lang.IndexOutOfBoundsException",
+                format!(
+                    "Index {index} out of bounds for length {}",
+                    self.segments.len()
+                ),
             )
         })?;
         let reader = readers.get(&self.close_failure, segment.vcf())?;
@@ -257,7 +249,7 @@ impl Threadsafe {
             filters.push(Box::new(move |vc| Ok(overlap.apply(vc))));
         }
         let unique = NonUniqueVariantPredicate::new(self, index);
-        filters.push(Box::new(move |vc| Ok(unique.apply(vc))));
+        filters.push(Box::new(move |vc| unique.apply(vc)));
         let source = QuerySource {
             input: segment.vcf(),
             cursor,
@@ -302,14 +294,33 @@ impl<'a> NonUniqueVariantPredicate<'a> {
         }
     }
 
-    fn apply(&self, vc: &VariantContext) -> bool {
+    // Equivalence: EQP-VARIANT-SEGMENTS
+    fn apply(&self, vc: &VariantContext) -> NativeResult<bool> {
         if vc.getStart() == vc.getEnd() {
-            return true;
+            return Ok(true);
         }
         let hits = self
             .segments
             .overlapping(vc.getContig(), vc.getStart(), vc.getEnd());
-        hits.len() < 2 || !hits.iter().any(|s| s.index < self.source_index)
+        if hits.len() < 2 {
+            return Ok(true);
+        }
+        let include = !hits.iter().any(|s| s.index < self.source_index);
+        if Log::isEnabled(LogLevel::DEBUG) {
+            // It decodes the genotypes, and that can fail.
+            let text = vc.toString()?;
+            log().debug([
+                "Found wide variant spanning multiple source segments: ",
+                &text,
+            ]);
+            if include {
+                log().debug([
+                    "Emitting wide variant because it belongs to first segment: ",
+                    &text,
+                ]);
+            }
+        }
+        Ok(include)
     }
 }
 
@@ -317,11 +328,29 @@ struct OverlapsPredicate<'a> {
     intervals: &'a Regions,
 }
 impl OverlapsPredicate<'_> {
+    // Equivalence: EQP-VARIANT-SEGMENTS
     fn apply(&self, vc: &VariantContext) -> bool {
-        !self
+        let include = !self
             .intervals
             .overlapping(vc.getContig(), vc.getStart(), vc.getEnd())
-            .is_empty()
+            .is_empty();
+        if !include {
+            log().debugLazy(|| {
+                let (contig, start, end) = (vc.getContig(), vc.getStart(), vc.getEnd());
+                format!("Filtering variant at {contig}:{start}-{end}")
+            });
+        }
+        include
+    }
+}
+
+/// The thread of Picard that runs the worker with this number: a pool starts its threads one by
+/// one, each with its worker, and it is the second pool of the process.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct JavaThread(pub usize);
+impl fmt::Display for JavaThread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Thread[pool-2-thread-{},5,main]", self.0 + 1)
     }
 }
 
@@ -329,9 +358,18 @@ impl OverlapsPredicate<'_> {
 pub struct Readers {
     open: HashMap<String, VCFFileReader>,
     owner: Option<CloseFailure>,
+    thread: JavaThread,
 }
 
 impl Readers {
+    pub fn of(thread: JavaThread) -> Self {
+        Self {
+            open: HashMap::new(),
+            owner: None,
+            thread,
+        }
+    }
+
     fn get(&mut self, owner: &CloseFailure, vcf: &str) -> NativeResult<&mut VCFFileReader> {
         if self
             .owner
@@ -343,6 +381,7 @@ impl Readers {
         self.owner.get_or_insert_with(|| Arc::clone(owner));
         if !self.open.contains_key(vcf) {
             let reader = open_variant_reader(local_path(vcf)?, true)?;
+            log().debugLazy(|| format!("Producing a reader of {vcf} for {}.", self.thread));
             self.open.insert(vcf.to_owned(), reader);
         }
         Ok(self.open.get_mut(vcf).expect("opened reader"))
@@ -381,8 +420,9 @@ fn query_error(error: std::io::Error) -> Box<dyn Error> {
     if let Some(cause) = error
         .get_ref()
         .and_then(|e| e.downcast_ref::<TribbleException>())
+        && let Some(thrown) = exceptions::throwable(cause)
     {
-        return cause.toString().into();
+        return thrown.into();
     }
     error.into()
 }
@@ -399,13 +439,12 @@ fn decode_query_error(input: &str, error: std::io::Error) -> Box<dyn Error> {
                     .className()
                     .starts_with("htsjdk.tribble.TribbleException$"))
             && let Some(message) = codec.getMessage()
+            && let Some(thrown) = exceptions::throwable(codec)
         {
             let source = query_uri(input).unwrap_or_else(|_| input.to_owned());
-            return format!(
-                "{}: {message}, for input source: {source}",
-                codec.className()
-            )
-            .into();
+            let message = JStr::from(format!("{message}, for input source: {source}"));
+            let message = Some(Arc::new(message));
+            return ThrowableRef::with_cause(thrown.class(), message, thrown.getCause()).into();
         }
         let Some(cause) = current
             .downcast_ref::<std::io::Error>()
@@ -421,7 +460,7 @@ fn decode_query_error(input: &str, error: std::io::Error) -> Box<dyn Error> {
 
 // VCFFileReader uses the ASCII URI produced by Path.toUri().
 fn query_uri(input: &str) -> NativeResult<String> {
-    let p = std::path::absolute(local_path(input)?)?;
+    let p = ruhtsjdk::htsjdk::samtools::util::IOUtil::absolutePath(local_path(input)?)?;
     let mut uri = String::from("file://");
     for &b in p.as_os_str().as_encoded_bytes() {
         if b.is_ascii_alphanumeric() || b"-_.!~*'();/:@&=+$,".contains(&b) {
@@ -454,7 +493,7 @@ impl CloseableSource for QuerySource<'_> {
     fn remove(&mut self) -> NativeResult<()> {
         self.cursor
             .remove()
-            .map_err(|error| format!("{}: {error}", error.className()).into())
+            .map_err(Box::<dyn std::error::Error>::from)
     }
     fn close(&mut self) -> NativeResult<()> {
         if !self.closed {
@@ -499,4 +538,51 @@ impl SegmentIterator<'_> {
     pub fn remove(&mut self) -> NativeResult<()> {
         self.inner.remove().map_err(filter_error)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn spans_overlap_like_in_the_detector() {
+    use std::collections::HashSet;
+    let mut state = 3u32;
+    let mut random = |n: i32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as i32 % n
+    };
+    let mut found = 0;
+    for _ in 0..300 {
+        // Disjoint spans, some of them adjacent and some with the start behind the end.
+        let mut spans = Vec::new();
+        for contig in ["a", "b"] {
+            let mut start = 1;
+            for _ in 0..random(12) {
+                start += random(4);
+                let stop = start + random(6) - 1;
+                spans.push(Interval::new(contig, start, stop));
+                start = start.max(stop + 1);
+            }
+        }
+        for i in (1..spans.len()).rev() {
+            spans.swap(i, random(i as i32 + 1) as usize);
+        }
+        let mut regions = Regions::default();
+        let mut detector = OverlapDetector::new(0, 0);
+        for (index, span) in spans.iter().enumerate() {
+            regions.insert(span, index);
+            detector.addLhs(index, span).unwrap();
+        }
+        for contig in ["a", "b", "c"] {
+            for start in 0..60 {
+                let stop = start + random(9) - 1;
+                let ours = regions.overlapping(contig, start, stop);
+                let ours: HashSet<usize> = ours.iter().map(|s| s.index).collect();
+                found += ours.len();
+                assert_eq!(
+                    ours,
+                    detector.getOverlaps(&Interval::new(contig, start, stop))
+                );
+            }
+        }
+    }
+    assert!(found > 0);
 }

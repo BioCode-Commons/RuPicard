@@ -23,22 +23,26 @@
  */
 
 #![allow(non_snake_case)]
-use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProjection};
 use super::{
     alignment_summary_metrics_collector::{
         AlignmentSummaryMetricsCollector, IndividualAlignmentSummaryMetricsCollector,
     },
     chimera_util::OrientationSet,
     metric_accumulation_level::MetricAccumulationLevel,
-    single_pass_sam_program::SinglePassCollector,
+    single_pass_sam_program::{
+        SinglePassCollector, assert_writable, input_name, write_metrics_file,
+    },
 };
-use crate::picard::analysis::single_pass_sam_program::MetricsRead;
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{
+    exceptions::{self, null},
+    lifecycle,
+};
 use crate::picard::{
     cmdline::{
         argumentcollections::reference_argument_collection::ReferenceArgumentCollection,
         command_line_program::NativeResult,
     },
-    metrics::sam_record_and_reference::ReferenceRef,
     util::r_executor::RExecutor,
 };
 pub use ruhtsjdk::htsjdk::samtools::PairOrientation;
@@ -48,16 +52,10 @@ use ruhtsjdk::htsjdk::samtools::{
     reference::ReferenceSequence,
     util::{Histogram, IOUtil},
 };
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
-use std::{
-    cell::RefCell,
-    path::{Path, PathBuf},
-    rc::Rc,
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
+use std::path::PathBuf;
 
+const CLASS: &str = "CollectAlignmentSummaryMetrics";
 const HISTOGRAM_R_SCRIPT: &str = "picard/analysis/readLengthDistribution.R";
 
 #[derive(Default)]
@@ -70,8 +68,9 @@ impl ReferenceArgumentCollection for CollectAlignmentRefArgCollection {
     }
 }
 pub struct CollectAlignmentSummaryMetrics<'a> {
-    pub INPUT: &'a str,
-    pub OUTPUT: &'a str,
+    pub INPUT: Option<&'a str>,
+    pub REFERENCE_SEQUENCE: Option<&'a str>,
+    pub OUTPUT: Option<&'a str>,
     pub HISTOGRAM_FILE: Option<&'a str>,
     pub MAX_INSERT_SIZE: i32,
     pub EXPECTED_PAIR_ORIENTATIONS: OrientationSet,
@@ -81,7 +80,6 @@ pub struct CollectAlignmentSummaryMetrics<'a> {
     pub COLLECT_ALIGNMENT_INFORMATION: bool,
     pub collector: Option<AlignmentSummaryMetricsCollector>,
     pub headers: MetricsFile<i32>,
-    pub reference: Option<ReferenceRef>,
 }
 impl CollectAlignmentSummaryMetrics<'_> {
     pub fn makeReferenceArgumentCollection() -> CollectAlignmentRefArgCollection {
@@ -90,15 +88,15 @@ impl CollectAlignmentSummaryMetrics<'_> {
     pub fn customCommandLineValidation(&self) -> NativeResult<Option<Vec<String>>> {
         if self.HISTOGRAM_FILE.is_some() {
             let r = RExecutor::default();
-            if r.runningInGatkLiteDocker().map_err(|e| e.as_exception())? {
+            if r.runningInGatkLiteDocker()? {
                 return Ok(Some(vec!["The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image.".into()]));
             }
             if let Err(e) = r.executeFromClasspath(
                 Some(&JStr::from("picard/analysis/checkRInstallation.R")),
                 Some(&[]),
             ) {
-                if e.class() != "htsjdk.samtools.SAMException" {
-                    return Err(e.as_exception().into());
+                if !exceptions::is_subclass(e.class(), "htsjdk.samtools.SAMException") {
+                    return Err(e.into());
                 }
                 return Ok(Some(vec![
                     "R is not installed on this machine. It is required for creating the chart."
@@ -136,40 +134,52 @@ impl CollectAlignmentSummaryMetrics<'_> {
         file.addHistogram(Histogram::copyOf(readHistogram));
     }
 }
-impl PackedCollector for CollectAlignmentSummaryMetrics<'_> {
-    fn needs_alignment(&self) -> bool {
-        true
+use super::single_pass_sam_program::{BatchProgram, Counts, Plan, Totals};
+impl BatchProgram for CollectAlignmentSummaryMetrics<'_> {
+    // Equivalence: EQP-METRIC-BATCHES
+    fn plan(&mut self, _reference: Option<&std::sync::Arc<ReferenceSequence>>) -> Option<Plan> {
+        if self.METRIC_ACCUMULATION_LEVEL.is_empty() {
+            return None;
+        }
+        Some(self.collector.as_ref()?.plan(_reference))
     }
-    fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()> {
-        let pair = read.alignment.ok_or("Missing projected alignment")?;
-        let all = self
-            .collector
-            .as_ref()
-            .and_then(|c| c.levels.only_all_reads())
-            .ok_or("Missing all-reads collector")?;
-        all.borrow_mut().accept_aligned_pair(read, pair);
-        Ok(())
+    fn merge(&mut self, counts: Counts) -> NativeResult<()> {
+        let Totals::Alignment(rows) = counts.0 else {
+            unreachable!("plan and owner agree")
+        };
+        self.collector.as_mut().expect("set up").merge(rows)
     }
 }
 impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
-    fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
-        if !self.COLLECT_ALIGNMENT_INFORMATION {
-            return None;
-        }
-        self.collector.as_ref()?.levels.only_all_reads()?;
-        Some(QualityProjection { collector: self })
+    fn batch_program(&mut self) -> Option<&mut dyn BatchProgram> {
+        Some(self)
     }
     fn setup(&mut self, header: &SAMFileHeader, _input: &str) -> NativeResult<()> {
-        IOUtil::assertFileIsWritable(self.OUTPUT)?;
+        assert_writable(self.OUTPUT)?;
         if let Some(path) = self.HISTOGRAM_FILE {
             if !self
                 .METRIC_ACCUMULATION_LEVEL
                 .contains(&MetricAccumulationLevel::ALL_READS)
             {
+                lifecycle::log(CLASS).error(["ReadLength histogram is calculated on all reads only, but ALL_READS were not included in the Metric Accumulation Levels. Histogram will not be generated."]);
                 self.HISTOGRAM_FILE = None;
             } else {
                 IOUtil::assertFileIsWritable(path)?
             }
+        }
+        if header.getSequenceDictionary().isEmpty() {
+            let input = self.INPUT.ok_or_else(|| {
+                null(
+                    r#"Cannot invoke "java.io.File.getAbsoluteFile()" because "this.INPUT" is null"#,
+                )
+            })?;
+            lifecycle::log(CLASS).warn([format!(
+                "{} has no sequence dictionary. If any reads in the file are aligned, then alignment summary metrics collection will fail.",
+                absolute_path(input.as_ref()).display()
+            )]);
+        }
+        if self.REFERENCE_SEQUENCE.is_none() && self.COLLECT_ALIGNMENT_INFORMATION {
+            lifecycle::log(CLASS).warn(["Without a REFERENCE_SEQUENCE, metrics pertaining to mismatch rates will not be collected!"]);
         }
         self.collector = Some(AlignmentSummaryMetricsCollector::new(
             &self.METRIC_ACCUMULATION_LEVEL,
@@ -180,7 +190,6 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
             self.EXPECTED_PAIR_ORIENTATIONS.clone(),
             self.IS_BISULFITE_SEQUENCED,
         )?);
-        self.reference = None;
         Ok(())
     }
     fn acceptRead(
@@ -188,40 +197,12 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
         rec: &SAMRecord,
         reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
-        self.accept_cached(&MetricsRead::new(rec), reference)
-    }
-    fn accept_cached(
-        &mut self,
-        read: &MetricsRead<'_>,
-        reference: Option<&ReferenceSequence>,
-    ) -> NativeResult<()> {
-        let rec = read.record;
         if rec.isSecondaryOrSupplementary() {
             return Ok(());
         }
-        // The single-pass walker supplies one immutable sequence per contig. Share it
-        // across the record/reference wrappers for that contig and every active level.
-        let current = reference.map(|seq| {
-            if self.reference.as_ref().is_none_or(|cached| {
-                let item = cached.borrow();
-                item.getContigIndex() != seq.getContigIndex() || item.getName() != seq.getName()
-            }) {
-                self.reference = Some(Rc::new(RefCell::new(ReferenceSequence::new(
-                    seq.getName(),
-                    seq.getContigIndex(),
-                    seq.getBases(),
-                ))));
-            }
-            self.reference.as_ref().unwrap().clone()
-        });
         let collector = self.collector.as_mut().ok_or("Collector not initialized")?;
-        if let Some(all) = collector.levels.only_all_reads() {
-            // The built-in alignment collector never retains the SAM record.
-            // Keep getReadGroup validation even for the all-reads route.
-            all.borrow_mut().accept_borrowed(read, current.as_ref())?;
-        } else {
-            collector.acceptRecord(Rc::new(RefCell::new(rec.clone())), current)?;
-        }
+        let levels = &mut collector.levels;
+        levels.accept_borrowed(rec, |group| group.accept_read(rec, reference))?;
         Ok(())
     }
     fn finish(&mut self) -> NativeResult<()> {
@@ -256,33 +237,32 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
                 Some(&mut group.unpairedCollector),
             );
         }
-        file.writeFile(self.OUTPUT)?;
-        if let Some(path) = self.HISTOGRAM_FILE
-            && file
+        let output = write_metrics_file(file, self.OUTPUT)?;
+        if let Some(path) = self.HISTOGRAM_FILE {
+            if file
                 .getAllHistograms()
                 .iter()
                 .flatten()
-                .any(|h| !h.isEmpty())
-        {
-            let output = std::path::absolute(self.OUTPUT)?;
-            let chart = std::path::absolute(path)?;
-            let name = Path::new(self.INPUT).file_name().unwrap_or_default();
+                .all(|h| h.isEmpty())
+            {
+                lifecycle::log(CLASS).warn(["No Read length histograms to plot."]);
+                return Ok(());
+            }
+            let output = IOUtil::absolutePath(output)?;
+            let chart = IOUtil::absolutePath(path)?;
+            let name = input_name(self.INPUT)?;
             let args = [
                 Some(JStr::from(output.to_string_lossy().as_ref())),
                 Some(JStr::from(chart.to_string_lossy().replace('%', "%%"))),
-                Some(JStr::from(name.to_string_lossy().as_ref())),
+                Some(name),
             ];
             let status = RExecutor::default()
-                .executeFromClasspath(Some(&JStr::from(HISTOGRAM_R_SCRIPT)), Some(&args))
-                .map_err(|e| e.as_exception())?;
+                .executeFromClasspath(Some(&JStr::from(HISTOGRAM_R_SCRIPT)), Some(&args))?;
             if status != 0 {
-                return Err(JavaException {
-                    class: "picard.PicardException",
-                    message: Some(
-                        format!("R script {HISTOGRAM_R_SCRIPT} failed with return code {status}")
-                            .into(),
-                    ),
-                }
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!("R script {HISTOGRAM_R_SCRIPT} failed with return code {status}"),
+                )
                 .into());
             }
         }

@@ -1,36 +1,54 @@
-//! Port of `picard/cmdline/CommandLineProgram.java` (owner: S0C): the
-//! command-line template as runtime operations (PLAN-v1 3.3, PLAN-v2 M5).
+//! Port of `picard/cmdline/CommandLineProgram.java` (owner: S0C): the life of
+//! a command from its argument list to its exit status.
 //!
-//! [`instance_main`] is `instanceMain`: Rust decides, and every fact that
-//! reaches an output (parsing, usage text, the command line, dates, host,
-//! memory, versions, the HTSJDK and GKL global state, logging, printing)
-//! comes from Java through families 0 and 1, in stock order. Effects (prints,
-//! log lines, global settings) are queued and replayed in order before the
-//! next call, so a Throwable they raise surfaces before anything that stock
-//! would run after it. Where stock changes how a Throwable is handled (the
-//! edges of a `try`, the start and end of `doWork`) the queue is flushed, so
-//! that it is attributed to the right side of the edge.
-//!
-//! The parsed arguments live in the stock tool object, the carrier: Barclay
-//! fills it, and Rust reads its fields where stock reads them. A tool body
-//! that changes a template field in `customCommandLineValidation` writes the
-//! carrier; from the globals on, [`Clp::common`] holds the template's fields.
+//! [`CommandLineProgram::instanceMain`] chooses the parser, parses the
+//! arguments, applies the settings that hold for the whole process and calls
+//! the command's `doWork`. A command implements [`NativeProgram`].
 
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::token::Token;
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::arguments::{self, Handle, Parser, Target};
-use rupicard_spi::runtime::{self, FileOp, Global, Stream};
-
-use super::argumentcollections::reference_argument_collection;
+use super::argumentcollections::{
+    optional_reference_argument_collection::OptionalReferenceArgumentCollection,
+    reference_argument_collection::{ReferenceArgumentCollection, from_file, new_path},
+    required_reference_argument_collection::RequiredReferenceArgumentCollection,
+};
 use super::command_line_syntax_translater::CommandLineSyntaxTranslater;
-use crate::picard::nio::path_provider;
-use crate::picard::nio::picard_hts_path::PicardHtsPath;
-use crate::picard::util::r_executor::{self, RService};
-
-/// The class.
-pub const CLASS: &str = "picard.cmdline.CommandLineProgram";
+use crate::helpers::exceptions::{self, illegal_argument};
+use crate::{
+    helpers::{
+        args_schema::{caller_arguments, legacy_caller_arguments},
+        arguments::Arguments,
+        lifecycle::{self, SystemErr, err_print, err_println, log4j_warning},
+    },
+    picard::util::r_executor,
+};
+pub use ruhtsjdk::htsjdk::samtools::{metrics::MetricsFile, util::LogLevel};
+use ruhtsjdk::htsjdk::{
+    samtools::{
+        SAMFileHeader, SAMFileWriterFactory, SAMFileWriterImpl, SAMProgramRecord, SamReaderFactory,
+        ValidationStringency,
+        metrics::{MetricHeader, MetricHistogramKey, StringHeader},
+        util::{
+            BlockCompressedOutputStream, BlockGunzipper, IOUtil, Iso8601Date, Log,
+            zip::{DeflaterFactory, InflaterFactory},
+        },
+    },
+    variant::variantcontext::writer::{Options, VariantContextWriterBuilder},
+};
+use rupicard_barclay::command_line_parsers::{
+    CommandLineArgumentParser, CommandLineParser, CommandLineParserOptions, FieldClass,
+    LegacyCommandLineArgumentParser, isCommandLineException,
+};
+use rupicard_jdk::java::{lang::j_str::JStr, util::date};
+use std::{
+    cell::Cell,
+    collections::HashSet,
+    ffi::OsString,
+    fs::Metadata,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+    time::SystemTime,
+};
 
 const PROPERTY_USE_LEGACY_PARSER: &str = "picard.useLegacyParser";
 const PROPERTY_CONVERT_LEGACY_COMMAND_LINE: &str = "picard.convertCommandLine";
@@ -38,9 +56,8 @@ const PROPERTY_CONVERT_LEGACY_COMMAND_LINE: &str = "picard.convertCommandLine";
 /// `SYNTAX_TRANSITION_URL`.
 pub const SYNTAX_TRANSITION_URL: &str = "https://github.com/broadinstitute/picard/wiki/Command-Line-Syntax-Transition-For-Users-(Pre-Transition)";
 
-/// Build the diagnostic on UTF-16 units so the original adapter can also
-/// preserve unpaired surrogates. No formatting or splitting service is needed.
-pub(super) fn legacy_syntax_note(tool: &JavaString, argv: &[JavaString]) -> JavaString {
+/// The note that Picard logs when the arguments use the legacy syntax.
+pub(super) fn legacy_syntax_note(tool: &JStr, argv: &[JStr]) -> JStr {
     let lines = [
         "",
         "",
@@ -55,856 +72,347 @@ pub(super) fn legacy_syntax_note(tool: &JavaString, argv: &[JavaString]) -> Java
         "**********    ",
     ];
     let mut text: Vec<u16> = lines.join("\n").encode_utf16().collect();
-    text.extend_from_slice(tool.units());
+    text.extend_from_slice(tool.as_units());
     for arg in CommandLineSyntaxTranslater::convertPicardStyleToPosixStyle(argv) {
         text.push(u16::from(b' '));
-        text.extend_from_slice(arg.units());
+        text.extend_from_slice(arg.as_units());
     }
     text.extend("\n**********\n\n".encode_utf16());
-    JavaString(text)
+    JStr::from_units(text)
 }
-
-/// `MAX_ALLOWABLE_ONE_LINE_SUMMARY_LENGTH`.
-pub const MAX_ALLOWABLE_ONE_LINE_SUMMARY_LENGTH: i32 = 120;
 
 const PACKAGES_WITH_WEB_DOCUMENTATION: [&str; 1] = ["picard"];
 
-const COMMAND_LINE_EXCEPTION: &str = "org.broadinstitute.barclay.argparser.CommandLineException";
-
-/// A tool class: `getClass().getName()` and `getSimpleName()`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ToolClass {
-    /// Binary name.
-    pub name: JavaString,
-    /// Simple name.
-    pub simple_name: JavaString,
-}
-
-/// The template's phases, for the provenance record: each is reported when
-/// the run reaches it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Phase {
-    /// `instanceMain` entered: syntax detection and parsing.
-    Parse,
-    /// `customCommandLineValidation`.
-    Validation,
-    /// The global settings.
-    Globals,
-    /// The banner (also when `QUIET` suppresses it).
-    Banner,
-    /// `doWork` called.
-    DoWorkEntered,
-    /// `doWork` returned.
-    DoWorkReturned(i32),
-    /// `doWork` threw this class.
-    DoWorkRaised(JavaString),
-    /// `instanceMain` is leaving.
-    Finally,
-}
-
-/// A tool's body: what a concrete `CommandLineProgram` adds to the template.
-pub trait Program<T: Transport> {
-    /// The private fields that this tool's families read in Java, such as
-    /// [`runtime::VCF_CODEC_FIELDS`]. They are checked before the tool object
-    /// is made, so nothing is open yet.
-    fn reflected_fields(&self) -> &'static [runtime::Field] {
-        &[]
-    }
-
-    /// `referenceSequence.getHtsPath()`. The default covers the two stock
-    /// collections (Optional and Required); a tool whose
-    /// `makeReferenceArgumentCollection` returns its own class overrides it.
-    fn reference_hts_path(&mut self, clp: &mut Clp<'_, T>) -> Result<Option<PicardHtsPath>, Fault> {
-        clp.standard_reference_hts_path()
-    }
-
-    /// `customCommandLineValidation()`: the messages, or None when valid
-    /// (a message may be null).
-    fn custom_command_line_validation(
-        &mut self,
-        _clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        Ok(None)
-    }
-
-    /// `doWork()`.
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault>;
-}
-
-/// Looks at the parser around `parseArguments`, before anything uses the
-/// arguments: the routing rule's second look on the native route. A failure
-/// ends the command as an internal error.
-pub trait ParseCheck<T: Transport> {
-    /// Just before `parseArguments`.
-    fn before(&mut self, ch: &mut Channel<T>, parser: Handle) -> Result<(), Fault>;
-    /// Just after `parseArguments` returned true.
-    fn after(&mut self, ch: &mut Channel<T>, parser: Handle) -> Result<(), Fault>;
-}
-
-/// The template's own arguments, as stock reads them after validation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommonArguments {
-    /// `VERBOSITY` (constant name).
-    pub verbosity: String,
-    /// `QUIET`.
-    pub quiet: bool,
-    /// `VALIDATION_STRINGENCY` (constant name).
-    pub validation_stringency: String,
-    /// `COMPRESSION_LEVEL`.
-    pub compression_level: i32,
-    /// `MAX_RECORDS_IN_RAM`, None for null.
-    pub max_records_in_ram: Option<i32>,
-    /// `CREATE_INDEX`.
-    pub create_index: bool,
-    /// `CREATE_MD5_FILE`.
-    pub create_md5_file: bool,
-    /// `USE_JDK_DEFLATER`.
-    pub use_jdk_deflater: bool,
-    /// `USE_JDK_INFLATER`.
-    pub use_jdk_inflater: bool,
-}
-
-/// The template object during a run: the channel, the carrier, and the
-/// template's fields.
-pub struct Clp<'a, T: Transport> {
-    /// The boundary.
-    pub ch: &'a mut Channel<T>,
-    /// The tool's class.
-    pub class: ToolClass,
-    /// The stock tool object (family 1 handle).
-    pub carrier: Handle,
-    parser: Option<Handle>,
-    command_line: Option<JavaString>,
-    /// `REFERENCE_SEQUENCE` as `File.getPath()`, after parsing.
-    pub reference_sequence: Option<JavaString>,
-    /// `TMP_DIR` as `File.getPath()` each, after parsing.
-    pub tmp_dir: Vec<JavaString>,
-    /// The template's arguments, from the globals on.
-    pub common: Option<CommonArguments>,
-    default_headers: Vec<JavaString>,
-    check: Option<&'a mut dyn ParseCheck<T>>,
-    phase: &'a mut dyn FnMut(&Phase),
-}
-
-/// `new PicardCommandLine().instanceMain(args)` from `program.instanceMain`
-/// on: runs the template around `program` and returns the exit status. A
-/// Throwable that stock leaves uncaught comes back as `Fault::Thrown`, after
-/// the effects stock ran before it. `check` looks at the parsed arguments;
-/// only a run that no routing rule admitted has none.
-pub fn instance_main<T: Transport, P: Program<T> + ?Sized>(
-    ch: &mut Channel<T>,
-    class: ToolClass,
-    carrier: Handle,
-    program: &mut P,
-    check: Option<&mut dyn ParseCheck<T>>,
-    argv: &[JavaString],
-    phase: &mut dyn FnMut(&Phase),
-) -> Result<i32, Fault> {
-    let mut clp = Clp {
-        ch,
-        class,
-        carrier,
-        parser: None,
-        command_line: None,
-        reference_sequence: None,
-        tmp_dir: Vec::new(),
-        common: None,
-        default_headers: Vec::new(),
-        check: check.map(|c| c as &mut dyn ParseCheck<T>),
-        phase,
-    };
-    let r = clp.run(program, argv);
-    // effects queued before an early return (usage, messages) run before
-    // anything that follows the command
-    let r = match clp.ch.flush() {
-        Ok(()) => r,
-        Err(Fault::Thrown(t)) => {
-            if let Err(Fault::Thrown(old)) = &r {
-                runtime::token_release(clp.ch, old.id)?;
-            }
-            Err(Fault::Thrown(t))
-        }
-        Err(f) => Err(f),
-    };
-    (clp.phase)(&Phase::Finally);
-    r
-}
-
-/// `"[" + a + "] " + b` style concatenation.
-fn concat(parts: &[&[u16]]) -> JavaString {
-    let mut v = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
-    for p in parts {
-        v.extend_from_slice(p);
-    }
-    JavaString(v)
-}
-
-fn u(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
-}
-
-fn opt_value(s: Option<JavaString>) -> Value {
-    s.map_or(Value::Null, Value::Str)
-}
-
-fn exact(s: &JavaString, what: &str) -> Result<String, Fault> {
-    s.to_string_exact()
-        .ok_or_else(|| Fault::Internal(format!("{what} has a lone surrogate")))
-}
-
-fn unsupported_null(field: &str) -> Fault {
-    Fault::Internal(format!(
-        "{field} is null: stock fails there with a NullPointerException the native route does not model"
-    ))
-}
-
-impl<T: Transport> Clp<'_, T> {
-    /// `getCommandLine()`.
-    pub fn command_line(&self) -> Option<&JavaString> {
-        self.command_line.as_ref()
-    }
-
-    /// The default metrics headers (`StringHeader` texts), in order.
-    pub fn default_headers(&self) -> &[JavaString] {
-        &self.default_headers
-    }
-
-    /// `getVersion()`: the parser's version (`Version:3.5.0` from the modern
-    /// parser, `3.5.0` from the legacy one).
-    pub fn version(&mut self) -> Result<Option<JavaString>, Fault> {
-        let p = self.command_line_parser()?;
-        arguments::version(self.ch, p)
-    }
-
-    /// A field of the carrier declared by `CommandLineProgram`.
-    pub fn field(&mut self, name: &str) -> Result<Value, Fault> {
-        arguments::field_get(self.ch, Target::Object(self.carrier), CLASS, name)
-    }
-
-    /// Assigns a field of the carrier declared by `CommandLineProgram`.
-    pub fn set_field(&mut self, name: &str, value: &Value) -> Result<(), Fault> {
-        arguments::field_set(self.ch, Target::Object(self.carrier), CLASS, name, value)
-    }
-
-    fn run<P: Program<T> + ?Sized>(
-        &mut self,
-        program: &mut P,
-        argv: &[JavaString],
-    ) -> Result<i32, Fault> {
-        (self.phase)(&Phase::Parse);
-        // instanceMain: the legacy conversion, or the note about it
-        let convert = runtime::property(self.ch, PROPERTY_CONVERT_LEGACY_COMMAND_LINE)?;
-        let converted;
-        let actual: &[JavaString] = if convert.is_some_and(|v| v.eq_str("true")) {
-            converted = CommandLineSyntaxTranslater::convertPicardStyleToPosixStyle(argv);
-            &converted
-        } else {
-            if CommandLineSyntaxTranslater::isLegacyPicardStyle(argv) {
-                self.legacy_note(argv)?;
-            }
-            argv
-        };
-
-        if !self.parse_args(program, actual)? {
-            return Ok(1);
-        }
-
-        // the default headers
-        let (start_millis, start_date) = runtime::now(self.ch)?;
-        // a line feed in the command line raises here: such a command never
-        // reaches doWork
-        let started = concat(&[&u("Started on: "), start_date.units()]);
-        let command_line = self.command_line.clone();
-        runtime::string_headers(self.ch, &[command_line.as_ref(), Some(&started)])?;
-        self.default_headers.extend(command_line);
-        self.default_headers.push(started);
-
-        (self.phase)(&Phase::Globals);
-        let common = self.load_common()?;
-        let defaults = self.set_globals(&common)?;
-        self.common = Some(common.clone());
-
-        (self.phase)(&Phase::Banner);
-        if !common.quiet {
-            self.banner()?;
-        }
-
-        // anything still queued belongs before doWork
-        self.ch.flush()?;
-        (self.phase)(&Phase::DoWorkEntered);
-        let mut result = program.do_work(self);
-        // effects of doWork that are still queued run inside it
-        match self.ch.flush() {
-            Ok(()) => {}
-            Err(Fault::Thrown(t)) => {
-                if let Err(Fault::Thrown(old)) = &result {
-                    runtime::token_release(self.ch, old.id)?;
-                }
-                result = Err(Fault::Thrown(t));
-            }
-            Err(f) => return Err(f),
-        }
-        let ret = match &result {
-            Ok(c) => {
-                (self.phase)(&Phase::DoWorkReturned(*c));
-                *c
-            }
-            Err(Fault::Thrown(t)) => {
-                (self.phase)(&Phase::DoWorkRaised(t.class().clone()));
-                -1
-            }
-            Err(f) => return Err(f.clone()),
-        };
-
-        // finally: restore the defaults, then the done lines (whose
-        // Throwables stock swallows)
-        runtime::global(self.ch, &Global::CreateIndex(defaults.0))?;
-        runtime::global(self.ch, &Global::CreateMd5(defaults.1))?;
-        if let Err(f) = self.ch.flush() {
-            if let (Fault::Thrown(_), Err(Fault::Thrown(old))) = (&f, &result) {
-                runtime::token_release(self.ch, old.id)?;
-            }
-            return Err(f);
-        }
-        let quiet = self.common.as_ref().is_some_and(|c| c.quiet);
-        if !quiet {
-            match self.done_lines(start_millis, ret) {
-                Ok(()) => {}
-                Err(Fault::Thrown(t)) => runtime::token_release(self.ch, t.id)?,
-                Err(f) => return Err(f),
-            }
-        }
-        result
-    }
-
-    /// `Log.getInstance(getClass()).info(...)` of the syntax note.
-    fn legacy_note(&mut self, argv: &[JavaString]) -> Result<(), Fault> {
-        let info = legacy_syntax_note(&self.class.simple_name, argv);
-        let class = exact(&self.class.name, "the tool class name")?;
-        runtime::log(
-            self.ch,
-            &class,
-            runtime::Level::Info,
-            None,
-            &[Value::Str(info)],
-        )
-    }
-
-    /// `getCommandLineParserForArgs(argv)`.
-    fn parser_for_args(&mut self, argv: &[JavaString]) -> Result<Handle, Fault> {
-        let parser = if CommandLineSyntaxTranslater::isLegacyPicardStyle(argv) {
-            arguments::field_set(
-                self.ch,
-                Target::Static,
-                CLASS,
-                "useLegacyParser",
-                &Value::Bool(true),
-            )?;
-            let object = arguments::new_object(self.ch, "java.lang.Object")?;
-            self.set_field("specialArgumentsCollection", &Value::Handle(object.0))?;
-            runtime::release(self.ch, object.0)?;
-            arguments::new_parser(self.ch, self.carrier, Parser::Legacy)?
-        } else {
-            self.command_line_parser()?
-        };
-        self.parser = Some(parser);
-        Ok(parser)
-    }
-
-    /// `getCommandLineParser()`. The tool object may hold a parser already:
-    /// one whose field initializer asks for the usage preamble (ViewSam) has
-    /// it built during construction, over the fields as they were then, and
-    /// stock parses with that one.
-    pub fn command_line_parser(&mut self) -> Result<Handle, Fault> {
-        if let Some(p) = self.parser {
-            return Ok(p);
-        }
-        match self.field("commandLineParser")? {
-            Value::Null => {}
-            Value::Object { handle, .. } => {
-                let p = Handle(handle);
-                self.parser = Some(p);
-                return Ok(p);
-            }
-            v => return Err(Fault::Internal(format!("commandLineParser is {v:?}"))),
-        }
-        let kind = if use_legacy_parser(self.ch)? {
-            Parser::Legacy
-        } else {
-            Parser::Modern
-        };
-        let p = arguments::new_parser(self.ch, self.carrier, kind)?;
-        self.parser = Some(p);
-        Ok(p)
-    }
-
-    /// `parseArgs(argv)`: false when stock returns false (help, version, a
-    /// parse error, failed validation).
-    fn parse_args<P: Program<T> + ?Sized>(
-        &mut self,
-        program: &mut P,
-        argv: &[JavaString],
-    ) -> Result<bool, Fault> {
-        let parser = self.parser_for_args(argv)?;
-        if let Some(c) = self.check.as_deref_mut() {
-            c.before(self.ch, parser)?;
-        }
-        let ok = match arguments::parse(self.ch, parser, argv) {
-            Ok(b) => b,
-            Err(Fault::Thrown(t)) => {
-                if !runtime::token_instanceof(self.ch, t.id, COMMAND_LINE_EXCEPTION)? {
-                    return Err(Fault::Thrown(t));
-                }
-                let usage = arguments::usage(self.ch, parser, true, false)?;
-                runtime::println(self.ch, Stream::Err, &opt_value(usage))?;
-                runtime::println(self.ch, Stream::Err, &opt_value(message(&t)))?;
-                runtime::token_release(self.ch, t.id)?;
-                false
-            }
-            Err(f) => return Err(f),
-        };
-        if ok && let Some(c) = self.check.as_deref_mut() {
-            c.after(self.ch, parser)?;
-        }
-        self.command_line = arguments::command_line(self.ch, parser)?;
-        if !ok {
-            return Ok(false);
-        }
-
-        let path = program.reference_hts_path(self)?;
-        let class = exact(&self.class.name, "the tool class name")?;
-        self.reference_sequence =
-            reference_argument_collection::get_file_safe(self.ch, path.as_ref(), &class)?;
-        let file = self
-            .reference_sequence
-            .clone()
-            .map_or(Value::Null, Value::File);
-        self.set_field("REFERENCE_SEQUENCE", &file)?;
-
-        self.set_up_tmp_dirs()?;
-
-        (self.phase)(&Phase::Validation);
-        if let Some(messages) = program.custom_command_line_validation(self)? {
-            let usage = arguments::usage(self.ch, parser, true, false)?;
-            runtime::print(self.ch, Stream::Err, &opt_value(usage))?;
-            for m in messages {
-                runtime::println(self.ch, Stream::Err, &opt_value(m))?;
-            }
-            return Ok(false);
-        }
-        Ok(true)
-    }
-
-    /// The TMP_DIR section of `parseArgs`: the default directory when none is
-    /// given, then each directory made, opened to everyone, and made
-    /// `java.io.tmpdir` (the last one wins). Results are ignored, as stock
-    /// ignores them.
-    fn set_up_tmp_dirs(&mut self) -> Result<(), Fault> {
-        let mut dirs = Vec::new();
-        match self.field("TMP_DIR")? {
-            Value::Null => {}
-            Value::List(v) => {
-                for f in v {
-                    match f {
-                        Value::File(p) => dirs.push(p),
-                        Value::Null => return Err(unsupported_null("a TMP_DIR element")),
-                        v => return Err(Fault::Internal(format!("TMP_DIR element {v:?}"))),
-                    }
-                }
-            }
-            v => return Err(Fault::Internal(format!("TMP_DIR is {v:?}"))),
-        }
-        if dirs.is_empty() {
-            dirs.push(runtime::default_tmp_dir(self.ch)?);
-            let list = Value::List(dirs.iter().cloned().map(Value::File).collect());
-            self.set_field("TMP_DIR", &list)?;
-        }
-        for d in &dirs {
-            if !runtime::file_test(self.ch, FileOp::Exists, d)? {
-                runtime::file_test(self.ch, FileOp::Mkdirs, d)?;
-            }
-            runtime::file_test(self.ch, FileOp::SetReadableAll, d)?;
-            runtime::file_test(self.ch, FileOp::SetWritableAll, d)?;
-            let abs = runtime::file_absolute_path(self.ch, d)?;
-            let abs = exact(&abs, "the absolute path of a TMP_DIR")?;
-            runtime::set_property(self.ch, "java.io.tmpdir", Some(&abs))?;
-        }
-        self.tmp_dir = dirs;
-        Ok(())
-    }
-
-    /// `referenceSequence.getHtsPath()` of a tool whose collection class has a
-    /// `File` field and only defines `getReferenceFile()`, which returns it:
-    /// the interface's default method applies. For the tool's
-    /// [`Program::reference_hts_path`].
-    pub fn file_reference_hts_path(
-        &mut self,
-        collection_class: &str,
-        field: &str,
-    ) -> Result<Option<PicardHtsPath>, Fault> {
-        let handle = match self.field("referenceSequence")? {
-            Value::Object { handle, class } if class.eq_str(collection_class) => handle,
-            v => return Err(Fault::Internal(format!("referenceSequence is {v:?}"))),
-        };
-        let target = Target::Object(Handle(handle));
-        let file = match arguments::field_get(self.ch, target, collection_class, field)? {
-            Value::Null => None,
-            Value::File(f) => Some(f),
-            v => return Err(Fault::Internal(format!("{field} is {v:?}"))),
-        };
-        runtime::release(self.ch, handle)?;
-        reference_argument_collection::default_hts_path(self.ch, file.as_ref())
-    }
-
-    /// `referenceSequence.getHtsPath()` of the stock collections.
-    fn standard_reference_hts_path(&mut self) -> Result<Option<PicardHtsPath>, Fault> {
-        let (handle, class) = match self.field("referenceSequence")? {
-            Value::Object { handle, class } => (handle, class),
-            Value::Null => return Err(unsupported_null("referenceSequence")),
-            v => return Err(Fault::Internal(format!("referenceSequence is {v:?}"))),
-        };
-        let path = reference_argument_collection::hts_path(self.ch, Handle(handle), &class)?;
-        runtime::release(self.ch, handle)?;
-        Ok(path)
-    }
-
-    /// Reads the template's argument fields from the carrier, as stock reads
-    /// them once parsing and validation are done.
-    pub fn load_common(&mut self) -> Result<CommonArguments, Fault> {
-        let verbosity = self.enum_field("VERBOSITY")?;
-        let quiet = self.bool_field("QUIET")?;
-        let validation_stringency = self.enum_field("VALIDATION_STRINGENCY")?;
-        let compression_level = match self.field("COMPRESSION_LEVEL")? {
-            Value::Int(n) => n,
-            v => return Err(Fault::Internal(format!("COMPRESSION_LEVEL is {v:?}"))),
-        };
-        let max_records_in_ram = match self.field("MAX_RECORDS_IN_RAM")? {
-            Value::Int(n) => Some(n),
-            Value::Null => None,
-            v => return Err(Fault::Internal(format!("MAX_RECORDS_IN_RAM is {v:?}"))),
-        };
-        Ok(CommonArguments {
-            verbosity,
-            quiet,
-            validation_stringency,
-            compression_level,
-            max_records_in_ram,
-            create_index: self.bool_field("CREATE_INDEX")?,
-            create_md5_file: self.bool_field("CREATE_MD5_FILE")?,
-            use_jdk_deflater: self.bool_field("USE_JDK_DEFLATER")?,
-            use_jdk_inflater: self.bool_field("USE_JDK_INFLATER")?,
-        })
-    }
-
-    fn bool_field(&mut self, name: &str) -> Result<bool, Fault> {
-        match self.field(name)? {
-            Value::Bool(b) => Ok(b),
-            Value::Null => Err(unsupported_null(name)),
-            v => Err(Fault::Internal(format!("{name} is {v:?}"))),
-        }
-    }
-
-    fn enum_field(&mut self, name: &str) -> Result<String, Fault> {
-        match self.field(name)? {
-            Value::Enum { name: n, .. } => exact(&n, name),
-            Value::Null => Err(unsupported_null(name)),
-            v => Err(Fault::Internal(format!("{name} is {v:?}"))),
-        }
-    }
-
-    /// The global settings of `instanceMain`, in stock order. Answers the
-    /// index and MD5 defaults that the finally block restores. Stock reads
-    /// each default just before it may change it; neither setting touches the
-    /// other, so one read of both before them sees the same values.
-    fn set_globals(&mut self, c: &CommonArguments) -> Result<(bool, bool), Fault> {
-        let ch = &mut *self.ch;
-        runtime::global(ch, &Global::LogLevel(c.verbosity.clone()))?;
-        runtime::global(ch, &Global::BgzfCompression(c.compression_level))?;
-        runtime::global(ch, &Global::IoUtilCompression(c.compression_level))?;
-        if c.validation_stringency != "STRICT" {
-            runtime::global(
-                ch,
-                &Global::VcfDefaultOption("ALLOW_MISSING_FIELDS_IN_HEADER".to_string()),
-            )?;
-        }
-        if let Some(n) = c.max_records_in_ram {
-            runtime::global(ch, &Global::MaxRecordsInRam(n))?;
-        }
-        let defaults = runtime::index_md5_defaults(ch)?;
-        if c.create_index {
-            runtime::global(ch, &Global::CreateIndex(true))?;
-        }
-        if c.create_md5_file {
-            runtime::global(ch, &Global::CreateMd5(true))?;
-        }
-        if !c.use_jdk_deflater {
-            runtime::global(ch, &Global::IntelDeflater)?;
-        }
-        if !c.use_jdk_inflater {
-            runtime::global(ch, &Global::IntelInflater)?;
-        }
-        runtime::global(
-            ch,
-            &Global::ValidationStringency(c.validation_stringency.clone()),
-        )?;
-        // before the banner's try block
-        ch.flush()?;
-        // GKL's inflater reports the actual length, LibdeflateInflater the
-        // requested one. IntelInflaterFactory falls back to the latter.
-        if !c.use_jdk_inflater && runtime::using_intel(ch)?.1 {
-            crate::helpers::hts_records::use_intel_inflater()?;
-        }
-        Ok(defaults)
-    }
-
-    /// The two banner lines. The second one is a `try` that swallows every
-    /// Exception (an unresolvable host name, for example).
-    fn banner(&mut self) -> Result<(), Fault> {
-        let (_, date) = runtime::now(self.ch)?;
-        let command_line = self.command_line.clone();
-        let first = concat(&[
-            &u("["),
-            date.units(),
-            &u("] "),
-            command_line.as_ref().map_or(&u("null")[..], |c| c.units()),
-        ]);
-        runtime::println(self.ch, Stream::Err, &Value::Str(first))?;
-        self.ch.flush()?;
-        match self.banner_environment() {
-            Ok(()) => Ok(()),
-            Err(Fault::Thrown(t)) => {
-                if runtime::token_instanceof(self.ch, t.id, "java.lang.Exception")? {
-                    runtime::token_release(self.ch, t.id)
-                } else {
-                    Err(Fault::Thrown(t))
-                }
-            }
-            Err(f) => Err(f),
-        }
-    }
-
-    fn banner_environment(&mut self) -> Result<(), Fault> {
-        let providers = path_provider::banner(&path_provider::values());
-        let (deflater, inflater) = runtime::using_intel(self.ch)?;
-        let intel = |b: bool| Value::str(if b { "Intel" } else { "Jdk" });
-        let (_, date) = runtime::now(self.ch)?;
-        let mut args = vec![Value::Str(date)];
-        args.push(opt_value(runtime::property(self.ch, "user.name")?));
-        args.push(Value::Str(runtime::hostname(self.ch)?));
-        for p in [
-            "os.name",
-            "os.version",
-            "os.arch",
-            "java.vm.name",
-            "java.runtime.version",
-        ] {
-            args.push(opt_value(runtime::property(self.ch, p)?));
-        }
-        args.push(intel(deflater));
-        args.push(intel(inflater));
-        args.push(Value::Str(providers));
-        args.push(opt_value(self.version()?));
-        let msg = runtime::format(
-            self.ch,
-            "[%s] Executing as %s@%s on %s %s %s; %s %s; Deflater: %s; Inflater: %s; %s Picard version: %s",
-            &args,
-        )?;
-        runtime::println(self.ch, Stream::Err, &Value::Str(msg))?;
-        // still inside the try
-        self.ch.flush()
-    }
-
-    /// The finally block's lines: date, elapsed minutes, total memory, and the
-    /// help link when `doWork` did not return 0.
-    fn done_lines(&mut self, start_millis: i64, ret: i32) -> Result<(), Fault> {
-        let (end_millis, end_date) = runtime::now(self.ch)?;
-        let elapsed_minutes = end_millis.wrapping_sub(start_millis) as f64 / (1000.0 * 60.0);
-        let elapsed = runtime::decimal_format(self.ch, "#,##0.00", elapsed_minutes)?;
-        let line = concat(&[
-            &u("["),
-            end_date.units(),
-            &u("] "),
-            self.class.name.units(),
-            &u(" done. Elapsed time: "),
-            elapsed.units(),
-            &u(" minutes."),
-        ]);
-        runtime::println(self.ch, Stream::Err, &Value::Str(line))?;
-        let total = runtime::memory(self.ch)?.total;
-        runtime::println(
-            self.ch,
-            Stream::Err,
-            &Value::str(&format!("Runtime.totalMemory()={total}")),
-        )?;
-        if ret != 0 && has_web_documentation(self.ch, &self.class.name)? {
-            runtime::println(self.ch, Stream::Err, &Value::str(&faq_link()))?;
-        }
-        self.ch.flush()
-    }
-}
-
-/// `e.getMessage()` of a token's Throwable.
-fn message(t: &Token) -> Option<JavaString> {
-    t.message().cloned()
-}
-
-/// `useLegacyParser()`: the static flag, read from the property once.
-pub fn use_legacy_parser<T: Transport>(ch: &mut Channel<T>) -> Result<bool, Fault> {
-    match arguments::field_get(ch, Target::Static, CLASS, "useLegacyParser")? {
-        Value::Bool(b) => Ok(b),
-        Value::Null => {
-            // Boolean.parseBoolean: null or anything but "true" (ignoring
-            // case) is false. Reached only if nothing constructed a tool yet:
-            // the field initializers of every tool object read the property.
-            let legacy = match runtime::property(ch, PROPERTY_USE_LEGACY_PARSER)? {
-                None => false,
-                Some(v) => v.to_string_lossy().eq_ignore_ascii_case("true"),
-            };
-            arguments::field_set(
-                ch,
-                Target::Static,
-                CLASS,
-                "useLegacyParser",
-                &Value::Bool(legacy),
-            )?;
-            Ok(legacy)
-        }
-        v => Err(Fault::Internal(format!("useLegacyParser is {v:?}"))),
-    }
-}
-
-/// `hasWebDocumentation(clazz)`, for a class that is loaded.
-pub fn has_web_documentation<T: Transport>(
-    ch: &mut Channel<T>,
-    class: &JavaString,
-) -> Result<bool, Fault> {
-    let package = runtime::package_name(ch, class)?;
-    Ok(PACKAGES_WITH_WEB_DOCUMENTATION
-        .iter()
-        .any(|p| package.units().starts_with(&u(p))))
-}
-
-/// `getFaqLink()`.
-pub fn faq_link() -> String {
-    "To get help, see http://broadinstitute.github.io/picard/index.html#GettingHelp".to_string()
-}
-
-/// The static `getStandardUsagePreamble(mainClass)`.
-pub fn standard_usage_preamble<T: Transport>(
-    ch: &mut Channel<T>,
-    class: &ToolClass,
-) -> Result<JavaString, Fault> {
-    let simple = class.simple_name.units();
-    let mut v = u("USAGE: ");
-    v.extend_from_slice(simple);
-    v.extend(u(" [options]\n\n"));
-    if has_web_documentation(ch, &class.name)? {
-        v.extend(u(
-            "Documentation: http://broadinstitute.github.io/picard/command-line-overview.html",
-        ));
-        v.extend_from_slice(simple);
-        v.extend(u("\n\n"));
-    }
-    Ok(JavaString(v))
-}
-
-/// `checkRInstallation(has_chart_output)`: false when R cannot run (an
-/// `htsjdk.samtools.SAMException`); R's own status is ignored, as stock
-/// ignores it.
-pub fn check_r_installation<T: Transport, S: RService<T>>(
-    ch: &mut Channel<T>,
-    service: &mut S,
-    has_chart_output: bool,
-) -> Result<bool, Fault> {
-    if has_chart_output {
-        let script = "picard/analysis/checkRInstallation.R";
-        match r_executor::execute_from_classpath(ch, service, script, &[]) {
-            Ok(_) => {}
-            Err(Fault::Thrown(t))
-                if runtime::token_instanceof(ch, t.id, "htsjdk.samtools.SAMException")? =>
-            {
-                runtime::token_release(ch, t.id)?;
-                return Ok(false);
-            }
-            Err(f) => return Err(f),
-        }
-    }
-    Ok(true)
-}
-/// Errors from standalone tools carry a cause without a JVM token.
+/// Result of a command. An error ends the program with status 1.
 pub type NativeResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// Common runtime settings applied by Picard before the selected tool runs.
-pub fn configure_native(policy: &str, compression: i32) -> NativeResult<()> {
-    configure_native_options(policy, compression, false)
+fn null(message: &str) -> Box<dyn std::error::Error> {
+    Box::new(exceptions::error("java.lang.NullPointerException", message))
+}
+/// The value of a `Boolean` field where Java unboxes it.
+fn unboxed(value: Option<bool>, field: &str) -> NativeResult<bool> {
+    value.ok_or_else(|| {
+        null(&format!(
+            r#"Cannot invoke "java.lang.Boolean.booleanValue()" because "this.{field}" is null"#
+        ))
+    })
 }
 
-fn configure_native_options(
-    policy: &str,
-    compression: i32,
-    install_intel_inflater: bool,
-) -> NativeResult<()> {
-    use ruhtsjdk::htsjdk::samtools::{
-        SamReaderFactory, ValidationStringency,
-        util::{BlockCompressedOutputStream, IOUtil},
+/// Java compares the scheme of a URI without regard to case.
+pub fn is_file_uri(raw: &str) -> bool {
+    raw.get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+}
+
+pub fn local_path(raw: &str) -> NativeResult<PathBuf> {
+    use ruhtsjdk::htsjdk::{
+        io::{HtsPath, IOPath},
+        samtools::util::IOUtil,
     };
-    BlockCompressedOutputStream::setDefaultCompressionLevel(compression)
-        .map_err(|err| format!("java.lang.IllegalArgumentException: {err}"))?;
-    IOUtil::setCompressionLevel(compression)?;
-    use ruhtsjdk::htsjdk::variant::variantcontext::writer::{Options, VariantContextWriterBuilder};
-    // The command-line entry point configures the process defaults before
-    // individual tools decide whether to retain or clear writer options.
-    if policy != "STRICT" {
-        VariantContextWriterBuilder::setDefaultOption(Options::ALLOW_MISSING_FIELDS_IN_HEADER);
+    // File and Path both drop repeated and trailing slashes.
+    if is_file_uri(raw) {
+        Ok(IOUtil::filePath(HtsPath::new(raw)?.toPath()?))
+    } else {
+        Ok(IOUtil::filePath(raw))
     }
-    // Rebuilding the default reader captures the current inflater. Like
-    // Picard, USE_JDK_INFLATER skips installation and leaves any factory
-    // installed by an earlier command in this process in place.
-    let policy = ValidationStringency::valueOf(policy)?;
-    if install_intel_inflater {
-        use ruhtsjdk::htsjdk::samtools::util::{BlockGunzipper, zip::InflaterFactory};
-        BlockGunzipper::setDefaultInflaterFactory(InflaterFactory::forIntelCompatibility())?;
-    }
-    SamReaderFactory::setDefaultValidationStringency(policy);
-    Ok(())
 }
 
-pub fn local_path(raw: &str) -> NativeResult<std::path::PathBuf> {
-    use ruhtsjdk::htsjdk::io::{HtsPath, IOPath};
-    if raw.starts_with("file:") {
-        Ok(HtsPath::new(raw)?.toPath()?.to_owned())
+/// `IOUtil.getPath`. Picard takes the name of a local file for a URI here and refuses
+/// a space and some other characters. RuPicard accepts every name: only text that
+/// begins with a scheme is a URI. See "Picard fails, RuPicard succeeds" in
+/// docs/KNOWN-CONDITIONS.md.
+pub fn any_path(raw: &str) -> Result<PathBuf, ruhtsjdk::htsjdk::samtools::util::IOUtilError> {
+    use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+    let scheme = raw.split_once(':').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    if scheme {
+        IOUtil::getPath(raw)
     } else {
-        Ok(raw.into())
+        Ok(IOUtil::filePath(raw))
     }
+}
+
+/// `IOUtil.getPaths`, see [`any_path`].
+pub fn any_paths(
+    raw: &[impl AsRef<str>],
+) -> Result<Vec<PathBuf>, ruhtsjdk::htsjdk::samtools::util::IOUtilError> {
+    raw.iter().map(|name| any_path(name.as_ref())).collect()
 }
 
 /// Preserve Picard's output checks and avoid destroying an input through a
 /// relative path, a hard link or a symlink.
 pub fn check_files(inputs: &[&str], output: Option<&str>) -> NativeResult<()> {
-    use ruhtsjdk::htsjdk::samtools::util::IOUtil;
     for path in inputs {
         IOUtil::assertFileIsReadable(path)?;
     }
     if let Some(path) = output {
         IOUtil::assertFileIsWritable(path)?;
-        check_output_alias(inputs, path)?;
+        refuse_input(inputs, path)?;
     }
     Ok(())
 }
 
-// Block copying opens sidecars during the copy, not before the BAM.
-// Keep input alias protection independent of the writer's error timing.
-pub(crate) fn check_output_alias(inputs: &[&str], path: &str) -> NativeResult<()> {
-    use std::os::unix::fs::MetadataExt;
-    if let Ok(out) = std::fs::metadata(path) {
-        for input in inputs {
-            let src = std::fs::metadata(input)?;
-            if (out.dev(), out.ino()) == (src.dev(), src.ino()) {
-                return Err("Input and output cannot be the same file.".into());
+/// The directory of `new File(name, child)`: for an empty name that is the root directory.
+pub fn parent_of_files(name: &str) -> &str {
+    if name.is_empty() { "/" } else { name }
+}
+
+/// The directory in which a command makes its files, after Picard's check. HTSJDK takes an empty
+/// name for the working directory there.
+pub fn writable_directory(name: &str) -> NativeResult<&str> {
+    if name.is_empty() {
+        IOUtil::assertDirectoryIsWritable(std::env::current_dir()?)?;
+    } else {
+        IOUtil::assertDirectoryIsWritable(name)?;
+    }
+    Ok(parent_of_files(name))
+}
+
+/// The same checks for inputs that Picard has read to the end when it opens OUTPUT. It then
+/// replaces such an input and says nothing. RuPicard does the same, with a warning.
+pub fn check_files_read_before(inputs: &[&str], output: &str) -> NativeResult<()> {
+    check_files(inputs, None)?;
+    IOUtil::assertFileIsWritable(output)?;
+    warn_if_replaced(inputs, output);
+    Ok(())
+}
+pub fn warn_if_replaced(inputs: impl IntoIterator<Item = impl AsRef<Path>>, output: &str) {
+    if is_one_of(inputs, output) {
+        warn_of_file("The output replaces an input, the file ", output);
+    }
+}
+/// Whether the command itself has warned of a file that two names share.
+static WARNED: AtomicBool = AtomicBool::new(false);
+fn warn_of_file(text: &str, file: &str) {
+    WARNED.store(true, Ordering::Relaxed);
+    Log::getInstance("CommandLineProgram").warn([text, file]);
+}
+const SHARED: &str = "Two outputs have the same name and overwrite each other: ";
+
+/// The names of files among the arguments of a command, of which two can name one file. If the
+/// command writes such a file, it replaces an input or writes two outputs over each other. Picard
+/// says nothing then.
+pub struct SharedFiles<'a> {
+    names: Vec<&'a str>,
+    before: Vec<(&'a str, FileState)>,
+    inputs: Vec<(&'a str, FileState)>,
+}
+/// The file and the time of its last change.
+type FileState = (FileId, i64, i64);
+fn file_state(name: &str) -> Option<FileState> {
+    let file = files(name.as_ref()).find(Metadata::is_file)?;
+    Some((file_id(&file), file.mtime(), file.mtime_nsec()))
+}
+impl<'a> SharedFiles<'a> {
+    /// Takes the fields with the names. A command can also replace the file of an argument by one
+    /// whose name it makes itself. Seen are inputs, by the name of the field, and files that are
+    /// named like one beside the file of another argument.
+    pub fn new(names: impl Iterator<Item = (&'a str, &'a str)>) -> Self {
+        let names: Vec<_> = names.collect();
+        let beside: HashSet<_> = names
+            .iter()
+            .flat_map(|(_, name)| Self::beside(name))
+            .filter_map(|name| file_state(&name))
+            .map(|state| state.0)
+            .collect();
+        let inputs = names.iter().filter_map(|&(field, name)| {
+            let state = file_state(name)?;
+            let beside = beside.contains(&state.0) && !field.contains("OUTPUT");
+            // RevertSam reads its OUTPUT_MAP and writes beside the files that it names.
+            let input = field.ends_with("INPUT") || field == "OUTPUT_MAP";
+            (beside || input).then_some((name, state))
+        });
+        let inputs = inputs.collect();
+        let mut names: Vec<_> = names.into_iter().map(|(_, name)| name).collect();
+        names.sort_unstable();
+        let before = Self::shared(&names);
+        Self {
+            names,
+            before,
+            inputs,
+        }
+    }
+    /// The names of the files that commands write beside `output`.
+    fn beside(output: &str) -> impl Iterator<Item = String> {
+        let added = [".md5", ".bai", ".idx", ".tbi"].map(|end| format!("{output}{end}"));
+        let stem = output.rsplit_once('.').map(|(stem, _)| stem);
+        let replaced = stem.map(|stem| [".bai", ".reads"].map(|end| format!("{stem}{end}")));
+        added.into_iter().chain(replaced.into_iter().flatten())
+    }
+    /// The files with two names among `names`, by the second one.
+    fn shared(names: &[&'a str]) -> Vec<(&'a str, FileState)> {
+        let mut seen = HashSet::new();
+        let states = names.iter().filter_map(|&name| {
+            let state = file_state(name)?;
+            (!seen.insert(state.0)).then_some((name, state))
+        });
+        states.collect()
+    }
+    /// Looks at the files again after the work, unless the command has warned itself.
+    pub fn warn_if_written(&self) {
+        if WARNED.load(Ordering::Relaxed) {
+            return;
+        }
+        for (name, state) in Self::shared(&self.names) {
+            match self.before.iter().find(|(before, _)| *before == name) {
+                Some((_, before)) if *before == state => (),
+                Some(_) => warn_of_file(
+                    "Two arguments name the same file, and the command has replaced it: ",
+                    name,
+                ),
+                None => warn_of_file(SHARED, name),
+            }
+        }
+        if WARNED.load(Ordering::Relaxed) {
+            return;
+        }
+        for (name, before) in self.inputs.iter().chain(&self.before) {
+            match file_state(name) {
+                Some(state) if state == *before => (),
+                Some(_) => warn_of_file(
+                    "A file named in the arguments has changed while the command ran: ",
+                    name,
+                ),
+                None => warn_of_file(
+                    "The command has deleted a file named twice or an input: ",
+                    name,
+                ),
             }
         }
     }
+}
+/// The command replaces its input on purpose, so that nobody is warned.
+pub fn replaces_input() {
+    WARNED.store(true, Ordering::Relaxed);
+}
+
+/// Fails if `output` is one of the inputs: opening it would destroy that file, as Picard does.
+/// Links and other spellings of a path are recognized. A device or a pipe loses nothing.
+pub fn refuse_input(
+    inputs: impl IntoIterator<Item = impl AsRef<Path>>,
+    output: impl AsRef<Path>,
+) -> NativeResult<()> {
+    if is_one_of(inputs, output) {
+        let message = "Input and output cannot be the same file.";
+        return Err(exceptions::illegal_argument(message).into());
+    }
     Ok(())
+}
+
+/// The outputs of a command in the order in which it opens them. Two of them can be one file, if
+/// two arguments name it, or if Picard makes one name for two read groups, libraries or barcodes.
+/// The writers then overwrite each other, and Picard says nothing.
+#[derive(Default)]
+pub struct OutputFiles {
+    /// The names whose files are not in `files` yet: opening an output can create its file.
+    names: Vec<PathBuf>,
+    files: HashSet<FileId>,
+    /// Where files are to be made: the directory and the name, behind all links.
+    places: HashSet<(FileId, OsString)>,
+    shared: bool,
+}
+impl OutputFiles {
+    /// Call this before the command opens `output`. Warns if an earlier one is the same file. The
+    /// earlier ones may be open already or not.
+    pub fn add(&mut self, output: impl AsRef<Path>) {
+        self.register(output.as_ref(), true);
+    }
+
+    /// Check a plan, including files that might never be opened. Only the
+    /// actual sequence of opens is allowed to issue a warning.
+    pub(crate) fn would_share(outputs: &[PathBuf]) -> bool {
+        let mut files = Self::default();
+        for output in outputs {
+            files.register(output, false);
+        }
+        files.is_shared()
+    }
+
+    fn register(&mut self, output: &Path, warn: bool) {
+        self.names.retain(|name| {
+            let mut opened = files(name).map(|file| file_id(&file)).peekable();
+            let missing = opened.peek().is_none();
+            self.files.extend(opened);
+            missing
+        });
+        let mut shared = files(output).filter(|file| self.files.contains(&file_id(file)));
+        let shared = shared.next().map(|file| file.is_file());
+        let place = paths(output).find_map(place);
+        let shared = shared.or_else(|| self.places.contains(place.as_ref()?).then_some(true));
+        self.places.extend(place);
+        if let Some(regular) = shared {
+            self.shared = true;
+            // A pipe or a device keeps what both of them write.
+            if warn && regular {
+                warn_of_file(SHARED, &output.to_string_lossy());
+            }
+        }
+        self.names.push(output.to_owned());
+    }
+    /// Whether two of the outputs are one file. A command that writes them at the same time must
+    /// then `settle` a writer after each record. Otherwise the threads that compress the blocks
+    /// decide which bytes remain.
+    pub fn is_shared(&self) -> bool {
+        self.shared
+    }
+}
+
+fn is_one_of(inputs: impl IntoIterator<Item = impl AsRef<Path>>, output: impl AsRef<Path>) -> bool {
+    let outputs: Vec<_> = files(output.as_ref())
+        .filter(Metadata::is_file)
+        .map(|file| file_id(&file))
+        .collect();
+    let mut inputs = inputs.into_iter();
+    !outputs.is_empty()
+        && inputs.any(|path| files(path.as_ref()).any(|file| outputs.contains(&file_id(&file))))
+}
+
+/// The device and the inode. Two names stand for the same file if these are equal, also with
+/// links and other spellings of a path.
+type FileId = (u64, u64);
+fn file_id(file: &Metadata) -> FileId {
+    (file.dev(), file.ino())
+}
+/// The directory and the name under which a file is made if `path` is opened for writing. None if
+/// the file exists or cannot be made.
+fn place(mut path: PathBuf) -> Option<(FileId, OsString)> {
+    // Linux follows 40 links.
+    for _ in 0..=40 {
+        match std::fs::symlink_metadata(&path) {
+            Ok(file) if file.is_symlink() => {
+                let target = std::fs::read_link(&path).ok()?;
+                path.pop();
+                path.push(target);
+            }
+            Ok(_) => return None,
+            Err(_) => {
+                let name = path.file_name()?.to_owned();
+                path.pop();
+                path.push(".");
+                return Some((file_id(&std::fs::metadata(path).ok()?), name));
+            }
+        }
+    }
+    None
+}
+/// The files that a command can open for the text of an argument, as far as they exist.
+fn files(text: &Path) -> impl Iterator<Item = Metadata> {
+    paths(text).filter_map(|path| std::fs::metadata(path).ok())
+}
+/// The text of an argument goes through the functions that open it: `new File` drops a slash at the
+/// end, and an `HtsPath` or a URL can be a URI.
+fn paths(text: &Path) -> impl Iterator<Item = PathBuf> {
+    use ruhtsjdk::htsjdk::{
+        io::{HtsPath, IOPath},
+        samtools::util::IOUtil,
+    };
+    let uri = text.to_str().filter(|text| text.contains(':'));
+    let uri = uri.and_then(|uri| HtsPath::new(uri).ok()?.toPath().ok().map(IOUtil::filePath));
+    [Some(IOUtil::filePath(text)), uri].into_iter().flatten()
 }
 
 /// Program metadata carried by a native command's alignment output.
@@ -936,46 +444,10 @@ impl NativeCommandLine<'_> {
     }
 }
 
-pub fn parse_native_double(value: &str) -> NativeResult<f64> {
-    use rupicard_jdk::java::lang::{double::parseDouble, j_str::JStr};
-    Ok(parseDouble(&JStr::from(value)).map_err(|_| format!("For input string: {value:?}"))?)
-}
+/// `Double.toString`.
 pub fn native_double_text(v: f64) -> String {
-    if v.is_nan() {
-        return "NaN".into();
-    }
-    if v.is_infinite() {
-        return if v.is_sign_negative() {
-            "-Infinity"
-        } else {
-            "Infinity"
-        }
-        .into();
-    }
-    if v == 0.0 || (0.001..1.0e7).contains(&v.abs()) {
-        return format!("{v:?}");
-    }
-    let s = format!("{v:E}");
-    let (n, e) = s.split_once('E').expect("finite exponential");
-    if n.contains('.') {
-        s
-    } else {
-        format!("{n}.0E{e}")
-    }
+    rupicard_jdk::java::lang::double::toString(v)
 }
-
-// Standalone lifecycle shared by the Rust dispatcher and embedded tools.
-use super::argumentcollections::{
-    optional_reference_argument_collection::OptionalReferenceArgumentCollection,
-    reference_argument_collection::{ReferenceArgumentCollection, new_path},
-    required_reference_argument_collection::RequiredReferenceArgumentCollection,
-};
-use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMFileWriterFactory, SAMFileWriterImpl, SAMProgramRecord,
-    metrics::{MetricHeader, MetricHistogramKey, MetricsFile},
-    util::{IOUtil, Log, LogLevel},
-};
-use std::{cell::Cell, path::PathBuf, rc::Rc, time::SystemTime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParserKind {
@@ -990,7 +462,6 @@ pub enum ParserKind {
 pub struct ParserSession {
     legacy: Rc<Cell<Option<bool>>>,
     cmm_child_legacy: Rc<Cell<bool>>,
-    gatk: bool,
     pub convert: bool,
 }
 impl ParserSession {
@@ -998,15 +469,7 @@ impl ParserSession {
         Self {
             legacy: Rc::new(Cell::new(force.map(|v| v.eq_ignore_ascii_case("true")))),
             cmm_child_legacy: Rc::default(),
-            gatk: false,
             convert: convert == Some("true"),
-        }
-    }
-    /// The GATK host calls Picard instanceMain directly with Barclay enabled.
-    pub fn gatk() -> Self {
-        Self {
-            gatk: true,
-            ..Self::with_properties(Some("false"), None)
         }
     }
     pub fn environment() -> Self {
@@ -1032,54 +495,24 @@ impl Drop for RestoreCmmParser {
     }
 }
 
-pub struct ParsedLaunch {
-    pub command: String,
-    pub run: bool,
-    pub reference: Option<String>,
-    pub tmp: Vec<PathBuf>,
-    pub level: String,
-    pub policy: String,
-    pub compression: i32,
-    pub max_records: Option<i32>,
-    pub index: bool,
-    pub md5: bool,
-}
-impl Default for ParsedLaunch {
-    fn default() -> Self {
-        Self {
-            command: String::new(),
-            run: true,
-            reference: None,
-            tmp: Vec::new(),
-            level: "INFO".into(),
-            policy: "STRICT".into(),
-            compression: 5,
-            max_records: Some(SAMFileWriterImpl::getDefaultMaxRecordsInRam()),
-            index: false,
-            md5: false,
-        }
-    }
-}
-
+/// A command as `CommandLineProgram` sees it: the methods that a Java subclass overrides.
 #[allow(non_snake_case)]
 pub trait NativeProgram {
     fn doWork(&mut self, state: &CommandLineProgram) -> NativeResult<i32>;
     fn requiresReference(&self) -> bool {
         false
     }
-    /// Return the parsed USE_JDK_INFLATER option before configuring SAM readers.
-    fn use_jdk_inflater(&self) -> bool {
-        false
-    }
-    fn parse_options(&mut self, parser: ParserKind, argv: &[String]) -> NativeResult<ParsedLaunch>;
+    /// Takes over the values that the parser stored in the annotated fields.
+    fn bind(
+        &mut self,
+        parser: &dyn CommandLineParser,
+        state: &CommandLineProgram,
+    ) -> NativeResult<()>;
     fn customCommandLineValidation(
         &mut self,
         _state: &CommandLineProgram,
     ) -> NativeResult<Option<Vec<String>>> {
         Ok(None)
-    }
-    fn usage(&self) -> NativeResult<String> {
-        Ok(String::new())
     }
 }
 
@@ -1088,17 +521,33 @@ pub enum ReferenceArguments {
     Optional(OptionalReferenceArgumentCollection),
 }
 
+/// The fields of the Java class keep their names. `None` is a given null.
+#[allow(non_snake_case)]
 pub struct CommandLineProgram {
+    /// `getClass().getName()`.
     pub name: String,
     pub session: ParserSession,
-    parser: Cell<Option<ParserKind>>,
-    pub args: ParsedLaunch,
-    pub reference: ReferenceArguments,
-    pub reference_file: Option<PathBuf>,
-    pub temp_dir: Option<PathBuf>,
+    pub TMP_DIR: Vec<PathBuf>,
+    pub VERBOSITY: Option<LogLevel>,
+    pub QUIET: Option<bool>,
+    pub VALIDATION_STRINGENCY: Option<ValidationStringency>,
+    pub COMPRESSION_LEVEL: i32,
+    pub MAX_RECORDS_IN_RAM: Option<i32>,
+    pub CREATE_INDEX: Option<bool>,
+    pub CREATE_MD5_FILE: bool,
+    pub REFERENCE_SEQUENCE: Option<PathBuf>,
+    pub USE_JDK_DEFLATER: Option<bool>,
+    pub USE_JDK_INFLATER: Option<bool>,
+    pub referenceSequence: ReferenceArguments,
+    commandLineParser: Option<Box<dyn CommandLineParser>>,
+    /// Which of the two parsers `commandLineParser` is.
+    kind: Cell<Option<ParserKind>>,
+    commandLine: Option<String>,
+    defaultHeaders: Vec<MetricHeader>,
+    /// `new Date()` at the start of the command.
     pub started: Option<SystemTime>,
-    command: Option<String>,
-    headers: Vec<MetricHeader>,
+    /// R scripts go to the last TMP_DIR, as Java sets `java.io.tmpdir`.
+    scripts: Option<r_executor::ScriptDirectory>,
 }
 struct WriterDefaults(bool, bool);
 impl Drop for WriterDefaults {
@@ -1117,14 +566,24 @@ impl CommandLineProgram {
         Self {
             name: name.into(),
             session,
-            parser: Cell::new(None),
-            args: ParsedLaunch::default(),
-            reference: Self::makeReferenceArgumentCollection(program),
-            reference_file: None,
-            temp_dir: None,
+            TMP_DIR: Vec::new(),
+            VERBOSITY: Some(LogLevel::INFO),
+            QUIET: Some(false),
+            VALIDATION_STRINGENCY: Some(ValidationStringency::STRICT),
+            COMPRESSION_LEVEL: 5,
+            MAX_RECORDS_IN_RAM: Some(SAMFileWriterImpl::getDefaultMaxRecordsInRam()),
+            CREATE_INDEX: Some(false),
+            CREATE_MD5_FILE: false,
+            REFERENCE_SEQUENCE: None,
+            USE_JDK_DEFLATER: Some(false),
+            USE_JDK_INFLATER: Some(false),
+            referenceSequence: Self::makeReferenceArgumentCollection(program),
+            commandLineParser: None,
+            kind: Cell::new(None),
+            commandLine: None,
+            defaultHeaders: Vec::new(),
             started: None,
-            command: None,
-            headers: Vec::new(),
+            scripts: None,
         }
     }
     pub fn makeReferenceArgumentCollection(program: &impl NativeProgram) -> ReferenceArguments {
@@ -1138,7 +597,7 @@ impl CommandLineProgram {
         match self.instanceMain(program, argv) {
             Ok(code) => std::process::exit(code),
             Err(e) => {
-                eprintln!("{e}");
+                err_println!("{e}");
                 std::process::exit(1)
             }
         }
@@ -1148,54 +607,79 @@ impl CommandLineProgram {
         program: &mut impl NativeProgram,
         argv: &[String],
     ) -> NativeResult<i32> {
+        // Dates are printed in local time, also those which the readers normalize in headers.
+        Iso8601Date::setDefaultTimezone(Some(date::offset_seconds));
+        Iso8601Date::setDefaultTimezoneName(Some(date::zone_short_name));
+        let raw: Vec<_> = argv.iter().map(JStr::from).collect();
         let converted;
-        let actual = if self.session.convert {
-            let raw: Vec<_> = argv.iter().map(|s| JavaString::of(s)).collect();
+        let mut actual = argv;
+        if self.session.convert {
             converted = CommandLineSyntaxTranslater::convertPicardStyleToPosixStyle(&raw)
                 .iter()
-                .map(|s| String::from_utf16(s.units()))
+                .map(JStr::to_rust_string)
                 .collect::<Result<Vec<_>, _>>()?;
-            converted.as_slice()
-        } else {
-            if self.session.gatk {
-                // getCommandLineParserForArgs performs the second syntax check.
-                super::command_line_syntax_translater::report_entry(&self.name, argv);
-            } else {
-                super::command_line_syntax_translater::report_syntax(&self.name, argv);
-            }
-            argv
-        };
+            actual = &converted;
+        } else if CommandLineSyntaxTranslater::isLegacyPicardStyle(&raw) {
+            let note = legacy_syntax_note(&JStr::from(self.simple_name()), &raw);
+            lifecycle::log(&self.name).info([note.to_string_lossy()]);
+        }
         if !self.parseArgs(program, actual)? {
             return Ok(1);
         }
+        let commandLine = self.commandLine.clone().unwrap_or_default();
+        // Build the default headers
         let started = SystemTime::now();
         self.started = Some(started);
-        let headers = crate::picard::analysis::collect_quality_yield_metrics::metrics_file(
-            &self.args.command,
-            started,
-        )?;
-        self.headers.extend_from_slice(headers.getHeaders());
-        Log::setGlobalLogLevel(LogLevel::valueOf(&self.args.level)?);
-        configure_native_options(
-            &self.args.policy,
-            self.args.compression,
-            !program.use_jdk_inflater(),
-        )?;
-        if let Some(n) = self.args.max_records {
+        let date = format!("Started on: {}", date::to_string(started));
+        for text in [&commandLine, &date] {
+            let header =
+                StringHeader::withValue(text).map_err(|message| illegal_argument(&message))?;
+            self.defaultHeaders.push(header.into());
+        }
+        if let Some(level) = self.VERBOSITY {
+            Log::setGlobalLogLevel(level);
+        }
+        BlockCompressedOutputStream::setDefaultCompressionLevel(self.COMPRESSION_LEVEL)
+            .map_err(|message| illegal_argument(&message))?;
+        IOUtil::setCompressionLevel(self.COMPRESSION_LEVEL)?;
+        if self.VALIDATION_STRINGENCY != Some(ValidationStringency::STRICT) {
+            VariantContextWriterBuilder::setDefaultOption(Options::ALLOW_MISSING_FIELDS_IN_HEADER);
+        }
+        if let Some(n) = self.MAX_RECORDS_IN_RAM {
             SAMFileWriterImpl::setDefaultMaxRecordsInRam(n)
         }
-        let _restore = WriterDefaults(
+        // The defaults return at the end, as in the finally block.
+        let restore = WriterDefaults(
             SAMFileWriterFactory::getDefaultCreateIndexWhileWriting(),
             SAMFileWriterFactory::getDefaultCreateMd5File(),
         );
-        if self.args.index {
+        if unboxed(self.CREATE_INDEX, "CREATE_INDEX")? {
             SAMFileWriterFactory::setDefaultCreateIndexWhileWriting(true);
         }
-        if self.args.md5 {
+        if self.CREATE_MD5_FILE {
             SAMFileWriterFactory::setDefaultCreateMd5File(true);
         }
+        // RuPicard has one library that compresses. This only chooses whether HTSJDK's message
+        // about that library comes with the first BGZF file.
+        if !unboxed(self.USE_JDK_DEFLATER, "USE_JDK_DEFLATER")? {
+            BlockCompressedOutputStream::setDefaultDeflaterFactory(DeflaterFactory::intel())?;
+        }
+        // The two inflaters of Picard accept different damaged BGZF blocks and report the others in
+        // their own words.
+        if !unboxed(self.USE_JDK_INFLATER, "USE_JDK_INFLATER")? {
+            BlockGunzipper::setDefaultInflaterFactory(InflaterFactory::intel())?;
+        }
+        // HTSJDK takes a null here and rejects it when it reads a SAM header.
+        SamReaderFactory::setDefaultValidationStringency(self.VALIDATION_STRINGENCY);
+        let quiet = unboxed(self.QUIET, "QUIET")?;
+        if !quiet {
+            err_println!("{}", lifecycle::command_line(&commandLine));
+            if let Some(line) = lifecycle::executing_as(self.getVersion()) {
+                err_println!("{line}");
+            }
+        }
         let _cmm_parser = if self.simple_name() == "CollectMultipleMetrics" {
-            if self.getCommandLineParser() == ParserKind::Legacy {
+            if self.kind.get() == Some(ParserKind::Legacy) {
                 self.session.cmm_child_legacy.set(true);
             }
             Some(RestoreCmmParser(
@@ -1204,119 +688,172 @@ impl CommandLineProgram {
         } else {
             None
         };
-        program.doWork(self)
-    }
-    /// File.mkdirs, setReadable(true, false), and setWritable(true, false).
-    /// Picard also updates existing targets. Only the leaf is changed, and
-    /// each failed operation is ignored until a later use of the path.
-    fn prepare_tmp_dir(path: &std::path::Path) {
-        if !path.exists() {
-            let _ = std::fs::create_dir_all(path);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for bits in [0o444, 0o222] {
-                if let Ok(metadata) = std::fs::metadata(path) {
-                    let mut permissions = metadata.permissions();
-                    permissions.set_mode(permissions.mode() | bits);
-                    let _ = std::fs::set_permissions(path, permissions);
-                }
+        // Java stores a null level, and the first message of the command fails.
+        let result = match self.VERBOSITY {
+            Some(_) => program.doWork(self),
+            None => Err(null(
+                r#"Cannot invoke "htsjdk.samtools.util.Log$LogLevel.ordinal()" because "htsjdk.samtools.util.Log.globalLogLevel" is null"#,
+            )),
+        };
+        drop(restore);
+        if !quiet {
+            err_println!("{}", lifecycle::done(&self.name, started));
+            if !matches!(result, Ok(0)) && Self::hasWebDocumentation(&self.name) {
+                err_println!("{}", Self::getFaqLink());
             }
         }
-        #[cfg(windows)]
-        if let Ok(metadata) = std::fs::metadata(path) {
-            let mut permissions = metadata.permissions();
-            permissions.set_readonly(false);
-            let _ = std::fs::set_permissions(path, permissions);
-        }
+        result
     }
     pub fn parseArgs(
         &mut self,
         program: &mut impl NativeProgram,
         argv: &[String],
     ) -> NativeResult<bool> {
-        let kind = self.getCommandLineParserForArgs(argv);
-        self.args = program.parse_options(kind, argv)?;
-        self.command = Some(self.args.command.clone());
-        if !self.args.run {
+        self.getCommandLineParserForArgs(argv)?;
+        let mut parser = self.commandLineParser.take().ok_or("No parser")?;
+        let ret = match parser.parseArguments(&mut SystemErr, argv) {
+            Err(e) if isCommandLineException(&e) => {
+                err_println!("{}", parser.usage(true, false)?);
+                let message = e.getMessage().map(|m| m.to_string_lossy());
+                err_println!("{}", message.as_deref().unwrap_or("null"));
+                false
+            }
+            result => result?,
+        };
+        self.commandLine = Some(parser.getCommandLine());
+        if ret {
+            self.assign(&*parser)?;
+            program.bind(&*parser, self)?;
+        }
+        self.commandLineParser = Some(parser);
+        if !ret {
             return Ok(false);
         }
-        let path = self
-            .args
-            .reference
-            .as_deref()
-            .map(|s| new_path(Some(s)))
-            .transpose()
-            .map_err(|e| e.class)?;
-        self.reference_file = match &mut self.reference {
-            ReferenceArguments::Required(r) => {
-                r.REFERENCE_SEQUENCE = path;
-                r.getReferenceFile()
+        self.TMP_DIR.iter().for_each(|f| Self::prepare_tmp_dir(f));
+        let names: Vec<_> = self
+            .TMP_DIR
+            .iter()
+            .map(|p| p.to_string_lossy().into())
+            .collect();
+        self.scripts = Some(r_executor::ScriptDirectory::for_command(&names));
+        // An empty path is the working directory. Java neither creates nor changes it.
+        for directory in &mut self.TMP_DIR {
+            if directory.as_os_str().is_empty() {
+                *directory = ".".into();
             }
-            ReferenceArguments::Optional(r) => {
-                r.REFERENCE_SEQUENCE = path;
-                r.getReferenceFile()
-            }
-        }
-        .map_err(|e| e.class)?;
-        if self.args.tmp.is_empty() {
-            self.args.tmp.push(IOUtil::getDefaultTmpDir());
-        }
-        for p in &self.args.tmp {
-            Self::prepare_tmp_dir(p);
-            self.temp_dir = Some(std::path::absolute(p)?);
         }
         if let Some(errors) = program.customCommandLineValidation(self)? {
-            eprint!("{}", program.usage()?);
+            err_print!("{}", self.getCommandLineParser()?.usage(true, false)?);
             for error in errors {
-                eprintln!("{error}");
+                err_println!("{error}");
             }
             return Ok(false);
         }
         Ok(true)
     }
+    /// Makes a TMP_DIR if it is missing, and lets everybody read and write it, also an old one.
+    /// Failures are not checked. The command may not need the directory.
+    fn prepare_tmp_dir(f: &Path) {
+        if !f.exists() {
+            let _ = std::fs::create_dir_all(f);
+        }
+        if let Ok(data) = f.metadata() {
+            let mut mode = data.permissions();
+            mode.set_mode(mode.mode() | 0o666);
+            let _ = std::fs::set_permissions(f, mode);
+        }
+    }
+    /// The parser of Java sets the fields of this class itself.
+    fn assign(&mut self, parser: &dyn CommandLineParser) -> NativeResult<()> {
+        let values = Arguments::new(parser);
+        self.TMP_DIR = values.list("TMP_DIR")?;
+        if self.TMP_DIR.is_empty() {
+            self.TMP_DIR.push(IOUtil::getDefaultTmpDir());
+        }
+        self.VERBOSITY = values.constant("VERBOSITY", LogLevel::valueOf)?;
+        self.VALIDATION_STRINGENCY =
+            values.constant("VALIDATION_STRINGENCY", ValidationStringency::valueOf)?;
+        self.QUIET = values.nullable("QUIET")?;
+        self.COMPRESSION_LEVEL = values.get("COMPRESSION_LEVEL")?;
+        self.MAX_RECORDS_IN_RAM = values.nullable("MAX_RECORDS_IN_RAM")?;
+        self.CREATE_INDEX = values.nullable("CREATE_INDEX")?;
+        self.CREATE_MD5_FILE = values.get("CREATE_MD5_FILE")?;
+        self.USE_JDK_DEFLATER = values.nullable("USE_JDK_DEFLATER")?;
+        self.USE_JDK_INFLATER = values.nullable("USE_JDK_INFLATER")?;
+        // Three commands name the argument REFERENCE. Two of them declare it as a File, which is
+        // always local, and read it themselves.
+        let fields = parser.getFields();
+        let reference = fields.iter().find(|field| match &*field.name {
+            "REFERENCE_SEQUENCE" => true,
+            "REFERENCE" => matches!(field.class, FieldClass::Other(..)),
+            _ => false,
+        });
+        let path = match reference.and_then(|field| Some((field, field.get()?.name()))) {
+            None => None,
+            // Also "http://x" is the name of a local file here.
+            Some((field, raw)) if matches!(field.class, FieldClass::File) => {
+                Some(from_file(Path::new(&raw))?)
+            }
+            Some((_, raw)) => Some(new_path(Some(&raw))?),
+        };
+        let path = match &mut self.referenceSequence {
+            ReferenceArguments::Required(r) => {
+                r.REFERENCE_SEQUENCE = path;
+                r.getHtsPath()
+            }
+            ReferenceArguments::Optional(r) => {
+                r.REFERENCE_SEQUENCE = path;
+                r.getHtsPath()
+            }
+        }?;
+        self.REFERENCE_SEQUENCE =
+            OptionalReferenceArgumentCollection::getFileSafe(path.as_deref(), Some(&self.name))?;
+        Ok(())
+    }
     pub fn getMetricsFile<K: MetricHistogramKey>(&self) -> MetricsFile<K> {
         let mut file = MetricsFile::new();
-        for h in &self.headers {
+        for h in &self.defaultHeaders {
             file.addHeader(h.clone());
         }
         file
     }
-    pub fn getStandardUsagePreamble(&self) -> String {
-        match self.getCommandLineParser() {
-            ParserKind::Legacy => {
-                // Barclay includes the fragment separator. Picard's static
-                // class overload builds its documentation URL without it.
-                let short = self.simple_name();
-                let mut text = format!("USAGE: {short} [options]\n\n");
-                if Self::hasWebDocumentation(&self.name) {
-                    text.push_str(&format!("Documentation: http://broadinstitute.github.io/picard/command-line-overview.html#{short}\n\n"));
-                }
-                text
-            }
-            ParserKind::Modern => format!("USAGE: {} [arguments]\n\n", self.simple_name()),
-        }
+    pub fn getStandardUsagePreamble(&mut self) -> NativeResult<String> {
+        Ok(self.getCommandLineParser()?.getStandardUsagePreamble())
     }
-    pub fn getCommandLineParserForArgs(&mut self, argv: &[String]) -> ParserKind {
-        let args: Vec<_> = argv.iter().map(|v| JavaString::of(v)).collect();
+    /// Arguments in the legacy syntax select the legacy parser, whatever the property says.
+    pub fn getCommandLineParserForArgs(
+        &mut self,
+        argv: &[String],
+    ) -> NativeResult<&mut dyn CommandLineParser> {
+        let args: Vec<_> = argv.iter().map(JStr::from).collect();
         if CommandLineSyntaxTranslater::isLegacyPicardStyle(&args) {
             self.session.legacy.set(Some(true));
-            self.parser.set(Some(ParserKind::Legacy));
+            self.commandLineParser = None;
         }
         self.getCommandLineParser()
     }
-    pub fn getCommandLineParser(&self) -> ParserKind {
-        if let Some(p) = self.parser.get() {
-            return p;
+    pub fn getCommandLineParser(&mut self) -> NativeResult<&mut dyn CommandLineParser> {
+        if self.commandLineParser.is_none() {
+            let parser: Box<dyn CommandLineParser> = if self.useLegacyParser() {
+                self.kind.set(Some(ParserKind::Legacy));
+                let caller = legacy_caller_arguments(self.simple_name())?;
+                Box::new(LegacyCommandLineArgumentParser::new(caller, log4j_warning)?)
+            } else {
+                self.kind.set(Some(ParserKind::Modern));
+                let caller = caller_arguments(self.simple_name())?;
+                let append = [CommandLineParserOptions::APPEND_TO_COLLECTIONS];
+                Box::new(CommandLineArgumentParser::new(
+                    caller,
+                    &append,
+                    log4j_warning,
+                )?)
+            };
+            self.commandLineParser = Some(parser);
         }
-        let p = if self.useLegacyParser() {
-            ParserKind::Legacy
-        } else {
-            ParserKind::Modern
-        };
-        self.parser.set(Some(p));
-        p
+        Ok(self.commandLineParser.as_deref_mut().ok_or("No parser")?)
+    }
+    pub fn is_legacy(&self) -> bool {
+        self.kind.get() == Some(ParserKind::Legacy)
     }
     pub fn useLegacyParser(&self) -> bool {
         let use_legacy = self.session.legacy.get().unwrap_or(false);
@@ -1327,36 +864,31 @@ impl CommandLineProgram {
         self.name.rsplit(['.', '$']).next().unwrap_or(&self.name)
     }
     pub fn getVersion(&self) -> &'static str {
-        let legacy = self.getCommandLineParser() == ParserKind::Legacy;
+        self.native_command_line().getVersion()
+    }
+    fn native_command_line(&self) -> NativeCommandLine<'_> {
         NativeCommandLine {
             name: self.simple_name(),
-            command: self.getCommandLine().unwrap_or(""),
-            legacy,
+            command: self.getCommandLine().unwrap_or_default(),
+            legacy: self.is_legacy(),
         }
-        .getVersion()
     }
     pub fn getCommandLine(&self) -> Option<&str> {
-        self.command.as_deref()
+        self.commandLine.as_deref()
     }
     pub fn setDefaultHeaders(&mut self, headers: &[MetricHeader]) {
-        self.headers.clear();
-        self.headers.extend_from_slice(headers);
+        self.defaultHeaders.clear();
+        self.defaultHeaders.extend_from_slice(headers);
     }
     pub fn getPGRecord(&self, header: &SAMFileHeader) -> SAMProgramRecord {
-        let legacy = self.getCommandLineParser() == ParserKind::Legacy;
-        let mut record = NativeCommandLine {
-            name: self.simple_name(),
-            command: self.getCommandLine().unwrap_or(""),
-            legacy,
-        }
-        .getPGRecord(header);
-        if self.command.is_none() {
+        let mut record = self.native_command_line().getPGRecord(header);
+        if self.commandLine.is_none() {
             record.setCommandLine(None)
         }
         record
     }
     pub fn getDefaultHeaders(&self) -> &[MetricHeader] {
-        &self.headers
+        &self.defaultHeaders
     }
     pub fn getStandardUsagePreambleForClass(name: &str) -> String {
         let short = name.rsplit(['.', '$']).next().unwrap_or(name);
@@ -1374,10 +906,9 @@ impl CommandLineProgram {
         })
     }
     pub fn getFaqLink() -> String {
-        faq_link()
+        "To get help, see http://broadinstitute.github.io/picard/index.html#GettingHelp".to_string()
     }
     pub fn checkRInstallation(has_chart_output: bool) -> NativeResult<bool> {
-        use rupicard_jdk::java::lang::j_str::JStr;
         if !has_chart_output {
             return Ok(true);
         }
@@ -1386,7 +917,9 @@ impl CommandLineProgram {
             Some(&[]),
         ) {
             Ok(_) => Ok(true),
-            Err(e) if e.class() == "htsjdk.samtools.SAMException" => Ok(false),
+            Err(e) if exceptions::is_subclass(e.class(), "htsjdk.samtools.SAMException") => {
+                Ok(false)
+            }
             Err(e) => Err(e.class().into()),
         }
     }
@@ -1394,19 +927,19 @@ impl CommandLineProgram {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use super::CommandLineProgram;
-    #[cfg(unix)]
-    use std::fs;
-    #[cfg(unix)]
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+    use super::{CommandLineProgram, OutputFiles};
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
+        path::Path,
+    };
 
+    /// Observed with Picard.
     #[test]
-    #[cfg(unix)]
     fn tmp_dir_changes_only_the_final_target() -> std::io::Result<()> {
         let root = std::env::temp_dir().join(format!("rupicard-tmp-test-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&root)?;
-        let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
         let leaf = root.join("leaf");
         CommandLineProgram::prepare_tmp_dir(&leaf);
         assert_eq!(mode(&leaf) & 0o666, 0o666);
@@ -1424,5 +957,58 @@ mod tests {
         CommandLineProgram::prepare_tmp_dir(&file.join("child"));
         assert_eq!(fs::read(file)?, b"unchanged");
         fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn outputs_are_one_file_through_links_and_other_names() {
+        let name = format!("rupicard-outputs-{}", std::process::id());
+        let directory = std::env::temp_dir().join(name);
+        fs::create_dir_all(directory.join("other")).unwrap();
+        let path = |name: &str| directory.join(name);
+        symlink(path("a"), path("link")).unwrap();
+        symlink(&directory, path("directory")).unwrap();
+        fs::write(path("old"), "").unwrap();
+        fs::hard_link(path("old"), path("hard")).unwrap();
+        // The command creates each file after its name was added.
+        let shared = |names: &[&str]| {
+            let mut files = OutputFiles::default();
+            for name in names {
+                files.add(path(name));
+                fs::write(path(name), "text").unwrap();
+            }
+            let _ = fs::remove_file(path("a"));
+            files.is_shared()
+        };
+        assert!(!shared(&["a", "b", "old"]));
+        assert!(shared(&["a", "a"]));
+        assert!(shared(&["a", "b", "link"]));
+        assert!(shared(&["link", "a"]));
+        assert!(shared(&["a", "b", "other/../a"]));
+        assert!(shared(&["directory/a", "b", "a"]));
+        assert!(shared(&["old", "hard"]));
+        // One writer can open several files, after all of their names were added.
+        let mut files = OutputFiles::default();
+        files.add(path("a"));
+        files.add(path("c"));
+        assert!(!files.is_shared());
+        fs::write(path("a"), "").unwrap();
+        files.add(path("link"));
+        assert!(files.is_shared());
+        // None of them exists, as with the files of the tiles.
+        fs::remove_file(path("a")).unwrap();
+        symlink("directory/link", path("second")).unwrap();
+        for (names, expected) in [
+            (["link", "second"], true),
+            (["second", "a"], true),
+            (["other/../a", "link"], true),
+            (["d", "d"], true),
+            (["link", "other/a"], false),
+            (["d", "none/d"], false),
+        ] {
+            let mut files = OutputFiles::default();
+            names.iter().for_each(|name| files.add(path(name)));
+            assert_eq!(files.is_shared(), expected, "{names:?}");
+        }
+        fs::remove_dir_all(&directory).unwrap();
     }
 }

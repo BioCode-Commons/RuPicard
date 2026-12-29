@@ -44,7 +44,7 @@ mod tests {
         let saved = pair.getSamRecord().unwrap();
         assert!(Rc::ptr_eq(&saved, &rec));
         saved.borrow_mut().setReadName(Some("shared"));
-        assert_eq!(rec.borrow().getReadName(), Some("shared"));
+        assert_eq!(rec.borrow().tryGetReadName().unwrap(), Some("shared"));
         assert!(Rc::ptr_eq(
             &pair.getReferenceSequence().unwrap(),
             &reference

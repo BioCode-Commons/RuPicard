@@ -1,21 +1,25 @@
 //! Native port of picard/analysis/CompareMetrics.java (owner: T07).
 #![allow(non_snake_case)]
 
-use crate::helpers::hts_batch::{SCHEMAS, register};
-use crate::picard::util::graph_utils::{map_order, map_order_with_capacity};
-use ruhtsjdk::htsjdk::samtools::{
-    metrics::{MetricBase, MetricField, MetricHistogramKey, MetricsFile},
-    util::{FormatType, FormatValue as Cell, Histogram, IOUtil},
+use crate::helpers::hts_batch::register;
+use crate::helpers::{
+    exceptions::{self, caused, error, raised, reason},
+    lifecycle,
 };
+use ruhtsjdk::htsjdk::samtools::{
+    metrics::{MetricBase, MetricField, MetricsFile, ObjectKey},
+    util::{FormatValue as Cell, Histogram, IOUtil},
+};
+use rupicard_jdk::java::lang::throwable::JavaException;
 use rupicard_jdk::java::{
     io::file::{absolute, file_name},
     lang::{double, j_str::JStr, throwable::ThrowableRef},
+    util::hash_set::JavaHashSet,
 };
 use std::{
-    collections::{BTreeMap, HashSet},
-    fs, io,
+    collections::BTreeMap,
+    fs,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 const PICARD: &str = "picard.PicardException";
 const SAM: &str = "htsjdk.samtools.SAMException";
@@ -23,147 +27,23 @@ const DIFFERENCE: &str = "picard.analysis.CompareMetrics$MetricComparisonDiffere
 const NPE: &str = "java.lang.NullPointerException";
 type R<T> = Result<T, ThrowableRef>;
 
-fn error(class: &'static str, msg: &str) -> ThrowableRef {
-    ThrowableRef::message(class, Some(Arc::new(JStr::from(msg))))
-}
-fn nested(class: &'static str, msg: &str, cause: ThrowableRef) -> ThrowableRef {
-    ThrowableRef::with_cause(class, Some(Arc::new(JStr::from(msg))), Some(cause))
-}
-fn detail(e: &io::Error) -> String {
-    let message = e.to_string();
-    message
-        .split(" (os error ")
-        .next()
-        .unwrap_or(&message)
-        .to_owned()
-}
 fn full(path: &Path) -> R<String> {
-    absolute(path).map_err(|e| error("java.io.IOException", &detail(&e)))
-}
-fn parse_error(msg: String) -> ThrowableRef {
-    if let Some(name) = msg.strip_prefix("Could not locate class with name ") {
-        if !name.contains('.') {
-            let n = name.encode_utf16().count();
-            return error(
-                "java.lang.StringIndexOutOfBoundsException",
-                &format!("begin -1, end {n}, length {n}"),
-            );
-        }
-        return nested(SAM, &msg, error("java.lang.ClassNotFoundException", name));
-    }
-    if let Some(name) = msg.strip_prefix("Error load and/or instantiating an instance of ") {
-        return nested(SAM, &msg, error("java.lang.ClassNotFoundException", name));
-    }
-    if let Some((field, class)) = msg
-        .strip_prefix("Error setting field ")
-        .and_then(|x| x.split_once(" on class of type "))
-        && let Some((kind, _, _)) =
-            SCHEMAS
-                .iter()
-                .find(|(n, _)| *n == class)
-                .and_then(|(_, groups)| {
-                    groups.iter().find(|(_, _, labels)| {
-                        labels.split_ascii_whitespace().any(|name| name == field)
-                    })
-                })
-    {
-        let ty = match kind {
-            FormatType::Int => "int",
-            FormatType::Short => "short",
-            FormatType::Double => "double",
-            FormatType::Long => "long",
-            FormatType::Boolean => "boolean",
-            FormatType::Float => "float",
-            FormatType::Char => "char",
-            _ => return error(SAM, &msg),
-        };
-        return nested(
-            SAM,
-            &msg,
-            error(
-                "java.lang.IllegalArgumentException",
-                &format!("Can not set {ty} field {class}.{field} to null value"),
-            ),
-        );
-    }
-    // The schema stores binary class names. Enum.valueOf reports the
-    // canonical class name, and leaves the invalid input token unchanged.
-    if let Some(detail) = msg.strip_prefix("No enum constant ") {
-        for (kind, _, _) in SCHEMAS.iter().flat_map(|(_, groups)| groups.iter()) {
-            if let FormatType::Enum { name, .. } = kind
-                && let Some(suffix) = detail
-                    .strip_prefix(name)
-                    .and_then(|rest| rest.strip_prefix('.'))
-            {
-                return error(
-                    "java.lang.IllegalArgumentException",
-                    &format!("No enum constant {}.{suffix}", name.replace('$', ".")),
-                );
-            }
-        }
-    }
-    let class = if msg.starts_with("For input string:") || msg == "empty String" {
-        "java.lang.NumberFormatException"
-    } else if msg.starts_with("Index ") {
-        "java.lang.ArrayIndexOutOfBoundsException"
-    } else if msg.starts_with("Cannot invoke ") {
-        NPE
-    } else if msg.starts_with("No enum constant ") {
-        "java.lang.IllegalArgumentException"
-    } else if msg.starts_with("Don't know how to convert a String to a ") {
-        "java.security.InvalidParameterException"
-    } else if msg.starts_with("Consecutive header") || msg.starts_with("Header class must") {
-        "java.lang.IllegalStateException"
-    } else {
-        SAM
-    };
-    error(class, &msg)
+    absolute(path).map_err(|e| raised("java.io.IOException", reason(&e)))
 }
 pub struct Input {
     path: String,
     absolute: String,
     labels: Vec<String>,
     rows: Vec<MetricBase>,
-    hist: Hist,
-}
-
-// Both inputs may use different histogram key types. Keep the library's
-// typed equality (including histogram labels and bins) for each.
-#[derive(PartialEq)]
-enum Hist {
-    Empty,
-    Int(Vec<Option<Histogram<i32>>>),
-    Long(Vec<Option<Histogram<i64>>>),
-    Double(Vec<Option<Histogram<f64>>>),
-    Float(Vec<Option<Histogram<f32>>>),
-    Short(Vec<Option<Histogram<i16>>>),
-    Text(Vec<Option<Histogram<String>>>),
-    Char(Vec<Option<Histogram<char>>>),
-    Bool(Vec<Option<Histogram<bool>>>),
-}
-
-fn read<K: MetricHistogramKey>(
-    data: &[u8],
-    wrap: fn(Vec<Option<Histogram<K>>>) -> Hist,
-) -> std::io::Result<(Vec<MetricBase>, Hist)> {
-    let mut file = MetricsFile::new();
-    register(&mut file);
-    file.read(data)?;
-    let rows = file.getMetrics().to_vec();
-    let hist = if file.getNumHistograms() == 0 {
-        Hist::Empty
-    } else {
-        wrap(file.getAllHistograms().to_vec())
-    };
-    Ok((rows, hist))
+    hist: Vec<Option<Histogram<ObjectKey>>>,
 }
 
 impl Input {
     pub fn load(path: &Path) -> R<Self> {
         let data = fs::read(path).map_err(|e| {
-            error(
+            raised(
                 "java.io.FileNotFoundException",
-                &format!("{} ({})", path.display(), detail(&e)),
+                format!("{} ({})", path.display(), reason(&e)),
             )
         })?;
         let text = String::from_utf8_lossy(&data);
@@ -174,33 +54,23 @@ impl Input {
             .find(|line| line.trim().starts_with("## METRICS CLASS\t"))
             .and_then(|_| lines.next())
             .map(|line| {
-                line.trim_end_matches('\t')
-                    .split('\t')
-                    .map(str::to_owned)
-                    .collect()
+                let fields = line.trim_end_matches('\t');
+                // Java has no field at all in a line of tabs, and one in an empty line.
+                if fields.is_empty() && !line.is_empty() {
+                    return Vec::new();
+                }
+                fields.split('\t').map(str::to_owned).collect()
             })
             .unwrap_or_default();
-        let key = text
-            .split(['\n', '\r'])
-            .find_map(|line| line.trim().strip_prefix("## HISTOGRAM\t"))
-            .map(str::trim);
-        let (rows, hist) = match key {
-            Some("java.lang.Double") => read(&data, Hist::Double),
-            Some("java.lang.Float") => read(&data, Hist::Float),
-            Some("java.lang.Long") => read(&data, Hist::Long),
-            Some("java.lang.Short") => read(&data, Hist::Short),
-            Some("java.lang.String") => read(&data, Hist::Text),
-            Some("java.lang.Character") => read(&data, Hist::Char),
-            Some("java.lang.Boolean") => read(&data, Hist::Bool),
-            _ => read(&data, Hist::Int),
-        }
-        .map_err(|e| parse_error(e.to_string()))?;
+        let mut file = MetricsFile::new();
+        register(&mut file);
+        file.read(&*data).map_err(|e| exceptions::of(&e))?;
         Ok(Self {
             path: path.to_string_lossy().into(),
             absolute: full(path)?,
             labels,
-            rows,
-            hist,
+            rows: file.getMetrics().to_vec(),
+            hist: file.getAllHistograms().to_vec(),
         })
     }
 }
@@ -239,48 +109,35 @@ fn number_cast(v: &Cell) -> ThrowableRef {
         Cell::Date(_) => "java.util.Date",
         _ => "java.lang.Object",
     };
-    error(
+    raised(
         "java.lang.ClassCastException",
-        &format!(
+        format!(
             "class {name} cannot be cast to class java.lang.Number ({name} and java.lang.Number are in module java.base of loader 'bootstrap')"
         ),
     )
 }
-fn map_keys(values: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let keys: Vec<_> = values.iter().filter(|s| seen.insert(*s)).cloned().collect();
-    map_order(&keys)
-        .into_iter()
-        .map(|i| keys[i].clone())
-        .collect()
+/// The strings in a `HashSet`, or as the keys of a `HashMap`, to which they were added one by one.
+fn hash_set(values: &[String]) -> JavaHashSet<String> {
+    let mut set = JavaHashSet::new();
+    set.add_all(values.iter().cloned());
+    set
 }
-fn collection_capacity(n: usize) -> usize {
-    ((n as f32 / 0.75) as usize + 1).max(16)
+/// `removeAll` with another set.
+fn remove_all(set: &mut JavaHashSet<String>, other: &JavaHashSet<String>) {
+    set.remove_all(other.len(), other.iter(), |x| other.contains(x));
 }
-fn copy_keys(values: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let keys: Vec<_> = values.iter().filter(|s| seen.insert(*s)).cloned().collect();
-    map_order_with_capacity(&keys, collection_capacity(values.len()))
-        .into_iter()
-        .map(|i| keys[i].clone())
-        .collect()
+fn columns(input: &Input, optional: &[String]) -> JavaHashSet<String> {
+    let mut columns = JavaHashSet::from_elements(hash_set(&input.labels).into_iter());
+    columns.remove_all(optional.len(), optional, |x| optional.contains(x));
+    columns
 }
-fn columns(input: &Input, optional: &[String]) -> Vec<String> {
-    let mut v = copy_keys(&map_keys(&input.labels));
-    v.retain(|x| !optional.contains(x));
-    v
-}
-fn differing(left: &[String], right: &[String]) -> Vec<String> {
-    let mut missing = copy_keys(left);
-    let mut extra = copy_keys(right);
-    missing.retain(|x| !right.contains(x));
-    extra.retain(|x| !left.contains(x));
-    // HashSet.removeAll does not reduce the table capacity.
-    missing.extend(extra);
-    map_order_with_capacity(&missing, collection_capacity(left.len()))
-        .into_iter()
-        .map(|i| missing[i].clone())
-        .collect()
+fn differing(left: &JavaHashSet<String>, right: &JavaHashSet<String>) -> Vec<String> {
+    let mut missing = JavaHashSet::from_elements(left.iter().cloned());
+    remove_all(&mut missing, right);
+    let mut extra = JavaHashSet::from_elements(right.iter().cloned());
+    remove_all(&mut extra, left);
+    missing.add_all(extra.into_iter());
+    missing.into_iter().collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -361,7 +218,7 @@ impl Default for CompareMetrics {
 impl CompareMetrics {
     pub fn customCommandLineValidation(&mut self) -> R<Option<Vec<String>>> {
         if let Some(p) = &self.OUTPUT {
-            IOUtil::assertFileIsWritable(p).map_err(|e| error(e.className(), e.getMessage()))?;
+            IOUtil::assertFileIsWritable(p).map_err(|e| raised(e.className(), e.getMessage()))?;
         }
         let mut errors = vec![];
         for diff in self.METRIC_ALLOWABLE_RELATIVE_CHANGE.iter().flatten() {
@@ -459,7 +316,7 @@ impl CompareMetrics {
                     .filter(|f| f.name == *name)
                     .or_else(|| row.fields().iter().find(|f| f.name == *name))
                     .map(|f| f.value.clone())
-                    .ok_or_else(|| error("java.lang.NoSuchFieldException", name))
+                    .ok_or_else(|| raised("java.lang.NoSuchFieldException", name))
             };
             let x = cell(metric1)?;
             let y = cell(metric2)?;
@@ -485,13 +342,13 @@ impl CompareMetrics {
     }
     pub fn buildMetricsMap<'a>(&self, metrics: &'a [MetricBase]) -> R<KeyedRows<'a>> {
         let first = metrics.first().ok_or_else(|| {
-            error(
+            raised(
                 "java.lang.IndexOutOfBoundsException",
                 "Index 0 out of bounds for length 0",
             )
         })?;
         let keys = self.KEY.as_ref().ok_or_else(|| {
-            error(
+            raised(
                 NPE,
                 r#"Cannot invoke "java.util.List.iterator()" because "this.KEY" is null"#,
             )
@@ -503,7 +360,7 @@ impl CompareMetrics {
                     .fields()
                     .iter()
                     .position(|f| f.name == *name)
-                    .ok_or_else(|| error("java.lang.NoSuchFieldException", name))
+                    .ok_or_else(|| raised("java.lang.NoSuchFieldException", name))
             })
             .collect::<R<_>>()?;
         let mut positions = BTreeMap::new();
@@ -518,7 +375,7 @@ impl CompareMetrics {
                         .get(i)
                         .filter(|f| f.name == *label)
                         .or_else(|| row.fields().iter().find(|f| f.name == *label))
-                        .ok_or_else(|| error("java.lang.NoSuchFieldException", label))?
+                        .ok_or_else(|| raised("java.lang.NoSuchFieldException", label))?
                         .value;
                     Ok((!matches!(v, Cell::Null)).then(|| render(v)))
                 })
@@ -538,7 +395,7 @@ impl CompareMetrics {
             .map(Option::as_deref)
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| {
-                error(
+                raised(
                     NPE,
                     r#"Cannot invoke "Object.toString()" because "obj" is null"#,
                 )
@@ -547,14 +404,14 @@ impl CompareMetrics {
     }
 
     pub fn validateMetricNames(metrics: &Input, metricsFile: &Path, names: &[String]) -> R<()> {
-        let mut ignore = copy_keys(names);
-        ignore.retain(|x| !metrics.labels.contains(x));
+        let mut ignore = JavaHashSet::from_elements(names.iter().cloned());
+        remove_all(&mut ignore, &hash_set(&metrics.labels));
         if !ignore.is_empty() {
-            return Err(error(
+            return Err(raised(
                 PICARD,
-                &format!(
+                format!(
                     "Metric(s) of the name: {} were not found in {}",
-                    ignore.join(", "),
+                    ignore.into_iter().collect::<Vec<_>>().join(", "),
                     full(metricsFile)?
                 ),
             ));
@@ -590,9 +447,9 @@ impl CompareMetrics {
             return Ok(1);
         }
         if a.rows[0].getClassName() != b.rows[0].getClassName() {
-            return Err(error(
+            return Err(raised(
                 PICARD,
-                &format!(
+                format!(
                     "Metrics are of differing class between {} and {}",
                     a.absolute, b.absolute
                 ),
@@ -601,7 +458,7 @@ impl CompareMetrics {
         let optional = self
             .METRICS_NOT_REQUIRED
             .as_deref()
-            .ok_or_else(|| ThrowableRef::message(NPE, None))?;
+            .ok_or_else(|| ThrowableRef::from(exceptions::without_message(NPE)))?;
         let missing = differing(&columns(&a, optional), &columns(&b, optional));
         if !missing.is_empty() {
             self.differences.push(format!(
@@ -613,13 +470,14 @@ impl CompareMetrics {
             return Ok(1);
         }
         let mut ignore = self.METRICS_TO_IGNORE.clone().ok_or_else(|| {
-            error(
+            raised(
                 NPE,
                 r#"Cannot invoke "java.util.Collection.size()" because "<parameter1>" is null"#,
             )
         })?;
         Self::validateMetricNames(&a, first, &ignore)?;
-        Self::validateMetricNames(&a, first, &map_keys(&self.tolerance_order))?;
+        let tolerated: Vec<_> = hash_set(&self.tolerance_order).into_iter().collect();
+        Self::validateMetricNames(&a, first, &tolerated)?;
         ignore.extend_from_slice(optional);
         let fields = a.rows[0].fields();
         let mut ret = 0;
@@ -627,7 +485,7 @@ impl CompareMetrics {
             .KEY
             .as_ref()
             .ok_or_else(|| {
-                error(
+                raised(
                     NPE,
                     r#"Cannot invoke "java.util.List.size()" because "this.KEY" is null"#,
                 )
@@ -675,23 +533,22 @@ impl CompareMetrics {
 
     pub fn writeTextToFile(output: &Path, header: &str, lines: &[String]) -> R<()> {
         let text = format!("{header}\n\n{}", lines.join("\n"));
-        fs::write(output, text).map_err(|e| {
-            let path = output.to_string_lossy();
-            match e.kind() {
-                io::ErrorKind::NotFound => error("java.nio.file.NoSuchFileException", &path),
-                io::ErrorKind::PermissionDenied => {
-                    error("java.nio.file.AccessDeniedException", &path)
-                }
-                _ => error(
-                    "java.nio.file.FileSystemException",
-                    &format!("{path}: {}", detail(&e)),
-                ),
-            }
-        })
+        fs::write(output, text)
+            .map_err(|e| exceptions::nio_file(&output.to_string_lossy(), &e).into())
     }
     fn run(&mut self, first: &Path, second: &Path) -> R<i32> {
         let code = self.compareMetricsFiles(first, second)?;
         let status = if code == 0 { "equal" } else { "NOT equal" };
+        let log = lifecycle::log("CompareMetrics");
+        log.info([format!(
+            "{} Metric files {} and {} are {status}",
+            self.metricClassName,
+            first.display(),
+            second.display()
+        )]);
+        for difference in &self.differences {
+            log.error([difference]);
+        }
         if let Some(path) = &self.OUTPUT {
             let header = format!(
                 "Comparison of {} metrics between files {} and {}\n\nMetrics are {status}",
@@ -713,43 +570,51 @@ impl CompareMetrics {
             );
             let file = fs::File::create(path).map_err(|e| {
                 let abs = absolute(path).unwrap_or_else(|_| path.display().to_string());
-                nested(
-                    SAM,
-                    &format!("Could not write metrics to file: {abs}"),
-                    error(
+                caused(
+                    error(SAM, format!("Could not write metrics to file: {abs}")),
+                    raised(
                         "java.io.FileNotFoundException",
-                        &format!("{} ({})", path.display(), detail(&e)),
+                        format!("{} ({})", path.display(), reason(&e)),
                     ),
                 )
             })?;
-            table.write(file).map_err(|e| error(SAM, &e.to_string()))?;
+            table.write(file).map_err(|e| raised(SAM, e.to_string()))?;
         }
         Ok(code)
     }
     pub fn doWork(&mut self) -> R<i32> {
         let files = self.INPUT.as_deref().ok_or_else(|| {
-            error(
+            raised(
                 NPE,
                 r#"Cannot invoke "java.util.List.iterator()" because "files" is null"#,
             )
         })?;
-        IOUtil::assertFilesAreReadable(files).map_err(|e| error(e.className(), e.getMessage()))?;
+        IOUtil::assertFilesAreReadable(files).map_err(|e| raised(e.className(), e.getMessage()))?;
         let ret = match files {
             [first, second, ..] => self.run(&first.clone(), &second.clone()),
-            _ if !self.immutable_input => Err(error(
+            _ if !self.immutable_input => Err(raised(
                 "java.lang.IndexOutOfBoundsException",
-                &format!(
+                format!(
                     "Index {} out of bounds for length {}",
                     files.len(),
                     files.len()
                 ),
             )),
-            _ => Err(error(
+            _ => Err(raised(
                 "java.lang.IndexOutOfBoundsException",
-                &format!("Index: {} Size: {}", files.len(), files.len()),
+                format!("Index: {} Size: {}", files.len(), files.len()),
             )),
         };
-        ret.map_err(|e| ThrowableRef::with_cause(PICARD, e.getMessage(), Some(e)))
+        ret.map_err(|e| {
+            let message = e.getMessage().map(|m| (*m).clone());
+            exceptions::caused(
+                JavaException {
+                    class: PICARD,
+                    message,
+                },
+                e,
+            )
+        })
     }
     pub fn file(raw: &str) -> PathBuf {
         file_name(raw).into()
@@ -834,6 +699,47 @@ mod tests {
             "Key: null Metric: DESCRIPTION values differ. Value1: null Value2: x One of the values is null"
         );
         assert!(c.valueDifferences[0].KEY.is_none() && c.valueDifferences[0].VALUE1.is_none());
+    }
+    /// Picard loads the class of a histogram, but makes a key of it only for a row.
+    #[test]
+    fn a_histogram_without_rows_can_have_any_class() {
+        let base = std::env::temp_dir().join(format!("histograms-{}", std::process::id()));
+        let paths = ["a", "b"].map(|name| base.with_extension(name));
+        let compare = |histograms: [&str; 2]| {
+            for (path, histogram) in paths.iter().zip(histograms) {
+                let class = "picard.sam.DuplicationMetrics\nLIBRARY\nl";
+                let text = format!("## METRICS CLASS\t{class}\n\n## HISTOGRAM\t{histogram}\n");
+                fs::write(path, text).unwrap();
+            }
+            let result = CompareMetrics::default().compareMetricsFiles(&paths[0], &paths[1]);
+            result.map_err(|e| e.toString().to_string())
+        };
+        let same = |histogram: &str| compare([histogram, histogram]);
+        for class in [
+            "java.lang.Object",
+            "java.util.ArrayList",
+            "htsjdk.samtools.util.ComparableTuple",
+            "picard.sam.DuplicationMetrics",
+        ] {
+            assert_eq!(same(&format!("{class}\n")), Ok(0), "{class}");
+            assert_eq!(same(&format!("{class}\nk\tv\n")), Ok(0), "{class}");
+            let error = same(&format!("{class}\nk\tv\n1\t2\n")).unwrap_err();
+            let text = format!("Don't know how to convert a String to a {class}");
+            assert!(error.ends_with(&text), "{error}");
+        }
+        assert_eq!(same("java.io.File\nk\tv\nx\t2\n"), Ok(0));
+        assert!(same("no.such.Class\nk\tv\n").is_err());
+        // Without keys the class makes no difference.
+        let empty = ["java.lang.Integer\nk\tv\n", "java.lang.Double\nk\tv\n"];
+        assert_eq!(compare(empty), Ok(0));
+        let rows = [
+            "java.lang.Integer\nk\tv\n1\t2\n",
+            "java.lang.Long\nk\tv\n1\t2\n",
+        ];
+        assert_eq!(compare(rows), Ok(1));
+        for path in paths {
+            fs::remove_file(path).unwrap();
+        }
     }
     #[test]
     fn both_sides_infinite_are_compared_by_subtraction() {

@@ -6,7 +6,7 @@ use super::{
     },
     read_ends_for_mark_duplicates_with_barcodes::ReadEndsForMarkDuplicatesWithBarcodes,
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions::{Outcome, picard_error};
 use std::any::Any;
 use std::ops::{Deref, DerefMut};
 
@@ -34,12 +34,11 @@ impl DerefMut for ReadEndsForMarkDuplicatesWithBarcodesCodec<'_> {
 }
 
 impl ReadEndsForMarkDuplicatesWithBarcodesCodec<'_> {
-    pub fn encode(&mut self, read: &dyn Any) -> JResult<()> {
+    pub fn encode(&mut self, read: &dyn Any) -> Outcome<()> {
         let Some(value) = read.downcast_ref::<ReadEndsForMarkDuplicatesWithBarcodes>() else {
-            return Err(JavaException {
-                class: "picard.PicardException",
-                message: Some("Read was not a ReadEndsForMarkDuplicatesWithBarcodes".into()),
-            });
+            return Err(
+                picard_error("Read was not a ReadEndsForMarkDuplicatesWithBarcodes").into(),
+            );
         };
         self.0.encode(&value.read)?;
         let out = self
@@ -56,7 +55,7 @@ impl ReadEndsForMarkDuplicatesWithBarcodesCodec<'_> {
         .map_err(io_exception)
     }
 
-    pub fn decode(&mut self) -> JResult<Option<ReadEndsForMarkDuplicatesWithBarcodes>> {
+    pub fn decode(&mut self) -> Outcome<Option<ReadEndsForMarkDuplicatesWithBarcodes>> {
         let Some(parent) = self.0.decode()? else {
             return Ok(None);
         };

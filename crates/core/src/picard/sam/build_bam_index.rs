@@ -1,181 +1,16 @@
 //! Port of `picard/sam/BuildBamIndex.java` (owner: T01).
 
-use std::io;
+use crate::helpers::{exceptions, hts_records::file_name, lifecycle::log};
 use std::path::Path;
 
-use ruhtsjdk::htsjdk::samtools::util::FileExtensions;
 use ruhtsjdk::htsjdk::samtools::{
-    BAMIndexer, FactorySamReader, SAMException, SamInputResource, SamReader, SamReaderError,
-    SamReaderFactoryError, SamReaderFactoryOption, SamReaderType, SortOrder, ValidationStringency,
+    BAMIndexer, FactorySamReader, SamInputResource, SamReader, SamReaderError, SamReaderFactory,
+    SamReaderFactoryOption, SamReaderType, SortOrder, ValidationStringency, util::IOUtil,
 };
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::arguments::{self, Target};
-use rupicard_spi::bytes;
-use rupicard_spi::runtime::{self, Arguments, Level};
-
-use crate::helpers::hts_records;
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-use crate::picard::nio::picard_hts_path::PicardHtsPath;
-use crate::picard::picard_exception::throwable;
-
-const CLASS: &str = "picard.sam.BuildBamIndex";
-const SAM_EXCEPTION: &str = "htsjdk.samtools.SAMException";
 
 #[derive(Default)]
 pub struct BuildBamIndex;
 
-impl<T: Transport> Program<T> for BuildBamIndex {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let ch = &mut *clp.ch;
-        let carrier = Target::Object(clp.carrier);
-        let Value::HtsPath { raw, .. } = arguments::field_get(ch, carrier, CLASS, "INPUT")? else {
-            return Err(Fault::Internal("expected PicardHtsPath INPUT".into()));
-        };
-        let input = PicardHtsPath::new(raw).to_file(ch)?;
-        let output = match arguments::field_get(ch, carrier, CLASS, "OUTPUT")? {
-            Value::File(path) => path,
-            Value::Null => {
-                // Picard uses just getFileName(), even for an absolute INPUT.
-                let name = path_text(&bytes::file_name(ch, &input)?)?;
-                let stem = name.strip_suffix(FileExtensions::BAM).unwrap_or(&name);
-                JavaString::of(&format!("{stem}{}", FileExtensions::BAI_INDEX))
-            }
-            _ => return Err(Fault::Internal("expected File OUTPUT".into())),
-        };
-        bytes::assert_file_is_writable(ch, &output)?;
-        let common = clp
-            .common
-            .as_ref()
-            .ok_or_else(|| Fault::Internal("missing common arguments".into()))?;
-        let policy = ValidationStringency::valueOf(&common.validation_stringency)
-            .map_err(Fault::Internal)?;
-        let reference = clp.reference_sequence.as_ref().map(path_text).transpose()?;
-        let input_path = path_text(&input)?;
-        let mut factory = crate::helpers::hts_pipeline2::factory();
-        let mut bam = factory
-            .setValidationStringency(policy)
-            .referenceSequenceNullable(reference.as_deref().map(Path::new))
-            .and_then(|f| {
-                f.disable([SamReaderFactoryOption::EAGERLY_DECODE])
-                    .enable([SamReaderFactoryOption::INCLUDE_SOURCE_IN_RECORDS])
-                    .openResource(SamInputResource::ofPath(&input_path))
-            })
-            .map_err(|e| match e {
-                // A short member can also occur during BAM header decoding.
-                SamReaderFactoryError::Reader(error) => hts_records::read_fault(ch, &error),
-                other => throwable(
-                    ch,
-                    other.className(),
-                    other.getMessage().as_deref().map(JavaString::of).as_ref(),
-                    None,
-                ),
-            })?;
-        let kind = bam.r#type().map_err(|e| hts_records::read_fault(ch, &e))?;
-        if !matches!(kind, SamReaderType::BAM_TYPE | SamReaderType::BAM_CSI_TYPE) {
-            return Err(throwable(
-                ch,
-                SAM_EXCEPTION,
-                Some(&JavaString::of(
-                    "Input file must be bam file, not sam file.",
-                )),
-                None,
-            ));
-        }
-        create_index(ch, &mut bam, &output)?;
-        runtime::log(
-            ch,
-            CLASS,
-            Level::Info,
-            None,
-            &[
-                Value::str("Successfully wrote bam index file "),
-                Value::File(output),
-            ],
-        )?;
-        ch.flush()?;
-        // CloserUtil.close ignores IOException on the reader.
-        let _ = bam.close();
-        Ok(0)
-    }
-}
-
-fn path_text(path: &JavaString) -> Result<String, Fault> {
-    path.to_string_exact()
-        .ok_or_else(|| Fault::Internal("invalid file path encoding".into()))
-}
-
-fn create_index<T: Transport>(
-    ch: &mut Channel<T>,
-    bam: &mut FactorySamReader<'_>,
-    output: &JavaString,
-) -> Result<(), Fault> {
-    let header = bam
-        .getFileHeader()
-        .ok_or_else(|| Fault::Internal("missing open BAM header".into()))?;
-    if header.getSortOrder() != SortOrder::coordinate {
-        return Err(throwable(
-            ch,
-            SAM_EXCEPTION,
-            Some(&JavaString::of(
-                "Input bam file must be sorted by coordinate",
-            )),
-            None,
-        ));
-    }
-
-    let path = path_text(output)?;
-    // The file writer flushes completed references and discards its pending
-    // buffer on early exit. The File overload has no progress logger.
-    let result = BuildBamIndex::index_records(bam, &path);
-    let Err(error) = result else { return Ok(()) };
-    if let SamReaderError::Indexing(e) = &error
-        && std::iter::successors(e.getCause(), |&cause| cause.source()).any(|cause| {
-            cause
-                .downcast_ref::<io::Error>()
-                .is_some_and(|io| io.kind() == io::ErrorKind::FileTooLarge)
-        })
-    {
-        let io = runtime::new_throwable(
-            ch,
-            "java.io.IOException",
-            Arguments::Message(Some(&JavaString::of("File too large"))),
-        )?;
-        // BinaryBAMIndexWriter.writeReference flushes the output stream
-        // directly. Preserve its reference-specific SAMException when
-        // BAMIndexer.processAlignment wraps it. A failed codec write
-        // instead has the BinaryCodec diagnostic and file name.
-        let cause = if let Some(flush) = e.getCause().and_then(|c| c.downcast_ref::<SAMException>())
-            && let Some(message) = flush.getMessage()
-            && message.starts_with("IOException in BinaryBAMIndexWriter reference ")
-        {
-            runtime::new_throwable(
-                ch,
-                SAM_EXCEPTION,
-                Arguments::MessageAndCause(Some(&JavaString::of(message)), io.id),
-            )?
-        } else {
-            let mut detail = JavaString::of("Write error; BinaryCodec in writemode; file: ");
-            detail.0.extend(bytes::file_name(ch, output)?.0);
-            runtime::new_throwable(
-                ch,
-                "htsjdk.samtools.util.RuntimeIOException",
-                Arguments::MessageAndCause(Some(&detail), io.id),
-            )?
-        };
-        runtime::token_release(ch, io.id)?;
-        let fault = throwable(
-            ch,
-            SAM_EXCEPTION,
-            e.getMessage().map(JavaString::of).as_ref(),
-            Some(&cause),
-        );
-        runtime::token_release(ch, cause.id)?;
-        return Err(fault);
-    }
-    Err(hts_records::read_fault(ch, &error))
-}
 #[allow(non_snake_case)]
 impl BuildBamIndex {
     pub fn doWork(
@@ -184,21 +19,27 @@ impl BuildBamIndex {
         reference: Option<&str>,
         policy: &str,
     ) -> crate::picard::cmdline::command_line_program::NativeResult<()> {
-        use crate::picard::cmdline::command_line_program::check_files;
-        let base = Path::new(input)
-            .file_name()
-            .and_then(|f| f.to_str())
-            .ok_or("Invalid input name")?;
-        let default_name = format!("{}.bai", base.strip_suffix(".bam").unwrap_or(base));
-        let dest = output.unwrap_or(&default_name);
-        check_files(&[input], Some(dest))?;
-        if let Some(path) = reference {
-            check_files(&[path], Some(dest))?;
-        }
-        let mut factory = crate::helpers::hts_pipeline2::factory();
-        let mut bam = factory
+        use crate::picard::cmdline::command_line_program::{check_files, refuse_input};
+        let default_name = || match file_name(input) {
+            "" if input.starts_with('/') => Err(exceptions::null(concat!(
+                r#"Cannot invoke "java.nio.file.Path.toString()" because the return value of "#,
+                r#""java.nio.file.Path.getFileName()" is null"#
+            ))),
+            name => Ok(format!("{}.bai", name.strip_suffix(".bam").unwrap_or(name))),
+        };
+        let dest = &output.map_or_else(default_name, |name| Ok(name.to_owned()))?;
+        check_files(&[], Some(dest))?;
+        refuse_input([input].into_iter().chain(reference), dest)?;
+        let mut factory = SamReaderFactory::makeDefault();
+        factory
             .setValidationStringency(ValidationStringency::valueOf(policy)?)
-            .referenceSequenceNullable(reference.map(Path::new))?
+            .referenceSequenceNullable(
+                crate::helpers::hts_records::absolute_reference(reference.map(Path::new))?
+                    .as_deref(),
+            )?;
+        let absolute = IOUtil::absolutePath(input)?;
+        exceptions::assert_file_opens(absolute.to_str().ok_or("Invalid input name")?, true)?;
+        let mut bam = factory
             .disable([SamReaderFactoryOption::EAGERLY_DECODE])
             .enable([SamReaderFactoryOption::INCLUDE_SOURCE_IN_RECORDS])
             .openResource(SamInputResource::ofPath(input))?;
@@ -206,24 +47,60 @@ impl BuildBamIndex {
             bam.r#type()?,
             SamReaderType::BAM_TYPE | SamReaderType::BAM_CSI_TYPE
         ) {
-            return Err("Input file must be bam file, not sam file.".into());
+            return Err(exceptions::error(
+                "htsjdk.samtools.SAMException",
+                "Input file must be bam file, not sam file.",
+            )
+            .into());
         }
         let header = bam.getFileHeader().ok_or("Missing BAM header")?;
         if header.getSortOrder() != SortOrder::coordinate {
-            return Err("Input bam file must be sorted by coordinate".into());
+            return Err(exceptions::error(
+                "htsjdk.samtools.SAMException",
+                "Input bam file must be sorted by coordinate",
+            )
+            .into());
         }
         Self::index_records(&mut bam, dest)?;
+        log("BuildBamIndex").infoLazy(|| format!("Successfully wrote bam index file {dest}"));
         let _ = bam.close();
         Ok(())
     }
     fn index_records(bam: &mut FactorySamReader<'_>, path: &str) -> Result<(), SamReaderError> {
         let header = bam.getFileHeader().expect("checked open BAM header");
         let mut indexer = BAMIndexer::fromFile(path, header)?;
-        // The factory supplies compact BAM rows where decoding is provably
-        // unnecessary and retains the normal decoder for all other records.
         for row in bam.index_records()? {
             indexer.processInput(&row?)?;
         }
         Ok(indexer.finish()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::helpers::uncaught::describe;
+
+    #[test]
+    fn output_and_reference_are_looked_at_before_the_input() {
+        let output = std::env::temp_dir().join(format!("index-{}.bai", std::process::id()));
+        let first = |output, reference| {
+            let done = BuildBamIndex::doWork("/none/x.bam", Some(output), reference, "STRICT");
+            describe(&*done.unwrap_err())
+        };
+        let texts = [
+            first("/none/x.bai", Some("/none/r.fa")),
+            first(output.to_str().unwrap(), Some("/none/r.fa")),
+            first(output.to_str().unwrap(), None),
+        ];
+        let starts = [
+            "htsjdk.samtools.SAMException: Cannot write file: ",
+            "htsjdk.samtools.SAMException: Error opening file: /none/r.fa\n",
+            "htsjdk.samtools.util.RuntimeIOException: java.io.FileNotFoundException: /none/x.bam (",
+        ];
+        for (text, start) in texts.iter().zip(starts) {
+            assert!(text.starts_with(start), "{text}");
+        }
+        assert!(!output.exists());
     }
 }

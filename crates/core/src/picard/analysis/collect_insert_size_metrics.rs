@@ -23,25 +23,28 @@
  */
 
 #![allow(non_snake_case)]
-use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProjection};
 use super::{
     directed::insert_size_metrics_collector::{InsertSizeMetricsCollector, histogram_error},
     metric_accumulation_level::MetricAccumulationLevel,
-    single_pass_sam_program::SinglePassCollector,
+    single_pass_sam_program::{
+        SinglePassCollector, assert_writable, input_name, write_metrics_file,
+    },
 };
-use crate::picard::analysis::single_pass_sam_program::MetricsRead;
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::{cmdline::command_line_program::NativeResult, util::r_executor::RExecutor};
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SAMRecord, metrics::MetricsFile, reference::ReferenceSequence, util::IOUtil,
 };
-use rupicard_jdk::java::lang::{j_str::JStr, throwable::JavaException};
-use std::path::Path;
+use rupicard_jdk::java::lang::{
+    double::{self, floatToString},
+    j_str::JStr,
+};
 
 const HISTOGRAM_R_SCRIPT: &str = "picard/analysis/insertSizeHistogram.R";
 
 pub struct CollectInsertSizeMetrics<'a> {
-    pub INPUT: &'a str,
-    pub OUTPUT: &'a str,
+    pub INPUT: Option<&'a str>,
+    pub OUTPUT: Option<&'a str>,
     pub Histogram_FILE: Option<&'a str>,
     pub DEVIATIONS: f64,
     pub HISTOGRAM_WIDTH: Option<i32>,
@@ -53,30 +56,14 @@ pub struct CollectInsertSizeMetrics<'a> {
     pub headers: MetricsFile<i32>,
 }
 impl CollectInsertSizeMetrics<'_> {
-    pub fn minimum_text(value: f32) -> String {
-        if !value.is_finite() || value == 0.0 {
-            return rupicard_jdk::java::lang::double::toString(f64::from(value));
-        }
-        if (0.001..10_000_000.0).contains(&value.abs()) {
-            return format!("{value:?}");
-        }
-        let mut text = format!("{value:e}");
-        if !text.contains('.') {
-            text = format!("{value:.1e}");
-        }
-        text.replace('e', "E")
-    }
     pub fn customCommandLineValidation(&self) -> NativeResult<Option<Vec<String>>> {
         let mut errors = Vec::new();
         if self.MINIMUM_PCT < 0.0 || self.MINIMUM_PCT > 0.5 {
-            errors.push(format!("MINIMUM_PCT was set to {}. It must be between 0 and 0.5 so all data categories don't get discarded.",Self::minimum_text(self.MINIMUM_PCT)));
+            errors.push(format!("MINIMUM_PCT was set to {}. It must be between 0 and 0.5 so all data categories don't get discarded.",floatToString(self.MINIMUM_PCT)));
         }
         if self.Histogram_FILE.is_some() {
             let executor = RExecutor::default();
-            if executor
-                .runningInGatkLiteDocker()
-                .map_err(|e| e.as_exception())?
-            {
+            if executor.runningInGatkLiteDocker()? {
                 errors.push("The histogram file cannot be written because it requires R, which is not available in the GATK Lite Docker image.".into());
             }
             // These checks are independent in CollectInsertSizeMetrics.
@@ -84,8 +71,8 @@ impl CollectInsertSizeMetrics<'_> {
                 Some(&JStr::from("picard/analysis/checkRInstallation.R")),
                 Some(&[]),
             ) {
-                if e.class() != "htsjdk.samtools.SAMException" {
-                    return Err(e.as_exception().into());
+                if !exceptions::is_subclass(e.class(), "htsjdk.samtools.SAMException") {
+                    return Err(e.into());
                 }
                 errors.push(
                     "R is not installed on this machine. It is required for creating the chart."
@@ -96,31 +83,49 @@ impl CollectInsertSizeMetrics<'_> {
         Ok((!errors.is_empty()).then_some(errors))
     }
 }
-impl PackedCollector for CollectInsertSizeMetrics<'_> {
-    fn needs_alignment(&self) -> bool {
-        true
+use super::single_pass_sam_program::{BatchProgram, Counts, Plan, Totals};
+impl BatchProgram for CollectInsertSizeMetrics<'_> {
+    // Equivalence: EQP-METRIC-BATCHES
+    fn plan(&mut self, _reference: Option<&std::sync::Arc<ReferenceSequence>>) -> Option<Plan> {
+        if self.METRIC_ACCUMULATION_LEVEL.is_empty() {
+            return None;
+        }
+        let include = self.INCLUDE_DUPLICATES;
+        Some(Plan::new(
+            || Ok(crate::helpers::metric_batches::Groups::new()),
+            move |groups, r| {
+                if let Some(arg) = InsertSizeMetricsCollector::observation(r, include)? {
+                    groups.for_read(r, Vec::new)?.push(arg);
+                }
+                Ok(())
+            },
+            Totals::Insert,
+        ))
     }
-    fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()> {
-        let pair = read.alignment.ok_or("Missing projected alignment")?;
-        if read.second && (!read.duplicate || self.INCLUDE_DUPLICATES) && pair.insert_size != 0 {
-            self.multiCollector
-                .as_mut()
-                .ok_or("Collector not initialized")?
-                .accept_projected_pair(pair.insert_size.wrapping_abs(), read.orientation(pair))?;
+    // Equivalence: EQP-METRIC-BATCHES
+    fn merge(&mut self, counts: Counts) -> NativeResult<()> {
+        let Totals::Insert(groups) = counts.0 else {
+            unreachable!("plan and owner agree")
+        };
+        use crate::picard::metrics::per_unit_metric_collector::PerUnitMetricCollector;
+        let levels = &mut self.multiCollector.as_mut().expect("set up").levels;
+        for (rg, args) in groups.rows {
+            levels.accept_group(rg.as_ref(), |unit| {
+                args.iter().try_for_each(|arg| unit.acceptRecord(arg))
+            })?;
         }
         Ok(())
     }
 }
 impl SinglePassCollector for CollectInsertSizeMetrics<'_> {
-    fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
-        self.multiCollector.as_ref()?.levels.only_all_reads()?;
-        Some(QualityProjection { collector: self })
+    fn batch_program(&mut self) -> Option<&mut dyn BatchProgram> {
+        Some(self)
     }
     fn usesNoRefReads(&self) -> bool {
         false
     }
     fn setup(&mut self, header: &SAMFileHeader, _samFile: &str) -> NativeResult<()> {
-        IOUtil::assertFileIsWritable(self.OUTPUT)?;
+        assert_writable(self.OUTPUT)?;
         if let Some(chart) = self.Histogram_FILE {
             IOUtil::assertFileIsWritable(chart)?;
         }
@@ -140,17 +145,10 @@ impl SinglePassCollector for CollectInsertSizeMetrics<'_> {
         record: &SAMRecord,
         reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
-        self.accept_cached(&MetricsRead::new(record), reference)
-    }
-    fn accept_cached(
-        &mut self,
-        read: &MetricsRead<'_>,
-        _reference: Option<&ReferenceSequence>,
-    ) -> NativeResult<()> {
         self.multiCollector
             .as_mut()
             .ok_or("Collector not initialized")?
-            .accept_cached(read)?;
+            .acceptRecord(record, reference)?;
         Ok(())
     }
     fn finish(&mut self) -> NativeResult<()> {
@@ -163,17 +161,27 @@ impl SinglePassCollector for CollectInsertSizeMetrics<'_> {
         collector.levels.addAllLevelsToFile(Some(file))?;
         if file.getNumHistograms() == 0 {
             // Picard does not create or overwrite the output when no orientation qualifies.
+            let log = lifecycle::log("CollectInsertSizeMetrics");
+            log.warn([format!(
+                "All data categories were discarded because they contained < {} of the total aligned paired data.",
+                floatToString(self.MINIMUM_PCT)
+            )]);
+            let all_reads = collector.levels.getAllReadsCollector();
+            let pairs = all_reads.map_or("null".to_owned(), |reads| {
+                double::toString(reads.borrow().getTotalInserts())
+            });
+            log.warn([format!("Total mapped pairs in all categories: {pairs}")]);
             return Ok(());
         }
-        file.writeFile(self.OUTPUT)?;
+        let output = write_metrics_file(file, self.OUTPUT)?;
         if let Some(chart) = self.Histogram_FILE {
-            let output = std::path::absolute(self.OUTPUT)?;
-            let chart = std::path::absolute(chart)?;
-            let name = Path::new(self.INPUT).file_name().unwrap_or_default();
+            let output = IOUtil::absolutePath(output)?;
+            let chart = IOUtil::absolutePath(chart)?;
+            let name = input_name(self.INPUT)?;
             let mut args = vec![
                 Some(JStr::from(output.to_string_lossy().as_ref())),
                 Some(JStr::from(chart.to_string_lossy().replace('%', "%%"))),
-                Some(JStr::from(name.to_string_lossy().as_ref())),
+                Some(name),
             ];
             if let Some(width) = self.HISTOGRAM_WIDTH {
                 args.push(Some(JStr::from(width.to_string())));
@@ -185,16 +193,12 @@ impl SinglePassCollector for CollectInsertSizeMetrics<'_> {
                 args.push(Some(JStr::from(max.max(min).to_string())));
             }
             let status = RExecutor::default()
-                .executeFromClasspath(Some(&JStr::from(HISTOGRAM_R_SCRIPT)), Some(&args))
-                .map_err(|e| e.as_exception())?;
+                .executeFromClasspath(Some(&JStr::from(HISTOGRAM_R_SCRIPT)), Some(&args))?;
             if status != 0 {
-                return Err(JavaException {
-                    class: "picard.PicardException",
-                    message: Some(
-                        format!("R script {HISTOGRAM_R_SCRIPT} failed with return code {status}")
-                            .into(),
-                    ),
-                }
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!("R script {HISTOGRAM_R_SCRIPT} failed with return code {status}"),
+                )
                 .into());
             }
         }

@@ -1,15 +1,13 @@
 //! Port of picard/fingerprint/FingerprintIdDetails.java (owner: U-FP).
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions::null;
 use ruhtsjdk::htsjdk::samtools::SAMReadGroupRecord;
-use rupicard_jdk::java::lang::{
-    integer,
-    j_str::JStr,
-    object::{JavaEq, JavaHash},
-    throwable::{JResult, JavaException},
+use rupicard_jdk::java::{
+    lang::{integer, j_str::JStr, object::JavaHash, throwable::JResult},
+    util::hash_map::JavaKey,
 };
 use std::{
-    any::Any,
     hash::{Hash, Hasher},
     sync::{Arc, LazyLock},
 };
@@ -17,12 +15,6 @@ use std::{
 pub type Text = Arc<JStr>;
 fn text(s: &str) -> Text {
     Arc::new(JStr::from(s))
-}
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(JStr::from(message)),
-    }
 }
 
 // The question mark and the empty string are shared Java string literals.
@@ -79,12 +71,6 @@ impl FingerprintIdDetails {
         Ok(value)
     }
 
-    pub fn equals(&self, other: Option<&dyn Any>) -> bool {
-        other
-            .and_then(|o| o.downcast_ref::<Self>())
-            .is_some_and(|that| self == that)
-    }
-
     pub fn hashCode(&self) -> i32 {
         [
             self.runBarcode.java_hash(),
@@ -114,11 +100,6 @@ impl FingerprintIdDetails {
         self.sample = merge_text(&self.sample, &other.sample);
         self.molecularBarcode = merge_text(&self.molecularBarcode, &other.molecularBarcode);
         Ok(self)
-    }
-
-    /// A self-merge keeps every reference, including prior conflict markers.
-    pub fn merge_self(&mut self) -> &mut Self {
-        self
     }
 
     fn equalValueOrElse<T: PartialEq + Clone>(
@@ -190,13 +171,12 @@ impl PartialEq for FingerprintIdDetails {
     }
 }
 impl Eq for FingerprintIdDetails {}
-impl JavaHash for FingerprintIdDetails {
-    fn java_hash(&self) -> i32 {
+/// The class is not `Comparable`.
+impl JavaKey for FingerprintIdDetails {
+    fn hash_code(&self) -> i32 {
         self.hashCode()
     }
-}
-impl JavaEq for FingerprintIdDetails {
-    fn java_equals(&self, other: &Self) -> bool {
+    fn equals(&self, other: &Self) -> bool {
         self == other
     }
 }

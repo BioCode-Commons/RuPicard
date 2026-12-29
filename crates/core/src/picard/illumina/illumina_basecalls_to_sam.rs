@@ -2,42 +2,52 @@
 #![allow(non_snake_case)]
 use super::{
     basecalls_converter::{
-        ClusterDataConverter, ConvertedClusterDataWriter, SharedWriter, TileProcessor, WriterMap,
+        ConvertedClusterDataWriter, OpenWriter, TileProcessor, WriterMap, WriterThreads, thrown,
+        writer_error, writer_threads,
     },
     basecalls_converter_builder::{BasecallsConverterBuilder, BuiltBasecallsConverter},
-    cluster_data_to_sam_converter::{
-        ClusterDataToSamConverter, LaneToReadGroup, MolecularTags, PopulateBarcode,
-    },
+    cluster_data_to_sam_converter::{ClusterDataToSamConverter, LaneToReadGroup, PopulateBarcode},
     custom_adapter_pair::CustomAdapterPair,
     extract_barcodes_program::ExtractBarcodesProgram,
+    extract_illumina_barcodes::{missing_params, unboxed},
     parser::{
-        cluster_data::ClusterData, read_structure::ReadStructure,
+        read_structure::ReadStructure,
         readers::bcl_quality_evaluation_strategy::BclQualityEvaluationStrategy,
     },
     sorted_basecalls_converter::CodecPrototype,
+};
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{
+    exceptions::{self, error, picard_error},
+    lifecycle,
+    written_reads::WrittenReads,
 };
 use crate::picard::{
     cmdline::command_line_program::NativeResult as Result,
     util::{
         adapter_marker::MarkerRead,
         clipping_utility::AdapterRef,
-        graph_utils::{GraphKey, map_order},
+        graph_utils::map_order,
         illumina_util::{IlluminaAdapterId, IlluminaUtil},
         tabbed_text_file_with_header_parser::TabbedTextFileWithHeaderParser,
     },
 };
+use ruhtsjdk::htsjdk::samtools::util::{Iso8601Date, parallelism::java_processors};
 use ruhtsjdk::htsjdk::{
     io::{Writer, WriterError},
     samtools::{
         BAMRecordCodec, SAMFileHeader, SAMFileWriter, SAMFileWriterFactory, SAMFileWriterImpl,
         SAMReadGroupRecord, SAMRecord, SAMRecordComparator, SAMRecordQueryNameComparator,
         SAMWriterError, SortOrder,
-        util::{IOUtil, Iso8601Date, SortingCollectionCodec},
+        util::{IOUtil, SortingCollectionCodec},
     },
 };
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
+use rupicard_jdk::java::{
+    lang::{
+        j_str::JStr,
+        throwable::{JResult, JavaException},
+    },
+    util::{date, hash_map::JavaHashMap},
 };
 use std::{
     cell::RefCell,
@@ -48,116 +58,127 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-fn fail(class: &'static str, message: impl Into<JStr>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
-fn picard(message: impl Into<JStr>) -> JavaException {
-    fail("picard.PicardException", message)
-}
 fn npe() -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: None,
-    }
+    exceptions::without_message("java.lang.NullPointerException")
 }
-fn marker(r: SAMRecord) -> MarkerRead {
+fn no_record() -> JavaException {
+    error(
+        "java.lang.ArrayIndexOutOfBoundsException",
+        "Index 0 out of bounds for length 0",
+    )
+}
+pub fn marker(r: SAMRecord) -> MarkerRead {
     Arc::new(Mutex::new(RefCell::new(r)))
-}
-fn record(slot: &mut Option<MarkerRead>) -> JResult<SAMRecord> {
-    // A writer consumes the cluster. The unique case can transfer the
-    // record directly. Keep every shared owner in its slot through the
-    // entire write, including records with only weak external observers.
-    let r = slot.as_mut().ok_or_else(npe)?;
-    if Arc::get_mut(r).is_some() {
-        let owned = slot.take().ok_or_else(npe)?;
-        match Arc::try_unwrap(owned) {
-            Ok(cell) => {
-                return Ok(cell
-                    .into_inner()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .into_inner());
-            }
-            Err(shared) => *slot = Some(shared),
-        }
-    }
-    let r = slot.as_ref().ok_or_else(npe)?;
-    let guard = r.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(guard.borrow().clone())
 }
 
 #[derive(Clone)]
 pub struct SAMRecordsForCluster {
     pub records: Vec<Option<MarkerRead>>,
+    /// The name of the first record, for a comparison without its lock.
+    name: Box<str>,
+    ascii: bool,
 }
 impl SAMRecordsForCluster {
     pub fn new(numRecords: i32) -> JResult<Self> {
         if numRecords < 0 {
-            return Err(fail(
+            return Err(error(
                 "java.lang.NegativeArraySizeException",
                 numRecords.to_string(),
             ));
         }
         Ok(Self {
             records: vec![None; numRecords as usize],
+            name: "".into(),
+            ascii: true,
         })
     }
-}
-impl ClusterDataConverter<SAMRecordsForCluster> for ClusterDataToSamConverter {
-    fn convertClusterToOutputRecord(
-        &mut self,
-        c: &mut ClusterData,
-    ) -> JResult<SAMRecordsForCluster> {
-        ClusterDataToSamConverter::convertClusterToOutputRecord(self, Some(c))
+    /// Set the first record, which the order of the clusters depends on.
+    pub fn set_first(&mut self, record: SAMRecord) -> JResult<()> {
+        let slot = self.records.first_mut().ok_or_else(no_record)?;
+        self.name = record
+            .tryGetReadName()
+            .map_err(exceptions::record_error)?
+            .unwrap_or_default()
+            .into();
+        self.ascii = self.name.is_ascii();
+        *slot = Some(marker(record));
+        Ok(())
     }
 }
 pub struct SAMFileWriterWrapper {
     pub writer: Box<dyn SAMFileWriter>,
+    file: PathBuf,
+    written: WrittenReads,
 }
 impl SAMFileWriterWrapper {
-    pub fn new(writer: Box<dyn SAMFileWriter>) -> Self {
-        Self { writer }
+    pub fn new(writer: Box<dyn SAMFileWriter>, file: PathBuf) -> Self {
+        Self {
+            writer,
+            file,
+            written: WrittenReads::default(),
+        }
     }
 }
-fn writer_error(e: SAMWriterError) -> WriterError {
-    match e.getMessage() {
-        Some(m) => WriterError::new(e.className(), m),
-        None => WriterError::withoutMessage(e.className()),
-    }
+fn sam_error(e: SAMWriterError) -> WriterError {
+    writer_error(&exceptions::of(&e))
 }
 impl Writer<SAMRecordsForCluster> for SAMFileWriterWrapper {
-    fn write(&mut self, mut records: SAMRecordsForCluster) -> std::result::Result<(), WriterError> {
-        for rec in &mut records.records {
-            self.writer
-                .addAlignment(record(rec).map_err(|e| WriterError::withoutMessage(e.class))?)
-                .map_err(writer_error)?;
+    // Equivalence: EQP-HELD-MARKS
+    fn write(&mut self, records: SAMRecordsForCluster) -> std::result::Result<(), WriterError> {
+        for read in records.records {
+            let read = read.ok_or_else(|| {
+                let text = r#"Cannot invoke "htsjdk.samtools.SAMRecord.setHeaderStrict(htsjdk.samtools.SAMFileHeader)" because "alignment" is null"#;
+                WriterError::new("java.lang.NullPointerException", text)
+            })?;
+            let written = self.written.write(read, &mut *self.writer);
+            written.map_err(sam_error)?;
         }
         Ok(())
     }
+    // Equivalence: EQP-HELD-MARKS
     fn close(&mut self) -> std::result::Result<(), WriterError> {
-        self.writer.close().map_err(writer_error)
+        self.written.update();
+        self.writer.close().map_err(sam_error)
     }
 }
-impl ConvertedClusterDataWriter<SAMRecordsForCluster> for SAMFileWriterWrapper {}
+impl ConvertedClusterDataWriter<SAMRecordsForCluster> for SAMFileWriterWrapper {
+    fn files(&self) -> &[PathBuf] {
+        std::slice::from_ref(&self.file)
+    }
+    fn settle(&mut self) -> std::result::Result<(), WriterError> {
+        self.writer.settle().map_err(sam_error)
+    }
+    // Equivalence: EQP-ADAPTER-ORDER
+    fn can_change(&mut self) -> bool {
+        self.written.can_change()
+    }
+    // Equivalence: EQP-ADAPTER-ORDER
+    fn freeze(&mut self, frozen: bool) {
+        self.written.frozen = frozen;
+    }
+}
 pub struct QueryNameComparator;
 impl QueryNameComparator {
     pub fn compare(&self, a: &SAMRecordsForCluster, b: &SAMRecordsForCluster) -> JResult<i32> {
         fn first(s: &SAMRecordsForCluster) -> JResult<&MarkerRead> {
             s.records
                 .first()
-                .ok_or_else(|| {
-                    fail(
-                        "java.lang.ArrayIndexOutOfBoundsException",
-                        "Index 0 out of bounds for length 0",
-                    )
-                })?
+                .ok_or_else(no_record)?
                 .as_ref()
                 .ok_or_else(npe)
         }
         let left = first(a)?;
         let right = first(b)?;
+        // The sorting only needs the sign of Java's difference. For ASCII names it is
+        // that of the first two bytes that differ, or else of the lengths.
+        let order = if a.ascii && b.ascii {
+            a.name.as_bytes().cmp(b.name.as_bytes()) as i32
+        } else {
+            SAMRecordQueryNameComparator::compareReadNames(&a.name, &b.name)
+        };
+        if order != 0 {
+            return Ok(order);
+        }
         // AdapterMarker locks two distinct reads in address order. Always
         // pass the original operand order to HTSJDK, including aliased reads.
         let cmp = SAMRecordQueryNameComparator;
@@ -209,7 +230,7 @@ impl<'a> Codec<'a> {
     }
     fn check(&self, val: &SAMRecordsForCluster) -> JResult<()> {
         if val.records.len() as i32 != self.numRecords {
-            return Err(fail(
+            return Err(error(
                 "java.lang.IllegalStateException",
                 format!(
                     "Expected number of clusters {} != actual {}",
@@ -240,15 +261,10 @@ impl<'a> Codec<'a> {
             return Ok(None);
         };
         let mut ret = SAMRecordsForCluster::new(n)?;
-        *ret.records.first_mut().ok_or_else(|| {
-            fail(
-                "java.lang.ArrayIndexOutOfBoundsException",
-                "Index 0 out of bounds for length 0",
-            )
-        })? = Some(marker(first));
+        ret.set_first(first)?;
         for i in 1..n {
             let r = read()?.ok_or_else(|| {
-                fail(
+                error(
                     "java.lang.IllegalStateException",
                     format!("Expected to read {n} records but read only {i}"),
                 )
@@ -272,13 +288,16 @@ impl Clone for Codec<'_> {
         Self::withCodec(self.numRecords, self.bamCodec.clone())
     }
 }
-// The sorting API passes borrowed streams on each operation. Use the BAM
-// codec's stream-taking overloads to avoid retaining those borrows.
+/// The codec of the temporary files. The sorting API passes the stream of each
+/// record, and a BAM codec cannot change threads, so this makes a new one.
 #[derive(Clone)]
-struct SpillCodec(Codec<'static>);
+struct SpillCodec {
+    numRecords: i32,
+}
 impl SortingCollectionCodec<SAMRecordsForCluster> for SpillCodec {
     fn encode(&mut self, v: &SAMRecordsForCluster, s: &mut dyn Write) -> io::Result<()> {
-        self.0.check(v).map_err(io::Error::other)?;
+        let mut codec = Codec::new(self.numRecords);
+        codec.check(v).map_err(io::Error::other)?;
         for r in &v.records {
             let guard = r
                 .as_ref()
@@ -286,18 +305,21 @@ impl SortingCollectionCodec<SAMRecordsForCluster> for SpillCodec {
                 .map_err(io::Error::other)?
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            SortingCollectionCodec::encode(&mut self.0.bamCodec, &*guard.borrow(), s)?;
+            SortingCollectionCodec::encode(&mut codec.bamCodec, &*guard.borrow(), s)?;
         }
         Ok(())
     }
     fn decode(&mut self, s: &mut dyn Read) -> io::Result<Option<SAMRecordsForCluster>> {
-        Codec::group(self.0.numRecords, || {
-            Ok(SortingCollectionCodec::decode(&mut self.0.bamCodec, s)?)
+        let mut codec = Codec::new(self.numRecords);
+        Codec::group(self.numRecords, || {
+            Ok(SortingCollectionCodec::decode(&mut codec.bamCodec, s)?)
         })
         .map_err(|e| io::Error::other(e.to_string()))
     }
 }
 type Header = Vec<(String, Option<String>)>;
+const CLASS: &str = "IlluminaBasecallsToSam";
+
 type Writers = WriterMap<SAMRecordsForCluster>;
 pub struct IlluminaBasecallsToSam {
     pub base: ExtractBarcodesProgram,
@@ -316,7 +338,7 @@ pub struct IlluminaBasecallsToSam {
     pub ADAPTERS_TO_CHECK: Vec<IlluminaAdapterId>,
     pub FIVE_PRIME_ADAPTER: Option<String>,
     pub THREE_PRIME_ADAPTER: Option<String>,
-    pub NUM_PROCESSORS: i32,
+    pub NUM_PROCESSORS: Option<i32>,
     pub FIRST_TILE: Option<i32>,
     pub TILE_LIMIT: Option<i32>,
     pub PROCESS_SINGLE_TILE: Option<i32>,
@@ -326,18 +348,14 @@ pub struct IlluminaBasecallsToSam {
     pub IGNORE_UNEXPECTED_BARCODES: bool,
     pub MOLECULAR_INDEX_TAG: Option<String>,
     pub MOLECULAR_INDEX_BASE_QUALITY_TAG: Option<String>,
-    pub TAG_PER_MOLECULAR_INDEX: MolecularTags,
+    pub TAG_PER_MOLECULAR_INDEX: Vec<String>,
     pub BARCODE_POPULATION_STRATEGY: Option<PopulateBarcode>,
     pub INCLUDE_BARCODE_QUALITY: bool,
-    pub SORT: bool,
-    pub MATCH_BARCODES_INLINE: bool,
-    pub MAX_RECORDS_IN_RAM: i32,
+    pub SORT: Option<bool>,
+    pub MATCH_BARCODES_INLINE: Option<bool>,
+    pub MAX_RECORDS_IN_RAM: Option<i32>,
     pub TMP_DIR: Vec<PathBuf>,
     pub REFERENCE_SEQUENCE: Option<PathBuf>,
-    null_processors: bool,
-    null_sort: bool,
-    null_inline: bool,
-    barcodeSamWriterMap: Writers,
     readStructure: Option<ReadStructure>,
     basecallsConverter: Option<BuiltBasecallsConverter<SAMRecordsForCluster>>,
     bclQualityEvaluationStrategy: Arc<BclQualityEvaluationStrategy>,
@@ -378,7 +396,7 @@ impl Default for IlluminaBasecallsToSam {
             ADAPTERS_TO_CHECK: vec![INDEXED, DUAL_INDEXED, NEXTERA_V2, FLUIDIGM],
             FIVE_PRIME_ADAPTER: None,
             THREE_PRIME_ADAPTER: None,
-            NUM_PROCESSORS: 0,
+            NUM_PROCESSORS: Some(0),
             FIRST_TILE: None,
             TILE_LIMIT: None,
             PROCESS_SINGLE_TILE: None,
@@ -391,15 +409,11 @@ impl Default for IlluminaBasecallsToSam {
             TAG_PER_MOLECULAR_INDEX: Default::default(),
             BARCODE_POPULATION_STRATEGY: Some(PopulateBarcode::ORPHANS_ONLY),
             INCLUDE_BARCODE_QUALITY: false,
-            SORT: true,
-            MATCH_BARCODES_INLINE: false,
-            MAX_RECORDS_IN_RAM: SAMFileWriterImpl::getDefaultMaxRecordsInRam(),
+            SORT: Some(true),
+            MATCH_BARCODES_INLINE: Some(false),
+            MAX_RECORDS_IN_RAM: Some(SAMFileWriterImpl::getDefaultMaxRecordsInRam()),
             TMP_DIR: vec![std::env::temp_dir()],
             REFERENCE_SEQUENCE: None,
-            null_processors: false,
-            null_sort: false,
-            null_inline: false,
-            barcodeSamWriterMap: Default::default(),
             readStructure: None,
             basecallsConverter: None,
             laneToReadGroupId: Default::default(),
@@ -407,60 +421,29 @@ impl Default for IlluminaBasecallsToSam {
     }
 }
 impl IlluminaBasecallsToSam {
-    // Delay each boxed argument's null failure until Java unboxes it. In
-    // particular, MATCH_BARCODES_INLINE is read after opening the writers.
-    #[doc(hidden)]
-    pub fn set_null_arguments(&mut self, processors: bool, sort: bool, inline: bool) {
-        self.null_processors = processors;
-        self.null_sort = sort;
-        self.null_inline = inline;
+    fn sorting(&self) -> JResult<bool> {
+        self.SORT.ok_or_else(|| unboxed("SORT"))
     }
-
-    fn checked_sort(&self) -> JResult<bool> {
-        if self.null_sort {
-            return Err(fail(
-                "java.lang.NullPointerException",
-                "Cannot invoke \"java.lang.Boolean.booleanValue()\" because \"this.SORT\" is null",
-            ));
-        }
-        Ok(self.SORT)
+    /// `new java.util.Date(text)`, the way RUN_START_DATE is parsed.
+    pub fn parseRunStartDate(text: &str) -> Option<i64> {
+        date::parse(text)
     }
-
-    fn run_offset(millis: i64) -> i32 {
-        rupicard_jdk::java::util::date::local_offset_seconds(millis.div_euclid(1000))
-    }
-
-    #[doc(hidden)]
-    pub fn local_run_date(millis: i64) -> i64 {
-        // For a repeated wall time choose the later occurrence. For a gap
-        // apply the preceding offset, letting the time roll forward.
-        let offset = |t| i64::from(Self::run_offset(t)) * 1000;
-        let later = millis - offset(millis + 86_400_000);
-        if later + offset(later) == millis {
-            later
-        } else {
-            millis - offset(millis - 86_400_000)
-        }
-    }
-
     pub fn customCommandLineValidation(&mut self) -> Result<Option<Vec<String>>> {
-        if self.null_processors {
-            return Err(fail("java.lang.NullPointerException",
-                "Cannot invoke \"java.lang.Integer.intValue()\" because \"this.NUM_PROCESSORS\" is null").into());
-        }
-        if self.NUM_PROCESSORS <= 0 {
-            self.NUM_PROCESSORS = self
-                .NUM_PROCESSORS
-                .wrapping_add(std::thread::available_parallelism().map_or(1, |n| n.get() as i32))
+        let mut processors = self
+            .NUM_PROCESSORS
+            .ok_or_else(|| unboxed("NUM_PROCESSORS"))?;
+        if processors <= 0 {
+            processors = processors.wrapping_add(java_processors() as i32);
+            self.NUM_PROCESSORS = Some(processors);
         }
         if self.BARCODE_PARAMS.is_some() {
             self.LIBRARY_PARAMS = self.BARCODE_PARAMS.clone()
         }
         self.base.INPUT_PARAMS_FILE = self.LIBRARY_PARAMS.clone();
         if self.MAX_READS_IN_RAM_PER_TILE != -1 {
-            self.MAX_RECORDS_IN_RAM = self
-                .MAX_READS_IN_RAM_PER_TILE
-                .wrapping_mul(self.NUM_PROCESSORS)
+            let log = lifecycle::log(CLASS);
+            log.warn(["Setting deprecated parameter `MAX_READS_IN_RAM_PER_TILE` use ` MAX_RECORDS_IN_RAM` instead"]);
+            self.MAX_RECORDS_IN_RAM = Some(self.MAX_READS_IN_RAM_PER_TILE.wrapping_mul(processors))
         }
         let mut m = Vec::<String>::new();
         self.readStructure = Some(ReadStructure::parse(self.base.READ_STRUCTURE.as_deref())?);
@@ -470,9 +453,8 @@ impl IlluminaBasecallsToSam {
         }
         if self.READ_GROUP_ID.is_none() {
             let run = self.RUN_BARCODE.as_deref().ok_or_else(|| {
-                fail(
-                    "java.lang.NullPointerException",
-                    "Cannot invoke \"String.length()\" because \"this.RUN_BARCODE\" is null",
+                exceptions::null(
+                    r#"Cannot invoke "String.length()" because "this.RUN_BARCODE" is null"#,
                 )
             })?;
             self.READ_GROUP_ID = Some(String::from_utf16_lossy(
@@ -480,12 +462,12 @@ impl IlluminaBasecallsToSam {
             ));
         }
         for &lane in self.base.lanes_for_iteration()? {
-            self.laneToReadGroupId.borrow_mut().insert(
+            self.laneToReadGroupId.insert(
                 lane,
                 format!("{}.{lane}", self.READ_GROUP_ID.as_deref().unwrap()),
             );
         }
-        let tags = self.TAG_PER_MOLECULAR_INDEX.borrow().len();
+        let tags = self.TAG_PER_MOLECULAR_INDEX.len();
         if tags != 0 && tags != s.molecular_barcode.length() as usize {
             m.push("The number of tags given in TAG_PER_MOLECULAR_INDEX does not match the number of molecular indexes in READ_STRUCTURE".into())
         }
@@ -532,14 +514,12 @@ impl IlluminaBasecallsToSam {
         }
         params.push((
             "DT".into(),
-            self.RUN_START_DATE.map(|t| {
-                Iso8601Date::fromDate(t)
-                    .withTimezoneOffset(Self::run_offset(t) / 60)
-                    .toString()
-            }),
+            self.RUN_START_DATE
+                .map(|t| Iso8601Date::fromDate(t).toString()),
         ));
         Ok(params)
     }
+    // Equivalence: EQP-TILE-WRITERS
     pub fn buildSamFileWriter(
         &self,
         output: &Path,
@@ -547,8 +527,8 @@ impl IlluminaBasecallsToSam {
         libraryName: Option<&str>,
         params: &Header,
         presorted: bool,
-    ) -> Result<SAMFileWriterWrapper> {
-        IOUtil::assertFileIsWritable(output).map_err(|e| fail(e.className(), e.getMessage()))?;
+    ) -> Result<OpenWriter<SAMRecordsForCluster>> {
+        IOUtil::assertFileIsWritable(output).map_err(|e| error(e.className(), e.getMessage()))?;
         let mut h = SAMFileHeader::new();
         h.setSortOrder(if presorted {
             SortOrder::queryname
@@ -570,16 +550,20 @@ impl IlluminaBasecallsToSam {
                 }
             }
             h.addReadGroup(rg)
-                .map_err(|e| fail("java.lang.IllegalArgumentException", e))?;
+                .map_err(|e| error("java.lang.IllegalArgumentException", e))?;
         }
-        let w = SAMFileWriterFactory::new()
-            .makeWriter(h, presorted, output, self.REFERENCE_SEQUENCE.as_deref())
-            .map_err(writer_error)?;
-        Ok(SAMFileWriterWrapper::new(Box::new(w)))
+        let output = output.to_owned();
+        let reference = self.REFERENCE_SEQUENCE.clone();
+        Ok(OpenWriter::new(vec![output.clone()], move || {
+            let w = SAMFileWriterFactory::new()
+                .makeWriter(h, presorted, output.clone(), reference.as_deref())
+                .map_err(sam_error)?;
+            Ok(Box::new(SAMFileWriterWrapper::new(Box::new(w), output)))
+        }))
     }
     fn libraryPath(&self) -> Result<String> {
         Ok(
-            std::path::absolute(self.LIBRARY_PARAMS.as_ref().ok_or_else(npe)?)?
+            absolute_path(self.LIBRARY_PARAMS.as_ref().ok_or_else(npe)?.as_ref())
                 .display()
                 .to_string(),
         )
@@ -602,7 +586,7 @@ impl IlluminaBasecallsToSam {
             .collect::<Vec<_>>();
         let missing = diff(&expected_set, actual);
         if !missing.is_empty() {
-            return Err(picard(format!(
+            return Err(picard_error(format!(
                 "LIBRARY_PARAMS file {} is missing the following columns: {}.",
                 self.libraryPath()?,
                 missing.join(", ")
@@ -619,22 +603,21 @@ impl IlluminaBasecallsToSam {
             .filter(|s| columns.contains(s))
             .collect::<Vec<_>>();
         if !forbidden.is_empty() {
-            return Err(picard(format!("Illegal ReadGroup tags in library params(barcode params) file({}) Offending headers = {}",self.libraryPath()?,forbidden.join(", "))).into());
+            return Err(picard_error(format!("Illegal ReadGroup tags in library params(barcode params) file({}) Offending headers = {}",self.libraryPath()?,forbidden.join(", "))).into());
         }
         for c in columns {
             if c.encode_utf16().count() > 2 {
-                return Err(picard(format!("Column label ({c}) unrecognized.  Library params(barcode params) can only contain the columns (OUTPUT, LIBRARY_NAME, SAMPLE_ALIAS, BARCODE, BARCODE_<X> where X is a positive integer) OR two letter RG tags!")).into());
+                return Err(picard_error(format!("Column label ({c}) unrecognized.  Library params(barcode params) can only contain the columns (OUTPUT, LIBRARY_NAME, SAMPLE_ALIAS, BARCODE, BARCODE_<X> where X is a positive integer) OR two letter RG tags!")).into());
             }
         }
         Ok(())
     }
-    pub fn populateWritersFromLibraryParams(&mut self) -> Result<()> {
-        let path = self.LIBRARY_PARAMS.as_deref().ok_or_else(|| {
-            fail(
-                "java.lang.NullPointerException",
-                "Cannot invoke \"java.nio.file.Path.getFileName()\" because \"path\" is null",
-            )
-        })?;
+    // Equivalence: EQP-FAILED-CONVERSIONS
+    pub fn populateWritersFromLibraryParams(
+        &self,
+        threads: &mut WriterThreads<SAMRecordsForCluster>,
+    ) -> Result<Writers> {
+        let path = self.LIBRARY_PARAMS.as_deref().ok_or_else(missing_params)?;
         let p = TabbedTextFileWithHeaderParser::file(path)?;
         let n = self
             .readStructure
@@ -648,7 +631,7 @@ impl IlluminaBasecallsToSam {
             } else if p.hasColumn("BARCODE_1") {
                 "BARCODE_1".to_owned()
             } else {
-                return Err(picard(format!("LIBRARY_PARAMS(BARCODE_PARAMS) file {path} does not have column BARCODE or BARCODE_1.")).into());
+                return Err(picard_error(format!("LIBRARY_PARAMS(BARCODE_PARAMS) file {path} does not have column BARCODE or BARCODE_1.")).into());
             }]
         } else {
             (1..=n).map(|i| format!("BARCODE_{i}")).collect()
@@ -671,8 +654,9 @@ impl IlluminaBasecallsToSam {
         while it.hasNext()? {
             rows.push(it.next()?)
         }
-        let mut capacity = rows.len().max(1).next_power_of_two();
-        self.barcodeSamWriterMap = Default::default();
+        let mut writers =
+            JavaHashMap::with_initial_capacity_and_load_factor(rows.len() as i32, 1.0)
+                .expect("the arguments are not negative");
         for row in rows {
             let values = cols
                 .iter()
@@ -688,13 +672,8 @@ impl IlluminaBasecallsToSam {
                         .collect::<String>(),
                 )
             };
-            if self
-                .barcodeSamWriterMap
-                .borrow()
-                .iter()
-                .any(|(k, _)| k == &key)
-            {
-                return Err(picard(format!("Row for barcode {} appears more than once in LIBRARY_PARAMS or BARCODE_PARAMS file {path}",key.as_deref().unwrap_or("null"))).into());
+            if writers.contains_key(&key) {
+                return Err(picard_error(format!("Row for barcode {} appears more than once in LIBRARY_PARAMS or BARCODE_PARAMS file {path}",key.as_deref().unwrap_or("null"))).into());
             }
             let mut params =
                 self.buildSamHeaderParameters((!values.is_empty()).then_some(&values))?;
@@ -713,73 +692,61 @@ impl IlluminaBasecallsToSam {
                     out.file_name().unwrap_or_default().to_string_lossy()
                 ))
             }
-            let w = self.buildSamFileWriter(
+            let open = self.buildSamFileWriter(
                 &out,
                 row.getField("SAMPLE_ALIAS")?,
                 row.getField("LIBRARY_NAME")?,
                 &params,
-                self.checked_sort()?,
+                self.sorting()?,
             )?;
-            let mut map = self.barcodeSamWriterMap.borrow_mut();
-            let bucket = |key: &Option<String>, size: usize| {
-                let h = key.graph_hash() as u32;
-                (h ^ (h >> 16)) as usize & (size - 1)
-            };
-            if capacity < 64
-                && map
-                    .iter()
-                    .filter(|(k, _)| bucket(k, capacity) == bucket(&key, capacity))
-                    .count()
-                    >= 8
-            {
-                capacity *= 2
-            }
-            map.push((key, Some(Rc::new(RefCell::new(w)))));
+            writers.put(key, threads.open(open).map_err(thrown)?);
         }
-        if self.barcodeSamWriterMap.borrow().is_empty() {
-            return Err(picard(format!(
+        if writers.is_empty() {
+            return Err(picard_error(format!(
                 "LIBRARY_PARAMS(BARCODE_PARAMS) file {path} does have any data rows."
             ))
             .into());
         }
-        // The writer map is constructed with load factor 1, so the usual
-        // three-quarter resize threshold does not apply here.
-        self.barcodeSamWriterMap.borrow_mut().sort_by_key(|(k, _)| {
-            let h = k.graph_hash() as u32;
-            (h ^ (h >> 16)) as usize & (capacity - 1)
-        });
         p.close();
-        Ok(())
+        // Picard writes and closes the outputs in the order of its map.
+        let mut ordered = Writers::default();
+        for (key, writer) in writers {
+            ordered.push(key, writer);
+        }
+        Ok(ordered)
     }
     pub fn initialize(&mut self) -> Result<()> {
         let dir = self.base.BASECALLS_DIR.as_deref().map(PathBuf::from);
         IOUtil::assertDirectoryIsReadableNullable(dir.as_deref())
-            .map_err(|e| fail(e.className(), e.getMessage()))?;
+            .map_err(|e| error(e.className(), e.getMessage()))?;
         if let Some(p) = &self.BARCODES_DIR {
-            IOUtil::assertDirectoryIsReadable(p).map_err(|e| fail(e.className(), e.getMessage()))?
+            IOUtil::assertDirectoryIsReadable(p)
+                .map_err(|e| error(e.className(), e.getMessage()))?
         }
         if let Some(p) = &self.OUTPUT {
-            IOUtil::assertFileIsWritable(p).map_err(|e| fail(e.className(), e.getMessage()))?
+            IOUtil::assertFileIsWritable(p).map_err(|e| error(e.className(), e.getMessage()))?
         }
         if let Some(p) = &self.LIBRARY_PARAMS {
-            IOUtil::assertFileIsReadable(p).map_err(|e| fail(e.className(), e.getMessage()))?
+            IOUtil::assertFileIsReadable(p).map_err(|e| error(e.className(), e.getMessage()))?
         }
-        if let Some(path) = &self.OUTPUT {
-            self.barcodeSamWriterMap = Default::default();
-            let w = self.buildSamFileWriter(
+        let processors = self
+            .NUM_PROCESSORS
+            .ok_or_else(|| unboxed("NUM_PROCESSORS"))?;
+        let mut threads = WriterThreads::new(writer_threads(processors, self.SORT == Some(true)));
+        let writers = if let Some(path) = &self.OUTPUT {
+            let open = self.buildSamFileWriter(
                 path,
                 self.SAMPLE_ALIAS.as_deref(),
                 self.LIBRARY_NAME.as_deref(),
                 &self.buildSamHeaderParameters(None)?,
-                self.checked_sort()?,
+                self.sorting()?,
             )?;
-            let shared: SharedWriter<_> = Rc::new(RefCell::new(w));
-            self.barcodeSamWriterMap
-                .borrow_mut()
-                .push((None, Some(shared)));
+            let mut writers = Writers::default();
+            writers.push(None, threads.open(open).map_err(thrown)?);
+            writers
         } else {
-            self.populateWritersFromLibraryParams()?
-        }
+            self.populateWritersFromLibraryParams(&mut threads)?
+        };
         let structure = self.readStructure.as_ref().ok_or_else(npe)?;
         let count = structure.templates.length();
         let mut adapters = self
@@ -797,39 +764,40 @@ impl IlluminaBasecallsToSam {
             dir.as_deref(),
             Some(self.base.lanes_for_stream()?),
             Some(structure),
-            Some(self.barcodeSamWriterMap.clone()),
+            writers,
         );
         b.withBarcodesDir(self.BARCODES_DIR.as_deref())
             .withDemultiplex(demux)
-            .numProcessors(self.NUM_PROCESSORS)
+            .numProcessors(processors)
             .firstTile(self.FIRST_TILE)
             .tileLimit(self.TILE_LIMIT)
             .withApplyEamssFiltering(self.APPLY_EAMSS_FILTER)
             .withIncludeNonPfReads(self.INCLUDE_NON_PF_READS)
             .withIgnoreUnexpectedBarcodes(self.IGNORE_UNEXPECTED_BARCODES)
             .withBclQualityEvaluationStrategy(Some(self.bclQualityEvaluationStrategy.clone()))
-            .withMaxRecordsInRam(self.MAX_RECORDS_IN_RAM)?;
-        if self.null_inline {
-            return Err(fail("java.lang.NullPointerException",
-                "Cannot invoke \"java.lang.Boolean.booleanValue()\" because \"this.MATCH_BARCODES_INLINE\" is null").into());
-        }
-        if self.MATCH_BARCODES_INLINE && demux {
-            b.withBarcodeExtractor(Some(Rc::new(self.base.createBarcodeExtractor()?)))
+            .withWriterThreads(threads)
+            .withMaxRecordsInRam(
+                self.MAX_RECORDS_IN_RAM
+                    .ok_or_else(|| unboxed("MAX_RECORDS_IN_RAM"))?,
+            )?;
+        let inline = self
+            .MATCH_BARCODES_INLINE
+            .ok_or_else(|| unboxed("MATCH_BARCODES_INLINE"))?;
+        if inline && demux {
+            b.withBarcodeExtractor(Some(Arc::new(self.base.createBarcodeExtractor()?)))
                 .withBarcodesDir(None);
         } else {
             b.withBarcodesDir(self.BARCODES_DIR.as_deref().or(dir.as_deref()));
         }
-        if self.SORT {
+        if self.sorting()? {
             b.withSorting(
-                Some(Rc::new(|a, b| {
-                    QueryNameComparator
-                        .compare(a, b)
-                        .unwrap_or_else(|e| std::panic::panic_any(e))
-                })),
-                Some(CodecPrototype::new(SpillCodec(Codec::new(count)))),
-                Some("picard.illumina.IlluminaBasecallsToSam$SAMRecordsForCluster"),
-                Some(self.TMP_DIR.clone()),
-            )?;
+                Arc::new(|a, b| {
+                    let order = QueryNameComparator.compare(a, b);
+                    order.expect("Every cluster has a first record with a name")
+                }),
+                CodecPrototype::new(SpillCodec { numRecords: count }),
+                self.TMP_DIR.clone(),
+            );
         }
         self.basecallsConverter = Some(b.build()?);
         let built = self.basecallsConverter.as_mut().unwrap();
@@ -837,7 +805,7 @@ impl IlluminaBasecallsToSam {
             .getLaneFactories()
             .first()
             .ok_or_else(|| {
-                fail(
+                error(
                     "java.lang.ArrayIndexOutOfBoundsException",
                     "Index 0 out of bounds for length 0",
                 )
@@ -845,7 +813,7 @@ impl IlluminaBasecallsToSam {
             .getOutputReadStructure();
         let mut convert = ClusterDataToSamConverter::new(
             self.RUN_BARCODE.as_deref(),
-            Some(self.laneToReadGroupId.clone()),
+            self.laneToReadGroupId.clone(),
             Some(output),
             Some(&adapters),
             self.BARCODE_POPULATION_STRATEGY,
@@ -854,39 +822,25 @@ impl IlluminaBasecallsToSam {
         convert
             .withMolecularIndexTag(self.MOLECULAR_INDEX_TAG.as_deref())?
             .withMolecularIndexQualityTag(self.MOLECULAR_INDEX_BASE_QUALITY_TAG.as_deref())?
-            .withTagPerMolecularIndex(Some(self.TAG_PER_MOLECULAR_INDEX.clone()))?;
-        built.setConverter(Some(Rc::new(RefCell::new(convert))));
+            .withTagPerMolecularIndex(self.TAG_PER_MOLECULAR_INDEX.clone());
+        built.setConverter(Some(Arc::new(convert)));
+        let structure = structure.to_string_java()?;
+        lifecycle::log(CLASS).info([format!("DONE_READING STRUCTURE IS {structure}")]);
         Ok(())
     }
     pub fn doWork(&mut self) -> Result<i32> {
         self.initialize()?;
-        let keys = self
-            .barcodeSamWriterMap
-            .borrow()
-            .iter()
-            .map(|(k, _)| k.clone())
-            .collect::<Vec<_>>();
-        // The sorting comparator is infallible in the converter ABI. Preserve a
-        // comparator JavaException without replacing it with an ordering result.
-        let convert = self.basecallsConverter.as_mut().unwrap();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            convert.processTilesAndWritePerSampleOutputs(Some(&keys))
-        }));
-        let res = match result {
-            Ok(r) => r,
-            Err(p) => match p.downcast::<JavaException>() {
-                Ok(e) => Err(*e),
-                Err(p) => std::panic::resume_unwind(p),
-            },
-        };
-        res.map_err(|e| {
-            if e.class == "java.io.IOException" {
-                picard("Error converting basecalls to SAM.")
-            } else {
-                e
-            }
-        })?;
-        if self.base.METRICS_FILE.is_some() && self.MATCH_BARCODES_INLINE {
+        let converter = self.basecallsConverter.as_mut().unwrap();
+        converter
+            .processTilesAndWritePerSampleOutputs()
+            .map_err(|e| {
+                if exceptions::is_subclass(e.class(), "java.io.IOException") {
+                    exceptions::caused(picard_error("Error converting basecalls to SAM."), e)
+                } else {
+                    e
+                }
+            })?;
+        if self.base.METRICS_FILE.is_some() && self.MATCH_BARCODES_INLINE == Some(true) {
             ExtractBarcodesProgram::finalizeMetrics(
                 &self.base.barcodeToMetrics,
                 self.base.noMatchMetric.as_ref().ok_or_else(npe)?,
@@ -894,5 +848,147 @@ impl IlluminaBasecallsToSam {
             self.base.outputMetrics()?;
         }
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::basecalls_converter::cut_files, *};
+
+    #[test]
+    fn null_sort_is_checked_at_the_first_writer() {
+        let mut cmd = IlluminaBasecallsToSam {
+            SORT: None,
+            NUM_PROCESSORS: Some(1),
+            ..Default::default()
+        };
+        cmd.base.BASECALLS_DIR = Some(".".into());
+        cmd.base.READ_STRUCTURE = Some("1T".into());
+        cmd.base.LANE = Some(vec![1]);
+        let err = cmd.customCommandLineValidation().unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"java.lang.NullPointerException: Cannot invoke "String.length()" because "this.RUN_BARCODE" is null"#
+        );
+        cmd.RUN_BARCODE = Some("FLOW1".into());
+        cmd.customCommandLineValidation().unwrap();
+        let err = cmd.initialize().unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"java.lang.NullPointerException: Cannot invoke "java.nio.file.Path.getFileName()" because "path" is null"#
+        );
+        cmd.OUTPUT = Some(std::env::temp_dir().join("null-sort.sam"));
+        let err = cmd.initialize().unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"java.lang.NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()" because "this.SORT" is null"#
+        );
+    }
+
+    #[test]
+    fn clusters_have_the_order_of_their_read_names() {
+        let names = [
+            "R:1:1101:5:7",
+            "R:1:1101:5:70",
+            "R:1:1101:50:7",
+            "R:1:1101:-5:7",
+            "R:1:110:9:9",
+            "R",
+            "S:1:1:1:1",
+            "\u{e4}:1:1",
+            "\u{ffff}:1",
+            "\u{10000}:1",
+        ];
+        let cluster = |name: &str| {
+            let mut record = SAMRecord::new(None);
+            record.setReadName(Some(name));
+            let mut cluster = SAMRecordsForCluster::new(1).unwrap();
+            cluster.set_first(record).unwrap();
+            cluster
+        };
+        for a in names {
+            for b in names {
+                let order = QueryNameComparator.compare(&cluster(a), &cluster(b));
+                let java = SAMRecordQueryNameComparator::compareReadNames(a, b);
+                assert_eq!(order.unwrap().signum(), java.signum(), "{a} {b}");
+            }
+        }
+    }
+    #[test]
+    fn a_mark_can_go_until_the_file_is_closed() {
+        use crate::helpers::written_reads::tests::{Slices, Tags, adapters, read};
+        for (count, expected) in [(4, Some(21)), (5, None)] {
+            let tags = Tags::default();
+            let slices = Slices {
+                size: 10,
+                pending: Vec::new(),
+                tags: tags.clone(),
+            };
+            let mut writer = SAMFileWriterWrapper::new(Box::new(slices), PathBuf::new());
+            let marker = adapters();
+            let mut cluster = SAMRecordsForCluster::new(1).unwrap();
+            cluster.records[0] = Some(read(0));
+            let first = cluster.records[0].as_ref();
+            marker.adapterTrimIlluminaSingleRead(first).unwrap();
+            Writer::write(&mut writer, cluster).unwrap();
+            // They belong to other files. The sixth adapter in all leads to the choice.
+            for _ in 0..count {
+                let other = read(1);
+                marker.adapterTrimIlluminaSingleRead(Some(&other)).unwrap();
+            }
+            Writer::close(&mut writer).unwrap();
+            assert_eq!(*tags.lock().unwrap(), [expected]);
+        }
+    }
+    /// The pool of the library compresses the blocks of a long BAM file, and they
+    /// reach the file later. `settle` waits for them.
+    #[test]
+    fn a_bam_file_can_be_cut_to_what_a_shorter_run_leaves() {
+        let path = std::env::temp_dir().join(format!("settle-{}.bam", std::process::id()));
+        let open = || {
+            let mut header = SAMFileHeader::new();
+            header.setSortOrder(SortOrder::unsorted);
+            let writer = SAMFileWriterFactory::new().makeWriter(header, true, path.clone(), None);
+            SAMFileWriterWrapper::new(Box::new(writer.unwrap()), path.clone())
+        };
+        // About 40 records fill a block, and their qualities hardly shrink.
+        let write = |writer: &mut SAMFileWriterWrapper, records: std::ops::Range<u32>| {
+            for i in records {
+                let mut state = i;
+                let mut random = || {
+                    state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (state >> 16) as u8
+                };
+                let mut record = SAMRecord::new(None);
+                record.setReadName(Some(format!("R:{i}").as_str()));
+                record.setFlags(4);
+                record.setReadBases(
+                    (0..1000)
+                        .map(|_| b"ACGT"[random() as usize % 4])
+                        .collect::<Vec<_>>(),
+                );
+                record.setBaseQualities((0..1000).map(|_| random() % 90).collect::<Vec<_>>());
+                let mut cluster = SAMRecordsForCluster::new(1).unwrap();
+                cluster.set_first(record).unwrap();
+                Writer::write(writer, cluster).unwrap();
+            }
+        };
+        for end in (600..1800).step_by(100) {
+            let mut writer = open();
+            write(&mut writer, 0..end);
+            drop(writer);
+            let expected = std::fs::read(&path).unwrap();
+            let mut writer = open();
+            write(&mut writer, 0..end);
+            writer.settle().unwrap();
+            let lengths = writer.lengths();
+            assert_eq!(lengths, [expected.len() as u64]);
+            write(&mut writer, end..end + 400);
+            writer.settle().unwrap();
+            cut_files(writer.files(), &lengths);
+            drop(writer);
+            assert!(std::fs::read(&path).unwrap() == expected, "{end} records");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }

@@ -1,35 +1,22 @@
 //! Port of `picard/illumina/parser/ClusterData.java` (owner: T33A).
 
 use super::{read_data::ReadData, read_type::ReadType};
+use crate::helpers::exceptions::error;
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
-use std::cell::RefCell;
-use std::rc::Rc;
 
-pub type SharedRead = Rc<RefCell<ReadData>>;
-pub type SharedReads = Rc<RefCell<Vec<Option<SharedRead>>>>;
-
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ClusterData {
     lane: i32,
     tile: i32,
     x: i32,
     y: i32,
-    reads: Option<SharedReads>,
+    reads: Vec<ReadData>,
     pf: Option<bool>,
     matched_barcode: Option<String>,
 }
 
-fn exception(class: &'static str, message: impl Into<String>) -> JavaException {
-    let message: String = message.into();
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
-
 impl ClusterData {
-    /// Retain the caller's array as well as the individual read objects.
-    pub fn from_reads(reads: Option<SharedReads>) -> Self {
+    pub fn from_reads(reads: Vec<ReadData>) -> Self {
         Self {
             lane: -1,
             tile: -1,
@@ -41,23 +28,13 @@ impl ClusterData {
         }
     }
 
-    pub fn try_from_types(read_types: Option<&[Option<ReadType>]>) -> JResult<Self> {
-        let types = read_types.ok_or_else(|| {
-            exception(
-                "java.lang.NullPointerException",
-                "Cannot read the array length because \"readTypes\" is null",
-            )
-        })?;
-        Ok(Self::from_types(types))
-    }
-
-    /// Each entry creates a distinct read, even for a null read type.
     pub fn from_types(read_types: &[Option<ReadType>]) -> Self {
-        let reads = read_types
-            .iter()
-            .map(|&ty| Some(Rc::new(RefCell::new(ReadData::with_type(ty)))))
-            .collect();
-        Self::from_reads(Some(Rc::new(RefCell::new(reads))))
+        Self::from_reads(
+            read_types
+                .iter()
+                .map(|&ty| ReadData::with_type(ty))
+                .collect(),
+        )
     }
 
     pub fn to_string_java(&self) -> String {
@@ -89,43 +66,42 @@ impl ClusterData {
         self.tile != -1
     }
 
-    pub fn get_read(&self, index: i32) -> JResult<Option<SharedRead>> {
-        let reads = self
-            .reads
-            .as_ref()
-            .ok_or_else(|| {
-                exception(
-                    "java.lang.NullPointerException",
-                    "Cannot load from object array because \"this.reads\" is null",
-                )
-            })?
-            .borrow();
+    pub fn get_read(&self, index: i32) -> JResult<&ReadData> {
         usize::try_from(index)
             .ok()
-            .and_then(|i| reads.get(i))
-            .cloned()
-            .ok_or_else(|| {
-                exception(
-                    "java.lang.ArrayIndexOutOfBoundsException",
-                    format!("Index {index} out of bounds for length {}", reads.len()),
-                )
-            })
+            .and_then(|i| self.reads.get(i))
+            .ok_or_else(|| self.missing_read(index))
     }
 
-    pub fn get_num_reads(&self) -> JResult<i32> {
-        self.reads
-            .as_ref()
-            .map(|reads| reads.borrow().len() as i32)
-            .ok_or_else(|| {
-                exception(
-                    "java.lang.NullPointerException",
-                    "Cannot read the array length because \"this.reads\" is null",
-                )
-            })
+    pub fn get_read_mut(&mut self, index: i32) -> JResult<&mut ReadData> {
+        self.get_read(index)?;
+        Ok(&mut self.reads[index as usize])
+    }
+
+    fn missing_read(&self, index: i32) -> JavaException {
+        error(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!(
+                "Index {index} out of bounds for length {}",
+                self.reads.len()
+            ),
+        )
+    }
+
+    pub fn get_num_reads(&self) -> i32 {
+        self.reads.len() as i32
+    }
+
+    pub fn reads(&self) -> &[ReadData] {
+        &self.reads
+    }
+
+    pub fn reads_mut(&mut self) -> &mut Vec<ReadData> {
+        &mut self.reads
     }
 
     fn mismatch(&self, field: &str, current: i32, supplied: i32) -> JavaException {
-        exception(
+        error(
             "picard.PicardException",
             format!(
                 "{field} mismatch for {} : {current} != {supplied}",
@@ -218,7 +194,7 @@ impl ClusterData {
         match self.pf {
             None => self.pf = Some(pf),
             Some(old) if old != pf => {
-                return Err(exception(
+                return Err(error(
                     "picard.PicardException",
                     format!("PF value mismatch for {} : ", self.to_string_java()),
                 ));

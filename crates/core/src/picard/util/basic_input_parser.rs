@@ -3,8 +3,9 @@
 use super::abstract_input_parser::{
     AbstractInputParser, Delimiter, Fields, InputParser, ParseError,
 };
+use crate::helpers::{exceptions, paths::absolute_path};
 use ruhtsjdk::htsjdk::samtools::util::{BufferedLineReader, IOUtil};
-use std::{io::Read, path::Path};
+use std::io::Read;
 type Input = (Option<String>, Box<dyn Read>);
 pub struct BasicInputParser {
     pub config: AbstractInputParser,
@@ -91,17 +92,10 @@ impl BasicInputParser {
                 path.pop();
             }
             let input: Box<dyn Read> = IOUtil::openFileForReading(path.as_str())
-                .map_err(|e| ParseError::Open(path.clone(), e.to_string()))?;
+                .map_err(|e| ParseError::Open(exceptions::of(&e)))?;
             // File.getAbsolutePath leaves relative dot components intact.
-            let absolute = if Path::new(&path).is_absolute() {
-                path.clone()
-            } else {
-                std::env::current_dir()
-                    .map_err(|e| ParseError::Open(path.clone(), e.to_string()))?
-                    .join(&path)
-                    .to_string_lossy()
-                    .into_owned()
-            };
+            let absolute = absolute_path(path.as_ref());
+            let absolute = absolute.to_string_lossy().into_owned();
             inputs.push((Some(absolute), input));
         }
         Ok(inputs)
@@ -130,9 +124,6 @@ impl BasicInputParser {
     }
     pub fn current_line_number(&self) -> i32 {
         self.getCurrentLineNumber()
-    }
-    pub fn begin(&mut self) -> Result<(), ParseError> {
-        self.iterator()
     }
     pub fn has_next(&mut self) -> Result<bool, ParseError> {
         if !self.iterating {

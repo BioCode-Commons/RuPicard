@@ -2,6 +2,8 @@
 #![allow(non_snake_case)]
 use super::extract_fingerprint::ExtractFingerprint;
 use crate::picard::cmdline::command_line_program::NativeResult;
+use ruhtsjdk::htsjdk::samtools::ValidationStringency;
+use std::path::PathBuf;
 
 pub struct IdentifyContaminant<'a> {
     pub input: &'a str,
@@ -12,9 +14,9 @@ pub struct IdentifyContaminant<'a> {
     pub locus_max_reads: i32,
     pub extract_contaminated: bool,
     pub test_input_readability: bool,
-    pub validation_stringency: &'a str,
+    pub validation_stringency: ValidationStringency,
     pub verbosity: &'a str,
-    pub reference_sequence: &'a str,
+    pub reference_file: &'a dyn Fn() -> NativeResult<Option<PathBuf>>,
 }
 impl IdentifyContaminant<'_> {
     pub fn requiresReference(&self) -> bool {
@@ -33,8 +35,8 @@ impl IdentifyContaminant<'_> {
             validation_stringency: self.validation_stringency,
             verbosity: self.verbosity,
             test_input_readability: self.test_input_readability,
-            reference_sequence: self.reference_sequence,
-            reader_reference: None,
+            reference_file: self.reference_file,
+            reader_has_reference: false,
             extract_non_representatives_too: false,
         };
         extract.doWork()?;

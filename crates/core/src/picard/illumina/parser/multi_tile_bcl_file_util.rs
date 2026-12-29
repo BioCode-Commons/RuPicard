@@ -7,16 +7,14 @@ use super::{
     illumina_file_map::{IlluminaFileMap, Tiles, integer},
     multi_tile_file_util::{bci_path, child_file, creation_error, missing_index},
     parameterized_file_util::{FileUtil, ParameterizedFileUtil},
-    per_tile_parser::null,
     pos_parser::SupportedIlluminaFormat,
     tile_index::TileIndex,
 };
+use crate::helpers::exceptions::{Outcome, null};
 use rupicard_jdk::java::lang::{integer::parseInt, j_str::JStr, throwable::JResult};
 use std::{
-    cell::RefCell,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -24,7 +22,7 @@ pub struct MultiTileBclFileUtil {
     pub parent: ParameterizedFileUtil,
     pub basecallLaneDir: PathBuf,
     pub bci: PathBuf,
-    pub tileIndex: Option<TileIndex>,
+    pub tileIndex: Option<Arc<TileIndex>>,
     pub cycleFileMap: CycleIlluminaFileMap,
 }
 
@@ -41,8 +39,8 @@ impl DerefMut for MultiTileBclFileUtil {
 }
 
 impl MultiTileBclFileUtil {
-    pub fn new(basecallLaneDir: Option<&Path>, lane: i32) -> JResult<Self> {
-        let faker = Rc::new(RefCell::new(MultiTileBclFileFaker::default()));
+    pub fn new(basecallLaneDir: Option<&Path>, lane: i32) -> Outcome<Self> {
+        let faker = Box::new(MultiTileBclFileFaker::default());
         let parent = ParameterizedFileUtil::with_pattern(
             Some(r"^(\d{4}).bcl.bgzf$"),
             Some(".bcl.bgzf"),
@@ -57,6 +55,7 @@ impl MultiTileBclFileUtil {
         )?;
         let basecallLaneDir = parent.base.clone().expect("directory was listed");
         let tileIndex = bci.exists().then(|| TileIndex::new(&bci)).transpose()?;
+        let tileIndex = tileIndex.map(Arc::new);
         let mut cycleFileMap = CycleIlluminaFileMap::new();
         if let (Some(index), Some(files)) = (&tileIndex, cycleFiles) {
             for file in files {
@@ -75,10 +74,7 @@ impl MultiTileBclFileUtil {
                 for tile in index.get_tiles() {
                     fileMap.insert(integer(tile), Some(file.clone()));
                 }
-                cycleFileMap.insert(
-                    integer(parseInt(Some(&cycleNum))?),
-                    Some(Rc::new(RefCell::new(fileMap))),
-                );
+                cycleFileMap.insert(integer(parseInt(Some(&cycleNum))?), fileMap);
             }
         }
         Ok(Self {
@@ -105,19 +101,14 @@ impl MultiTileBclFileUtil {
         goodCycles.sort();
         let mut cycledMap = CycleIlluminaFileMap::new();
         for cycle in goodCycles {
-            let map = self.cycleFileMap[&cycle].as_ref().ok_or_else(||null(concat!(
-                r#"Cannot invoke "picard.illumina.parser.IlluminaFileMap.keep(java.util.List)" "#,
-                r#"because the return value of "picard.illumina.parser.CycleIlluminaFileMap.get(Object)" is null"#,
-            )))?;
-            let fileMap = map.borrow().keep(tiles)?;
-            cycledMap.insert(integer(cycle), Some(Rc::new(RefCell::new(fileMap))));
+            cycledMap.insert(integer(cycle), self.cycleFileMap[&cycle].keep(tiles)?);
         }
         Ok(cycledMap)
     }
 
     pub fn getTiles(&self) -> Vec<i32> {
         self.tileIndex
-            .as_ref()
+            .as_deref()
             .map(TileIndex::get_tiles)
             .unwrap_or_default()
     }
@@ -169,7 +160,7 @@ impl FileUtil for MultiTileBclFileUtil {
         expectedTiles: Option<&[Option<i32>]>,
         expectedCycles: Option<&[i32]>,
         _format: Option<SupportedIlluminaFormat>,
-    ) -> JResult<Vec<String>> {
+    ) -> Outcome<Vec<String>> {
         let Some(index) = &self.tileIndex else {
             return Ok(missing_index(&self.bci));
         };
@@ -179,7 +170,7 @@ impl FileUtil for MultiTileBclFileUtil {
         for &cycle in cycles {
             if !self.cycleFileMap.contains_key(&cycle) {
                 if let Err(error) = self.fake_cycle(index, cycle) {
-                    return creation_error(&self.bci, error);
+                    return creation_error(&self.bci, error.into());
                 }
                 // The constructor's cycle map is never refreshed. Repeated
                 // missing cycles are re-created and reported each time.
@@ -212,7 +203,7 @@ mod tests {
             .getFiles(Some(&[Some(integer(9))]), Some(&[2, 1, 2]))
             .unwrap();
         assert_eq!(map.len(), 1);
-        let files = map[&2].as_ref().unwrap().borrow();
+        let files = &map[&2];
         assert_eq!(files.len(), 1);
         assert_eq!(files[&9].as_deref(), Some(&file));
         assert!(util.getFiles(None, Some(&[1])).unwrap().is_empty());
@@ -247,7 +238,7 @@ mod tests {
             MultiTileBclFileUtil::new(Some(&dir), 1)
                 .err()
                 .unwrap()
-                .class,
+                .class(),
             "java.lang.StringIndexOutOfBoundsException"
         );
         fs::rename(file, dir.join("0001xbcl.bgzf")).unwrap();
@@ -255,7 +246,7 @@ mod tests {
             MultiTileBclFileUtil::new(Some(&dir), 1)
                 .err()
                 .unwrap()
-                .class,
+                .class(),
             "java.lang.NumberFormatException"
         );
         fs::remove_dir_all(dir).unwrap();

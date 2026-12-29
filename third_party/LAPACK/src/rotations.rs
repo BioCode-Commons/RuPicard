@@ -1,3 +1,4 @@
+//! DLARTG, DLAS2, DLASV2 and BLAS DROT, Reference-LAPACK/lapack 6ec7f2bc4ecf. See LICENSE.txt.
 //! Real Givens rotations and triangular two-by-two SVD (LAPACK 3.12.1).
 use crate::dgesdd::EPS;
 

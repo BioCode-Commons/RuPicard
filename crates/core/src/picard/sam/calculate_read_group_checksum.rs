@@ -1,12 +1,7 @@
 //! Read-group header checksum. Never iterate alignment records to obtain the digest.
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program, check_files};
-use ruhtsjdk::htsjdk::samtools::SAMUtils;
-use rupicard_boundary::{
-    channel::{Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::arguments::{self, Target};
+use crate::helpers::{exceptions, hts_records::absolute_reference};
+use crate::picard::cmdline::command_line_program::{NativeResult, warn_if_replaced};
+use ruhtsjdk::htsjdk::samtools::{SAMUtils, util::IOUtil};
 use std::path::Path;
 
 pub const CLASS: &str = "picard.sam.CalculateReadGroupChecksum";
@@ -33,35 +28,23 @@ impl CalculateReadGroupChecksum {
                 default_path.to_str().ok_or("Non-UTF-8 file name")?
             }
         };
-        let mut inputs = vec![input];
-        inputs.extend(reference);
-        check_files(&inputs, Some(output))?;
-        let digest = SAMUtils::calculateReadGroupRecordChecksum(path, reference.map(Path::new))?;
+        IOUtil::assertFileIsWritable(output)?;
+        exceptions::assert_file_opens(input, false)?;
+        let inputs = [Some(input), reference].into_iter().flatten();
+        warn_if_replaced(inputs, output);
+        let reference = absolute_reference(reference.map(Path::new))?;
+        let digest = SAMUtils::calculateReadGroupRecordChecksum(path, reference.as_deref())?;
         // FileWriter.write(hashText) has no trailing newline or gzip wrapper.
         std::fs::write(output, &digest).map_err(|e| {
-            format!("Could not write the computed hash ({digest}) to the output file: {e}")
+            let message = format!(
+                "Could not write the computed hash ({digest}) to the output file: {output}"
+            );
+            exceptions::caused(
+                exceptions::picard_error(message),
+                exceptions::file_not_found(output, &e),
+            )
         })?;
         Ok(())
-    }
-}
-
-impl<T: Transport> Program<T> for CalculateReadGroupChecksum {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = file(clp, "INPUT")?
-            .ok_or_else(|| Fault::InvalidInput("Missing INPUT".to_string()))?
-            .to_string_lossy();
-        let output = file(clp, "OUTPUT")?.map(|x| x.to_string_lossy());
-        let reference = clp.reference_sequence.as_ref().map(|x| x.to_string_lossy());
-        Self::doWork(&input, output.as_deref(), reference.as_deref())
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
-    }
-}
-fn file<T: Transport>(clp: &mut Clp<'_, T>, name: &str) -> Result<Option<JavaString>, Fault> {
-    match arguments::field_get(clp.ch, Target::Object(clp.carrier), CLASS, name)? {
-        Value::Null => Ok(None),
-        Value::File(path) => Ok(Some(path)),
-        v => Err(Fault::Internal(format!("{name} is {v:?}"))),
     }
 }
 

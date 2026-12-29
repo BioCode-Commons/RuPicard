@@ -1,6 +1,7 @@
 //! Port of `picard/analysis/MetricAccumulationLevel.java` (owner: U-COLLECT).
 
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions;
+use rupicard_jdk::java::lang::throwable::JResult;
 
 #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -37,19 +38,19 @@ impl MetricAccumulationLevel {
             .iter()
             .copied()
             .find(|v| v.name() == name)
-            .ok_or_else(|| JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some(
-                    format!("No enum constant picard.analysis.MetricAccumulationLevel.{name}")
-                        .into(),
-                ),
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.IllegalArgumentException",
+                    format!("No enum constant picard.analysis.MetricAccumulationLevel.{name}"),
+                )
             })
     }
     pub fn value_of_nullable(name: Option<&str>) -> JResult<Self> {
-        Self::valueOf(name.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some("Name is null".into()),
-        })?)
+        Self::valueOf(
+            name.ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "Name is null")
+            })?,
+        )
     }
 }
 

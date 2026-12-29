@@ -1,6 +1,10 @@
 //! Native implementation of picard.util.AbstractInputParser.
 #![allow(non_snake_case)]
 use super::{csv_input_parser::CsvInputParser, tabbed_input_parser::TabbedInputParser};
+use crate::helpers::exceptions::{
+    bounds, caused, error, picard_error, runtime_io_of, throwable, without_message,
+};
+use rupicard_jdk::java::lang::throwable::ThrowableRef;
 use std::{fmt, io};
 pub type Fields = Vec<Option<String>>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -146,7 +150,31 @@ pub enum ParseError {
     },
     Read(String, io::Error),
     NegativeWidth(i32),
-    Open(String, String),
+    Open(ThrowableRef),
+}
+impl ParseError {
+    /// What Java throws, with its cause.
+    pub fn exception(&self) -> ThrowableRef {
+        let class = match self {
+            Self::EmptyInputs => "java.lang.IllegalArgumentException",
+            Self::AlreadyIterating => "java.lang.IllegalStateException",
+            Self::Exhausted => return without_message("java.util.NoSuchElementException").into(),
+            Self::Remove => "java.lang.UnsupportedOperationException",
+            // The store fails at the first index behind the array. The message can already name the
+            // next one.
+            Self::Wide { width, .. } => {
+                let cause = bounds(*width as i32, *width);
+                return caused(picard_error(self.to_string()), cause);
+            }
+            Self::Read(_, cause) => {
+                let cause = throwable(cause).unwrap_or_else(|| runtime_io_of(cause));
+                return caused(picard_error(self.to_string()), cause);
+            }
+            Self::NegativeWidth(_) => "java.lang.NegativeArraySizeException",
+            Self::Open(thrown) => return thrown.clone(),
+        };
+        error(class, self.to_string()).into()
+    }
 }
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -168,7 +196,7 @@ impl fmt::Display for ParseError {
             ),
             Self::Read(file, _) => write!(f, "Error reading from file {file}"),
             Self::NegativeWidth(width) => write!(f, "{width}"),
-            Self::Open(file, detail) => write!(f, "Error opening file: {file} ({detail})"),
+            Self::Open(thrown) => write!(f, "{thrown}"),
         }
     }
 }
@@ -176,7 +204,74 @@ impl std::error::Error for ParseError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Read(_, error) => Some(error),
+            Self::Open(thrown) => Some(thrown),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        helpers::uncaught::describe, picard::util::tabbed_text_file_with_header_parser::*,
+    };
+    use std::path::Path;
+
+    /// What a failed parser throws as it reaches the user.
+    fn failure(name: &str, content: Option<&str>) -> String {
+        let path = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        match content {
+            Some(content) => std::fs::write(&path, content).unwrap(),
+            None => std::fs::create_dir(&path).unwrap(),
+        }
+        let file = path.to_str().unwrap();
+        let read = |file| -> Result<(), Box<dyn std::error::Error>> {
+            let rows = TabbedTextFileWithHeaderParser::file(file)?.iterator()?;
+            while rows.hasNext()? {
+                rows.next()?.getField("a")?;
+            }
+            Ok(())
+        };
+        let text = describe(&*read(file).unwrap_err());
+        match content {
+            Some(_) => std::fs::remove_file(&path).unwrap(),
+            None => std::fs::remove_dir(&path).unwrap(),
+        }
+        text.replace(file, "FILE")
+    }
+
+    #[test]
+    fn the_errors_of_a_table_have_class_and_cause() {
+        let bounds = "java.lang.ArrayIndexOutOfBoundsException: Index 1 out of bounds for length 1";
+        let wide = |index, line| {
+            format!(
+                "picard.PicardException: Unexpected number of elements found when parsing file FILE: \
+                 {index}.  Expected a maximum of 1 elements per line:{line}\nCaused by: {bounds}"
+            )
+        };
+        assert_eq!(failure("wide", Some("a\nb\tc\n")), wide(1, "b\tc"));
+        assert_eq!(failure("wider", Some("a\nb\tc\td\n")), wide(2, "b\tc\td"));
+        let io = "java.io.IOException: Is a directory";
+        assert_eq!(
+            failure("directory", None),
+            format!(
+                "picard.PicardException: Error reading from file FILE\n\
+                 Caused by: htsjdk.samtools.util.RuntimeIOException: {io}\nCaused by: {io}"
+            )
+        );
+        assert_eq!(
+            failure("empty", Some("")),
+            "picard.PicardException: No header line found in file FILE"
+        );
+        assert_eq!(
+            failure("column", Some("b\nc\n")),
+            "java.util.NoSuchElementException: column a in FILE"
+        );
+        assert!(!Path::new("/none").exists());
+        let missing = TabbedTextFileWithHeaderParser::file("/none").err().unwrap();
+        let cause = "java.nio.file.NoSuchFileException: /none";
+        let expected =
+            format!("htsjdk.samtools.SAMException: Error opening file: /none\nCaused by: {cause}");
+        assert_eq!(describe(&missing), expected);
     }
 }

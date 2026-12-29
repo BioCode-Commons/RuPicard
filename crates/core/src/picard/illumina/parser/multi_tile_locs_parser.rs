@@ -6,24 +6,25 @@ use super::{
     illumina_data::{IlluminaData, PositionalData},
     illumina_data_type::IlluminaDataType,
     illumina_parser::IlluminaParser,
-    multi_tile_parser::{MultiTileParser, MultiTileReader, null},
+    multi_tile_parser::{MultiTileParser, MultiTileReader},
     readers::{
         abstract_illumina_position_file_reader::PositionReader, locs_file_reader::LocsFileReader,
         m_map_backed_iterator_factory::require_file,
     },
     tile_index::TileIndex,
 };
+use crate::helpers::exceptions::{Outcome, null};
 use rupicard_jdk::java::lang::throwable::JResult;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-pub type MultiTileLocsParser<'a> = MultiTileParser<'a, LocsInput>;
+pub type MultiTileLocsParser = MultiTileParser<LocsInput>;
 
 pub struct LocsInput(LocsFileReader);
 
-impl<'a> MultiTileLocsParser<'a> {
+impl MultiTileLocsParser {
     pub fn new(
-        tileIndex: Option<&'a TileIndex>,
-        requestedTiles: Option<&'a [Option<i32>]>,
+        tileIndex: Option<Arc<TileIndex>>,
+        requestedTiles: Option<&[Option<i32>]>,
         locsFile: Option<&Path>,
         lane: i32,
     ) -> JResult<Self> {
@@ -50,7 +51,7 @@ impl<'a> MultiTileLocsParser<'a> {
 impl MultiTileReader for LocsInput {
     type Data = LocsRecord;
 
-    fn readNext(parser: &mut MultiTileLocsParser<'_>) -> JResult<LocsRecord> {
+    fn readNext(parser: &mut MultiTileLocsParser) -> Outcome<LocsRecord> {
         // The reader uses the constructor's tile number for validation.
         // The anonymous result instead captures the parser's current tile.
         let tile = parser.getTileOfNextCluster()?;

@@ -15,21 +15,24 @@ use super::{
     },
 };
 use crate::{
-    helpers::hts_records::AlignmentIo, picard::cmdline::command_line_program::NativeResult,
+    helpers::{
+        exceptions,
+        hts_records::AlignmentIo,
+        lifecycle::log,
+        progress::{RecordForms, progress_logger},
+    },
+    picard::cmdline::command_line_program::NativeResult,
 };
 use ruhtsjdk::htsjdk::samtools::{
     BAMRecordCodec, DuplicateSet, DuplicateSetIterator, DuplicateSetIteratorError, SAMFileHeader,
     SAMFileWriter, SAMFileWriterImpl, SAMRecord, SAMRecordComparator, SAMRecordDuplicateComparator,
-    SAMRecordError, SAMTagValue, SamMergeError, SamReaderError, SamReaderFactoryError,
-    ScoringStrategy, SortOrder, ValidationStringency,
+    SAMRecordError, SAMTagValue, ScoringStrategy, SortOrder,
     metrics::MetricsFile,
-    util::{CloseableIterator, IOUtil, IOUtilError, SortingCollection, SortingError},
+    util::{CloseableIterator, IOUtil, ProgressLogger, SortingCollection, SortingError},
 };
-use rupicard_jdk::java::lang::throwable::JavaException;
 use std::{
-    cell::OnceCell,
     collections::{BTreeMap, HashSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 pub struct SimpleMarkDuplicatesWithMateCigar<'a> {
@@ -49,6 +52,8 @@ pub struct SimpleMarkDuplicatesWithMateCigar<'a> {
 }
 
 struct Mark<'a> {
+    progress: ProgressLogger,
+    duplicates: i32,
     header: &'a SAMFileHeader,
     writer: &'a mut dyn SAMFileWriter,
     libraries: LibraryIdGenerator,
@@ -58,11 +63,15 @@ struct Mark<'a> {
     programs: Option<BTreeMap<Option<String>, String>>,
 }
 impl Mark<'_> {
+    // Equivalence: EQP-UMI-SINGLE
     fn accept(&mut self, set: DuplicateSet) -> NativeResult<()> {
         let representative = set.getRepresentative().ok_or("Missing representative")?;
         let optical = self.track
             && SimpleMarkDuplicatesWithMateCigar::isPairedAndBothMapped(representative)?
             && representative.getFirstOfPairFlag()?;
+        // One name must be new, and the finder needs two locations.
+        // Parsing it and looking up its library still have effects.
+        let single = set.size() == 1;
         let mut names = HashSet::new();
         let mut locations = Vec::new();
         for mut record in set.intoRecords()? {
@@ -81,6 +90,7 @@ impl Mark<'_> {
                 }
                 // Even an unmapped read can retain its incoming duplicate flag.
                 if record.getDuplicateReadFlag() {
+                    self.duplicates = self.duplicates.wrapping_add(1);
                     if !record.getReadPairedFlag() || record.getMateUnmappedFlag()? {
                         m.unpaired_read_duplicates = m.unpaired_read_duplicates.wrapping_add(1);
                     } else {
@@ -90,7 +100,10 @@ impl Mark<'_> {
                 drop(row);
                 if optical
                     && SimpleMarkDuplicatesWithMateCigar::isPairedAndBothMapped(&record)?
-                    && names.insert(record.getReadName().map(str::to_owned))
+                    && {
+                        let name = record.tryGetReadName()?;
+                        single || names.insert(name.map(str::to_owned))
+                    }
                 {
                     let (neg, mate) = (
                         record.getReadNegativeStrandFlag(),
@@ -105,16 +118,17 @@ impl Mark<'_> {
                         orientation_for_optical_duplicates: orientation,
                         ..Default::default()
                     };
-                    let name = record.getReadName().ok_or(JavaException {
-                        class: "java.lang.NullPointerException",
-                        message: None,
+                    let name = record.tryGetReadName()?.ok_or_else(|| {
+                        exceptions::without_message("java.lang.NullPointerException")
                     })?;
                     if self.optical.parser.addLocationInformation(name, &mut end)?
                         && record.getReadGroup()?.is_some()
                     {
                         end.library_id = self.libraries.getLibraryId(&record)?;
                     }
-                    locations.push(end);
+                    if !single {
+                        locations.push(end);
+                    }
                 }
             }
             if !self.remove || !record.getDuplicateReadFlag() {
@@ -122,7 +136,8 @@ impl Mark<'_> {
                     let prior = record.getStringAttribute("PG")?.map(str::to_owned);
                     record.setAttribute("PG", pg.get(&prior).cloned().map(SAMTagValue::String))?;
                 }
-                self.writer.addAlignment(record)?;
+                self.progress
+                    .addAndRecord(record, |record| self.writer.addAlignment(record))?;
             }
         }
         if self.track && locations.len() > 1 {
@@ -131,6 +146,7 @@ impl Mark<'_> {
                 Some(0),
                 &self.optical,
                 &mut self.libraries,
+                &String::new,
             )?;
         }
         Ok(())
@@ -156,12 +172,10 @@ impl SimpleMarkDuplicatesWithMateCigar<'_> {
         self.run(None)
     }
 
+    // Equivalence: EQP-SORT-USERS
+    /// doWork for this class and for UmiAwareMarkDuplicatesWithMateCigar, which
+    /// in Java overrides getDuplicateSetIterator.
     pub(super) fn run(&mut self, umi: Option<UmiOptions<'_>>) -> NativeResult<i32> {
-        self.execute(umi)
-            .map_err(|error| with_exception_class(error, self.io.reference.as_deref()))
-    }
-
-    fn execute(&mut self, umi: Option<UmiOptions<'_>>) -> NativeResult<i32> {
         let mut optical = OpticalOptions {
             READ_NAME_REGEX: self.regex.map(str::to_owned),
             OPTICAL_DUPLICATE_PIXEL_DISTANCE: self.distance,
@@ -171,11 +185,12 @@ impl SimpleMarkDuplicatesWithMateCigar<'_> {
         optical.customCommandLineValidation();
         IOUtil::assertInputsAreValid(self.inputs)?;
         IOUtil::assertFileIsWritable(self.output)?;
+        self.io.refuse_input(self.inputs, self.output)?;
         IOUtil::assertFileIsWritable(self.metrics)?;
         let mut shared = Shared {
             inputs: self.inputs.to_vec(),
             reference: self.io.reference.clone(),
-            stringency: ValidationStringency::valueOf(&self.io.policy)?,
+            stringency: self.io.stringency()?,
             assume_sort_order: self.assume.map(SortOrder::valueOf).transpose()?,
             program_record_id: self.program_record_id.map(str::to_owned),
             ..Default::default()
@@ -185,10 +200,10 @@ impl SimpleMarkDuplicatesWithMateCigar<'_> {
         let header = input.header.clone();
         let mut output = header.tryClone()?;
         if output.getSortOrder() != SortOrder::coordinate {
-            return Err(Box::new(JavaException {
-                class: "picard.PicardException",
-                message: Some("This program requires inputs in coordinate SortOrder".into()),
-            }));
+            return Err(Box::new(exceptions::error(
+                "picard.PicardException",
+                "This program requires inputs in coordinate SortOrder",
+            )));
         }
         for comment in self.comments {
             output.addComment(comment);
@@ -201,6 +216,8 @@ impl SimpleMarkDuplicatesWithMateCigar<'_> {
             comparator.setScoringStrategy(ScoringStrategy::valueOf(strategy)?);
         }
         let mut mark = Mark {
+            progress: progress_logger("MarkDuplicatesWithMateCigar", 1_000_000, "Read", "records"),
+            duplicates: 0,
             header: &header,
             writer: writer.as_mut(),
             libraries: LibraryIdGenerator::new(&header),
@@ -218,7 +235,7 @@ impl SimpleMarkDuplicatesWithMateCigar<'_> {
         if let Some(max) = self.io.max_records {
             SAMFileWriterImpl::setDefaultMaxRecordsInRam(max);
         }
-        let error = OnceCell::<SAMRecordError>::new();
+        let error = Arc::new(OnceLock::<SAMRecordError>::new());
         let mut sorter;
         let sets = if self.scoring.is_some() {
             Self::getDuplicateSetIterator(input, comparator)?
@@ -227,24 +244,19 @@ impl SimpleMarkDuplicatesWithMateCigar<'_> {
             // file-order comparison reaches the Java switch on that value.
             // Keep this separate from the normal non-null RuHTSJDK path.
             let cmp = comparator.clone();
-            let failure = &error;
-            sorter = SortingCollection::newInstance(
+            sorter = SortingCollection::newFallible(
                 BAMRecordCodec::new(header.clone()),
                 move |a: &SAMRecord, b: &SAMRecord| {
-                    if failure.get().is_some() {
-                        return 0;
+                    let result = cmp.fileOrderCompare(a, b)?;
+                    if result != 0 {
+                        return Ok(result);
                     }
-                    let e = match cmp.fileOrderCompare(a, b) {
-                        Ok(0) => SAMRecordError::NullPointer(
-                            "Cannot invoke \"htsjdk.samtools.DuplicateScoringStrategy$ScoringStrategy.ordinal()\" because \"scoringStrategy\" is null".into(),
-                        ),
-                        Ok(c) => return c,
-                        Err(e) => e,
-                    };
-                    let _ = failure.set(e);
-                    0
+                    let message = "Cannot invoke \"htsjdk.samtools.DuplicateScoringStrategy$ScoringStrategy.ordinal()\" because \"scoringStrategy\" is null";
+                    Err(SAMRecordError::NullPointer(message.into()))
                 },
+                error.clone(),
                 SAMFileWriterImpl::getDefaultMaxRecordsInRam(),
+                [std::env::temp_dir()],
             )?;
             let mut records = input.iterator;
             while records.hasNext() {
@@ -273,7 +285,7 @@ impl SimpleMarkDuplicatesWithMateCigar<'_> {
             let mut sets =
                 UmiAwareMarkDuplicatesWithMateCigar::getDuplicateSetIterator(sets, opts)?;
             while sets.hasNext() {
-                mark.accept(sets.next().map_err(|e| e.as_exception())?)?;
+                mark.accept(sets.next()?)?;
             }
             sets.close();
         } else {
@@ -284,6 +296,21 @@ impl SimpleMarkDuplicatesWithMateCigar<'_> {
             sets.close();
         }
         mark.writer.close()?;
+        // Picard logs under the name of the other class here.
+        let log = log("MarkDuplicatesWithMateCigar");
+        if self.regex.is_none() {
+            log.warn([super::mark_duplicates::NO_OPTICAL_DISCOVERY]);
+        } else {
+            log.info([format!(
+                "Found {} optical duplicate clusters.",
+                mark.libraries.getNumberOfOpticalDuplicateClusters()
+            )]);
+        }
+        log.info([format!("Processed {} records", mark.progress.getCount())]);
+        log.info([format!(
+            "Marking {} records as duplicates.",
+            mark.duplicates
+        )]);
         let mut file = DuplicationMetricsFile::new();
         for h in self.headers.getHeaders() {
             file.addHeader(h.clone());
@@ -292,6 +319,7 @@ impl SimpleMarkDuplicatesWithMateCigar<'_> {
         Ok(0)
     }
 
+    // Equivalence: EQP-SORT-USERS
     pub fn getDuplicateSetIterator<'r>(
         input: SamHeaderAndIterator<'r>,
         comparator: Arc<SAMRecordDuplicateComparator>,
@@ -306,7 +334,7 @@ impl SimpleMarkDuplicatesWithMateCigar<'_> {
 }
 
 // Disk merges may encounter their first tied pair while pulling a row.
-struct CheckedMerge<'a, I>(I, &'a OnceCell<SAMRecordError>);
+struct CheckedMerge<'a, I>(I, &'a OnceLock<SAMRecordError>);
 impl<I: Iterator<Item = Result<SAMRecord, SortingError>>> Iterator for CheckedMerge<'_, I> {
     type Item = Result<SAMRecord, DuplicateSetIteratorError>;
     fn next(&mut self) -> Option<Self::Item> {
@@ -326,49 +354,4 @@ impl<I: CloseableIterator<Item = Result<SAMRecord, SortingError>>> CloseableIter
     fn close(&mut self) {
         self.0.close()
     }
-}
-
-// RuHTSJDK's Display often prints just the message. Keep the exception
-// type and the nullable message at the Picard command boundary.
-pub(super) fn with_exception_class(
-    error: Box<dyn std::error::Error>,
-    reference: Option<&std::path::Path>,
-) -> Box<dyn std::error::Error> {
-    let (class, message) = if let Some(e) = error.downcast_ref::<IOUtilError>() {
-        (e.className(), Some(e.getMessage().to_owned()))
-    } else if let Some(e) = error.downcast_ref::<DuplicateSetIteratorError>() {
-        (e.className(), e.getMessage())
-    } else if let Some(e) = error.downcast_ref::<SAMRecordError>() {
-        (e.className(), e.getMessageOrNull().map(str::to_owned))
-    } else if let Some(e) = error.downcast_ref::<SamReaderError>() {
-        (e.className(), e.getMessage())
-    } else if let Some(e) = error.downcast_ref::<ruhtsjdk::htsjdk::samtools::SAMWriterError>() {
-        (e.className(), e.getMessage())
-    } else if let Some(e) = error.downcast_ref::<SamReaderFactoryError>() {
-        // RuHTSJDK 8ff85f6 wraps a rejected FASTA extension in SAMException.
-        // The Java factory raises IllegalArgumentException at that point.
-        if matches!(
-            e,
-            SamReaderFactoryError::Reader(SamReaderError::Indexing(_))
-        ) && reference.is_some_and(|p| {
-            ruhtsjdk::htsjdk::samtools::reference::ReferenceSequenceFileFactory::getFastaExtension(
-                p,
-            )
-            .is_err()
-        }) {
-            ("java.lang.IllegalArgumentException", e.getMessage())
-        } else {
-            (e.className(), e.getMessage())
-        }
-    } else if let Some(e) = error.downcast_ref::<SamMergeError>() {
-        (e.className(), e.getMessage())
-    } else if let Some(e) = error.downcast_ref::<SortingError>() {
-        (e.className(), e.getMessage())
-    } else {
-        return error;
-    };
-    Box::new(JavaException {
-        class,
-        message: message.map(Into::into),
-    })
 }

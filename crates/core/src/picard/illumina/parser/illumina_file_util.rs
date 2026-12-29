@@ -11,40 +11,23 @@ use super::{
     },
     multi_tile_bcl_file_util::MultiTileBclFileUtil,
     multi_tile_file_util::{MultiTileFilterFileUtil, MultiTileLocsFileUtil},
-    parameterized_file_util::{FileUtil, ParameterizedFileUtil as Base, Pattern, SharedTiles},
+    parameterized_file_util::{FileUtil, ParameterizedFileUtil as Base, Pattern, TileList},
     per_tile_file_util::PerTileFileUtil,
     per_tile_or_per_run_file_util::PerTileOrPerRunFileUtil,
-    per_tile_parser::null,
     per_tile_per_cycle_file_util::PerTilePerCycleFileUtil,
-    readers::{
-        m_map_backed_iterator_factory::{absolute_path, file_path},
-        tile_metrics_out_reader::TileMetricsOutReader,
-    },
+    readers::tile_metrics_out_reader::TileMetricsOutReader,
 };
+use crate::helpers::exceptions::{self, Outcome, error, null, picard_error};
+use crate::helpers::paths::absolute_path;
 use SupportedIlluminaFormat as Format;
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{
-    cell::RefCell,
     collections::{BTreeSet, HashSet},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    rc::Rc,
 };
 
-type Shared<T> = Rc<RefCell<T>>;
-fn shared<T>(value: T) -> Shared<T> {
-    Rc::new(RefCell::new(value))
-}
-fn error(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
-}
-fn picard(message: impl Into<String>) -> JavaException {
-    error("picard.PicardException", message)
-}
 fn parent(p: &Path) -> Option<PathBuf> {
     // File.getParentFile preserves parent components such as a trailing
     // "/." in the parent path. Path::parent normalizes those components.
@@ -83,11 +66,12 @@ impl CbclUtility {
         _tiles: Option<&[Option<i32>]>,
         _cycles: Option<&[i32]>,
         _format: Option<Format>,
-    ) -> JResult<Vec<String>> {
+    ) -> Outcome<Vec<String>> {
         Err(error(
             "java.lang.UnsupportedOperationException",
             "`fakeFiles()` is not implemented for CBCLs",
-        ))
+        )
+        .into())
     }
     pub fn checkTileCount(&self) -> bool {
         false
@@ -133,16 +117,16 @@ impl DerefMut for Utility {
     }
 }
 impl Utility {
-    pub fn getTiles(&self) -> Option<SharedTiles> {
+    pub fn getTiles(&self) -> Option<TileList> {
         let list = match self {
             Self::MultiTileFilter(v) => v.getTiles(),
             Self::MultiTileLocs(v) => v.getTiles(),
             Self::MultiTileBcl(v) => v.getTiles(),
             _ => return self.deref().getTiles(),
         };
-        Some(shared(list.into_iter().map(Some).collect()))
+        Some(list.into_iter().map(Some).collect())
     }
-    pub fn setTilesForPerRunFile(&mut self, tiles: Option<SharedTiles>) -> JResult<()> {
+    pub fn setTilesForPerRunFile(&mut self, tiles: &[Option<i32>]) -> JResult<()> {
         match self {
             Self::Locs(v) => v.setTilesForPerRunFile(tiles),
             _ => {
@@ -160,7 +144,7 @@ impl Utility {
     }
     pub fn filesAvailable(&self) -> JResult<bool> {
         match self {
-            Self::Bcl(v) => v.filesAvailable(),
+            Self::Bcl(v) => Ok(v.filesAvailable()),
             Self::Cbcl(v) => v.filesAvailable(),
             Self::Locs(v) => Ok(v.filesAvailable()),
             Self::PerTile(v) => Ok(v.filesAvailable()),
@@ -189,7 +173,7 @@ impl Utility {
         tiles: Option<&[Option<i32>]>,
         cycles: Option<&[i32]>,
         format: Option<Format>,
-    ) -> JResult<Vec<String>> {
+    ) -> Outcome<Vec<String>> {
         match self {
             Self::Bcl(v) => v.fakeFiles(tiles, cycles, format),
             Self::Cbcl(v) => v.fakeFiles(tiles, cycles, format),
@@ -210,7 +194,7 @@ pub struct IlluminaFileUtil {
     intensityDir: PathBuf,
     lane: i32,
     tileMetricsOut: PathBuf,
-    utils: [Option<Shared<Utility>>; 10],
+    utils: [Option<Utility>; 10],
 }
 
 impl IlluminaFileUtil {
@@ -220,11 +204,11 @@ impl IlluminaFileUtil {
     }
     pub fn with_barcodes(base: Option<&Path>, barcodes: Option<&Path>, lane: i32) -> JResult<Self> {
         let missing = |arg| {
-            null(&format!(
+            null(format!(
                 r#"Cannot invoke "java.io.File.getParentFile()" because "{arg}" is null"#
             ))
         };
-        let basecallDir = file_path(base.ok_or_else(|| missing("basecallDir"))?);
+        let basecallDir = IOUtil::filePath(base.ok_or_else(|| missing("basecallDir"))?);
         let intensityDir = parent(&basecallDir).ok_or_else(|| missing("this.intensityDir"))?;
         let data = parent(&intensityDir).ok_or_else(|| missing("dataDir"))?;
         let laneName = Self::longLaneStr(lane);
@@ -232,7 +216,7 @@ impl IlluminaFileUtil {
             basecallLaneDir: basecallDir.join(&laneName),
             intensityLaneDir: intensityDir.join(&laneName),
             basecallDir,
-            barcodeDir: barcodes.map(file_path),
+            barcodeDir: barcodes.map(IOUtil::filePath),
             intensityDir,
             lane,
             tileMetricsOut: parent(&data)
@@ -246,33 +230,34 @@ impl IlluminaFileUtil {
         self.lane
     }
 
-    pub fn getUtil(&mut self, format: Option<Format>) -> JResult<Shared<Utility>> {
+    pub fn getUtil(&mut self, format: Option<Format>) -> Outcome<&mut Utility> {
         let format=format.ok_or_else(||null(r#"Cannot invoke "picard.illumina.parser.IlluminaFileUtil$SupportedIlluminaFormat.ordinal()" because "format" is null"#))?;
         let slot = format as usize;
-        if let Some(value) = &self.utils[slot] {
-            return Ok(value.clone());
+        if self.utils[slot].is_some() {
+            return Ok(self.utils[slot].as_mut().expect("tested before"));
         }
         let lane = self.lane;
         let base = Some(self.basecallLaneDir.as_path());
         let intensity = Some(self.intensityLaneDir.as_path());
-        let value = match format {
+        let util = match format {
             Format::Bcl => {
                 let create = |ext| {
                     PerTilePerCycleFileUtil::new(
                         Some(ext),
                         base,
-                        Some(shared(BclFileFaker::default())),
+                        Some(Box::new(BclFileFaker::default())),
                         lane,
                     )
                 };
                 let plain = create(".bcl")?;
                 let gzip = create(".bcl.gz")?;
-                match (plain.filesAvailable()?, gzip.filesAvailable()?) {
+                match (plain.filesAvailable(), gzip.filesAvailable()) {
                     (true, true) => {
-                        return Err(picard(format!(
+                        return Err(picard_error(format!(
                             "Not all BCL files in {} have the same extension!",
                             absolute_path(&self.basecallLaneDir).display()
-                        )));
+                        ))
+                        .into());
                     }
                     (false, true) => Utility::Bcl(gzip),
                     (_, false) => Utility::Bcl(plain),
@@ -292,31 +277,31 @@ impl IlluminaFileUtil {
             Format::Locs => Utility::Locs(PerTileOrPerRunFileUtil::new(
                 Some(".locs"),
                 intensity,
-                Some(shared(LocsFileFaker::default())),
+                Some(Box::new(LocsFileFaker::default())),
                 lane,
             )?),
             Format::Clocs => Utility::PerTile(PerTileFileUtil::new(
                 Some(".clocs"),
                 intensity,
-                Some(shared(ClocsFileFaker::default())),
+                Some(Box::new(ClocsFileFaker::default())),
                 lane,
             )?),
             Format::Pos => Utility::PerTile(PerTileFileUtil::new(
                 Some("_pos.txt"),
                 Some(&self.intensityDir),
-                Some(shared(PosFileFaker::default())),
+                Some(Box::new(PosFileFaker::default())),
                 lane,
             )?),
             Format::Filter => Utility::PerTile(PerTileFileUtil::new(
                 Some(".filter"),
                 base,
-                Some(shared(FilterFileFaker::default())),
+                Some(Box::new(FilterFileFaker::default())),
                 lane,
             )?),
             Format::Barcode => Utility::PerTile(PerTileFileUtil::with_skip(
                 Some("_barcode.txt"),
                 Some(self.barcodeDir.as_deref().unwrap_or(&self.basecallDir)),
-                Some(shared(BarcodeFileFaker::default())),
+                Some(Box::new(BarcodeFileFaker::default())),
                 lane,
                 false,
             )?),
@@ -328,9 +313,7 @@ impl IlluminaFileUtil {
             }
             Format::MultiTileBcl => Utility::MultiTileBcl(MultiTileBclFileUtil::new(base, lane)?),
         };
-        let entry = shared(value);
-        self.utils[slot] = Some(entry.clone());
-        Ok(entry)
+        Ok(self.utils[slot].insert(util))
     }
 
     pub fn getExpectedTiles(&self) -> JResult<Vec<i32>> {
@@ -346,38 +329,39 @@ impl IlluminaFileUtil {
         }
         Ok(tiles.into_iter().collect())
     }
-    pub fn getActualTiles(&mut self, formats: Option<&[Option<Format>]>) -> JResult<SharedTiles> {
+    pub fn getActualTiles(&mut self, formats: Option<&[Option<Format>]>) -> Outcome<TileList> {
         let formats =
-            formats.ok_or_else(|| picard("Format list provided to getTiles was null!"))?;
+            formats.ok_or_else(|| picard_error("Format list provided to getTiles was null!"))?;
         if formats.is_empty() {
-            return Err(picard(
+            return Err(picard_error(
                 "0 Formats were specified.  You need to specify at least SupportedIlluminaFormat to use getTiles",
-            ));
+            ).into());
         }
-        let mut utils = Vec::new();
+        let mut lists = Vec::new();
         // Complete construction before validation, preserving the cache
         // and any later constructor failure in the original stream order.
         for &format in formats {
-            let item = self.getUtil(format)?;
-            if item.borrow().checkTileCount() {
-                utils.push(item);
+            let util = self.getUtil(format)?;
+            if util.checkTileCount() {
+                lists.push(util.getTiles());
             }
         }
-        let Some(first) = utils.first() else {
-            return Ok(shared(Vec::new()));
+        let mut lists = lists.into_iter();
+        let Some(expected) = lists.next() else {
+            return Ok(Vec::new());
         };
-        let expected = first.borrow().getTiles().ok_or_else(|| {
+        let expected = expected.ok_or_else(|| {
             null(r#"Cannot invoke "java.util.List.size()" because "expectedTiles" is null"#)
         })?;
-        let keys = expected.borrow().iter().copied().collect::<HashSet<_>>();
-        for item in &utils {
-            let values=item.borrow().getTiles().ok_or_else(||null(r#"Cannot invoke "java.util.List.size()" because the return value of "picard.illumina.parser.ParameterizedFileUtil.getTiles()" is null"#))?;
-            let list = values.borrow();
-            if list.len() != expected.borrow().len() || !list.iter().all(|t| keys.contains(t)) {
+        let keys = expected.iter().copied().collect::<HashSet<_>>();
+        for list in lists {
+            let list=list.ok_or_else(||null(r#"Cannot invoke "java.util.List.size()" because the return value of "picard.illumina.parser.ParameterizedFileUtil.getTiles()" is null"#))?;
+            if list.len() != expected.len() || !list.iter().all(|t| keys.contains(t)) {
                 let details = self.summarizeTileCounts(Some(formats))?;
-                return Err(picard(format!(
+                return Err(picard_error(format!(
                     "Formats do not have the same number of tiles! {details}"
-                )));
+                ))
+                .into());
             }
         }
         Ok(expected)
@@ -399,7 +383,7 @@ impl IlluminaFileUtil {
             .collect::<Vec<_>>()
             .join(", "))
     }
-    pub fn summarizeTileCounts(&mut self, formats: Option<&[Option<Format>]>) -> JResult<String> {
+    pub fn summarizeTileCounts(&mut self, formats: Option<&[Option<Format>]>) -> Outcome<String> {
         let formats = formats.ok_or_else(|| {
             null(r#"Cannot invoke "java.util.List.get(int)" because "formats" is null"#)
         })?;
@@ -413,11 +397,8 @@ impl IlluminaFileUtil {
         // over every format including the same first entry.
         let mut pieces = Vec::new();
         for &format in std::iter::once(first).chain(formats) {
-            let item = self.getUtil(format)?;
-            let util = item.borrow();
-            let tiles = util.getTiles();
-            let tiles = tiles.as_ref().map(|v| v.borrow());
-            let numbers = Self::liToStr(tiles.as_ref().map(|v| v.as_slice()))?;
+            let util = self.getUtil(format)?;
+            let numbers = Self::liToStr(util.getTiles().as_deref())?;
             pieces.push(format!(
                 "{}({numbers})",
                 util.extension.as_deref().unwrap_or("null")
@@ -427,7 +408,7 @@ impl IlluminaFileUtil {
     }
     pub fn hasCbcls(base: Option<&Path>, lane: i32) -> JResult<bool> {
         let lane = Self::longLaneStr(lane);
-        let parent = base.map(file_path);
+        let parent = base.map(IOUtil::filePath);
         let path = match parent.as_deref() {
             None => PathBuf::from(&lane),
             Some(p) if p.as_os_str().is_empty() => Path::new("/").join(&lane),
@@ -439,11 +420,8 @@ impl IlluminaFileUtil {
         let mut found = false;
         for cycle in cycles {
             // A bad directory still throws after a previous match.
-            let listing =
-                Base::getFilesMatchingRegexp(Some(&cycle), Some(&files))?.ok_or(JavaException {
-                    class: "java.lang.NullPointerException",
-                    message: None,
-                })?;
+            let listing = Base::getFilesMatchingRegexp(Some(&cycle), Some(&files))?
+                .ok_or_else(|| exceptions::without_message("java.lang.NullPointerException"))?;
             found |= !listing.is_empty();
         }
         Ok(found)
@@ -461,17 +439,13 @@ mod tests {
         }
     }
     #[test]
-    fn cached_utilities_retain_list_identity() {
+    fn utilities_are_cached() {
         let mut u = IlluminaFileUtil::new(Some(Path::new(DIR)), 1).unwrap();
+        let list = vec![Some(8), Some(8), None];
         let filter = u.getUtil(Some(Format::Filter)).unwrap();
-        let list = shared(vec![Some(8), Some(8), None]);
-        filter.borrow_mut().setTiles(Some(list.clone()));
-        assert!(Rc::ptr_eq(
-            &filter,
-            &u.getUtil(Some(Format::Filter)).unwrap()
-        ));
+        filter.setTiles(Some(list.clone()));
         let actual = u.getActualTiles(Some(&[Some(Format::Filter)])).unwrap();
-        assert!(Rc::ptr_eq(&list, &actual));
+        assert_eq!(list, actual);
         assert_eq!(
             u.tileMetricsOut(),
             Path::new("sample_reads/InterOp/TileMetricsOut.bin")
@@ -481,16 +455,14 @@ mod tests {
     fn mismatch_repeats_first_format_and_preserves_caller_order() {
         let mut u = IlluminaFileUtil::new(Some(Path::new(DIR)), 1).unwrap();
         let filter = u.getUtil(Some(Format::Filter)).unwrap();
+        filter.setTiles(Some(vec![Some(5), Some(1)]));
         let pos = u.getUtil(Some(Format::Pos)).unwrap();
-        filter
-            .borrow_mut()
-            .setTiles(Some(shared(vec![Some(5), Some(1)])));
-        pos.borrow_mut().setTiles(Some(shared(vec![Some(3)])));
+        pos.setTiles(Some(vec![Some(3)]));
         let error = u
             .getActualTiles(Some(&[Some(Format::Filter), Some(Format::Pos)]))
             .unwrap_err();
         assert_eq!(
-            error.message.unwrap().to_string(),
+            error.getMessage().unwrap().to_string(),
             "Formats do not have the same number of tiles! .filter(5, 1), .filter(5, 1), _pos.txt(3)"
         );
     }
@@ -498,10 +470,10 @@ mod tests {
     fn cbcl_does_not_participate_in_tile_counts() {
         let mut u = IlluminaFileUtil::new(Some(Path::new(DIR)), 1).unwrap();
         let tiles = u.getActualTiles(Some(&[Some(Format::Cbcl)])).unwrap();
-        assert!(tiles.borrow().is_empty());
+        assert!(tiles.is_empty());
         let cbcl = u.getUtil(Some(Format::Cbcl)).unwrap();
         assert_eq!(
-            cbcl.borrow().verify(None, None).unwrap_err().class,
+            cbcl.verify(None, None).unwrap_err().class,
             "java.lang.UnsupportedOperationException"
         );
     }

@@ -1,5 +1,6 @@
 //! Port of `picard/sam/markduplicates/util/PhysicalLocationForMateCigar.java` (owner: T17).
 
+use crate::helpers::exceptions;
 use crate::picard::sam::util::{
     physical_location::PhysicalLocation, physical_location_int::PhysicalLocationInt,
 };
@@ -38,10 +39,10 @@ impl PhysicalLocationForMateCigar {
     }
 
     pub(super) fn null_record() -> JavaException {
-        JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some("Cannot invoke \"picard.sam.util.PhysicalLocation.getReadGroup()\" because \"rec\" is null".into()),
-        }
+        exceptions::error(
+            "java.lang.NullPointerException",
+            "Cannot invoke \"picard.sam.util.PhysicalLocation.getReadGroup()\" because \"rec\" is null",
+        )
     }
 
     fn fields(&self) -> (i16, i16, i16, i32, i32) {

@@ -1,7 +1,11 @@
 //! Port of `picard/util/GraphUtils.java` (owner: U-BASE).
 
-use rupicard_jdk::java::lang::{j_str::JStr, object::JavaHash};
-use std::cmp::Ordering;
+use crate::helpers::lifecycle::err_println;
+use rupicard_jdk::java::{
+    lang::{j_str::JStr, object::JavaHash},
+    util::hash_map::{JavaHashMap, JavaKey},
+};
+use std::{cmp::Ordering, sync::Once};
 
 /// Each node and its cluster number, in the iteration order of stock's map.
 pub type Clusters<'a, Node> = Vec<(&'a Node, i32)>;
@@ -123,6 +127,8 @@ pub(crate) fn find_rep_node(grouping: &mut [usize], mut node_id: usize) -> usize
 /// Only these operations need the hash and comparison semantics of the key.
 pub trait GraphKey: PartialEq {
     fn graph_hash(&self) -> i32;
+    /// `compareTo`, which `HashMap` uses among many keys with equal hash codes; `Equal` for
+    /// different keys of a class that is not `Comparable`.
     fn graph_compare(&self, other: &Self) -> Ordering;
 }
 
@@ -196,235 +202,131 @@ impl<K: GraphKey> GraphKey for Option<K> {
     }
 }
 
-/// Only the insertion and traversal rules of the JDK 17 map are needed here.
-/// The graph has already removed duplicate keys. Buckets follow putIfAbsent
-/// order, including early growth when a chain gets its ninth entry.
+/// One of several distinct keys. The index stands for `equals`, since some callers have only the
+/// hash codes of their objects.
+struct Slot<'a, K>(usize, &'a K);
+impl<K: GraphKey> JavaKey for Slot<'_, K> {
+    fn hash_code(&self) -> i32 {
+        self.1.graph_hash()
+    }
+    fn equals(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+    fn compare_to(&self, other: &Self) -> Option<Ordering> {
+        Some(self.1.graph_compare(other.1))
+    }
+}
+
+fn order<K: GraphKey>(map: &JavaHashMap<Slot<'_, K>, ()>) -> Vec<usize> {
+    if !map.order_is_determined() {
+        warn_undetermined_order();
+    }
+    map.iter().map(|(slot, _)| slot.0).collect()
+}
+
+/// Warn once per process when Picard uses object identity to break a tie.
+pub(crate) fn warn_undetermined_order() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        err_println!(
+            "WARNING\tSome entries have equal hash codes and no natural order. Picard may order \
+             them differently between runs."
+        );
+    });
+}
+
+/// The iteration order of a `HashMap` or `HashSet` after `put`, `putIfAbsent` or `add` of each of
+/// these distinct keys.
 pub(crate) fn map_order<K: GraphKey>(keys: &[K]) -> Vec<usize> {
     map_order_with_capacity(keys, 16)
 }
 
-/// Iteration order for a JDK 17 map or set created with a requested
-/// initial capacity. Callers supply distinct keys in insertion order.
+/// [`map_order`] for a map or set that was created with an initial capacity.
 pub(crate) fn map_order_with_capacity<K: GraphKey>(
     keys: &[K],
     initial_capacity: usize,
 ) -> Vec<usize> {
-    ordered_keys(keys, initial_capacity, None)
+    let capacity = i32::try_from(initial_capacity).unwrap_or(i32::MAX);
+    let mut map = JavaHashMap::with_initial_capacity(capacity).unwrap_or_default();
+    for (i, key) in keys.iter().enumerate() {
+        map.put(Slot(i, key), ());
+    }
+    order(&map)
 }
 
-/// groupingBy calls computeIfAbsent even for a previously grouped item.
-/// It prepends new list entries and checks capacity before each call.
-pub(crate) fn grouping_order(keys: &[i32], last_repeated: bool) -> Vec<usize> {
-    ordered_keys(keys, 16, Some(last_repeated))
+/// An object of which only the hash code and, if its class is `Comparable`, the order are known.
+struct Coded<'a, F> {
+    index: usize,
+    hash: i32,
+    natural: &'a F,
+}
+impl<F: Fn(usize, usize) -> Ordering> JavaKey for Coded<'_, F> {
+    fn hash_code(&self) -> i32 {
+        self.hash
+    }
+    fn equals(&self, other: &Self) -> bool {
+        self.index == other.index
+    }
+    fn compare_to(&self, other: &Self) -> Option<Ordering> {
+        Some((self.natural)(self.index, other.index))
+    }
 }
 
-fn ordered_keys<K: GraphKey>(
-    keys: &[K],
-    initial_capacity: usize,
-    grouping: Option<bool>,
+/// The iteration order of the map of `Collectors.groupingBy`, which calls `computeIfAbsent` for
+/// every element. `hashes`: the hash codes of the keys in the order of their first elements.
+/// `events`: for each element the index of its key if the key is new, else None. `natural`:
+/// `compareTo` of two keys, `Equal` if their class is not `Comparable`.
+pub(crate) fn groups_order(
+    hashes: &[i32],
+    events: impl IntoIterator<Item = Option<usize>>,
+    natural: impl Fn(usize, usize) -> Ordering,
 ) -> Vec<usize> {
-    let hashes: Vec<i32> = keys
-        .iter()
-        .map(|key| {
-            let h = key.graph_hash() as u32;
-            (h ^ (h >> 16)) as i32
-        })
-        .collect();
-    // Tree bins compare the spread hash as a signed int before comparing keys.
-    let compare = |a: usize, b: usize| {
-        hashes[a]
-            .cmp(&hashes[b])
-            .then_with(|| keys[a].graph_compare(&keys[b]))
+    let key = |index: usize| Coded {
+        index,
+        hash: hashes[index],
+        natural: &natural,
     };
-    let mut bins = Vec::new();
-    let initial_size = initial_capacity.clamp(1, 1 << 30).next_power_of_two();
-    bins.resize_with(initial_size, Bin::default);
-    for (i, &hash) in hashes.iter().enumerate() {
-        let n = bins.len();
-        let bin = &mut bins[(hash as usize) & (n - 1)];
-        let grow = if bin.tree.is_some() {
-            bin.add_to_tree(i, &compare);
-            false
-        } else {
-            let threshold = if grouping.is_some() {
-                bin.order.insert(0, i);
-                8
-            } else {
-                bin.order.push(i);
-                9
-            };
-            if bin.order.len() >= threshold && n >= 64 {
-                bin.build_tree(&compare);
-            }
-            bin.order.len() >= threshold && n < 64
-        };
-        let check_load = grouping.is_none_or(|last_repeated| i + 1 < keys.len() || last_repeated);
-        if n < (1 << 30) && (grow || (check_load && i + 1 > n * 3 / 4)) {
-            let mut next = Vec::new();
-            next.resize_with(2 * n, Bin::default);
-            for (slot, bucket) in bins.into_iter().enumerate() {
-                let Some(&first) = bucket.order.first() else {
-                    continue;
-                };
-                let bit = |k: usize| (hashes[k] as usize) & n;
-                let side = bit(first);
-                if bucket.order.iter().all(|&k| bit(k) == side) {
-                    // An unsplit tree keeps its existing links and root.
-                    next[slot + side] = bucket;
-                    continue;
-                }
-                for k in bucket.order {
-                    next[slot + bit(k)].order.push(k);
-                }
-                // A split preserves the linked order. A side with at most
-                // six entries reverts to an ordinary list.
-                if bucket.tree.is_some() {
-                    for j in [slot, slot + n] {
-                        if next[j].order.len() > 6 {
-                            next[j].build_tree(&compare);
-                        }
-                    }
-                }
-            }
-            bins = next;
-        }
+    let mut map = JavaHashMap::new();
+    for event in events {
+        map.compute_if_absent(key(event.unwrap_or(0)), |_| ());
     }
-    bins.into_iter().flat_map(|b| b.order).collect()
+    coded_order(&map)
 }
 
-#[derive(Default)]
-struct Bin {
-    order: Vec<usize>,
-    tree: Option<Box<Tree>>,
+/// The iteration order of a map or set after `put` or `add` of distinct objects.
+pub(crate) fn objects_order(
+    hashes: &[i32],
+    natural: impl Fn(usize, usize) -> Ordering,
+) -> Vec<usize> {
+    let mut map = JavaHashMap::new();
+    for (index, &hash) in hashes.iter().enumerate() {
+        let natural = &natural;
+        map.put(
+            Coded {
+                index,
+                hash,
+                natural,
+            },
+            (),
+        );
+    }
+    coded_order(&map)
 }
 
-impl Bin {
-    fn promote_root(&mut self) {
-        if let Some(tree) = &self.tree {
-            let root = tree.links[tree.root].node;
-            if let Some(at) = self.order.iter().position(|&n| n == root) {
-                self.order[..=at].rotate_right(1);
-            }
-        }
+fn coded_order<F: Fn(usize, usize) -> Ordering>(map: &JavaHashMap<Coded<'_, F>, ()>) -> Vec<usize> {
+    if !map.order_is_determined() {
+        warn_undetermined_order();
     }
-
-    fn build_tree(&mut self, compare: &impl Fn(usize, usize) -> Ordering) {
-        let mut tree = Tree {
-            root: 0,
-            links: vec![Link {
-                node: self.order[0],
-                parent: None,
-                children: [None; 2],
-                red: false,
-            }],
-        };
-        for &node in &self.order[1..] {
-            tree.insert(node, compare);
-        }
-        self.tree = Some(Box::new(tree));
-        self.promote_root();
-    }
-
-    fn add_to_tree(&mut self, node: usize, compare: &impl Fn(usize, usize) -> Ordering) {
-        if let Some(tree) = &mut self.tree {
-            // In a tree bin a new key enters the iteration chain immediately
-            // after its search parent, then the balanced root moves to front.
-            let parent = tree.insert(node, compare);
-            let at = self
-                .order
-                .iter()
-                .position(|&n| n == parent)
-                .map_or(self.order.len(), |i| i + 1);
-            self.order.insert(at, node);
-            self.promote_root();
-        }
-    }
+    map.iter().map(|(key, _)| key.index).collect()
 }
 
-// Branch indices are local to this bucket. Only Link::node indexes the graph.
-struct Tree {
-    root: usize,
-    links: Vec<Link>,
-}
-
-struct Link {
-    node: usize,
-    parent: Option<usize>,
-    children: [Option<usize>; 2],
-    red: bool,
-}
-
-impl Tree {
-    fn insert(&mut self, node: usize, compare: &impl Fn(usize, usize) -> Ordering) -> usize {
-        let mut parent = self.root;
-        loop {
-            let side = usize::from(compare(node, self.links[parent].node).is_gt());
-            if let Some(child) = self.links[parent].children[side] {
-                parent = child;
-            } else {
-                let child = self.links.len();
-                self.links.push(Link {
-                    node,
-                    parent: Some(parent),
-                    children: [None; 2],
-                    red: true,
-                });
-                self.links[parent].children[side] = Some(child);
-                self.rebalance(child);
-                return self.links[parent].node;
-            }
-        }
-    }
-
-    /// Rotate so the child on the specified side takes its parent's place.
-    fn raise(&mut self, parent: usize, child: usize, side: usize) {
-        let inner = self.links[child].children[1 - side];
-        self.links[parent].children[side] = inner;
-        if let Some(i) = inner {
-            self.links[i].parent = Some(parent);
-        }
-        let above = self.links[parent].parent;
-        self.links[child].parent = above;
-        if let Some(g) = above {
-            let branch = usize::from(self.links[g].children[1] == Some(parent));
-            self.links[g].children[branch] = Some(child);
-        } else {
-            self.root = child;
-        }
-        self.links[child].children[1 - side] = Some(parent);
-        self.links[parent].parent = Some(child);
-    }
-
-    fn rebalance(&mut self, mut child: usize) {
-        while let Some(parent) = self.links[child].parent
-            && self.links[parent].red
-        {
-            let Some(grand) = self.links[parent].parent else {
-                break;
-            };
-            let side = usize::from(self.links[grand].children[1] == Some(parent));
-            if let Some(uncle) = self.links[grand].children[1 - side]
-                && self.links[uncle].red
-            {
-                self.links[parent].red = false;
-                self.links[uncle].red = false;
-                self.links[grand].red = true;
-                child = grand;
-                continue;
-            }
-            let middle = if self.links[parent].children[side] == Some(child) {
-                parent
-            } else {
-                self.raise(parent, child, 1 - side);
-                child
-            };
-            self.links[middle].red = false;
-            self.links[grand].red = true;
-            self.raise(grand, middle, side);
-            break;
-        }
-        self.links[self.root].red = false;
-    }
+/// [`groups_order`] for integers. `last_repeated`: elements of known groups followed the last
+/// new one.
+pub(crate) fn grouping_order(keys: &[i32], last_repeated: bool) -> Vec<usize> {
+    let events = (0..keys.len())
+        .map(Some)
+        .chain(last_repeated.then_some(None));
+    groups_order(keys, events, |i, j| keys[i].cmp(&keys[j]))
 }
 
 #[cfg(test)]
@@ -453,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn the_eleventh_colliding_integer_promotes_a_tree_root() {
+    fn many_colliding_integers() {
         let mut graph = Graph::new();
         for i in 0..11 {
             graph.add_node(i * 64);
@@ -483,7 +385,7 @@ mod tests {
         assert!("\u{10000}".graph_compare("\u{e000}").is_lt());
     }
     #[test]
-    fn small_tables_use_fractional_thresholds() {
+    fn small_initial_capacities() {
         let keys = [8, 2, 4, 3];
         assert_eq!(map_order_with_capacity(&keys[..2], 0), [0, 1]);
         assert_eq!(map_order_with_capacity(&keys[..2], 1), [0, 1]);
@@ -493,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn presizing_changes_the_treeification_point() {
+    fn initial_capacity_matters_for_colliding_keys() {
         let keys: Vec<i32> = (0..9).map(|i| i * 64).collect();
         assert_eq!(
             map_order_with_capacity(&keys, 64),

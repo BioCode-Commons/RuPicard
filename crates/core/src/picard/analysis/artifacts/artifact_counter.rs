@@ -1,10 +1,15 @@
 //! Port of `picard/analysis/artifacts/ArtifactCounter.java` (owner: T13).
 
+use crate::helpers::exceptions;
+use crate::helpers::{
+    exceptions::{null, picard_error},
+    jvm_heap::reserve_words,
+};
 use ruhtsjdk::htsjdk::samtools::util::SequenceUtil;
 use std::collections::BTreeMap;
 // Native ArtifactCounter and its Java metric objects.
 use super::{
-    context_accumulator::{ContextAccumulator, DetailMap, null, padding, picard_error},
+    context_accumulator::{AlignedBases, ContextAccumulator, DetailMap, padding},
     sequencing_artifact_metrics::{
         BaitBiasDetailMetrics, BaitBiasSummaryMetrics, DetailPair, PreAdapterDetailMetrics,
         PreAdapterSummaryMetrics, SummaryPair,
@@ -55,7 +60,7 @@ pub struct ArtifactCounter {
     context_map: HashMap<String, RefContext>,
     leading_contexts: HashSet<String>,
     trailing_contexts: HashSet<String>,
-    full: ContextAccumulator,
+    pub(super) full: ContextAccumulator,
     half: ContextAccumulator,
     zero: ContextAccumulator,
     pre_adapter_summary: MetricList<PreAdapterSummaryMetrics>,
@@ -63,6 +68,11 @@ pub struct ArtifactCounter {
     bait_bias_summary: MetricList<BaitBiasSummaryMetrics>,
     bait_bias_details: MetricList<BaitBiasDetailMetrics>,
 }
+
+/// The heap that Picard needs for one context of one library. As much again is needed once, when
+/// the metrics are made. With 4^9 words Picard fails at 571 MiB for one library and at 1148 MiB for
+/// three, and this gives 550 and 1100 MiB.
+pub(super) const WORD_BYTES: f64 = 1100.0;
 
 #[allow(non_snake_case)]
 impl ArtifactCounter {
@@ -73,25 +83,9 @@ impl ArtifactCounter {
         tandem: bool,
     ) -> JResult<Self> {
         let width = size.wrapping_mul(2).wrapping_add(1);
-        // Java must materialize a list with a signed-int size.
-        if width >= 16 {
-            return Err(JavaException {
-                class: "java.lang.OutOfMemoryError",
-                message: Some(
-                    if width == i32::MAX {
-                        "Requested array size exceeds VM limit"
-                    } else {
-                        "Java heap space"
-                    }
-                    .into(),
-                ),
-            });
-        }
+        reserve_words(width, WORD_BYTES)?;
         let words = SequenceUtil::generateAllKmers(width)
-            .map_err(|e| JavaException {
-                class: e.className(),
-                message: Some(e.getMessage().into()),
-            })?
+            .map_err(|e| exceptions::error(e.className(), e.getMessage()))?
             .into_iter()
             .map(|k| String::from_utf8_lossy(&k).into_owned())
             .collect::<Vec<_>>();
@@ -169,16 +163,6 @@ impl ArtifactCounter {
     pub fn context_map(&self) -> &HashMap<String, RefContext> {
         &self.context_map
     }
-    pub fn full_context_accumulator(&self) -> &ContextAccumulator {
-        &self.full
-    }
-    pub fn half_context_accumulator(&self) -> &ContextAccumulator {
-        &self.half
-    }
-    pub fn zero_context_accumulator(&self) -> &ContextAccumulator {
-        &self.zero
-    }
-
     pub fn countRecord(
         &mut self,
         ref_context: Option<&str>,
@@ -188,9 +172,17 @@ impl ArtifactCounter {
         self.full.countRecord(ref_context, called_base, rec)
     }
 
+    pub(super) fn count_block(&mut self, block: AlignedBases<'_>, rec: &SAMRecord) -> bool {
+        self.full.count_block(block, rec)
+    }
+
     pub fn finish(&mut self) -> JResult<()> {
-        let details = self.getDetailMetrics()?;
+        // Picard makes the details first. The summaries begin with a second set of the same rows,
+        // which is gone when they are done, so this order never holds both sets. The results do not
+        // depend on each other, and what makes the details fail makes the summaries fail first with
+        // the same exception.
         let summaries = self.getSummaryMetrics()?;
+        let details = self.getDetailMetrics()?;
         let alternates = *Transition::altValues()?
             .read()
             .unwrap_or_else(|e| e.into_inner());

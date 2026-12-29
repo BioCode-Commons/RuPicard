@@ -1,8 +1,6 @@
 //! Port of `picard/annotation/LocusFunction.java` (owner: T29).
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use crate::helpers::exceptions;
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 
 #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -61,20 +59,15 @@ impl LocusFunction {
         Self::value_of_units(units.as_ref())
     }
     pub fn value_of_units(name: Option<&JStr>) -> JResult<Self> {
-        let name = name.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some("Name is null".into()),
-        })?;
+        let name = name
+            .ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Name is null"))?;
         Self::values()
             .into_iter()
             .find(|v| v.name().encode_utf16().eq(name.as_units().iter().copied()))
             .ok_or_else(|| {
                 let mut error = JStr::from("No enum constant picard.annotation.LocusFunction.");
                 error.push_jstr(name);
-                JavaException {
-                    class: "java.lang.IllegalArgumentException",
-                    message: Some(error),
-                }
+                exceptions::error("java.lang.IllegalArgumentException", error)
             })
     }
 }

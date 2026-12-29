@@ -4,10 +4,10 @@
 //! `nextGaussian` (polar method with the cached second value, using `StrictMath.log` and
 //! `StrictMath.sqrt`).
 //!
-//! Surface (B4J fix round, M3/M4): the J2 mapping rows `Random(long)`, `nextDouble()` and
+//! Surface: `Random(long)`, `nextDouble()` and
 //! `nextGaussian()`.
 //!
-//! StrictMath (lead rulings L19.1, L25.1): `StrictMath.log` and `StrictMath.sqrt` exist only as
+//! StrictMath: `StrictMath.log` and `StrictMath.sqrt` exist only as
 //! private functions of the frozen file `gaussian.rs`, which holds the whole `nextGaussian`
 //! algorithm and exports nothing but `next_gaussian` (`pub(super)`). The compiler refuses any other
 //! caller; the file's sha256 is pinned by the lead, and the verify worktree's

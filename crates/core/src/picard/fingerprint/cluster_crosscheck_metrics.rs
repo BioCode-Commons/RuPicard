@@ -4,9 +4,11 @@
 use super::{
     clustered_crosscheck_metric::ClusteredCrosscheckMetric, crosscheck_metric::CrosscheckMetric,
 };
+use crate::helpers::lifecycle::err_println;
+use crate::helpers::{exceptions, hts_batch::read_beans, uncaught::describe};
 use crate::picard::{
     cmdline::command_line_program::NativeResult,
-    metrics::multilevel_metrics::{MetricBean, metric_view},
+    metrics::multilevel_metrics::MetricBean,
     util::graph_utils::{Graph, grouping_order, map_order},
 };
 use ruhtsjdk::htsjdk::samtools::{
@@ -21,42 +23,21 @@ pub struct ClusterCrosscheckMetrics<'a> {
     pub LOD_THRESHOLD: f64,
     pub headers: MetricsFile<i32>,
 }
-fn read_error(e: io::Error) -> String {
-    let text = e.to_string();
-    if let Some(name) = text.strip_prefix("Could not locate class with name ") {
-        return format!(
-            "htsjdk.samtools.SAMException: {text}\nCaused by: java.lang.ClassNotFoundException: {name}"
-        );
-    }
-    let class = if text.starts_with("No enum constant ") {
-        "java.lang.IllegalArgumentException"
-    } else if text.starts_with("For input string:") {
-        "java.lang.NumberFormatException"
-    } else if text.starts_with("Index ") {
-        "java.lang.ArrayIndexOutOfBoundsException"
-    } else {
-        "htsjdk.samtools.SAMException"
-    };
-    format!("{class}: {text}")
-}
 impl ClusterCrosscheckMetrics<'_> {
     pub fn doWork(&mut self) -> NativeResult<i32> {
-        IOUtil::assertFileIsReadable(self.INPUT).map_err(|e| format!("{}: {e}", e.className()))?;
+        IOUtil::assertFileIsReadable(self.INPUT)?;
         if let Some(output) = self.OUTPUT {
-            IOUtil::assertFileIsWritable(output).map_err(|e| format!("{}: {e}", e.className()))?;
+            IOUtil::assertFileIsWritable(output)?;
         }
-        let mut file = MetricsFile::<i32>::withSchema(CrosscheckMetric::schema());
-        file.registerSchema(ClusteredCrosscheckMetric::schema());
         let reader = match File::open(self.INPUT) {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("{e}");
+                let error = exceptions::file_not_found(self.INPUT, &e);
+                err_println!("{}", describe(&error));
                 return Ok(1);
             }
         };
-        file.read(reader).map_err(read_error)?;
-        let input = file
-            .getMetrics()
+        let input = read_beans(reader)?
             .iter()
             .map(|row| {
                 if row.getClassName() == ClusteredCrosscheckMetric::CLASS {
@@ -67,7 +48,6 @@ impl ClusterCrosscheckMetrics<'_> {
                 }
             })
             .collect::<io::Result<Vec<_>>>()?;
-        drop(file);
         let output = self.clusterMetrics(&input)?;
         // The original calls write(File) even when OUTPUT was left null.
         output.writeFile(self.OUTPUT.ok_or("java.lang.NullPointerException")?)?;
@@ -76,7 +56,7 @@ impl ClusterCrosscheckMetrics<'_> {
     fn clusterMetrics(&self, metrics: &[CrosscheckMetric]) -> NativeResult<MetricsFile<i32>> {
         let mut graph = Graph::new();
         for m in metrics {
-            let lod=m.LOD_SCORE.as_deref().ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Double.doubleValue()" because "metric.LOD_SCORE" is null"#)?;
+            let lod=m.LOD_SCORE.as_deref().ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "java.lang.Double.doubleValue()" because "metric.LOD_SCORE" is null"#))?;
             if *lod > self.LOD_THRESHOLD {
                 graph.add_edge(
                     m.LEFT_GROUP_VALUE.as_deref(),
@@ -127,7 +107,7 @@ impl ClusterCrosscheckMetrics<'_> {
                     .map_err(|e| e.class.to_owned())?;
                 bean.CLUSTER = Some(Rc::new(id));
                 bean.CLUSTER_SIZE = Some(Rc::new(size));
-                let row = metric_view(&bean.to_metric_base()).into_owned();
+                let row = bean.to_metric_base();
                 let hash = row.hashCode();
                 let bin = lookup.entry(hash).or_default();
                 if bin

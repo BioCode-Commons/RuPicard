@@ -1,11 +1,12 @@
 //! Port of `picard/sam/SamErrorMetric/BaseErrorCalculator.java` (owner: T31).
 
 use super::read_base_stratification::ReadBaseStratification;
+use crate::helpers::exceptions::record_error;
 use ruhtsjdk::htsjdk::samtools::{
     reference::SAMLocusAndReference,
     util::{AlignmentType, RecordAndOffset, SequenceUtil},
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 
 #[allow(non_snake_case)]
 #[derive(Clone, Debug, Default)]
@@ -13,19 +14,10 @@ pub struct BaseErrorCalculator {
     pub nBases: i64,
 }
 
-/// RuHTSJDK returns the error message from getReadBase. A missing array
-/// fails before the JVM checks the offset.
 pub(super) fn read_base(at: &RecordAndOffset) -> JResult<u8> {
     at.getReadBase()
         .map(|base| base as u8)
-        .map_err(|message| JavaException {
-            class: if at.getRecord().getReadBases().is_none() {
-                "java.lang.NullPointerException"
-            } else {
-                "java.lang.ArrayIndexOutOfBoundsException"
-            },
-            message: Some(message.into()),
-        })
+        .map_err(record_error)
 }
 
 #[allow(non_snake_case)]
@@ -55,6 +47,11 @@ impl BaseErrorCalculator {
             AlignmentType::Deletion => {}
         }
         Ok(())
+    }
+
+    pub fn addCounts(base: &mut Self, other: &Self) {
+        let Self { nBases } = other;
+        base.nBases = base.nBases.wrapping_add(*nBases);
     }
 }
 

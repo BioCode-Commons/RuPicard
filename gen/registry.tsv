@@ -1,121 +1,121 @@
-AccumulateQualityYieldMetrics	util/AccumulateQualityYieldMetrics.java	Diagnostics and Quality Control	T10	native
-AccumulateVariantCallingMetrics	vcf/AccumulateVariantCallingMetrics.java	Diagnostics and Quality Control	T27	native
-AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01	native
-AddOATag	sam/AddOATag.java	Read Data Manipulation	T02	native
-AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T02	native
-BaitDesigner	util/BaitDesigner.java	Reference	T06	pending
-BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01	native
-BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04	native
-BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06	native
-BpmToNormalizationManifestCsv	arrays/illumina/BpmToNormalizationManifestCsv.java	Genotyping Arrays Manipulation	T32B	native
-BuildBamIndex	sam/BuildBamIndex.java	Read Data Manipulation	T01	native
-CalculateFingerprintMetrics	fingerprint/CalculateFingerprintMetrics.java	Diagnostics and Quality Control	T25	native
-CalculateReadGroupChecksum	sam/CalculateReadGroupChecksum.java	Diagnostics and Quality Control	S0B	native
-CheckDuplicateMarking	sam/markduplicates/CheckDuplicateMarking.java	Diagnostics and Quality Control	T17	native
-CheckFingerprint	fingerprint/CheckFingerprint.java	Diagnostics and Quality Control	T25	native
-CheckIlluminaDirectory	illumina/CheckIlluminaDirectory.java	Base Calling	T33B	native
-CheckTerminatorBlock	sam/CheckTerminatorBlock.java	Diagnostics and Quality Control	T01	native
-CleanSam	sam/CleanSam.java	Read Data Manipulation	T02	native
-ClusterCrosscheckMetrics	fingerprint/ClusterCrosscheckMetrics.java	Diagnostics and Quality Control	T07	native
-CollectAlignmentSummaryMetrics	analysis/CollectAlignmentSummaryMetrics.java	Diagnostics and Quality Control	T11	native
-CollectArraysVariantCallingMetrics	arrays/CollectArraysVariantCallingMetrics.java	Diagnostics and Quality Control	T32B	native
-CollectBaseDistributionByCycle	analysis/CollectBaseDistributionByCycle.java	Diagnostics and Quality Control	T10	native
-CollectDuplicateMetrics	sam/markduplicates/CollectDuplicateMetrics.java	Read Data Manipulation	T15	native
-CollectGcBiasMetrics	analysis/CollectGcBiasMetrics.java	Diagnostics and Quality Control	T12	native
-CollectHiSeqXPfFailMetrics	illumina/quality/CollectHiSeqXPfFailMetrics.java	Diagnostics and Quality Control	T33B	native
-CollectHsMetrics	analysis/directed/CollectHsMetrics.java	Diagnostics and Quality Control	T18	native
-CollectIlluminaBasecallingMetrics	illumina/CollectIlluminaBasecallingMetrics.java	Base Calling	T33B	native
-CollectIlluminaLaneMetrics	illumina/CollectIlluminaLaneMetrics.java	Base Calling	T33B	native
-CollectIndependentReplicateMetrics	analysis/replicates/CollectIndependentReplicateMetrics.java	Diagnostics and Quality Control	T30	native
-CollectInsertSizeMetrics	analysis/CollectInsertSizeMetrics.java	Diagnostics and Quality Control	T10	native
-CollectJumpingLibraryMetrics	analysis/CollectJumpingLibraryMetrics.java	Diagnostics and Quality Control	T30	native
-CollectMultipleMetrics	analysis/CollectMultipleMetrics.java	Diagnostics and Quality Control	T14	native
-CollectOxoGMetrics	analysis/CollectOxoGMetrics.java	Diagnostics and Quality Control	T13	native
-CollectQualityYieldMetrics	analysis/CollectQualityYieldMetrics.java	Diagnostics and Quality Control	T10	native
-CollectQualityYieldMetricsFlow	analysis/CollectQualityYieldMetricsFlow.java	Diagnostics and Quality Control	T30	native
-CollectQualityYieldMetricsSNVQ	analysis/CollectQualityYieldMetricsSNVQ.java	Diagnostics and Quality Control	T30	native
-CollectRawWgsMetrics	analysis/CollectRawWgsMetrics.java	Diagnostics and Quality Control	T19	native
-CollectRnaSeqMetrics	analysis/CollectRnaSeqMetrics.java	Diagnostics and Quality Control	T29	native
-CollectRrbsMetrics	analysis/CollectRrbsMetrics.java	Diagnostics and Quality Control	T30	native
-CollectSamErrorMetrics	sam/SamErrorMetric/CollectSamErrorMetrics.java	Diagnostics and Quality Control	T31	native
-CollectSequencingArtifactMetrics	analysis/artifacts/CollectSequencingArtifactMetrics.java	Diagnostics and Quality Control	T13	native
-CollectTargetedPcrMetrics	analysis/directed/CollectTargetedPcrMetrics.java	Diagnostics and Quality Control	T18	native
-CollectUmiPrevalenceMetrics	analysis/CollectUmiPrevalenceMetrics.java	Diagnostics and Quality Control	T30	native
-CollectVariantCallingMetrics	vcf/CollectVariantCallingMetrics.java	Diagnostics and Quality Control	T27	native
-CollectWgsMetrics	analysis/CollectWgsMetrics.java	Diagnostics and Quality Control	T19	native
-CollectWgsMetricsWithNonZeroCoverage	analysis/CollectWgsMetricsWithNonZeroCoverage.java	Diagnostics and Quality Control	T19	native
-CombineGenotypingArrayVcfs	arrays/CombineGenotypingArrayVcfs.java	Genotyping Arrays Manipulation	T32B	native
-CompareGtcFiles	arrays/illumina/CompareGtcFiles.java	Genotyping Arrays Manipulation	T32B	native
-CompareMetrics	analysis/CompareMetrics.java	Diagnostics and Quality Control	T07	native
-CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22	native
-ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Diagnostics and Quality Control	T25	native
-ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13	native
-CreateBafRegressMetricsFile	arrays/CreateBafRegressMetricsFile.java	Genotyping Arrays Manipulation	T07	native
-CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B	native
-CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06	native
-CreateVerifyIDIntensityContaminationMetricsFile	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	Genotyping Arrays Manipulation	T07	native
-CrosscheckFingerprints	fingerprint/CrosscheckFingerprints.java	Diagnostics and Quality Control	T24	native
-CrosscheckReadGroupFingerprints	fingerprint/CrosscheckReadGroupFingerprints.java	Diagnostics and Quality Control	T24	native
-DownsampleSam	sam/DownsampleSam.java	Read Data Manipulation	T03	native
-EstimateLibraryComplexity	sam/markduplicates/EstimateLibraryComplexity.java	Diagnostics and Quality Control	T16	native
-ExtractFingerprint	fingerprint/ExtractFingerprint.java	Diagnostics and Quality Control	T25	native
-ExtractIlluminaBarcodes	illumina/ExtractIlluminaBarcodes.java	Base Calling	T33C	native
-ExtractSequences	reference/ExtractSequences.java	Reference	T06	native
-FastqToSam	sam/FastqToSam.java	Read Data Manipulation	T04	native
-FifoBuffer	util/FifoBuffer.java	Other	T34	native
-FilterSamReads	sam/FilterSamReads.java	Read Data Manipulation	T03	native
-FilterVcf	vcf/filter/FilterVcf.java	Variant Filtering	T28	native
-FindMendelianViolations	vcf/MendelianViolations/FindMendelianViolations.java	Variant Evaluation and Refinement	T28	native
-FixMateInformation	sam/FixMateInformation.java	Read Data Manipulation	T03	native
-FixVcfHeader	vcf/FixVcfHeader.java	Variant Manipulation	T05	native
-GatherBamFiles	sam/GatherBamFiles.java	Read Data Manipulation	T01	native
-GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05	native
-GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26	native
-GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B	native
-IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality Control	T25	native
-IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C	native
-IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C	native
-IntervalListToBed	util/IntervalListToBed.java	Intervals Manipulation	T06	native
-IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06	native
-LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25	native
-LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06	native
-LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23	native
-MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05	native
-MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05	native
-MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15	native
-MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	native
-MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04	native
-MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Control	T10	native
-MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20	native
-MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B	native
-MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02	native
-MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05	native
-NonNFastaSize	reference/NonNFastaSize.java	Reference	T06	native
-NormalizeFasta	reference/NormalizeFasta.java	Reference	T06	native
-PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03	native
-QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10	native
-RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05	native
-ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02	native
-ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01	native
-RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03	native
-RevertSam	sam/RevertSam.java	Read Data Manipulation	T21	native
-SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01	native
-SamToFastq	sam/SamToFastq.java	Read Data Manipulation	T04	native
-SamToFastqWithTags	sam/SamToFastqWithTags.java	Read Data Manipulation	T04	native
-ScatterIntervalsByNs	util/ScatterIntervalsByNs.java	Reference	T06	native
-SetNmAndUqTags	sam/SetNmAndUqTags.java	Read Data Manipulation	T02	native
-SetNmMdAndUqTags	sam/SetNmMdAndUqTags.java	Read Data Manipulation	T02	native
-SimpleMarkDuplicatesWithMateCigar	sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	native
-SortGff	annotation/SortGff.java	Other	T34	native
-SortSam	sam/SortSam.java	Read Data Manipulation	T01	native
-SortVcf	vcf/SortVcf.java	Variant Manipulation	T05	native
-SplitSamByLibrary	sam/SplitSamByLibrary.java	Read Data Manipulation	T02	native
-SplitSamByNumberOfReads	sam/SplitSamByNumberOfReads.java	Read Data Manipulation	T02	native
-SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05	native
-UmiAwareMarkDuplicatesWithMateCigar	sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17	native
-UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05	native
-ValidateSamFile	sam/ValidateSamFile.java	Diagnostics and Quality Control	T22	native
-VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05	native
-VcfToAdpc	arrays/VcfToAdpc.java	Genotyping Arrays Manipulation	T32B	native
-VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05	native
-ViewSam	sam/ViewSam.java	Diagnostics and Quality Control	T01	native
+AccumulateQualityYieldMetrics	util/AccumulateQualityYieldMetrics.java	Diagnostics and Quality Control	T10
+AccumulateVariantCallingMetrics	vcf/AccumulateVariantCallingMetrics.java	Diagnostics and Quality Control	T27
+AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01
+AddOATag	sam/AddOATag.java	Read Data Manipulation	T02
+AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T02
+BaitDesigner	util/BaitDesigner.java	Reference	T06
+BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01
+BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04
+BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06
+BpmToNormalizationManifestCsv	arrays/illumina/BpmToNormalizationManifestCsv.java	Genotyping Arrays Manipulation	T32B
+BuildBamIndex	sam/BuildBamIndex.java	Read Data Manipulation	T01
+CalculateFingerprintMetrics	fingerprint/CalculateFingerprintMetrics.java	Diagnostics and Quality Control	T25
+CalculateReadGroupChecksum	sam/CalculateReadGroupChecksum.java	Diagnostics and Quality Control	S0B
+CheckDuplicateMarking	sam/markduplicates/CheckDuplicateMarking.java	Diagnostics and Quality Control	T17
+CheckFingerprint	fingerprint/CheckFingerprint.java	Diagnostics and Quality Control	T25
+CheckIlluminaDirectory	illumina/CheckIlluminaDirectory.java	Base Calling	T33B
+CheckTerminatorBlock	sam/CheckTerminatorBlock.java	Diagnostics and Quality Control	T01
+CleanSam	sam/CleanSam.java	Read Data Manipulation	T02
+ClusterCrosscheckMetrics	fingerprint/ClusterCrosscheckMetrics.java	Diagnostics and Quality Control	T07
+CollectAlignmentSummaryMetrics	analysis/CollectAlignmentSummaryMetrics.java	Diagnostics and Quality Control	T11
+CollectArraysVariantCallingMetrics	arrays/CollectArraysVariantCallingMetrics.java	Diagnostics and Quality Control	T32B
+CollectBaseDistributionByCycle	analysis/CollectBaseDistributionByCycle.java	Diagnostics and Quality Control	T10
+CollectDuplicateMetrics	sam/markduplicates/CollectDuplicateMetrics.java	Read Data Manipulation	T15
+CollectGcBiasMetrics	analysis/CollectGcBiasMetrics.java	Diagnostics and Quality Control	T12
+CollectHiSeqXPfFailMetrics	illumina/quality/CollectHiSeqXPfFailMetrics.java	Diagnostics and Quality Control	T33B
+CollectHsMetrics	analysis/directed/CollectHsMetrics.java	Diagnostics and Quality Control	T18
+CollectIlluminaBasecallingMetrics	illumina/CollectIlluminaBasecallingMetrics.java	Base Calling	T33B
+CollectIlluminaLaneMetrics	illumina/CollectIlluminaLaneMetrics.java	Base Calling	T33B
+CollectIndependentReplicateMetrics	analysis/replicates/CollectIndependentReplicateMetrics.java	Diagnostics and Quality Control	T30
+CollectInsertSizeMetrics	analysis/CollectInsertSizeMetrics.java	Diagnostics and Quality Control	T10
+CollectJumpingLibraryMetrics	analysis/CollectJumpingLibraryMetrics.java	Diagnostics and Quality Control	T30
+CollectMultipleMetrics	analysis/CollectMultipleMetrics.java	Diagnostics and Quality Control	T14
+CollectOxoGMetrics	analysis/CollectOxoGMetrics.java	Diagnostics and Quality Control	T13
+CollectQualityYieldMetrics	analysis/CollectQualityYieldMetrics.java	Diagnostics and Quality Control	T10
+CollectQualityYieldMetricsFlow	analysis/CollectQualityYieldMetricsFlow.java	Diagnostics and Quality Control	T30
+CollectQualityYieldMetricsSNVQ	analysis/CollectQualityYieldMetricsSNVQ.java	Diagnostics and Quality Control	T30
+CollectRawWgsMetrics	analysis/CollectRawWgsMetrics.java	Diagnostics and Quality Control	T19
+CollectRnaSeqMetrics	analysis/CollectRnaSeqMetrics.java	Diagnostics and Quality Control	T29
+CollectRrbsMetrics	analysis/CollectRrbsMetrics.java	Diagnostics and Quality Control	T30
+CollectSamErrorMetrics	sam/SamErrorMetric/CollectSamErrorMetrics.java	Diagnostics and Quality Control	T31
+CollectSequencingArtifactMetrics	analysis/artifacts/CollectSequencingArtifactMetrics.java	Diagnostics and Quality Control	T13
+CollectTargetedPcrMetrics	analysis/directed/CollectTargetedPcrMetrics.java	Diagnostics and Quality Control	T18
+CollectUmiPrevalenceMetrics	analysis/CollectUmiPrevalenceMetrics.java	Diagnostics and Quality Control	T30
+CollectVariantCallingMetrics	vcf/CollectVariantCallingMetrics.java	Diagnostics and Quality Control	T27
+CollectWgsMetrics	analysis/CollectWgsMetrics.java	Diagnostics and Quality Control	T19
+CollectWgsMetricsWithNonZeroCoverage	analysis/CollectWgsMetricsWithNonZeroCoverage.java	Diagnostics and Quality Control	T19
+CombineGenotypingArrayVcfs	arrays/CombineGenotypingArrayVcfs.java	Genotyping Arrays Manipulation	T32B
+CompareGtcFiles	arrays/illumina/CompareGtcFiles.java	Genotyping Arrays Manipulation	T32B
+CompareMetrics	analysis/CompareMetrics.java	Diagnostics and Quality Control	T07
+CompareSAMs	sam/CompareSAMs.java	Diagnostics and Quality Control	T22
+ConvertHaplotypeDatabaseToVcf	fingerprint/ConvertHaplotypeDatabaseToVcf.java	Diagnostics and Quality Control	T25
+ConvertSequencingArtifactToOxoG	analysis/artifacts/ConvertSequencingArtifactToOxoG.java	Diagnostics and Quality Control	T13
+CreateBafRegressMetricsFile	arrays/CreateBafRegressMetricsFile.java	Genotyping Arrays Manipulation	T07
+CreateExtendedIlluminaManifest	arrays/illumina/CreateExtendedIlluminaManifest.java	Genotyping Arrays Manipulation	T32B
+CreateSequenceDictionary	sam/CreateSequenceDictionary.java	Reference	T06
+CreateVerifyIDIntensityContaminationMetricsFile	arrays/CreateVerifyIDIntensityContaminationMetricsFile.java	Genotyping Arrays Manipulation	T07
+CrosscheckFingerprints	fingerprint/CrosscheckFingerprints.java	Diagnostics and Quality Control	T24
+CrosscheckReadGroupFingerprints	fingerprint/CrosscheckReadGroupFingerprints.java	Diagnostics and Quality Control	T24
+DownsampleSam	sam/DownsampleSam.java	Read Data Manipulation	T03
+EstimateLibraryComplexity	sam/markduplicates/EstimateLibraryComplexity.java	Diagnostics and Quality Control	T16
+ExtractFingerprint	fingerprint/ExtractFingerprint.java	Diagnostics and Quality Control	T25
+ExtractIlluminaBarcodes	illumina/ExtractIlluminaBarcodes.java	Base Calling	T33C
+ExtractSequences	reference/ExtractSequences.java	Reference	T06
+FastqToSam	sam/FastqToSam.java	Read Data Manipulation	T04
+FifoBuffer	util/FifoBuffer.java	Other	T34
+FilterSamReads	sam/FilterSamReads.java	Read Data Manipulation	T03
+FilterVcf	vcf/filter/FilterVcf.java	Variant Filtering	T28
+FindMendelianViolations	vcf/MendelianViolations/FindMendelianViolations.java	Variant Evaluation and Refinement	T28
+FixMateInformation	sam/FixMateInformation.java	Read Data Manipulation	T03
+FixVcfHeader	vcf/FixVcfHeader.java	Variant Manipulation	T05
+GatherBamFiles	sam/GatherBamFiles.java	Read Data Manipulation	T01
+GatherVcfs	vcf/GatherVcfs.java	Variant Manipulation	T05
+GenotypeConcordance	vcf/GenotypeConcordance.java	Variant Evaluation and Refinement	T26
+GtcToVcf	arrays/GtcToVcf.java	Genotyping Arrays Manipulation	T32B
+IdentifyContaminant	fingerprint/IdentifyContaminant.java	Diagnostics and Quality Control	T25
+IlluminaBasecallsToFastq	illumina/IlluminaBasecallsToFastq.java	Base Calling	T33C
+IlluminaBasecallsToSam	illumina/IlluminaBasecallsToSam.java	Base Calling	T33C
+IntervalListToBed	util/IntervalListToBed.java	Intervals Manipulation	T06
+IntervalListTools	util/IntervalListTools.java	Intervals Manipulation	T06
+LiftOverHaplotypeMap	fingerprint/LiftOverHaplotypeMap.java	Diagnostics and Quality Control	T25
+LiftOverIntervalList	util/LiftOverIntervalList.java	Intervals Manipulation	T06
+LiftoverVcf	vcf/LiftoverVcf.java	Variant Manipulation	T23
+MakeSitesOnlyVcf	vcf/MakeSitesOnlyVcf.java	Variant Manipulation	T05
+MakeVcfSampleNameMap	vcf/MakeVcfSampleNameMap.java	Variant Manipulation	T05
+MarkDuplicates	sam/markduplicates/MarkDuplicates.java	Read Data Manipulation	T15
+MarkDuplicatesWithMateCigar	sam/markduplicates/MarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17
+MarkIlluminaAdapters	illumina/MarkIlluminaAdapters.java	Base Calling	T04
+MeanQualityByCycle	analysis/MeanQualityByCycle.java	Diagnostics and Quality Control	T10
+MergeBamAlignment	sam/MergeBamAlignment.java	Read Data Manipulation	T20
+MergePedIntoVcf	arrays/MergePedIntoVcf.java	Genotyping Arrays Manipulation	T32B
+MergeSamFiles	sam/MergeSamFiles.java	Read Data Manipulation	T02
+MergeVcfs	vcf/MergeVcfs.java	Variant Manipulation	T05
+NonNFastaSize	reference/NonNFastaSize.java	Reference	T06
+NormalizeFasta	reference/NormalizeFasta.java	Reference	T06
+PositionBasedDownsampleSam	sam/PositionBasedDownsampleSam.java	Read Data Manipulation	T03
+QualityScoreDistribution	analysis/QualityScoreDistribution.java	Diagnostics and Quality Control	T10
+RenameSampleInVcf	vcf/RenameSampleInVcf.java	Variant Manipulation	T05
+ReorderSam	sam/ReorderSam.java	Read Data Manipulation	T02
+ReplaceSamHeader	sam/ReplaceSamHeader.java	Read Data Manipulation	T01
+RevertOriginalBaseQualitiesAndAddMateCigar	sam/RevertOriginalBaseQualitiesAndAddMateCigar.java	Read Data Manipulation	T03
+RevertSam	sam/RevertSam.java	Read Data Manipulation	T21
+SamFormatConverter	sam/SamFormatConverter.java	Read Data Manipulation	T01
+SamToFastq	sam/SamToFastq.java	Read Data Manipulation	T04
+SamToFastqWithTags	sam/SamToFastqWithTags.java	Read Data Manipulation	T04
+ScatterIntervalsByNs	util/ScatterIntervalsByNs.java	Reference	T06
+SetNmAndUqTags	sam/SetNmAndUqTags.java	Read Data Manipulation	T02
+SetNmMdAndUqTags	sam/SetNmMdAndUqTags.java	Read Data Manipulation	T02
+SimpleMarkDuplicatesWithMateCigar	sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17
+SortGff	annotation/SortGff.java	Other	T34
+SortSam	sam/SortSam.java	Read Data Manipulation	T01
+SortVcf	vcf/SortVcf.java	Variant Manipulation	T05
+SplitSamByLibrary	sam/SplitSamByLibrary.java	Read Data Manipulation	T02
+SplitSamByNumberOfReads	sam/SplitSamByNumberOfReads.java	Read Data Manipulation	T02
+SplitVcfs	vcf/SplitVcfs.java	Variant Manipulation	T05
+UmiAwareMarkDuplicatesWithMateCigar	sam/markduplicates/UmiAwareMarkDuplicatesWithMateCigar.java	Read Data Manipulation	T17
+UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Manipulation	T05
+ValidateSamFile	sam/ValidateSamFile.java	Diagnostics and Quality Control	T22
+VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05
+VcfToAdpc	arrays/VcfToAdpc.java	Genotyping Arrays Manipulation	T32B
+VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05
+ViewSam	sam/ViewSam.java	Diagnostics and Quality Control	T01

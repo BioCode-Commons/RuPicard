@@ -3,128 +3,26 @@
 use super::{
     haplotype_probabilities::{
         Base, Genotype, HaplotypeProbabilities, NUM_GENOTYPES, SharedBlock, SharedTriple,
-        equal_blocks, illegal_arg, null_arg,
+        equal_blocks,
     },
     snp::NativeSnp,
 };
-use crate::picard::util::math_util::{self as math, Log10};
-use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
+use crate::helpers::exceptions::{illegal_argument, null};
+use crate::picard::util::math_util as math;
+use rupicard_jdk::java::lang::{j_str::JStr, math as java_math, throwable::JResult};
 use std::{
     any::Any,
     cell::{Cell, RefCell},
     rc::Rc,
 };
 
-use std::sync::LazyLock;
-
-// Nonoverlapping high and low parts for range reduction. The residuals of
-// ln(2), log2(10) and log10(e) are rounded after subtracting the high part.
-#[derive(Clone, Copy)]
-struct Wide(f64, f64);
-impl Wide {
-    const ZERO: Self = Self(0., 0.);
-    const ONE: Self = Self(1., 0.);
-    const LN2: Self = Self(std::f64::consts::LN_2, 2.3190468138462996e-17);
-    const SCALE: Self = Self(std::f64::consts::LOG10_E, 1.098319650216765e-17);
-    #[inline]
-    fn parts(a: f64, b: f64) -> Self {
-        let sum = a + b;
-        let d = sum - a;
-        Self(sum, (a - (sum - d)) + (b - d))
-    }
-    #[inline]
-    fn plus(self, other: Self) -> Self {
-        let pair = Self::parts(self.0, other.0);
-        Self::parts(pair.0, (self.1 + other.1) + pair.1)
-    }
-    #[inline]
-    fn mul(self, other: Self) -> Self {
-        let p = self.0 * other.0;
-        Self::parts(
-            p,
-            self.0.mul_add(other.0, -p) + (self.0 * other.1 + self.1 * other.0),
-        )
-    }
-    #[inline]
-    fn scale(self, b: f64) -> Self {
-        let p = self.0 * b;
-        Self::parts(p, self.0.mul_add(b, -p) + self.1 * b)
-    }
-    #[inline]
-    fn div(self, b: f64) -> Self {
-        let q = self.0 / b;
-        Self::parts(q, ((-q).mul_add(b, self.0) + self.1) / b)
-    }
-    fn exp(self, terms: usize) -> Self {
-        let mut total = Self::ONE;
-        for k in (1..=terms).rev() {
-            total = Self::ONE.plus(self.mul(total).div(k as f64));
-        }
-        total
-    }
+/// `Math.log10(x)`.
+pub(super) fn probability_log10(x: f64) -> f64 {
+    java_math::log10(x)
 }
-/// Use the odd series for 2*atanh((x-1)/(x+1)) where subtraction is exact.
-/// Accurate low bits matter when the normalization is repeated per base.
-pub fn probability_log10(x: f64) -> f64 {
-    if !(0.99..=1.01).contains(&x) {
-        return Log10::get_log_value(x);
-    }
-    if x == 1.0 {
-        return 0.;
-    }
-    let den = Wide::parts(x, 1.);
-    let u = (x - 1.) / den.0;
-    let z = Wide::parts(u, ((-u).mul_add(den.0, x - 1.) - u * den.1) / den.0);
-    let z2 = z.mul(z);
-    let mut total = Wide::ZERO;
-    for k in (0..7).rev() {
-        total = Wide::ONE.div((2 * k + 1) as f64).plus(total.mul(z2));
-    }
-    z.mul(total).mul(Wide::SCALE).0 * 2.
-}
-/// Expanding 2^r around a 1/256 grid keeps the residual close to zero.
-/// Compute the grid values here, rather than embedding a platform-specific table.
-/// The general reduction scheme is described in OpenJDK 17, CPU x86:
-/// https://github.com/openjdk/jdk17u/blob/master/src/hotspot/cpu/x86/macroAssembler_x86_pow.cpp#L33-L57
-/// The grid is calculated once from ln(2). Polynomial coefficients are
-/// ln(2)^k/k! rounded to binary64, for k = 1 through 5. Powers in the
-/// subnormal and overflow regions keep the platform's special-case handling.
-pub fn probability_pow10(x: f64) -> f64 {
-    if x == 0. {
-        return 1.;
-    }
-    if !(-307.0..=307.).contains(&x) {
-        return 10.0_f64.powf(x);
-    }
-    static GRID: LazyLock<[Wide; 256]> =
-        LazyLock::new(|| std::array::from_fn(|i| Wide::LN2.scale(i as f64 / 256.).exp(28)));
-    // Retain 24 fractional bits in log2(10). This leaves room for
-    // an exact product with up to 27 significant bits of the exponent.
-    // Preserve the two reduction orders, since even a one-bit difference
-    // in the remainder may change rounding at a half-way result.
-    const HI: f64 = 3.321928083896637;
-    const LO: f64 = 1.0990725384979695e-8;
-    let large = x.abs() >= 64.;
-    let shift = if large { 27 } else { 35 };
-    let upper = f64::from_bits(x.to_bits() >> shift << shift);
-    let leading = upper * HI;
-    let tail = (x - upper) * HI;
-    let k = (leading * 256.).round_ties_even() as i32;
-    let residual = leading - f64::from(k) / 256.;
-    let r = if large {
-        residual + (tail + x * LO)
-    } else {
-        (residual + tail) + x * LO
-    };
-    let i = k.rem_euclid(256);
-    let e = k.div_euclid(256);
-    let Wide(a, b) = GRID[i as usize];
-    let r2 = r * r;
-    let linear = a * (r * std::f64::consts::LN_2) + b;
-    let quadratic = a * (r2 * (0.24022650695910072 + r * 0.05550410866482158));
-    let quartic = a * ((r2 * r2) * (0.009618129107628477 + r * 0.0013333558146428443));
-    let value = a + ((linear + quartic) + quadratic);
-    value * f64::from_bits(((e + 1023) as u64) << 52)
+/// `Math.pow(10, x)`.
+pub(super) fn probability_pow10(x: f64) -> f64 {
+    java_math::pow(10.0, x)
 }
 
 fn normalize_probability(logs: &[f64; NUM_GENOTYPES]) -> JResult<Vec<f64>> {
@@ -158,7 +56,7 @@ impl HaplotypeProbabilitiesUsingLogLikelihoods {
     }
 
     pub fn copy_of(other: Option<&Self>) -> JResult<Self> {
-        let other = other.ok_or_else(|| null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilitiesUsingLogLikelihoods.getHaplotype()" because "other" is null"#))?;
+        let other = other.ok_or_else(|| null(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilitiesUsingLogLikelihoods.getHaplotype()" because "other" is null"#))?;
         // Copy even stale caches without calling any lazy getters.
         let copy = |x: &SharedTriple| Rc::new(RefCell::new(*x.borrow()));
         Ok(Self {
@@ -172,7 +70,7 @@ impl HaplotypeProbabilitiesUsingLogLikelihoods {
     }
 
     pub fn getRepresentativeSnp(&self) -> JResult<Option<Rc<NativeSnp>>> {
-        let h = self.getHaplotype().ok_or_else(|| null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.getFirstSnp()" because the return value of "picard.fingerprint.HaplotypeProbabilitiesUsingLogLikelihoods.getHaplotype()" is null"#))?;
+        let h = self.getHaplotype().ok_or_else(|| null(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.getFirstSnp()" because the return value of "picard.fingerprint.HaplotypeProbabilitiesUsingLogLikelihoods.getHaplotype()" is null"#))?;
         Ok(h.borrow().getFirstSnp())
     }
 
@@ -199,9 +97,9 @@ impl HaplotypeProbabilitiesUsingLogLikelihoods {
         other: Option<&dyn HaplotypeProbabilities>,
     ) -> JResult<()> {
         let lhs = self.getHaplotype();
-        let other = other.ok_or_else(|| null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "other" is null"#))?;
+        let other = other.ok_or_else(|| null(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "other" is null"#))?;
         let rhs = other.getHaplotype();
-        let lhs = lhs.ok_or_else(|| null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.equals(Object)" because the return value of "picard.fingerprint.HaplotypeProbabilitiesUsingLogLikelihoods.getHaplotype()" is null"#))?;
+        let lhs = lhs.ok_or_else(|| null(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.equals(Object)" because the return value of "picard.fingerprint.HaplotypeProbabilitiesUsingLogLikelihoods.getHaplotype()" is null"#))?;
         if !equal_blocks(&lhs, rhs.as_ref())? {
             let mut msg =
                 JStr::from("Mismatched haplotypes in call to HaplotypeProbabilities.merge(): ");
@@ -212,10 +110,10 @@ impl HaplotypeProbabilitiesUsingLogLikelihoods {
             } else {
                 msg.push_str("null");
             }
-            return Err(illegal_arg(msg));
+            return Err(illegal_argument(msg));
         }
         if !other.is_log_model() {
-            return Err(illegal_arg(format!(
+            return Err(illegal_argument(format!(
                 "Can only merge HaplotypeProbabilities of same class. Found class picard.fingerprint.{class} and class picard.fingerprint.{}",
                 other.model_class()
             )));
@@ -274,10 +172,9 @@ impl HaplotypeProbabilitiesUsingLogLikelihoods {
         ll: Option<&[f64]>,
         before_shift: impl FnOnce() -> JResult<()>,
     ) -> JResult<()> {
-        let ll =
-            ll.ok_or_else(|| null_arg(r#"Cannot read the array length because "ll" is null"#))?;
+        let ll = ll.ok_or_else(|| null(r#"Cannot read the array length because "ll" is null"#))?;
         if ll.len() != NUM_GENOTYPES {
-            return Err(illegal_arg(format!(
+            return Err(illegal_argument(format!(
                 "logLikelihood must have length {NUM_GENOTYPES}, found {}",
                 ll.len()
             )));
@@ -392,6 +289,24 @@ impl<T: LogModel> HaplotypeProbabilities for T {
     }
 }
 
+#[cfg(test)]
+impl HaplotypeProbabilitiesUsingLogLikelihoods {
+    /// All fields but the block, once the values that depend on the logarithms are there
+    pub(super) fn state(&self) -> String {
+        let updated = self.updateDependentValues().is_ok();
+        let Self {
+            inner: _,
+            loglikelihoods,
+            likelihoodsNeedUpdating,
+            likelihoods,
+            posteriorProbabilities,
+            shiftedLogPosteriors,
+        } = self;
+        format!(
+            "{updated} {loglikelihoods:?} {likelihoodsNeedUpdating:?} {likelihoods:?} {posteriorProbabilities:?} {shiftedLogPosteriors:?}"
+        )
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

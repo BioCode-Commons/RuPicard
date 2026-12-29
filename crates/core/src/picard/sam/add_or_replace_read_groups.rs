@@ -1,16 +1,15 @@
 //! Port of `picard/sam/AddOrReplaceReadGroups.java` (owner: T02).
 
-use crate::helpers::hts_records::{self as hts, AlignmentIo};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program};
-use ruhtsjdk::htsjdk::samtools::{
-    SAMReadGroupRecord, SAMTag, SAMTagValue, SamReader, SortOrder, util::Iso8601Date,
+use crate::helpers::{
+    hts_records::AlignmentIo,
+    lifecycle::log,
+    progress::{RecordForms, progress_logger},
 };
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
+use crate::picard::cmdline::command_line_program::NativeResult;
+use ruhtsjdk::htsjdk::samtools::util::Iso8601Date;
+use ruhtsjdk::htsjdk::samtools::{SAMReadGroupRecord, SAMTag, SAMTagValue, SamReader, SortOrder};
 use std::collections::BTreeMap;
 
-const CLASS: &str = "picard.sam.AddOrReplaceReadGroups";
 const STRING_TAGS: [&str; 11] = [
     "RGID", "RGLB", "RGPL", "RGPU", "RGSM", "RGCN", "RGDS", "RGKS", "RGFO", "RGPG", "RGPM",
 ];
@@ -26,7 +25,7 @@ impl AddOrReplaceReadGroups {
             return None;
         }
         Some(format!(
-            "The values of tags in a SAM header must adhere to the regular expression '^[ -~]+$', but the value provided for {name}, '{value}', doesn't."
+            "The values of tags in a SAM header must adhere to the regular expression '^[ -~]+$',but the value provided for {name}, '{value}', doesn't."
         ))
     }
 
@@ -37,28 +36,21 @@ impl AddOrReplaceReadGroups {
             .collect()
     }
 
+    /// `path` is the local file that `input` names. HTSJDK reads a URL in its own way.
     pub fn doWork(
         input: &str,
+        path: &str,
         output: &str,
         tags: &BTreeMap<String, String>,
         io: &AlignmentIo,
     ) -> NativeResult<()> {
         let tag = |key: &str| tags.get(key).map(String::as_str);
-        for name in ["RGLB", "RGPL", "RGPU", "RGSM"] {
-            if tag(name).is_none() {
-                return Err(format!("Missing required {name}").into());
-            }
-        }
-        let errors = Self::customCommandLineValidation(tags);
-        if !errors.is_empty() {
-            return Err(errors.join("\n").into());
-        }
         let order = tag("SORT_ORDER").map(SortOrder::valueOf).transpose()?;
         let date = tag("RGDT").map(Iso8601Date::new).transpose()?;
         let size = tag("RGPI").map(str::parse::<i32>).transpose()?;
-        io.check_conversion(input, output)?;
-        let mut reader = io.reader(input)?;
-        let id = tag("RGID").unwrap_or("1");
+        io.check(path, output)?;
+        let mut reader = io.reader_of(input)?;
+        let id = tag("RGID").unwrap_or("null");
         let mut group = SAMReadGroupRecord::new(id);
         group.setLibrary(tag("RGLB"));
         group.setPlatform(tag("RGPL"));
@@ -72,6 +64,14 @@ impl AddOrReplaceReadGroups {
         group.setPlatformModel(tag("RGPM"));
         group.setKeySequence(tag("RGKS"));
         group.setFlowOrder(tag("RGFO"));
+        log("AddOrReplaceReadGroups").infoLazy(|| {
+            format!(
+                "Created read-group ID={id} PL={} LB={} SM={}\n",
+                tag("RGPL").unwrap_or("null"),
+                tag("RGLB").unwrap_or("null"),
+                tag("RGSM").unwrap_or("null")
+            )
+        });
         let original = reader.getFileHeader().ok_or("Missing SAM header")?;
         let mut header = original.tryClone()?;
         header.setReadGroups([group]);
@@ -80,10 +80,14 @@ impl AddOrReplaceReadGroups {
         }
         let presorted = header.getSortOrder() == original.getSortOrder();
         let mut writer = io.writer(header, presorted, output)?;
+        let mut progress =
+            progress_logger("AddOrReplaceReadGroups", 1_000_000, "Processed", "records");
         for record in reader.iterator()? {
             let mut read = record?;
-            read.setAttribute(SAMTag::RG, SAMTagValue::String(id.to_owned()))?;
-            writer.addAlignment(read)?;
+            // A null attribute is removed.
+            let value = tag("RGID").map(|id| SAMTagValue::String(id.to_owned()));
+            read.setAttribute(SAMTag::RG, value)?;
+            progress.addAndRecord(read, |r| writer.addAlignment(r))?;
         }
         let _ = reader.close();
         writer.close()?;
@@ -104,51 +108,5 @@ fn read_group_validates_printable_ascii_in_picard_order() {
     assert_eq!(errors.len(), 3);
     for (msg, tag) in errors.iter().zip(["RGLB", "RGPL", "RGPM"]) {
         assert!(msg.contains(tag));
-    }
-}
-
-fn text<T: Transport>(clp: &mut Clp<'_, T>, key: &str) -> Result<Option<String>, Fault> {
-    match hts::field(clp, CLASS, key)? {
-        Value::Null => Ok(None),
-        Value::Str(s) => s
-            .to_string_exact()
-            .map(Some)
-            .ok_or_else(|| Fault::Internal(format!("invalid {key}"))),
-        _ => Err(Fault::Internal(format!("expected String for {key}"))),
-    }
-}
-
-fn legacy_tags<T: Transport>(clp: &mut Clp<'_, T>) -> Result<BTreeMap<String, String>, Fault> {
-    let mut tags = BTreeMap::new();
-    for key in STRING_TAGS {
-        if let Some(v) = text(clp, key)? {
-            tags.insert(key.to_owned(), v);
-        }
-    }
-    Ok(tags)
-}
-impl<T: Transport> Program<T> for AddOrReplaceReadGroups {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        let errors = Self::customCommandLineValidation(&legacy_tags(clp)?);
-        Ok((!errors.is_empty()).then(|| errors.iter().map(|s| Some(JavaString::of(s))).collect()))
-    }
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input =
-            text(clp, "INPUT")?.ok_or_else(|| Fault::InvalidInput("missing INPUT".into()))?;
-        let output = hts::file(clp, CLASS, "OUTPUT")?;
-        let mut tags = legacy_tags(clp)?;
-        if let Value::Int(n) = hts::field(clp, CLASS, "RGPI")? {
-            tags.insert("RGPI".into(), n.to_string());
-        }
-        if let Value::Enum { name, .. } = hts::field(clp, CLASS, "SORT_ORDER")? {
-            tags.insert("SORT_ORDER".into(), name.to_string_lossy());
-        }
-        let io = AlignmentIo::from_clp(clp)?;
-        Self::doWork(&input, &output, &tags, &io)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
     }
 }

@@ -1,6 +1,7 @@
 //! Port of picard.arrays.ZCallPedFile.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use std::{collections::HashMap, path::Path};
@@ -25,9 +26,11 @@ impl ZCallPedFile {
         let ped_file = ped_file.as_ref();
         // Both File overloads use FileInputStream even for a .gz filename.
         if IOUtil::slurpLinesFile(ped_file)?.len() > 1 {
-            return Err(
-                "picard.PicardException: Only single-sample .ped files are supported.".into(),
-            );
+            return Err(exceptions::error(
+                "picard.PicardException",
+                "Only single-sample .ped files are supported.",
+            )
+            .into());
         }
         let contents = IOUtil::slurpFile(ped_file)?;
         let fields = split(&contents, false);
@@ -39,7 +42,11 @@ impl ZCallPedFile {
             for n in [index, index.wrapping_add(1)] {
                 let allele = at(&fields, n)?;
                 if allele.encode_utf16().count() != 1 {
-                    return Err("picard.PicardException: Malformed file: each allele should be a single character.".into());
+                    return Err(exceptions::error(
+                        "picard.PicardException",
+                        "Malformed file: each allele should be a single character.",
+                    )
+                    .into());
                 }
                 pair.push_str(allele);
             }
@@ -65,9 +72,9 @@ pub(super) fn split(text: &str, tabs_only: bool) -> Vec<&str> {
 
 pub(super) fn at<'a>(fields: &[&'a str], index: i32) -> NativeResult<&'a str> {
     fields.get(index as usize).copied().ok_or_else(|| {
-        format!(
-            "java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}",
-            fields.len()
+        exceptions::error(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!("Index {index} out of bounds for length {}", fields.len()),
         )
         .into()
     })

@@ -2,7 +2,11 @@
 // Copyright (c) 2012 The Broad Institute. See licenses/picard-LICENSE.txt.
 
 use super::read_structure::{ReadStructure, SharedInts, SharedRanges, Substructure};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::{
+    exceptions::{bounds, error},
+    jvm_heap,
+};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::any::Any;
 
 #[derive(Debug)]
@@ -38,31 +42,14 @@ impl TwoDIndex {
     }
 }
 
-fn exception(class: &'static str, message: impl Into<String>) -> JavaException {
-    let message: String = message.into();
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
-
-fn out_of_bounds(index: i32, length: usize) -> JavaException {
-    exception(
-        "java.lang.ArrayIndexOutOfBoundsException",
-        format!("Index {index} out of bounds for length {length}"),
-    )
-}
-
 impl OutputMapping {
     pub fn new(read_structure: Option<&ReadStructure>) -> JResult<Self> {
         let read_structure = read_structure.ok_or_else(|| {
-            exception(
+            error(
                 "java.lang.NullPointerException",
                 r#"Cannot read field "nonSkips" because "readStructure" is null"#,
             )
         })?;
-        // The substructure retains the original array handles. Both the lookup
-        // table and the structure without skips are snapshots taken in this order.
         let output_substructure = read_structure.non_skips.clone();
         let cycle_to_output_index = Self::make_cycle_to_output_index_array(read_structure)?;
         let output_read_structure = output_substructure.to_read_structure()?;
@@ -107,7 +94,7 @@ impl OutputMapping {
             .ok()
             .and_then(|i| self.cycle_to_output_index.get(i))
             .map(Option::as_ref)
-            .ok_or_else(|| out_of_bounds(cycle, self.cycle_to_output_index.len()))
+            .ok_or_else(|| bounds(cycle, self.cycle_to_output_index.len()))
     }
 
     fn make_cycle_to_output_index_array(
@@ -116,22 +103,23 @@ impl OutputMapping {
         let total_cycles = read_structure.total_cycles;
         let size = total_cycles.wrapping_add(1);
         let len = usize::try_from(size)
-            .map_err(|_| exception("java.lang.NegativeArraySizeException", size.to_string()))?;
+            .map_err(|_| error("java.lang.NegativeArraySizeException", size.to_string()))?;
         if size >= i32::MAX - 1 {
-            return Err(exception(
+            return Err(error(
                 "java.lang.OutOfMemoryError",
                 "Requested array size exceeds VM limit",
             ));
         }
+        // Java keeps references of 4 bytes.
+        jvm_heap::reserve(size, 4)?;
         let mut table = Vec::new();
         table
             .try_reserve_exact(len)
-            .map_err(|_| exception("java.lang.OutOfMemoryError", "Java heap space"))?;
+            .map_err(|_| error("java.lang.OutOfMemoryError", "Java heap space"))?;
         table.resize(len, None);
 
         let cycles = read_structure.non_skips.get_cycles()?;
         let lengths = read_structure.non_skips.get_descriptor_lengths();
-        let lengths = lengths.borrow();
         let mut output_cycle_index = 0;
         let mut major = 0;
         let mut minor = 0_i32;
@@ -142,9 +130,7 @@ impl OutputMapping {
             if cycles[output_cycle_index] == cycle as i32 {
                 let length = lengths
                     .get(major)
-                    .ok_or_else(|| out_of_bounds(major as i32, lengths.len()))?;
-                // Picard advances by exactly one descriptor, even if a caller
-                // has since modified several entries of the shared lengths array.
+                    .ok_or_else(|| bounds(major as i32, lengths.len()))?;
                 if minor >= *length {
                     minor = 0;
                     major += 1;
@@ -161,7 +147,7 @@ impl OutputMapping {
                 .map(i32::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!(
                     "Error in read structure outputCycles ({values}) and total cycles ({total_cycles}) OutputCycleIndex({output_cycle_index})"

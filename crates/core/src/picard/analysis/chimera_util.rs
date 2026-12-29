@@ -1,8 +1,7 @@
 //! Port of `picard/analysis/ChimeraUtil.java` (owner: U-SAMUTIL).
 
-use ruhtsjdk::htsjdk::samtools::{
-    PairOrientation, SAMRecord, SAMRecordError, SamPairError, SamPairUtil,
-};
+use crate::helpers::exceptions::{null, record_error};
+use ruhtsjdk::htsjdk::samtools::{PairOrientation, SAMRecord, SAMTag, SamPairError, SamPairUtil};
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{
     collections::BTreeSet,
@@ -20,24 +19,8 @@ pub static DEFAULT_EXPECTED_ORIENTATIONS: LazyLock<RwLock<Option<OrientationSet>
 
 pub struct ChimeraUtil;
 
-fn null_pointer(message: &'static str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
-
 fn null_read() -> JavaException {
-    null_pointer(
-        r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadPairedFlag()" because "rec" is null"#,
-    )
-}
-
-fn record_error(error: SAMRecordError) -> JavaException {
-    JavaException {
-        class: error.className(),
-        message: error.getMessageOrNull().map(Into::into),
-    }
+    null(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadPairedFlag()" because "rec" is null"#)
 }
 
 fn pair_error(error: SamPairError) -> JavaException {
@@ -53,7 +36,7 @@ fn pair_error(error: SamPairError) -> JavaException {
 fn has_sa(record: &SAMRecord) -> JResult<bool> {
     // getAttribute accepts all SAM types, including an empty string and zero.
     Ok(record
-        .getAttribute("SA")
+        .getAttribute(SAMTag::SA)
         .map_err(|e| record_error(e.into()))?
         .is_some())
 }
@@ -93,7 +76,7 @@ impl ChimeraUtil {
         }
         let reference = r1.getReferenceIndex().map_err(record_error)?;
         let r2 = r2.ok_or_else(|| {
-            null_pointer(
+            null(
                 r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReferenceIndex()" because "r2" is null"#,
             )
         })?;
@@ -114,7 +97,7 @@ impl ChimeraUtil {
         expected_orientations: Option<&OrientationSet>,
     ) -> JResult<bool> {
         let rec = rec.ok_or_else(|| {
-            null_pointer(
+            null(
                 r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadNegativeStrandFlag()" because "record" is null"#,
             )
         })?;
@@ -122,7 +105,7 @@ impl ChimeraUtil {
         // check. A bad MC tag can therefore be the first failure.
         let orientation = SamPairUtil::getPairOrientation(rec).map_err(pair_error)?;
         let expected = expected_orientations.ok_or_else(|| {
-            null_pointer(
+            null(
                 r#"Cannot invoke "java.util.Set.contains(Object)" because "expectedOrientations" is null"#,
             )
         })?;

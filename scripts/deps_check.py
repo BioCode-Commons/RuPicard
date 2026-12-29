@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dependency gate (D-SCOPE): `vt deps check`.
+"""Dependency gate: `scripts/vt deps check`.
 
   scripts/deps_check.py [check]
 
@@ -10,9 +10,11 @@ It runs, offline and without touching the lock file,
   cargo metadata --locked --offline --all-features --format-version 1
   cargo tree --locked --offline --all-features -e all --target all
                                                       (and per-kind views)
-and fails when (the sole exception is the exact private L468 graph below):
+and fails when one of these holds. The pinned revision of the RuHTSJDK repository (packages ruhtsjdk
+and java-behavior) and the packages below it are the only exception. They must match the graph in RU_CRATES exactly.
   - any crate name, dependency name or alias, library name or `links` value
-    contains a denylisted token (absolute: the allowlist cannot override it);
+    contains a denylisted token. The allowlist cannot override it. The approved
+    members are exempt: third_party/HTSJDK and third_party/zlib are our own ports;
   - a workspace member or path package is not one of the approved members in
     layout/members.tsv (package name and canonical manifest path);
   - a package comes from git, a path outside the approved members, or any
@@ -32,8 +34,8 @@ and fails when (the sole exception is the exact private L468 graph below):
     the repository, a toolchain other than the pinned one (this runs before
     the first cargo call; cargo itself then runs under env -i);
   - a workspace member declares a feature other than `default`, a non-empty
-    `default`, or an optional dependency (an implicit feature): lead ruling
-    L14, so the default and all-features builds are every configuration;
+    `default`, or an optional dependency (an implicit feature). So the default
+    and all-features builds are every configuration;
   - an approved member does not inherit the workspace lints with
     unsafe_code = "forbid", or is not edition 2024 (so no `extern` block can
     link a native library).
@@ -64,9 +66,9 @@ MEMBERS = "layout/members.tsv"
 MIN_REASON = 10
 KINDS = ("normal", "build", "dev")
 
-# Hard denylist (lead decision, 2026-12-15). A crate is denied when its whole
-# name or any of its '-'/'_'-separated tokens is in DENY_TOKENS, or its name is
-# in DENY_EXACT. Compared lower-case.
+# Hard denylist. A crate is denied when its whole name or any of its '-'/'_'-separated
+# tokens is in DENY_TOKENS, or its name is in DENY_EXACT. Compared lower-case.
+# Approved members are not looked up here.
 DENY_TOKENS = frozenset("""
 sam bam cram vcf bcf bgzf bgzip fasta fastq fai tabix tribble htsjdk hts htslib noodles bio picard gatk
 twobit bigwig
@@ -369,7 +371,7 @@ def load_allowlist(path):
 
 
 def load_native_libs(path):
-    """[[native_lib]] entries: native libraries the lead approved beyond the
+    """[[native_lib]] entries: native libraries approved beyond the
     base list of scripts/build_check.py (name, reason). Returns (names, errors)."""
     names, _, errs = load_native_entries(path)
     return names, errs
@@ -378,7 +380,7 @@ def load_native_libs(path):
 def load_native_entries(path):
     """[[native_lib]] entries with their optional `search` directory: an
     absolute, canonical directory that build scripts may pass to rustc as
-    `-L native=<dir>` (S0A's JVM library directory). Only the native= kind
+    `-L native=<dir>`. Only the native= kind
     is accepted there (scripts/build_check.py). Returns (names, dirs, errors)."""
     try:
         with open(path, "rb") as f:
@@ -472,7 +474,7 @@ DEP_TABLES = ("dependencies", "build-dependencies", "dev-dependencies", "build_d
 
 
 def feature_errors(p, mdata):
-    """Lead ruling L14: a workspace crate declares no Cargo feature other than
+    """A workspace crate declares no Cargo feature other than
     `default`, and `default` enables nothing (there is nothing for it to
     enable). An optional dependency creates an implicit feature, so it is
     refused too. With no feature subsets, the default and all-features
@@ -480,7 +482,7 @@ def feature_errors(p, mdata):
     Reads both what cargo reports (p, from cargo metadata) and the member's
     own manifest (mdata)."""
     name = p["name"]
-    rule = "workspace crates may declare no features other than `default` (L14)"
+    rule = "workspace crates may declare no features other than `default`"
     feats = dict(mdata.get("features") or {}) if isinstance(mdata.get("features"), dict) else {}
     for k, v in (p.get("features") or {}).items():
         feats.setdefault(k, v)
@@ -668,11 +670,17 @@ def target_errors(p, member_dir, real_root, scripts_allow, layout_rows, seen_scr
 
 # ----------------------------------------------------------------------------- check
 
-# L468. This is a closed subgraph, not another registry allowlist. Keep all
-# identities in the pinned checker, including the build-only dependencies.
-RU_REV = "426f75a449f6fe4b7d99fc71d44314b6c2620665"
+# RuHTSJDK and everything below it. This is a closed graph, not another registry
+# allowlist. Keep all identities here, including the build-only dependencies.
+RU_REV = "d9abc269bdf15b56344f84e72a1a748fb6935f94"
 RU_GIT = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=" + RU_REV
 RU_SOURCE = RU_GIT + "#" + RU_REV
+# The packages of that repository, with the members that declare them. java-behavior is a leaf
+# which the library and rupicard-jdk share.
+RU_USERS = {
+    "ruhtsjdk": ("rupicard-core", "crates/core/Cargo.toml"),
+    "java-behavior": ("rupicard-jdk", "third_party/JDK/Cargo.toml"),
+}
 RU_CRATES = {
     ("aligned-vec", "0.6.4"): "dc890384c8602f339876ded803c97ad529f3842aba97f6392b3dba0dd171769b",
     ("allocator-api2", "0.2.22"): "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014",
@@ -790,7 +798,6 @@ RU_CRATES = {
     ("powerfmt", "0.2.1"): "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958",
     ("proc-macro-crate", "3.5.0"): "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f",
     ("proc-macro2", "1.0.107"): "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9",
-    ("pxfm", "0.1.30"): "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea",
     ("quote", "1.0.47"): "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001",
     ("r-efi", "7.2.0"): "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4",
     ("rand", "0.10.5"): "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7",
@@ -915,38 +922,76 @@ def xml_overlap(pkgs, nodes, members, core, private, overlap):
             and nodes[x]["deps"] == [edge] and shared == [(x, edge)])
 
 
+def rustix_overlap(pkgs, nodes, members, core, rid, private):
+    """The packages that core -> rustix shares with the pinned graph: rustix and what is
+    below it. The edge must be core's only one into that part, with the one feature that
+    core needs. None if there is no such edge, an empty set if it is not as approved."""
+    decl = [(i, d) for i in members for d in pkgs[i]["dependencies"] if d["name"] == "rustix"]
+    if not decl:
+        return None
+    ids = [i for i, p in pkgs.items() if p["name"] == "rustix"]
+    if len(decl) != 1 or decl[0][0] != core or len(ids) != 1 or ids[0] not in private:
+        return set()
+    x, d = ids[0], decl[0][1]
+    if (d["source"] != CRATES_IO or d["req"] != "=1.1.6" or d["kind"] is not None
+            or d.get("rename") or d.get("target") or d["optional"] or d["features"] != ["process"]
+            or not d["uses_default_features"]
+            or (pkgs[x]["version"], pkgs[x]["source"]) != ("1.1.6", CRATES_IO)
+            or set(nodes[x].get("features", [])) != {"alloc", "default", "fs", "process", "std"}):
+        return set()
+    shared, todo = set(), [x]
+    while todo:
+        i = todo.pop()
+        if i not in shared:
+            shared.add(i)
+            todo.extend(e["pkg"] for e in nodes[i]["deps"])
+    edge = {"name": "rustix", "pkg": x, "dep_kinds": [{"kind": None, "target": None}]}
+    incoming = [(i, e) for i, n in nodes.items() for e in n["deps"] if e["pkg"] == x]
+    outside = [(i, e) for i, n in nodes.items() if i not in private for e in n["deps"] if e["pkg"] in shared]
+    if sorted(i for i, _ in incoming) != sorted([core, rid]) or any(e != edge for _, e in incoming):
+        return set()
+    return shared if outside == [(core, edge)] else set()
+
+
 def ruhtsjdk_closure(root, pkgs, nodes, members, lock):
-    """Only core's unaliased, unconditional normal edge may introduce this graph."""
+    """Only the unaliased, unconditional normal edges of RU_USERS may introduce this graph."""
     git = [i for i, p in pkgs.items() if (p.get("source") or "").startswith("git+")]
     if not git:
         return set(), []
-    if len(git) != 1:
-        return set(), ["expected only one git package"]
-    rid = git[0]
-    p = pkgs[rid]
-    if (p["name"], p["version"], p["source"]) != ("ruhtsjdk", "0.1.0", RU_SOURCE):
+    identities = sorted((name, "0.1.0", RU_SOURCE) for name in RU_USERS)
+    if sorted((pkgs[i]["name"], pkgs[i]["version"], pkgs[i]["source"]) for i in git) != identities:
         return set(), ["unexpected RuHTSJDK repository, revision or package"]
-    expected = ("ruhtsjdk", "0.1.0", RU_SOURCE)
-    if [k for k in lock if (k[2] or "").startswith("git+")] != [expected]:
+    if sorted(k for k in lock if (k[2] or "").startswith("git+")) != identities:
         return set(), ["unexpected git lock entry"]
-    cores = [i for i in members if pkgs[i]["name"] == "rupicard-core" and
-             pkgs[i]["manifest_path"] == os.path.join(root, "crates/core/Cargo.toml")]
-    if len(cores) != 1:
-        return set(), ["missing core member for RuHTSJDK"]
-    core = cores[0]
+    ids = {pkgs[i]["name"]: i for i in git}
+    users = {}
+    for name, (member, manifest) in RU_USERS.items():
+        found = [i for i in members if pkgs[i]["name"] == member and
+                 pkgs[i]["manifest_path"] == os.path.join(root, manifest)]
+        if len(found) != 1:
+            return set(), ["missing member %s for RuHTSJDK" % member]
+        users[name] = found[0]
     decl = [(i, d) for i in members for d in pkgs[i]["dependencies"]
             if (d.get("source") or "").startswith("git+")]
-    if len(decl) != 1 or decl[0][0] != core:
-        return set(), ["git declaration outside core or missing"]
-    d = decl[0][1]
-    if (d["name"] != "ruhtsjdk" or d["source"] != RU_GIT or d["kind"] is not None
-            or d.get("rename") or d.get("target") or d["optional"] or d["features"]
-            or not d["uses_default_features"] or d["req"] != "*"):
-        return set(), ["changed core RuHTSJDK declaration"]
-    incoming = [(i, d) for i, n in nodes.items() for d in n["deps"] if d["pkg"] == rid]
-    if (len(incoming) != 1 or incoming[0][0] != core or incoming[0][1]["name"] != "ruhtsjdk"
-            or incoming[0][1]["dep_kinds"] != [{"kind": None, "target": None}]):
-        return set(), ["only the direct core edge may reach RuHTSJDK"]
+    if sorted((d["name"], i) for i, d in decl) != sorted(users.items()):
+        return set(), ["git declaration outside core and rupicard-jdk, or missing"]
+    for _, d in decl:
+        if (d["source"] != RU_GIT or d["kind"] is not None
+                or d.get("rename") or d.get("target") or d["optional"] or d["features"]
+                or not d["uses_default_features"] or d["req"] != "*"):
+            return set(), ["changed %s declaration" % d["name"]]
+    rid, leaf, core = ids["ruhtsjdk"], ids["java-behavior"], users["ruhtsjdk"]
+    expected = {rid: [core], leaf: sorted([rid, users["java-behavior"]])}
+    for pid, consumers in expected.items():
+        name = pkgs[pid]["name"]
+        incoming = [(i, d) for i, n in nodes.items() for d in n["deps"] if d["pkg"] == pid]
+        if (sorted(i for i, _ in incoming) != consumers
+                or any(d["name"] != name.replace("-", "_") or
+                       d["dep_kinds"] != [{"kind": None, "target": None}] for _, d in incoming)):
+            return set(), ["unexpected user of %s" % name]
+    if (nodes[leaf]["deps"] or pkgs[leaf]["dependencies"] or pkgs[leaf].get("links")
+            or [t["kind"] for t in pkgs[leaf]["targets"]] != [["lib"]]):
+        return set(), ["java-behavior must be a library without dependencies"]
 
     def reachable(start, cut):
         found, todo = set(), list(start)
@@ -959,7 +1004,12 @@ def ruhtsjdk_closure(root, pkgs, nodes, members, lock):
         return found
 
     private = reachable([rid], None)
-    overlap = private & reachable(members, rid)
+    overlap = (private & reachable(members, rid)) - {leaf}
+    system = rustix_overlap(pkgs, nodes, members, core, rid, private)
+    if system is not None:
+        if not system or not system <= overlap:
+            return set(), ["unexpected core -> rustix dependency graph"]
+        overlap -= system
     if any(p["name"] == "roxmltree" for p in pkgs.values()):
         if not xml_overlap(pkgs, nodes, members, core, private, overlap):
             return set(), ["unexpected core -> roxmltree -> memchr dependency graph"]
@@ -967,7 +1017,7 @@ def ruhtsjdk_closure(root, pkgs, nodes, members, lock):
         return set(), ["RuHTSJDK-only package reached independently: " + pkgs[i]["name"]
                        for i in sorted(overlap)]
     seen = set()
-    for i in private - {rid}:
+    for i in private - {rid, leaf}:
         p = pkgs[i]
         key = (p["name"], p["version"])
         if p["source"] != CRATES_IO or key not in RU_CRATES or key in seen:
@@ -977,7 +1027,8 @@ def ruhtsjdk_closure(root, pkgs, nodes, members, lock):
         seen.add(key)
     if seen != RU_CRATES.keys():
         return set(), ["incomplete RuHTSJDK closure"]
-    return private, []
+    # core uses rustix itself, so rustix also needs its entry in the allowlist.
+    return private - {i for i in system or () if pkgs[i]["name"] == "rustix"}, []
 
 
 def run(root, env=None, meta=None, trees=None):
@@ -1036,25 +1087,31 @@ def run(root, env=None, meta=None, trees=None):
     # denylist over every name cargo reports: package, library and target
     # names, and dependency names and aliases. For members every declared
     # dependency counts; for other packages only the edges cargo resolved (a
-    # third-party crate's own dev-dependencies are never built).
+    # third-party crate's own dev-dependencies are never built). The names of
+    # approved members are left out, wherever they appear.
     nodes = {n["id"]: n for n in (meta.get("resolve") or {}).get("nodes", [])}
     private, errors = ruhtsjdk_closure(real_root, pkgs, nodes, approved_ids | ws_ids, lock)
     errs += errors
     for pid, p in pkgs.items():
         if pid in private:
             continue
-        names = {p["name"]}
+        names = set()
+        if pid not in approved_ids:
+            names.add(p["name"])
+            names.update(t["name"] for t in p.get("targets", []))
         if pid in ws_ids:
             for d in p.get("dependencies", []):
-                names.add(d["name"])
+                manifest = os.path.realpath(os.path.join(d["path"], "Cargo.toml")) if d.get("path") else None
+                if members.get(manifest) != d["name"]:
+                    names.add(d["name"])
                 if d.get("rename"):
                     names.add(d["rename"])
         for d in nodes.get(pid, {}).get("deps", []):
+            if d["pkg"] in approved_ids:
+                continue
             names.add(d["name"])
             if d["pkg"] in pkgs:
                 names.add(pkgs[d["pkg"]]["name"])
-        for t in p.get("targets", []):
-            names.add(t["name"])
         for n in sorted(names):
             r = deny_reason(n)
             if r:
@@ -1133,7 +1190,7 @@ def run(root, env=None, meta=None, trees=None):
                 unsafe_roots.add(os.path.relpath(os.path.realpath(t["src_path"]), real_root))
         unsafe_dirs.add(d)
     errs += unsafe_errors(real_root, unsafe_dirs, unsafe_roots)
-    # every workspace member, approved or not: no feature subsets (L14)
+    # every workspace member, approved or not: no feature subsets
     for pid in sorted(ws_ids):
         try:
             with open(pkgs[pid]["manifest_path"], "rb") as f:

@@ -8,12 +8,16 @@ use super::util::{
     read_ends_for_mate_cigar::ReadEndsForMateCigar,
     sam_record_with_ordinal_and_set_duplicate_read_flag::SamRecordWithOrdinalAndSetDuplicateReadFlag as Ordinal,
 };
+use crate::helpers::{
+    exceptions::{self, error, library_error, picard_error},
+    lifecycle::{err_print, log},
+};
 use crate::picard::{
     cmdline::command_line_program::NativeResult, sam::duplication_metrics::DuplicationMetrics,
 };
 use ruhtsjdk::htsjdk::samtools::{Cigar, CigarOperator, SortOrder, util::Histogram};
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMRecord, SAMRecordComparator, SAMRecordCoordinateComparator, SAMUtils,
+    SAMFileHeader, SAMRecord, SAMRecordComparator, SAMRecordCoordinateComparator, SAMTag, SAMUtils,
     SamReadIterator, ScoringStrategy,
 };
 use rupicard_jdk::java::lang::throwable::JavaException;
@@ -23,22 +27,13 @@ use std::{
     path::PathBuf,
     rc::Rc,
 };
-fn failure(class: &'static str, msg: &str) -> JavaException {
-    JavaException {
-        class,
-        message: Some(msg.into()),
-    }
-}
-fn problem(msg: &str) -> JavaException {
-    failure("picard.PicardException", msg)
-}
 fn sam_buffer(msg: String) -> JavaException {
     let class = if msg == "maxRecordsInRamQueue must be >= 0" {
         "java.lang.IllegalArgumentException"
     } else {
         "htsjdk.samtools.SAMException"
     };
-    failure(class, &msg)
+    error(class, &msg)
 }
 fn set_flag(rec: Option<&mut SAMRecord>, _: i64, duplicate: bool) {
     if let Some(rec) = rec {
@@ -78,15 +73,16 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
         tmp_dirs: &[PathBuf],
     ) -> NativeResult<Self> {
         if header.getSortOrder() != SortOrder::coordinate {
-            return Err(problem("picard.sam.markduplicates.MarkDuplicatesWithMateCigarIterator expects the input to be in coordinate sort order.").into());
+            return Err(picard_error("picard.sam.markduplicates.MarkDuplicatesWithMateCigarIterator expects the input to be in coordinate sort order.").into());
         }
         let pending = backing.next().transpose()?;
         let output = Buffer::new(max_ram, block_size, tmp_dirs, header.clone(), set_flag);
         let strategy = strategy.into();
         let mut queue = MarkQueue::new(strategy);
+        queue.defer_singletons = true;
         let libraries = LibraryIdGenerator::new(&header);
         if strategy == Some(ScoringStrategy::SUM_OF_BASE_QUALITIES) {
-            return Err(problem("SUM_OF_BASE_QUALITIES not supported as this may cause inconsistencies across ends in a pair.  Please use a different scoring strategy.").into());
+            return Err(picard_error("SUM_OF_BASE_QUALITIES not supported as this may cause inconsistencies across ends in a pair.  Please use a different scoring strategy.").into());
         }
         queue.setToMarkQueueMinimumDistance(distance);
         let mut result = Self {
@@ -110,18 +106,19 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
         Ok(result)
     }
     pub fn logMemoryStats(&self) {
-        eprintln!(
-            "output buffer size: {}; duplicate queue size: {}",
+        log("MarkDuplicatesWithMateCigar").info([format!(
+            "{}; output buffer size: {}; duplicate queue size: {}",
+            super::mark_duplicates::memory_stats(),
             self.output.size(),
             self.queue.size()
-        );
+        )]);
     }
     pub fn assertSorted(&mut self, sort: Option<SortOrder>) -> NativeResult<&mut Self> {
         if sort != Some(SortOrder::coordinate) {
             let name = sort.map_or("null", |s| s.name());
-            return Err(failure(
+            return Err(error(
                 "java.lang.IllegalStateException",
-                &format!("Cannot assort {name} when expecting coordinate sorted input"),
+                format!("Cannot assort {name} when expecting coordinate sorted input"),
             )
             .into());
         }
@@ -133,11 +130,7 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> NativeResult<SAMRecord> {
         if self.ready.is_none() {
-            return Err(JavaException {
-                class: "java.util.NoSuchElementException",
-                message: None,
-            }
-            .into());
+            return Err(exceptions::without_message("java.util.NoSuchElementException").into());
         }
         // The Java iterator fetches and validates the next record before returning this one.
         let next = self.markDuplicatesAndGetTheNextAvailable()?;
@@ -145,9 +138,9 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
         if let Some(other) = &self.ready
             && SAMRecordCoordinateComparator.fileOrderCompare(&current, other)? > 0
         {
-            eprint!("Previous record: {}", current.getSAMString()?);
-            eprint!("Current record:{}", other.getSAMString()?);
-            return Err(problem("Records were not found coordinate sort order").into());
+            err_print!("Previous record: {}", current.getSAMString()?);
+            err_print!("Current record:{}", other.getSAMString()?);
+            return Err(picard_error("Records were not found coordinate sort order").into());
         }
         Ok(current)
     }
@@ -160,9 +153,7 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
         }
         // Keep the checked MC for this record only. Bad tags must still fail
         // before queue updates, even on reads that would be skipped later.
-        if let Some(cigar) =
-            SAMUtils::getMateCigar(&rec).map_err(|e| failure(e.className(), &e.getMessage()))?
-        {
+        if let Some(cigar) = SAMUtils::getMateCigar(&rec).map_err(library_error)? {
             return Ok(Some((rec, Some(cigar))));
         }
         {
@@ -179,8 +170,8 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
             *count = count.wrapping_add(1);
         }
         if !self.skip_missing {
-            let name = rec.getReadName().unwrap_or("null");
-            return Err(problem(&format!(
+            let name = rec.tryGetReadName()?.unwrap_or("null");
+            return Err(picard_error(format!(
                 "Read {name} was mapped and had a mapped mate, but no mate cigar (\"MC\") tag."
             ))
             .into());
@@ -203,7 +194,7 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
                 m.unmapped_reads = m.unmapped_reads.wrapping_add(1);
             }
             if !self.output.isEmpty() {
-                return Err(problem("Encountered unmapped reads at the end of the file, but the alignment start buffer was not empty.").into());
+                return Err(picard_error("Encountered unmapped reads at the end of the file, but the alignment start buffer was not empty.").into());
             }
             return Ok(Some(rec));
         }
@@ -226,7 +217,7 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
             let needed = diff.wrapping_sub(1);
             let owner = o
                 .getRecord()?
-                .ok_or_else(|| problem("Missing queue record"))?;
+                .ok_or_else(|| picard_error("Missing queue record"))?;
             let rec = owner.borrow();
             let message = if self.checkCigarForSkips(rec.getCigar()?) {
                 let sam = rec.getSAMString()?;
@@ -235,20 +226,22 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
                 )
             } else {
                 let sam = rec.getSAMString()?;
-                eprint!("record #1: {sam}");
+                err_print!("record #1: {sam}");
                 let other = c
                     .getRecord()?
-                    .ok_or_else(|| problem("Missing queue record"))?;
-                eprint!("record #2: {}", other.borrow().getSAMString()?);
+                    .ok_or_else(|| picard_error("Missing queue record"))?;
+                err_print!("record #2: {}", other.borrow().getSAMString()?);
                 format!(
                     "Found a samRecordWithOrdinal with sufficiently large clipping that we may have\n missed including it in an early duplicate marking iteration.  Please increase the minimum distance to at least {needed}bp\nto ensure it is considered (was {minimum}).\nRecord was: {sam}"
                 )
             };
-            return Err(problem(&message).into());
+            return Err(picard_error(&message).into());
         }
         Ok(())
     }
+    // Equivalence: EQP-MATE-LIBRARY
     fn markDuplicatesAndGetTheNextAvailable(&mut self) -> NativeResult<Option<SAMRecord>> {
+        let header = self.header.clone();
         loop {
             if let Some(rec) = self.flush()? {
                 return Ok(Some(rec));
@@ -259,11 +252,7 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
                         return Ok(None);
                     }
                     // Java recursively re-enters this method with no possible progress.
-                    return Err(JavaException {
-                        class: "java.lang.StackOverflowError",
-                        message: None,
-                    }
-                    .into());
+                    return Err(exceptions::without_message("java.lang.StackOverflowError").into());
                 }
                 self.tryPollingTheToMarkQueue(true, None)?;
                 self.reference = self.header.getSequenceDictionary().size();
@@ -278,6 +267,7 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
                 let mut changed = false;
                 let mut end = None;
                 let mut queued_record = None;
+                let mut mapped_library = None;
                 if rec.getReadUnmappedFlag() {
                     if rec.getReferenceIndex()? == -1 {
                         return self.nextIfRecordIsUnmappedAtEOF(rec);
@@ -292,7 +282,12 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
                             rec.getReadLength().wrapping_mul(2).max(100),
                         );
                     }
-                    let id = self.libraries.getLibraryId(&rec)?;
+                    // Both lookups read the same RG. Carry the library name
+                    // across polling, but fetch the metrics row only after
+                    // the output buffer has accepted the record.
+                    let group = rec.castString(SAMTag::RG)?;
+                    let id = self.libraries.id_for_group(group);
+                    mapped_library = Some(LibraryIdGenerator::library_for_group(&header, group));
                     queued_record = Some(Rc::new(RefCell::new(rec.clone())));
                     let so = Rc::new(RefCell::new(Ordinal::with_record(
                         queued_record.clone(),
@@ -323,7 +318,12 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
                 };
                 self.ordinal = self.ordinal.wrapping_add(1);
                 {
-                    let mut m = Self::getMetrics(&self.header, &mut self.libraries, rec)?;
+                    let mut m = match mapped_library {
+                        Some(name) => {
+                            RefMut::map(self.libraries.row(name, false), |m| m.base_mut())
+                        }
+                        None => Self::getMetrics(&self.header, &mut self.libraries, rec)?,
+                    };
                     if rec.isSecondaryOrSupplementary() || rec.getReadUnmappedFlag() {
                         self.output
                             .setResultStateByOrdinal(index, false)
@@ -353,11 +353,7 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
         }
     }
     pub fn remove(&self) -> NativeResult<()> {
-        Err(JavaException {
-            class: "java.lang.UnsupportedOperationException",
-            message: None,
-        }
-        .into())
+        Err(exceptions::without_message("java.lang.UnsupportedOperationException").into())
     }
     pub fn close(&mut self) {
         self.backing.close();
@@ -372,7 +368,9 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
     }
     fn enforceClosed(&self) -> NativeResult<()> {
         if !self.closed {
-            return Err(problem("Calling a method that assumes the iterator is closed").into());
+            return Err(
+                picard_error("Calling a method that assumes the iterator is closed").into(),
+            );
         }
         Ok(())
     }
@@ -399,7 +397,7 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
                 .next()
                 .map_err(sam_buffer)?
                 .takeRecord()
-                .ok_or_else(|| problem("Missing buffered record"))?;
+                .ok_or_else(|| picard_error("Missing buffered record"))?;
             if !self.remove_duplicates || !rec.getDuplicateReadFlag() {
                 return Ok(Some(rec));
             }
@@ -409,7 +407,7 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
     fn addRecordToTheOutputBuffer(&mut self, rec: SAMRecord) -> NativeResult<()> {
         let reference = rec.getReferenceIndex()?;
         if reference < self.reference {
-            return Err(problem(&format!(
+            return Err(picard_error(format!(
                 "Records out of order: {reference} < {}",
                 self.reference
             ))
@@ -424,19 +422,20 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
             .map_err(sam_buffer)?;
         Ok(())
     }
+    // Equivalence: EQP-MATE-SINGLETON
     fn tryPollingTheToMarkQueue(
         &mut self,
         flush: bool,
         current: Option<&QueueEnd>,
     ) -> NativeResult<bool> {
         if !flush && current.is_none() {
-            return Err(problem("Flush cannot be false and current be null").into());
+            return Err(picard_error("Flush cannot be false and current be null").into());
         }
         if self.queue.isEmpty() {
             return Ok(false);
         }
         if self.output.isEmpty() {
-            return Err(problem("0 < toMarkQueue && outputBuffer.isEmpty()").into());
+            return Err(picard_error("0 < toMarkQueue && outputBuffer.isEmpty()").into());
         }
         let mut changed = false;
         while !self.queue.isEmpty() {
@@ -461,10 +460,16 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
             if self.queue.shouldBeInLocations(&e)?
                 && e.borrow()
                     .getRecord()?
-                    .ok_or_else(|| problem("Missing queue record"))?
+                    .ok_or_else(|| picard_error("Missing queue record"))?
                     .borrow()
                     .getFirstOfPairFlag()?
             {
+                if e.borrow().getLocationSet().is_none() {
+                    // The finder cannot flag a singleton. Only the two
+                    // size-one histograms change.
+                    AbstractMark::addSingletonToCount(&mut self.libraries);
+                    continue;
+                }
                 let locations = self.queue.getLocations(&e)?;
                 let set = locations.borrow();
                 if !set.is_empty() {
@@ -474,6 +479,7 @@ impl<'a> MarkDuplicatesWithMateCigarIterator<'a> {
                         None,
                         &self.finder,
                         &mut self.libraries,
+                        &String::new,
                     )?;
                     for (member, item) in set.iter().zip(list) {
                         member.borrow_mut().is_optical_duplicate = item.is_optical_duplicate;

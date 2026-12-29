@@ -1,13 +1,15 @@
 //! Native coordinate conversion for picard.util.LiftOverIntervalList.
+use crate::helpers::lifecycle::log;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMFileHeader,
         liftover::LiftOver,
-        util::{IOUtil, IntervalList, Log},
+        util::{IOUtil, IntervalList},
     },
     variant::utils::SAMSequenceDictionaryExtractor,
 };
+use rupicard_jdk::java::util::formatter::general;
 
 pub struct LiftOverIntervalList<'a> {
     pub input: &'a str,
@@ -19,7 +21,6 @@ pub struct LiftOverIntervalList<'a> {
 }
 #[allow(non_snake_case)]
 impl LiftOverIntervalList<'_> {
-    pub const DEFAULT_MIN_MATCH: f64 = LiftOver::DEFAULT_LIFTOVER_MINMATCH;
     pub fn doWork(&self) -> NativeResult<i32> {
         // Picard finishes all of these checks in this order before reading the chain.
         for path in [self.input, self.sequence_dictionary, self.chain] {
@@ -35,7 +36,7 @@ impl LiftOverIntervalList<'_> {
         let mut rejects = IntervalList::new(source.getHeader().tryClone()?);
         let bases = source.getBaseCount();
         let total = source.size();
-        let log = Log::getInstance("LiftOverIntervalList");
+        let log = log("LiftOverIntervalList");
         log.infoLazy(|| format!("Lifting over {total} intervals, encompassing {bases} bases."));
         let dictionary =
             SAMSequenceDictionaryExtractor::extractDictionary(self.sequence_dictionary)?
@@ -55,13 +56,19 @@ impl LiftOverIntervalList<'_> {
             }
         }
         // A nonempty reject list still produces both files. Only the mapped intervals are sorted.
-        mapped.sorted()?.write(self.output)?;
+        mapped.sorted()?.writeBulk(self.output)?;
         if let Some(path) = self.reject {
-            rejects.write(path)?;
+            rejects.writeBulk(path)?;
         }
         let rejected_bases = rejects.getBaseCount();
         let rejected = rejects.size();
-        log.infoLazy(||format!("Liftover Complete. {rejected} of {total} intervals failed ({}%), encompassing {rejected_bases} of {bases} bases ({}%).",f64::from(rejected.wrapping_mul(100))/f64::from(total),rejected_bases.wrapping_mul(100) as f64/bases as f64));
+        log.infoLazy(|| {
+            format!(
+                "Liftover Complete. \n{rejected} of {total} intervals failed ({}%) to liftover, encompassing {rejected_bases} of {bases} bases ({}%).",
+                general(f64::from(rejected.wrapping_mul(100)) / f64::from(total)),
+                general(rejected_bases.wrapping_mul(100) as f64 / bases as f64)
+            )
+        });
         Ok(i32::from(rejected != 0))
     }
 }

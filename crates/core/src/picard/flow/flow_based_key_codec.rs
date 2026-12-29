@@ -1,8 +1,9 @@
 //! Convert base calls and per-base scores to the flow order in Picard 3.5.0.
 use super::flow_read_group_info::FlowReadGroupInfo;
+use crate::helpers::{exceptions, strings::decode_utf8};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord};
-use rupicard_boundary::wire::JavaString;
+use rupicard_jdk::java::lang::j_str::JStr;
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex},
@@ -18,11 +19,11 @@ impl FlowBasedKeyCodec {
         let order = flow_order.as_bytes();
         let mut key = Vec::with_capacity(bases.len());
         let (mut start, mut guard) = (0, 0);
+        let mut flows = order.iter().cycle();
         while start < bases.len() {
-            if order.is_empty() {
-                return Err("ArithmeticException: / by zero".into());
-            }
-            let flow = order[key.len() % order.len()];
+            let Some(&flow) = flows.next() else {
+                return Err(exceptions::error("java.lang.ArithmeticException", "/ by zero").into());
+            };
             let mut end = start;
             while end < bases.len() && (bases[end] == flow || bases[end] == b'N') {
                 end += 1;
@@ -31,7 +32,7 @@ impl FlowBasedKeyCodec {
             if start == end {
                 guard += 1;
                 if guard > order.len() {
-                    return Err(format!("baseArrayToKey periodGuard tripped, on {}, flowOrder: {flow_order} This probably indicates the presence of a base (value) in the sequence that is not included in the provided flow order",String::from_utf8_lossy(bases)).into());
+                    return Err(exceptions::error("picard.PicardException", format!("baseArrayToKey periodGuard tripped, on {}, flowOrder: {flow_order} This probably indicates the presence of a base (value) in the sequence that is not included in the provided flow order",decode_utf8(bases))).into());
                 }
             } else {
                 guard = 0;
@@ -42,9 +43,7 @@ impl FlowBasedKeyCodec {
     }
     pub fn getKeyToBase(key: &[i32]) -> NativeResult<Vec<i32>> {
         if key.is_empty() {
-            return Err(
-                "ArrayIndexOutOfBoundsException: Index 0 out of bounds for length 0".into(),
-            );
+            return Err(exceptions::bounds(0, 0).into());
         }
         let mut last = -1i32;
         Ok(key
@@ -57,9 +56,14 @@ impl FlowBasedKeyCodec {
             .collect())
     }
     pub fn getFlowToBase(order: &str, expected_length: i32) -> NativeResult<Vec<u8>> {
-        let n = usize::try_from(expected_length).map_err(|_| "NegativeArraySizeException")?;
+        let n = usize::try_from(expected_length).map_err(|_| {
+            exceptions::error(
+                "java.lang.NegativeArraySizeException",
+                expected_length.to_string(),
+            )
+        })?;
         if n > 0 && order.is_empty() {
-            return Err("ArithmeticException: / by zero".into());
+            return Err(exceptions::error("java.lang.ArithmeticException", "/ by zero").into());
         }
         Ok(order
             .encode_utf16()
@@ -68,8 +72,8 @@ impl FlowBasedKeyCodec {
             .take(n)
             .collect())
     }
-    pub fn keyAsString(key: &[i32]) -> JavaString {
-        JavaString(
+    pub fn keyAsString(key: &[i32]) -> JStr {
+        JStr::from_units(
             key.iter()
                 .map(|&n| n.wrapping_add(if n < 10 { 48 } else { 55 }) as u16)
                 .collect(),
@@ -83,17 +87,26 @@ impl FlowBasedKeyCodec {
         order: &str,
     ) -> NativeResult<Vec<i8>> {
         if bases.len() != values.len() {
-            return Err("IllegalArgumentException: Read and qual arrays do not match".into());
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                "Read and qual arrays do not match",
+            )
+            .into());
         }
-        let mut result =
-            vec![0; usize::try_from(key_length).map_err(|_| "NegativeArraySizeException")?];
+        let mut result = vec![
+            0;
+            usize::try_from(key_length).map_err(|_| exceptions::error(
+                "java.lang.NegativeArraySizeException",
+                key_length.to_string()
+            ))?
+        ];
         let order = order.as_bytes();
         let mut loc = 0;
         let mut i = 0;
         let mut last = default_qual;
         while loc < bases.len() {
             if order.is_empty() {
-                return Err("ArithmeticException: / by zero".into());
+                return Err(exceptions::error("java.lang.ArithmeticException", "/ by zero").into());
             }
             let flow = order[i % order.len()];
             let start = loc;
@@ -103,9 +116,9 @@ impl FlowBasedKeyCodec {
             if let Some(&v) = values[start..loc].iter().min() {
                 last = v;
             }
-            *result
-                .get_mut(i)
-                .ok_or("ArrayIndexOutOfBoundsException: key length")? = last;
+            *result.get_mut(i).ok_or_else(|| {
+                exceptions::without_message("java.lang.ArrayIndexOutOfBoundsException")
+            })? = last;
             i += 1;
         }
         Ok(result)
@@ -117,14 +130,18 @@ impl FlowBasedKeyCodec {
         let name = read
             .getReadGroup()?
             .and_then(|g| g.getReadGroupId())
-            .ok_or("NullPointerException: getReadGroup() is null")?;
+            .ok_or_else(|| {
+                exceptions::null(
+                    r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getReadGroupId()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#,
+                )
+            })?;
         let mut groups = GROUPS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(info) = groups.get(name) {
             return Ok(Arc::clone(info));
         }
-        let group = header
-            .getReadGroup(name)
-            .ok_or("NullPointerException: read group is null")?;
+        let group = header.getReadGroup(name).ok_or_else(|| {
+            exceptions::error("java.lang.NullPointerException", "read group is null")
+        })?;
         let info = Arc::new(FlowReadGroupInfo::new(group)?);
         groups.insert(name.to_owned(), Arc::clone(&info));
         Ok(info)
@@ -141,14 +158,17 @@ impl FlowBasedKeyCodec {
         }
         let mut stop = 0;
         for (i, &offset) in offsets.iter().enumerate() {
-            if offset.wrapping_add(*key.get(i).ok_or("ArrayIndexOutOfBoundsException: key")?) >= n {
+            if offset.wrapping_add(*key.get(i).ok_or_else(|| {
+                exceptions::without_message("java.lang.ArrayIndexOutOfBoundsException")
+            })?) >= n
+            {
                 stop = i;
                 break;
             }
         }
-        let base = offsets
-            .get(stop)
-            .ok_or("ArrayIndexOutOfBoundsException: flow2base")?;
+        let base = offsets.get(stop).ok_or_else(|| {
+            exceptions::without_message("java.lang.ArrayIndexOutOfBoundsException")
+        })?;
         Ok([stop as i32, n.wrapping_sub(*base).wrapping_sub(1)])
     }
 }

@@ -1,13 +1,9 @@
 //! Port of `picard/sam/util/ReadNameParser.java` (owner: U-SAMUTIL).
 
 use super::{physical_location::PhysicalLocation, physical_location_int::PhysicalLocationInt};
-use rupicard_jdk::java::lang::{
-    character, integer,
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use crate::helpers::{exceptions, lifecycle::log};
+use rupicard_jdk::java::lang::{character, integer, j_str::JStr, throwable::JResult};
 use rupicard_jdk::java::util::regex::pattern::Pattern;
-use std::io::Write;
 
 /// Read-name configuration shared by the location parser and optical duplicate finder.
 /// Construction does not compile custom regular expressions.
@@ -31,9 +27,11 @@ impl Default for ReadNameParser {
 
 fn put(tokens: &mut [i32], i: usize, value: i32) -> JResult<()> {
     let len = tokens.len();
-    let target = tokens.get_mut(i).ok_or_else(|| JavaException {
-        class: "java.lang.ArrayIndexOutOfBoundsException",
-        message: Some(format!("Index {i} out of bounds for length {len}").into()),
+    let target = tokens.get_mut(i).ok_or_else(|| {
+        exceptions::error(
+            "java.lang.ArrayIndexOutOfBoundsException",
+            format!("Index {i} out of bounds for length {len}"),
+        )
     })?;
     *target = value;
     Ok(())
@@ -63,6 +61,7 @@ impl ReadNameParser {
         }
     }
 
+    // Equivalence: EQP-NAME-WARNING
     fn readLocationInformation(
         &mut self,
         name: &str,
@@ -71,6 +70,15 @@ impl ReadNameParser {
         let Some(regex) = self.read_name_regex.as_deref() else {
             return Ok(false);
         };
+
+        // The default parser needs five or seven fields. After the first
+        // warning there is no need to build an exception for a single field.
+        if self.use_optimized_default_parsing
+            && self.warned_about_regex_not_matching
+            && !name.contains(':')
+        {
+            return Ok(false);
+        }
 
         let mut parse = || -> JResult<bool> {
             if self.use_optimized_default_parsing {
@@ -95,9 +103,11 @@ impl ReadNameParser {
             // Matcher.group throws for a missing group but returns null for
             // a group that did not participate in this particular match.
             let number = |index: usize| {
-                let group = groups.get(index).ok_or_else(|| JavaException {
-                    class: "java.lang.IndexOutOfBoundsException",
-                    message: Some(format!("No group {index}").into()),
+                let group = groups.get(index).ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.IndexOutOfBoundsException",
+                        format!("No group {index}"),
+                    )
                 })?;
                 integer::parseInt(group.as_ref())
             };
@@ -116,22 +126,26 @@ impl ReadNameParser {
         };
 
         if self.warn_on_unmatched_names && !self.warned_about_regex_not_matching {
-            let mut log = std::io::stderr().lock();
+            // The only log that Picard passes in is the one of this class.
+            let log = log("AbstractOpticalDuplicateFinderCommandLineProgram");
             if let Some(err) = cause {
-                let _ = writeln!(
-                    log,
-                    "WARNING\tReadNameParser\tA field field parsed out of a read name was expected to contain an integer and did not. Read name: {name}. Cause: {err}"
-                );
+                log.warnLazy(||{
+                  let message = err.message.as_ref().map_or("null".into(), JStr::to_string);
+                  format!(
+                    "A field field parsed out of a read name was expected to contain an integer and did not. Read name: {name}. Cause: {message}"
+                )});
             } else {
-                let prefix = if self.use_optimized_default_parsing {
-                    "Default "
+                let (prefix, advice) = if self.use_optimized_default_parsing {
+                    (
+                        "Default ",
+                        "You may need to specify a READ_NAME_REGEX in order to correctly identify optical duplicates.",
+                    )
                 } else {
-                    ""
+                    ("", "Your regex may not be correct.")
                 };
-                let _ = writeln!(
-                    log,
-                    "WARNING\tReadNameParser\t{prefix}READ_NAME_REGEX '{regex}' did not match read name '{name}'."
-                );
+                log.warnLazy(|| format!(
+                    "{prefix}READ_NAME_REGEX '{regex}' did not match read name '{name}'.  {advice}  Note that this message will not be emitted again even if other read names do not match the regex."
+                ));
             }
             self.warned_about_regex_not_matching = true;
         }
@@ -230,10 +244,10 @@ impl ReadNameParser {
                 &units.iter().copied().map(Into::into).collect::<Vec<_>>(),
             ));
             message.push_str("' did not start with a parsable number.");
-            return Err(JavaException {
-                class: "java.lang.NumberFormatException",
-                message: Some(message),
-            });
+            return Err(exceptions::error(
+                "java.lang.NumberFormatException",
+                message,
+            ));
         }
         Ok(if negative { n.wrapping_neg() } else { n })
     }

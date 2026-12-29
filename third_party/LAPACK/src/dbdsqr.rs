@@ -1,3 +1,4 @@
+//! DBDSQR, Reference-LAPACK/lapack 6ec7f2bc4ecf. See LICENSE.txt.
 //! Upper bidiagonal QR iteration with left and optional right vectors.
 //! DLASDQ and DBDSDC both reorder columns, including tied singular values.
 use crate::{

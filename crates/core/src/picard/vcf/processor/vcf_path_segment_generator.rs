@@ -3,8 +3,9 @@
 #![allow(non_snake_case)]
 
 use super::vcf_path_segment::VcfPathSegment;
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::cmdline::command_line_program::NativeResult;
-use crate::picard::cmdline::command_line_program::local_path;
+use crate::picard::cmdline::command_line_program::{is_file_uri, local_path};
 use ruhtsjdk::htsjdk::io::{HtsPath, IOPath};
 use ruhtsjdk::htsjdk::samtools::{
     SAMSequenceRecord,
@@ -59,8 +60,19 @@ impl OverlapFilter {
         let mut selected = Vec::new();
         for item in self.strategy.forVcf(vcf)? {
             let segment = item?;
-            if (self.keep)(&segment.correspondingInterval()?) {
+            let interval = segment.correspondingInterval()?;
+            if (self.keep)(&interval) {
                 selected.push(segment);
+            } else {
+                lifecycle::log("VcfPathSegmentGenerator").debugLazy(|| {
+                    format!(
+                        "Ignoring segment because it does not overlap with detector, {}::{}:{}-{}",
+                        segment.vcf(),
+                        segment.contig().unwrap_or("null"),
+                        interval.getStart(),
+                        interval.getEnd()
+                    )
+                });
             }
         }
         Ok(Box::new(selected.into_iter().map(Ok)))
@@ -83,13 +95,11 @@ impl ByWholeContig {
     pub fn forVcf(&self, vcf: impl AsRef<str>) -> NativeResult<Segments> {
         let vcf = vcf.as_ref().to_owned();
         // PicardHtsPath displays the original spelling even for a file URI.
-        let path = if vcf.starts_with("file:") || !vcf.contains(':') {
+        let path = if is_file_uri(&vcf) || !vcf.contains(':') {
             local_path(&vcf)?
         } else {
-            let spec = HtsPath::new(&vcf).map_err(|e| format!("{}: {e}", e.className()))?;
-            spec.toPath()
-                .map_err(|e| format!("{}: {e}", e.className()))?
-                .to_owned()
+            let spec = HtsPath::new(&vcf)?;
+            spec.toPath()?.to_owned()
         };
         let sequences = Self::readSequences(&path)?;
         Ok(Box::new(sequences.into_iter().map(move |sequence| {
@@ -204,7 +214,7 @@ impl SubdivisionIterator {
     }
 
     pub fn remove(&mut self) -> NativeResult<()> {
-        Err("java.lang.UnsupportedOperationException".into())
+        Err(exceptions::without_message("java.lang.UnsupportedOperationException").into())
     }
 }
 
@@ -224,8 +234,13 @@ impl SubSegment {
         let end = i64::from(self.start)
             .wrapping_add(self.width)
             .min(i64::from(self.basis.stop()?));
-        i32::try_from(end)
-            .map_err(|_| format!("java.lang.IllegalArgumentException: Out of range: {end}").into())
+        i32::try_from(end).map_err(|_| {
+            exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!("Out of range: {end}"),
+            )
+            .into()
+        })
     }
 
     pub fn contig(&self) -> Option<&str> {

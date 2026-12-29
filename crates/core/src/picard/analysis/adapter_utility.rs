@@ -1,14 +1,13 @@
 //! Port of `picard/analysis/AdapterUtility.java` (owner: U-ADAPTER).
 
+use crate::helpers::exceptions;
+use crate::helpers::exceptions::null;
 use crate::picard::util::graph_utils::map_order;
 use ruhtsjdk::htsjdk::samtools::{
     SAMRecord,
     util::{SequenceUtil, StringUtil},
 };
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::{
     collections::HashSet,
     sync::{LazyLock, RwLock},
@@ -42,13 +41,6 @@ pub static DEFAULT_ADAPTER_SEQUENCE: LazyLock<RwLock<Option<AdapterList>>> = Laz
 static EQUAL: LazyLock<[[bool; 256]; 256]> = LazyLock::new(|| {
     std::array::from_fn(|i| std::array::from_fn(|j| SequenceUtil::basesEqual(i as u8, j as u8)))
 });
-
-fn null(message: &'static str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
 
 fn bytes(text: &JStr) -> Vec<u8> {
     // StringUtil.stringToBytes narrows each UTF-16 unit independently.
@@ -121,8 +113,7 @@ impl AdapterUtility {
                 }
             }
         }
-        // Deduplicate full Java strings before byte conversion. Preserve
-        // HashSet traversal, including its red-black tree bins.
+        // Deduplicate full Java strings before byte conversion.
         Ok(map_order(&kmers)
             .into_iter()
             .map(|i| Some(bytes(&kmers[i])))
@@ -140,7 +131,7 @@ impl AdapterUtility {
             return Ok(false);
         }
         self.isAdapterSequence(
-            record.getReadBases(),
+            record.tryGetReadBases().map_err(exceptions::record_error)?,
             mapped && record.getReadNegativeStrandFlag(),
         )
     }
@@ -165,11 +156,11 @@ impl AdapterUtility {
                 } else {
                     i as i32
                 };
-                let &raw = read.get(idx as usize).ok_or_else(|| JavaException {
-                    class: "java.lang.ArrayIndexOutOfBoundsException",
-                    message: Some(
-                        format!("Index {idx} out of bounds for length {}", read.len()).into(),
-                    ),
+                let &raw = read.get(idx as usize).ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        format!("Index {idx} out of bounds for length {}", read.len()),
+                    )
                 })?;
                 let base = if rev_comp_read {
                     SequenceUtil::complement(raw)

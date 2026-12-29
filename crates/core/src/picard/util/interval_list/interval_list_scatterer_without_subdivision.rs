@@ -3,6 +3,7 @@ use super::{
     interval_list_scatterer::{IntervalListScatterer, Split, whole},
     interval_list_scatterer_by_base_count::IntervalListScattererByBaseCount as Base,
 };
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::util::{Interval, IntervalList};
 pub struct IntervalListScattererWithoutSubdivision;
 impl IntervalListScattererWithoutSubdivision {
@@ -30,7 +31,7 @@ impl IntervalListScatterer for IntervalListScattererWithoutSubdivision {
     fn takeSome(&self, i: Interval, ideal: i64, current: i64, projected: f64) -> Split {
         Self::take_with(i, ideal, current, projected, Self::shouldIncludeInterval)
     }
-    fn deduceIdealSplitWeight(&self, list: &IntervalList, count: i32) -> Result<i32, String> {
+    fn deduceIdealSplitWeight(&self, list: &IntervalList, count: i32) -> NativeResult<i32> {
         let width = Base::deduceIdealSplitWeight(list, count)?;
         Ok(width.max(list.iterator().map(Interval::length).max().unwrap_or(1)))
     }

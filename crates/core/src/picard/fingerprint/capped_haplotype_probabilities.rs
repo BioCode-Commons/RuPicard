@@ -1,11 +1,12 @@
 //! Port of `picard/fingerprint/CappedHaplotypeProbabilities.java` (owner: U-FP).
 #![allow(non_snake_case)]
 use super::{
-    haplotype_probabilities::{HaplotypeProbabilities, SharedTriple, null_arg},
+    haplotype_probabilities::{HaplotypeProbabilities, SharedTriple},
     haplotype_probabilities_using_log_likelihoods::{
         HaplotypeProbabilitiesUsingLogLikelihoods as Logs, LogModel,
     },
 };
+use crate::helpers::exceptions::null;
 use crate::picard::util::math_util as math;
 use rupicard_jdk::java::lang::throwable::JResult;
 use std::ops::Deref;
@@ -16,7 +17,7 @@ pub struct CappedHaplotypeProbabilities {
 }
 impl CappedHaplotypeProbabilities {
     pub fn new(source: Option<&dyn HaplotypeProbabilities>, cap: f64) -> JResult<Self> {
-        let source=source.ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "haplotypeProbabilities" is null"#))?;
+        let source=source.ok_or_else(||null(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "haplotypeProbabilities" is null"#))?;
         let inner = Logs::new(source.getHaplotype());
         let logs = source.getLogLikelihoods()?;
         let shifted = math::subtract_max(logs.borrow().as_slice())?;

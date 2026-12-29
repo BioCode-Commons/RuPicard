@@ -1,34 +1,22 @@
 //! Port of `picard/illumina/parser/PerTileFileUtil.java` (owner: T33A).
 #![allow(non_snake_case)]
 use super::{
-    cycle_illumina_file_map::FileMapRef,
     illumina_file_map::{IlluminaFileMap, Tiles},
-    parameterized_file_util::{FileUtil, ParameterizedFileUtil as Base, SharedFaker, SharedTiles},
-    per_tile_parser::null,
+    parameterized_file_util::{BoxedFaker, FileUtil, ParameterizedFileUtil as Base},
     pos_parser::SupportedIlluminaFormat,
 };
+use crate::helpers::exceptions::{self, Outcome, null};
+use crate::helpers::paths::absolute_path;
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{
-    cell::RefCell,
     collections::HashSet,
     ops::{Deref, DerefMut},
     path::Path,
-    rc::Rc,
 };
-
-thread_local! {
-    // Like Collections.emptyList(), this shared instance differs from a
-    // mutable ArrayList that happens to have zero entries.
-    static EMPTY: SharedTiles = Rc::new(RefCell::new(Vec::new()));
-}
-
-fn immutable(list: &SharedTiles) -> bool {
-    EMPTY.with(|empty| Rc::ptr_eq(list, empty))
-}
 
 pub struct PerTileFileUtil {
     inner: Base,
-    pub fileMap: FileMapRef,
+    pub fileMap: IlluminaFileMap,
 }
 impl Deref for PerTileFileUtil {
     type Target = Base;
@@ -43,29 +31,20 @@ impl DerefMut for PerTileFileUtil {
 }
 
 fn missing(dir: &Path) -> String {
-    let abs = if dir.is_absolute() {
-        dir.to_owned()
-    } else {
-        let mut abs = std::env::current_dir().unwrap_or_default();
-        if !dir.as_os_str().is_empty() {
-            abs.push(dir);
-        }
-        abs
-    };
-    format!("Base directory({}) does not exist!", abs.display())
+    format!(
+        "Base directory({}) does not exist!",
+        absolute_path(dir).display()
+    )
 }
 fn no_value() -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: None,
-    }
+    exceptions::without_message("java.lang.NullPointerException")
 }
 
 impl PerTileFileUtil {
     pub fn new(
         extension: Option<&str>,
         base: Option<&Path>,
-        faker: Option<SharedFaker>,
+        faker: Option<BoxedFaker>,
         lane: i32,
     ) -> JResult<Self> {
         Self::with_skip(extension, base, faker, lane, Base::DefaultSkipEmptyFiles)
@@ -73,45 +52,24 @@ impl PerTileFileUtil {
     pub fn with_skip(
         extension: Option<&str>,
         base: Option<&Path>,
-        faker: Option<SharedFaker>,
+        faker: Option<BoxedFaker>,
         lane: i32,
         skip: bool,
     ) -> JResult<Self> {
         let mut inner = Base::with_skip(true, extension, base, faker, lane, skip)?;
         let map = inner.getTiledFiles(inner.base.as_deref(), Some(&inner.matchPattern))?;
-        inner.tiles = Some(if map.is_empty() {
-            EMPTY.with(Rc::clone)
-        } else {
-            Rc::new(RefCell::new(map.keys().map(|t| Some(**t)).collect()))
-        });
+        inner.tiles = Some(map.keys().map(|t| Some(**t)).collect());
         Ok(Self {
             inner,
-            fileMap: Rc::new(RefCell::new(map)),
+            fileMap: map,
         })
     }
 
-    pub fn getFiles(&self) -> FileMapRef {
-        self.fileMap.clone()
+    pub fn getFiles(&self) -> &IlluminaFileMap {
+        &self.fileMap
     }
     pub fn getFilesForTiles(&self, tiles: Tiles<'_>) -> JResult<IlluminaFileMap> {
-        self.fileMap.borrow().keep(tiles)
-    }
-
-    /// Java List.add on the live list returned by getTiles.
-    pub fn append_tile(&self, tile: Option<i32>) -> JResult<bool> {
-        let list = self.tiles.as_ref().ok_or_else(no_value)?;
-        if immutable(list) {
-            return Err(JavaException {
-                class: "java.lang.UnsupportedOperationException",
-                message: None,
-            });
-        }
-        list.borrow_mut().push(tile);
-        Ok(true)
-    }
-    pub fn setTilesForPerRunFile(&mut self, tiles: Option<SharedTiles>) -> JResult<()> {
-        self.inner.setTilesForPerRunFile(tiles);
-        Ok(())
+        self.fileMap.keep(tiles)
     }
 
     pub fn verifyPerTile(
@@ -127,13 +85,11 @@ impl PerTileFileUtil {
         }
         let list=self.tiles.as_ref().ok_or_else(||null(r#"Cannot invoke "java.util.List.containsAll(java.util.Collection)" because "this.tiles" is null"#))?;
         let expected = expected.ok_or_else(|| {
-            null(if immutable(list) {
-                r#"Cannot invoke "java.util.Collection.isEmpty()" because "<parameter1>" is null"#
-            } else {
-                r#"Cannot invoke "java.util.Collection.iterator()" because "<parameter1>" is null"#
-            })
+            null(
+                r#"Cannot invoke "java.util.Collection.iterator()" because "<parameter1>" is null"#,
+            )
         })?;
-        let present = list.borrow().iter().copied().collect::<HashSet<_>>();
+        let present = list.iter().copied().collect::<HashSet<_>>();
         // removeAll preserves the order and multiplicity of missing entries.
         let absent = expected
             .iter()
@@ -154,7 +110,7 @@ impl PerTileFileUtil {
 
 impl FileUtil for PerTileFileUtil {
     fn filesAvailable(&self) -> bool {
-        !self.fileMap.borrow().is_empty()
+        !self.fileMap.is_empty()
     }
     fn verify(
         &self,
@@ -168,8 +124,9 @@ impl FileUtil for PerTileFileUtil {
         expected: Option<&[Option<i32>]>,
         _cycles: Option<&[i32]>,
         _format: Option<SupportedIlluminaFormat>,
-    ) -> JResult<Vec<String>> {
-        let base = self.base.as_deref().ok_or_else(|| {
+    ) -> Outcome<Vec<String>> {
+        let Self { inner, fileMap } = self;
+        let base = inner.base.as_deref().ok_or_else(|| {
             null(r#"Cannot invoke "java.io.File.exists()" because "this.base" is null"#)
         })?;
         if !base.exists() {
@@ -180,11 +137,10 @@ impl FileUtil for PerTileFileUtil {
         })?;
         let mut failures = Vec::new();
         for &tile in expected {
-            let tiles=self.tiles.as_ref().ok_or_else(||null(r#"Cannot invoke "java.util.List.contains(Object)" because "this.tiles" is null"#))?;
-            if tiles.borrow().contains(&tile) {
+            let tiles=inner.tiles.as_ref().ok_or_else(||null(r#"Cannot invoke "java.util.List.contains(Object)" because "this.tiles" is null"#))?;
+            if tiles.contains(&tile) {
                 let key = tile.ok_or_else(no_value)?;
-                let map = self.fileMap.borrow();
-                let file=map.get(&key).and_then(Option::as_ref).ok_or_else(||null(
+                let file=fileMap.get(&key).and_then(Option::as_ref).ok_or_else(||null(
                     r#"Cannot invoke "java.io.File.length()" because the return value of "picard.illumina.parser.IlluminaFileMap.get(Object)" is null"#))?;
                 if file.metadata().is_ok_and(|m| m.len() != 0) {
                     continue;
@@ -195,13 +151,9 @@ impl FileUtil for PerTileFileUtil {
             let key = tile.ok_or_else(|| {
                 null(r#"Cannot invoke "java.lang.Integer.intValue()" because "tile" is null"#)
             })?;
-            let faker=self.faker.as_ref().ok_or_else(||null(r#"Cannot invoke "picard.illumina.parser.fakers.FileFaker.fakeFile(java.io.File, int, int, String)" because "this.faker" is null"#))?;
-            let result = faker.borrow_mut().fakeFileForTile(
-                Some(base),
-                key,
-                self.lane,
-                self.extension.as_deref(),
-            );
+            let faker=inner.faker.as_mut().ok_or_else(||null(r#"Cannot invoke "picard.illumina.parser.fakers.FileFaker.fakeFile(java.io.File, int, int, String)" because "this.faker" is null"#))?;
+            let result =
+                faker.fakeFileForTile(Some(base), key, inner.lane, inner.extension.as_deref());
             if let Err(e) = result {
                 if !matches!(
                     e.class,
@@ -211,11 +163,9 @@ impl FileUtil for PerTileFileUtil {
                         | "java.io.InterruptedIOException"
                         | "java.util.zip.ZipException"
                 ) {
-                    return Err(e);
+                    return Err(e.into());
                 }
-                let name = self
-                    .fileMap
-                    .borrow()
+                let name = fileMap
                     .get(&key)
                     .and_then(Option::as_ref)
                     .map_or_else(|| "null".into(), |p| p.display().to_string());
@@ -235,26 +185,13 @@ mod tests {
     fn empty() -> PerTileFileUtil {
         PerTileFileUtil {
             inner: Base::new(true, Some(".filter"), Some(Path::new(".")), None, 1).unwrap(),
-            fileMap: Rc::new(RefCell::new(IlluminaFileMap::new())),
+            fileMap: IlluminaFileMap::new(),
         }
-    }
-    #[test]
-    fn immutable_empty_and_caller_empty_have_different_add_semantics() {
-        let mut x = empty();
-        x.setTiles(Some(EMPTY.with(Rc::clone)));
-        assert_eq!(
-            x.append_tile(Some(7)).unwrap_err().class,
-            "java.lang.UnsupportedOperationException"
-        );
-        let tiles = Rc::new(RefCell::new(vec![]));
-        x.setTiles(Some(tiles.clone()));
-        assert!(x.append_tile(Some(7)).unwrap());
-        assert_eq!(&*tiles.borrow(), &[Some(7)]);
     }
     #[test]
     fn missing_tiles_keep_duplicates_and_nulls() {
         let mut x = empty();
-        x.setTiles(Some(Rc::new(RefCell::new(vec![Some(8)]))));
+        x.setTiles(Some(vec![Some(8)]));
         assert_eq!(
             x.verify(Some(&[Some(2), None, Some(8), Some(2)]), None)
                 .unwrap(),
@@ -262,18 +199,11 @@ mod tests {
         );
     }
     #[test]
-    fn a_subset_has_an_independent_map_and_the_same_file() {
-        let x = empty();
+    fn a_subset_refers_to_the_same_file() {
+        let mut x = empty();
         let path = Arc::new(Path::new("sample").to_owned());
-        x.getFiles()
-            .borrow_mut()
-            .insert(integer(1001), Some(path.clone()));
+        x.fileMap.insert(integer(1001), Some(path.clone()));
         let copy = x.getFilesForTiles(Some(&[Some(integer(1001))])).unwrap();
-        x.getFiles().borrow_mut().clear();
-        assert!(!x.filesAvailable());
-        assert!(Arc::ptr_eq(
-            copy.get(&1001).unwrap().as_ref().unwrap(),
-            &path
-        ));
+        assert!(Arc::ptr_eq(copy[&1001].as_ref().unwrap(), &path));
     }
 }

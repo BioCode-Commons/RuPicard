@@ -4,19 +4,24 @@
 use super::{
     hits_for_insert::{HitsForInsert, RecordRef, failure, null, state},
     merge_bam_alignment::MergeBamAlignment,
-    multi_hit_aligned_read_iterator::{MultiHitAlignedReadIterator, MultiHitSource},
+    multi_hit_aligned_read_iterator::{JResult, MultiHitAlignedReadIterator, MultiHitSource},
     primary_alignment_selection_strategy::PrimaryAlignmentSelectionStrategy,
 };
-use crate::helpers::hts_records3::{QuerySorter, RecordStream};
+use crate::helpers::{
+    exceptions,
+    hts_records3::{QuerySorter, RecordStream},
+    lifecycle::log,
+    progress::{RecordForms, progress_logger},
+};
 use ruhtsjdk::htsjdk::samtools::SamReaderType;
 use ruhtsjdk::htsjdk::samtools::{
     Cigar, CigarElement, CigarOperator as Op, SAMFileWriter, SAMProgramRecord, SAMRecord as Read,
     SAMRecordComparator, SAMRecordCoordinateComparator, SAMRecordError,
     SAMRecordQueryNameComparator, SAMSequenceDictionary as Dictionary, SAMUtils, SAMUtilsError,
     SamPairUtil, SamReader, SortOrder,
-    util::{CigarUtil, IOUtil},
+    util::{CigarUtil, IOUtil, ProgressLogger},
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JavaException;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 pub(super) fn picard(s: &str) -> JavaException {
@@ -24,6 +29,19 @@ pub(super) fn picard(s: &str) -> JavaException {
 }
 pub(super) fn argument(s: String) -> JavaException {
     failure("java.lang.IllegalArgumentException", Some(&s))
+}
+/// The library gives only the text of what CigarUtil throws. SamAlignmentMerger sorts and
+/// tries again after an IllegalStateException.
+fn clipping(message: String) -> JavaException {
+    let starts = |texts: &[&str]| texts.iter().any(|text| message.starts_with(text));
+    let class = if starts(&["Invalid new Cigar: ", "new "]) {
+        "java.lang.IllegalStateException"
+    } else if starts(&["Unexpected ", "The clipped length ", "length of "]) {
+        "htsjdk.samtools.SAMException"
+    } else {
+        return argument(message);
+    };
+    failure(class, Some(&message))
 }
 
 pub trait AlignmentProvider {
@@ -46,11 +64,43 @@ pub trait AlignmentProvider {
         Ok(false)
     }
 }
+/// FilteringSamIterator with `alignmentFilter`. It looks one passing record
+/// ahead, and the PeekableIterator around its source one more. This decides
+/// what is in the output already when the source fails.
 struct AlignmentFilter<'a, 'b, P> {
     source: &'a mut RecordStream<'b>,
     provider: &'a P,
+    raw: Option<Read>,
+    passing: Option<Read>,
 }
-impl<P: AlignmentProvider> AlignmentFilter<'_, '_, P> {
+impl<'a, 'b, P: AlignmentProvider> AlignmentFilter<'a, 'b, P> {
+    fn new(source: &'a mut RecordStream<'b>, provider: &'a P) -> JResult<Self> {
+        let mut filter = Self {
+            source,
+            provider,
+            raw: None,
+            passing: None,
+        };
+        filter.raw = filter.fetch()?;
+        filter.passing = filter.getNextRecord()?;
+        Ok(filter)
+    }
+    fn fetch(&mut self) -> JResult<Option<Read>> {
+        self.source
+            .next()
+            .transpose()
+            .map_err(|e| exceptions::of(&*e))
+    }
+    fn getNextRecord(&mut self) -> JResult<Option<Read>> {
+        while self.raw.is_some() {
+            let following = self.fetch()?;
+            let record = std::mem::replace(&mut self.raw, following).expect("checked above");
+            if !self.filterOut(&record).map_err(|e| exceptions::of(&*e))? {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
     fn filterOut(&self, record: &Read) -> NativeResult<bool> {
         self.provider.ignoreAlignment(record)
     }
@@ -63,24 +113,14 @@ impl<P: AlignmentProvider> AlignmentFilter<'_, '_, P> {
         .into())
     }
 }
-fn input_error(e: Box<dyn std::error::Error>) -> JavaException {
-    if let Some(j) = e.downcast_ref::<JavaException>() {
-        return j.clone();
-    }
-    if let Some(j) = e.downcast_ref::<SAMRecordError>() {
-        return failure(j.className(), j.getMessageOrNull());
-    }
-    failure("htsjdk.samtools.SAMException", Some(&e.to_string()))
-}
 impl<P: AlignmentProvider> MultiHitSource for AlignmentFilter<'_, '_, P> {
     fn pull(&mut self) -> JResult<Option<RecordRef>> {
-        while let Some(row) = self.source.next() {
-            let r = row.map_err(input_error)?;
-            if !self.filterOut(&r).map_err(input_error)? {
-                return Ok(Some(Rc::new(RefCell::new(r))));
-            }
+        if self.passing.is_none() {
+            return Ok(None);
         }
-        Ok(None)
+        let following = self.getNextRecord()?;
+        let record = std::mem::replace(&mut self.passing, following);
+        Ok(record.map(|r| Rc::new(RefCell::new(r))))
     }
 }
 enum Sink {
@@ -138,17 +178,23 @@ impl UnmappingReadStrategy {
     }
 }
 
+const CLASS: &str = "AbstractAlignmentMerger";
 pub struct AbstractAlignmentMerger {
     pub options: MergeBamAlignment,
-    header: SAMFileHeader,
+    /// Shared with the records and the output, once it is complete.
+    header: Arc<SAMFileHeader>,
     program: Option<SAMProgramRecord>,
     walker: ReferenceSequenceFileWalker<'static>,
     pub inputIsRegularFile: bool,
     pub crossSpeciesReads: i32,
+    /// The records of all merge attempts.
+    progress: ProgressLogger,
+    aligned: i32,
+    unmapped: i32,
 }
 impl AbstractAlignmentMerger {
     pub fn new(mut cfg: MergeBamAlignment, pg: Option<SAMProgramRecord>) -> NativeResult<Self> {
-        cfg.unmapping = UnmappingReadStrategy::DO_NOT_CHANGE;
+        cfg.unmapping = Some(UnmappingReadStrategy::DO_NOT_CHANGE);
         Self::newWithStrategy(cfg, pg)
     }
     pub fn newWithStrategy(
@@ -159,25 +205,39 @@ impl AbstractAlignmentMerger {
             .map_err(|e| failure(e.className(), Some(e.getMessage())))?;
         IOUtil::assertFileIsWritable(&cfg.output)
             .map_err(|e| failure(e.className(), Some(e.getMessage())))?;
-        let reference = cfg
-            .io
-            .reference
-            .as_ref()
-            .ok_or("Missing REFERENCE_SEQUENCE")?;
+        // In coordinate order all input is read before the output is opened, so Picard
+        // replaces an input by the right result.
+        if cfg.sort_order != SortOrder::coordinate {
+            let aligned = [&cfg.aligned, &cfg.read1, &cfg.read2].into_iter().flatten();
+            refuse_input(aligned.chain([&cfg.unmapped]), &cfg.output)?;
+        }
+        let reference = cfg.io.reference.as_ref().ok_or_else(|| {
+            exceptions::illegal_argument("Cannot check readability of null file.")
+        })?;
         IOUtil::assertFileIsReadable(reference)
             .map_err(|e| failure(e.className(), Some(e.getMessage())))?;
         let inputIsRegularFile = std::path::Path::new(&cfg.unmapped).is_file();
-        let walker = ReferenceSequenceFileWalker::fromFile(reference)?;
+        let walker = ReferenceSequenceFileWalker::fromFile(IOUtil::absolutePath(reference)?)?;
         let mut header = SAMFileHeader::new();
         header.setSortOrder(SortOrder::coordinate);
-        cfg.retain.retain(|tag| !cfg.remove.contains(tag));
+        for tag in &cfg.remove {
+            if cfg.retain.contains(tag) {
+                log(CLASS).info([format!(
+                    "Overriding retaining the {tag} tag since 'remove' overrides 'retain'."
+                )]);
+                cfg.retain.retain(|other| other != tag);
+            }
+        }
         let mut value = Self {
             options: cfg,
-            header,
+            header: Arc::new(header),
             program: None,
             walker,
             inputIsRegularFile,
             crossSpeciesReads: 0,
+            progress: progress_logger(CLASS, 1_000_000, "Merged", "records"),
+            aligned: 0,
+            unmapped: 0,
         };
         if let Some(pg) = pg {
             value.setProgramRecord(pg)?;
@@ -224,9 +284,10 @@ impl AbstractAlignmentMerger {
             ))
             .into());
         }
-        self.header.addProgramRecord(pg.clone()).map_err(argument)?;
+        let header = self.header_mut();
+        header.addProgramRecord(pg.clone()).map_err(argument)?;
         SAMUtils::chainSAMProgramRecord(&self.header, &mut pg)?;
-        self.header.setProgramRecords([pg.clone()]);
+        self.header_mut().setProgramRecords([pg.clone()]);
         self.program = Some(pg);
         Ok(())
     }
@@ -238,14 +299,13 @@ impl AbstractAlignmentMerger {
     pub fn getHeader(&self) -> &SAMFileHeader {
         &self.header
     }
+    fn header_mut(&mut self) -> &mut SAMFileHeader {
+        Arc::get_mut(&mut self.header).expect("the header is shared only when it is complete")
+    }
     pub fn resetRefSeqFileWalker(&mut self) -> NativeResult<()> {
-        self.walker = ReferenceSequenceFileWalker::fromFile(
-            self.options
-                .io
-                .reference
-                .as_ref()
-                .ok_or("Missing REFERENCE_SEQUENCE")?,
-        )?;
+        let reference = self.options.io.reference.as_ref();
+        let reference = reference.ok_or("Missing REFERENCE_SEQUENCE")?;
+        self.walker = ReferenceSequenceFileWalker::fromFile(IOUtil::absolutePath(reference)?)?;
         Ok(())
     }
     pub fn isClipOverlappingReads(&self) -> bool {
@@ -273,13 +333,11 @@ impl AbstractAlignmentMerger {
         if !r.getReadUnmappedFlag() {
             return Err(picard("UNMAPPED_BAM contains mapped reads.  If you would like to use this file as the UNMAPPED_BAM, first revert it using RevertSam.").into());
         }
-        for attr in a.getAttributes()? {
-            if (!Self::isReservedTag(&attr.tag) || self.options.retain.contains(&attr.tag))
-                && !self.options.remove.contains(&attr.tag)
-            {
-                r.setAttribute(attr.tag.as_str(), attr.value)?;
-            }
-        }
+        let in_list = |list: &[String], tag: &str| list.iter().any(|entry| entry == tag);
+        r.set_tags_from(a, |tag| {
+            (!Self::isReservedTag(tag) || in_list(&self.options.retain, tag))
+                && !in_list(&self.options.remove, tag)
+        })?;
         r.setReadUnmappedFlag(a.getReadUnmappedFlag());
         r.setReferenceName(a.getReferenceName())?;
         r.setAlignmentStart(a.getAlignmentStart());
@@ -334,7 +392,7 @@ impl AbstractAlignmentMerger {
         if self.options.clip_adapters
             && let Some(pos) = rec.getIntegerAttribute("XT")?
         {
-            CigarUtil::softClip3PrimeEndOfRead(rec, pos).map_err(argument)?;
+            CigarUtil::softClip3PrimeEndOfRead(rec, pos).map_err(clipping)?;
         }
         Ok(())
     }
@@ -344,7 +402,7 @@ impl AbstractAlignmentMerger {
             "{},{},{},{},{};",
             rec.getContig().unwrap_or("null"),
             rec.getAlignmentStart(),
-            rec.getCigarString().unwrap_or("null"),
+            rec.tryGetCigarString()?.unwrap_or("null"),
             rec.getMappingQuality(),
             nm
         ))
@@ -361,13 +419,28 @@ impl AbstractAlignmentMerger {
     ) -> NativeResult<()> {
         self.setValuesFromAlignment(rec, a, safe)?;
         self.updateCigarForTrimmedOrClippedBases(rec, a)?;
-        if SAMUtils::cigarMapsNoBasesToRef(rec.getCigar()?)
-            || SAMUtils::recordMapsEntirelyBeyondEndOfReference(a)?
-        {
+        if SAMUtils::cigarMapsNoBasesToRef(rec.getCigar()?) {
+            let text = a.toString()?;
+            log(CLASS).warn([
+                "Record contains no unclipped bases; making unmapped: ",
+                &text,
+            ]);
+            SAMUtils::makeReadUnmapped(rec)?;
+        } else if SAMUtils::recordMapsEntirelyBeyondEndOfReference(a)? {
+            let text = a.toString()?;
+            log(CLASS).warn([
+                "Record mapped off end of reference; making unmapped: ",
+                &text,
+            ]);
             SAMUtils::makeReadUnmapped(rec)?;
         } else if contam {
             self.crossSpeciesReads = self.crossSpeciesReads.wrapping_add(1);
-            let how = self.options.unmapping;
+            let how = self.options.unmapping.ok_or_else(|| {
+                let class = "picard.sam.AbstractAlignmentMerger$UnmappingReadStrategy";
+                exceptions::null(format!(
+                    r#"Cannot invoke "{class}.isPopulateOaTag()" because "this.unmappingReadsStrategy" is null"#
+                ))
+            })?;
             if how.isPopulateOaTag() {
                 rec.setAttribute(
                     "OA",
@@ -500,12 +573,12 @@ impl AbstractAlignmentMerger {
             Self::moveClippedBasesToTag(rec, from)?;
         }
         CigarUtil::clip3PrimeEndOfRead(rec, from, if hard { Op::H } else { Op::S })
-            .map_err(argument)?;
+            .map_err(clipping)?;
         Ok(())
     }
     fn moveClippedBasesToTag(r: &mut Read, from: i32) -> NativeResult<()> {
         if r.getAttribute("XB")?.is_some() || r.getAttribute("XQ")?.is_some() {
-            return Err(picard(&format!("Record {} already contains tags for restoring hard-clipped bases.  This operation will permanently erase information if it proceeds.",r.getReadName().unwrap_or("null"))).into());
+            return Err(picard(&format!("Record {} already contains tags for restoring hard-clipped bases.  This operation will permanently erase information if it proceeds.",r.tryGetReadName()?.unwrap_or("null"))).into());
         }
         let neg = r.getReadNegativeStrandFlag();
         let len = r.getReadLength();
@@ -529,9 +602,9 @@ impl AbstractAlignmentMerger {
             out.resize((end - start) as usize, 0);
             Ok(out)
         };
-        let bases = take(r.getReadBases().unwrap_or_default())?;
-        let quals = take(r.getBaseQualities().unwrap_or_default())?;
-        let mut seq = String::from_utf8(bases)?;
+        let bases = take(r.tryGetReadBases()?.unwrap_or_default())?;
+        let quals = take(r.tryGetBaseQualities()?.unwrap_or_default())?;
+        let mut seq = StringUtil::bytesToString(&bases);
         let mut q = SAMUtils::phredToFastq(quals.as_slice())?.unwrap_or_default();
         if neg {
             seq = SequenceUtil::reverseComplement(&seq);
@@ -588,6 +661,7 @@ impl AbstractAlignmentMerger {
         Ok(Some(Cigar::fromCigarElements(clipped)))
     }
 
+    // Equivalence: EQP-MATE-CIGAR
     pub fn createNewCigarsIfMapsOffEndOfReference(rec: &mut Read) -> Result<(), SAMUtilsError> {
         if !rec.getReadUnmappedFlag()
             && let Some(cigar) = Self::createNewCigarIfMapsOffEndOfReference(
@@ -637,8 +711,11 @@ impl AbstractAlignmentMerger {
     }
 }
 
-use crate::picard::cmdline::command_line_program::NativeResult;
-use ruhtsjdk::htsjdk::samtools::{reference::ReferenceSequenceFileWalker, util::SequenceUtil};
+use crate::picard::cmdline::command_line_program::{NativeResult, refuse_input};
+use ruhtsjdk::htsjdk::samtools::{
+    reference::ReferenceSequenceFileWalker,
+    util::{SequenceUtil, StringUtil},
+};
 #[allow(non_snake_case)]
 impl AbstractAlignmentMerger {
     pub fn fixNmMdAndUq(
@@ -660,7 +737,14 @@ impl AbstractAlignmentMerger {
         walker: &mut ReferenceSequenceFileWalker<'_>,
         bisulfite: bool,
     ) -> NativeResult<()> {
-        if record.getBaseQualities().is_some_and(|q| !q.is_empty()) {
+        // Java compares with NULL_QUALS by identity. An empty QUAL in SAM text is another array.
+        record.tryGetBaseQualities()?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "tryGetBaseQualities above propagates decoding errors before the identity check"
+        )]
+        let missing = record.isNullQualitiesSentinel();
+        if !missing {
             let bases = walker.get(record.getReferenceIndex()?)?.getBases();
             let uq =
                 SequenceUtil::sumQualitiesOfMismatchesWithOptions(record, bases, 0, bisulfite)?;
@@ -671,9 +755,23 @@ impl AbstractAlignmentMerger {
 }
 
 impl AbstractAlignmentMerger {
-    fn addIfNotFiltered(&self, sink: &mut Sink, rec: Read) -> NativeResult<()> {
-        if self.options.include_secondary || !rec.isSecondaryAlignment() {
-            sink.add(rec)?;
+    fn addIfNotFiltered(&mut self, sink: &mut Sink, rec: Read) -> NativeResult<()> {
+        // Picard's summary includes secondary records even when they are filtered out.
+        if rec.getReadUnmappedFlag() {
+            self.unmapped = self.unmapped.wrapping_add(1);
+        } else {
+            self.aligned = self.aligned.wrapping_add(1);
+        }
+        if (self.options.include_secondary || !rec.isSecondaryAlignment())
+            && self.progress.addAndRecord(rec, |rec| sink.add(rec))?
+            && self.crossSpeciesReads > 0
+        {
+            log(CLASS).infoLazy(|| {
+                format!(
+                    "{} Reads have been unmapped due to suspicion of Cross-species contamination.",
+                    self.crossSpeciesReads
+                )
+            });
         }
         Ok(())
     }
@@ -694,19 +792,19 @@ impl AbstractAlignmentMerger {
         provider: &P,
         strategy: &mut dyn PrimaryAlignmentSelectionStrategy,
     ) -> NativeResult<()> {
+        // In Picard these are local variables.
+        self.aligned = 0;
+        self.unmapped = 0;
         let mut reader = self.options.io.reader(&self.options.unmapped)?;
         let original = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
         let reader_type = reader.r#type()?;
         let mut unmapped = reader.iterator()?.map(|r| Ok(r?));
-        self.header
+        self.header_mut()
             .setReadGroups(original.getReadGroups().iter().cloned());
         provider.getQuerynameSortedAlignedRecords(self, |base, reads, dict| {
-            let mut source = AlignmentFilter {
-                source: reads,
-                provider,
-            };
+            let mut source = AlignmentFilter::new(reads, provider)?;
             let mut aligned = MultiHitAlignedReadIterator::new(Some(&mut source), Some(strategy))?;
-            base.header
+            base.header_mut()
                 .setSequenceDictionary(provider.getDictionaryForMergedBam(dict)?);
             let mut hit = Self::nextAligned(&mut aligned)?;
             if let Some(pg) = base.getProgramRecord()
@@ -719,25 +817,30 @@ impl AbstractAlignmentMerger {
                     picard("Program Record ID already in use in unmapped BAM file.").into(),
                 );
             }
-            let shared = Arc::new(base.header.tryClone()?);
+            // The header itself, as in Picard. A copy would be read from its text, which
+            // drops a tag without a value such as an empty CL.
+            let shared = base.header.clone();
             let mut sink = if base.options.sort_order == SortOrder::coordinate {
                 Sink::newSorter(QuerySorter::with_comparator(
                     shared.clone(),
                     &base.options.io,
-                    |a, b| {
-                        SAMRecordCoordinateComparator::new()
-                            .compare(a, b)
-                            .map_err(|err| err.to_string())
-                    },
+                    false,
+                    |a, b| SAMRecordCoordinateComparator::new().compare(a, b),
                 )?)
             } else {
                 let mut h = base.header.tryClone()?;
                 h.setSortOrder(base.options.sort_order);
-                Sink::newWriter(
-                    base.options
-                        .io
-                        .writer(Arc::new(h), true, &base.options.output)?,
-                )
+                let mut writer = base
+                    .options
+                    .io
+                    .writer(Arc::new(h), true, &base.options.output)?;
+                writer.setProgressLogger(Some(Box::new(progress_logger(
+                    CLASS,
+                    10_000_000,
+                    "Wrote",
+                    "records to output in queryname order",
+                ))));
+                Sink::newWriter(writer)
             };
             for_each_insert(
                 base,
@@ -763,13 +866,25 @@ impl AbstractAlignmentMerger {
             sink.close()?;
             if let Sink::Sorter(mut sorter) = sink {
                 let mut writer = base.options.io.writer(shared, true, &base.options.output)?;
+                writer.setProgressLogger(Some(Box::new(progress_logger(
+                    CLASS,
+                    10_000_000,
+                    "Wrote",
+                    "records from a sorting collection",
+                ))));
+                let mut progress = progress_logger(
+                    CLASS,
+                    10_000_000,
+                    "Written in coordinate order to output",
+                    "records",
+                );
                 sorter.consume(|sorted| {
                     for r in sorted {
                         let mut rec = r?;
                         if !rec.getReadUnmappedFlag() {
                             Self::fixNmMdAndUq(&mut rec, &mut base.walker, base.options.bisulfite)?;
                         }
-                        writer.addAlignment(rec)?;
+                        progress.addAndRecord(rec, |rec| writer.addAlignment(rec))?;
                     }
                     Ok(())
                 })?;
@@ -780,6 +895,15 @@ impl AbstractAlignmentMerger {
         })?;
         drop(unmapped);
         let _ = reader.close();
+        let unmapped = if self.options.aligned_only {
+            0
+        } else {
+            self.unmapped
+        };
+        log(CLASS).info([format!(
+            "Wrote {} alignment records and {unmapped} unmapped reads.",
+            self.aligned
+        )]);
         Ok(())
     }
 }
@@ -796,7 +920,7 @@ fn for_each_insert<P: AlignmentProvider>(
         let mut rec = item?;
         rec.setHeader(header.clone())?;
         base.maybeSetPgTag(&mut rec)?;
-        let name = rec.getReadName().unwrap_or("null").to_owned();
+        let name = rec.tryGetReadName()?.unwrap_or("null").to_owned();
         let second = if rec.getReadPairedFlag() {
             let mut mate = unmapped
                 .next()
@@ -809,10 +933,10 @@ fn for_each_insert<P: AlignmentProvider>(
              })??;
             mate.setHeader(header.clone())?;
             base.maybeSetPgTag(&mut mate)?;
-            if rec.getReadName() != mate.getReadName() {
+            if rec.tryGetReadName()? != mate.tryGetReadName()? {
                 return Err(picard(&format!(
                     "Second read from pair not found in unmapped bam: {name}, {}",
-                    mate.getReadName().unwrap_or("null")
+                    mate.tryGetReadName()?.unwrap_or("null")
                 ))
                 .into());
             }
@@ -864,6 +988,8 @@ fn for_each_insert<P: AlignmentProvider>(
                 .into());
             }
             if !base.options.aligned_only {
+                let reads = 1 + i32::from(second.is_some());
+                base.unmapped = base.unmapped.wrapping_add(reads);
                 sink.add(rec)?;
                 if let Some(mate) = second {
                     sink.add(mate)?;
@@ -927,6 +1053,8 @@ impl AbstractAlignmentMerger {
                     }
                     if !out.getReadUnmappedFlag() {
                         self.addIfNotFiltered(sink, out)?;
+                    } else {
+                        self.unmapped = self.unmapped.wrapping_add(1);
                     }
                 }
             }
@@ -953,6 +1081,8 @@ impl AbstractAlignmentMerger {
             self.transferAlignmentInfoToFragment(&mut rec, &alignment.borrow(), contam, copy)?;
             if !rec.getReadUnmappedFlag() || primary {
                 self.addIfNotFiltered(sink, rec)?;
+            } else {
+                self.unmapped = self.unmapped.wrapping_add(1);
             }
         }
         if let Some(source) = source {
@@ -964,6 +1094,8 @@ impl AbstractAlignmentMerger {
                 self.transferAlignmentInfoToFragment(&mut out, &a.borrow(), contam, copy)?;
                 if !out.getReadUnmappedFlag() {
                     self.addIfNotFiltered(sink, out)?;
+                } else {
+                    self.unmapped = self.unmapped.wrapping_add(1);
                 }
             }
         }
@@ -974,6 +1106,95 @@ impl AbstractAlignmentMerger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruhtsjdk::htsjdk::samtools::{BAMRecordCodec, SAMSequenceRecord, ValidationStringency};
+
+    #[test]
+    fn clipped_bases_beyond_ascii_are_characters_of_one_byte() -> NativeResult<()> {
+        for (flags, bases, quals) in [(0, "T\u{c3}\u{a9}A", "%&'("), (16, "\u{c3}CGT", "$#\"!")] {
+            let mut read = Read::new(Arc::new(SAMFileHeader::new()));
+            read.setFlags(flags);
+            read.setReadBases(b"ACG\xc3T\xc3\xa9A".to_vec());
+            read.setBaseQualities((0..8).collect::<Vec<_>>());
+            AbstractAlignmentMerger::moveClippedBasesToTag(&mut read, 5)?;
+            for (tag, value) in [("XB", bases), ("XQ", quals)] {
+                let value = SAMTagValue::String(value.into());
+                assert_eq!(read.getAttribute(tag)?, Some(&value));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_shortcut_for_a_mate_cigar_agrees_with_the_method() -> NativeResult<()> {
+        let mut header = SAMFileHeader::new();
+        header.addSequence(SAMSequenceRecord::new("t", 100)?)?;
+        header.addSequence(SAMSequenceRecord::new("u", 1000)?)?;
+        let header = Arc::new(header);
+        let texts = [
+            "10M",
+            "1M",
+            "100M",
+            "101M",
+            "010M",
+            "0M",
+            "5S10M",
+            "10M5S",
+            "5M2D5M",
+            "2147483647M",
+            "2147483648M",
+            "99999999999M",
+            "M",
+            "10X",
+            "10",
+        ];
+        let mut taken = 0;
+        for text in texts {
+            for (flags, contig) in [(0x41, 0), (0x41, 1), (0x49, 0), (0x41, -1), (0, 0)] {
+                for start in [0, 1, 90, 91, 92, 100, 101, 992, i32::MAX] {
+                    let mut rec = Read::new(header.clone());
+                    rec.setReadName("q");
+                    rec.setFlags(flags);
+                    rec.setReferenceIndex(0)?;
+                    rec.setAlignmentStart(1);
+                    rec.setReadString("ACGT");
+                    rec.setBaseQualities(vec![30; 4]);
+                    rec.setCigarString("4M");
+                    rec.setMateReferenceIndex(contig)?;
+                    rec.setMateAlignmentStart(start);
+                    rec.setAttribute(SAMTag::MC, SAMTagValue::String(text.into()))?;
+                    rec.setAttribute(SAMTag::NM, SAMTagValue::Integer(1))?;
+                    let mut bytes = Vec::new();
+                    BAMRecordCodec::new(header.clone()).encodeTo(&mut rec, &mut bytes)?;
+                    let read = || -> NativeResult<Read> {
+                        let mut rec =
+                            BAMRecordCodec::decode_spill(&mut &bytes[..], &header)?.unwrap();
+                        rec.setValidationStringency(ValidationStringency::SILENT);
+                        Ok(rec)
+                    };
+                    let (mut packed, mut plain) = (read()?, read()?);
+                    // Reading one tag leaves the packed row in place. Decode all tags.
+                    plain.getAttributes()?;
+                    assert_eq!(plain.pending_mate_match_length(), None);
+                    taken += usize::from(packed.pending_mate_match_length().is_some());
+                    let run = |rec: &mut Read| -> NativeResult<_> {
+                        let result =
+                            AbstractAlignmentMerger::createNewCigarsIfMapsOffEndOfReference(rec)
+                                .map_err(|e| e.to_string());
+                        let mut bytes = Vec::new();
+                        BAMRecordCodec::new(header.clone()).encodeTo(rec, &mut bytes)?;
+                        Ok((result, bytes))
+                    };
+                    assert_eq!(
+                        run(&mut packed)?,
+                        run(&mut plain)?,
+                        "{text} {flags} {start}"
+                    );
+                }
+            }
+        }
+        assert!(taken > 0);
+        Ok(())
+    }
 
     struct DefaultFilter;
     impl AlignmentProvider for DefaultFilter {

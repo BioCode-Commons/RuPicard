@@ -1,7 +1,8 @@
 //! Port of picard/illumina/parser/IlluminaFileMap.java.
 #![allow(non_snake_case)]
 
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions;
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{
     collections::BTreeMap,
     ops::{Deref, DerefMut},
@@ -49,17 +50,16 @@ impl IlluminaFileMap {
 
     pub fn keep(&self, tilesToKeep: Tiles<'_>) -> JResult<Self> {
         let mut result = Self::new();
-        let keys = tilesToKeep.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(
-                r#"Cannot invoke "java.util.List.iterator()" because "tilesToKeep" is null"#.into(),
-            ),
+        let keys = tilesToKeep.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "java.util.List.iterator()" because "tilesToKeep" is null"#,
+            )
         })?;
         for key in keys {
-            let tile = key.as_ref().ok_or(JavaException {
-                class: "java.lang.NullPointerException",
-                message: None,
-            })?;
+            let tile = key
+                .as_ref()
+                .ok_or_else(|| exceptions::without_message("java.lang.NullPointerException"))?;
             if let Some(Some(file)) = self.get(tile) {
                 // The key comes from the list. Inserting a later equal key
                 // keeps the first key object, just like TreeMap.put.

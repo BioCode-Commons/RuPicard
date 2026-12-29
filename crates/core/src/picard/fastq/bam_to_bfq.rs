@@ -1,6 +1,7 @@
 //! Convert an alignment file to one or two MAQ binary FASTQ streams per chunk.
 #![allow(non_snake_case)]
 use super::sam_to_bfq_writer::{SamToBfqWriter, absolute_file};
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 
 #[derive(Debug, Clone)]
@@ -50,9 +51,9 @@ impl BamToBfq {
             &prefix,
             self.reads_to_align,
             self.read_chunk_size,
-            self.paired_run.ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()" because "this.PAIRED_RUN" is null"#)?,
+            self.paired_run.ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "java.lang.Boolean.booleanValue()" because "this.PAIRED_RUN" is null"#))?,
             self.read_name_prefix.as_deref(),
-            self.include_non_pf_reads.ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()" because "this.INCLUDE_NON_PF_READS" is null"#)?,
+            self.include_non_pf_reads.ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "java.lang.Boolean.booleanValue()" because "this.INCLUDE_NON_PF_READS" is null"#))?,
             self.clip_adapters,
             self.bases_to_write,
         )?;
@@ -60,7 +61,7 @@ impl BamToBfq {
         Ok(0)
     }
 
-    pub fn customCommandLineValidation(&mut self) -> NativeResult<()> {
+    pub fn customCommandLineValidation(&mut self) -> NativeResult<Option<Vec<String>>> {
         if self.output_file_prefix.is_none() {
             let lane = self.lane.map(|v| v.to_string());
             self.output_file_prefix = Some(format!(
@@ -75,6 +76,6 @@ impl BamToBfq {
                 self.run_barcode.as_deref().unwrap_or("null")
             ));
         }
-        Ok(())
+        Ok(None)
     }
 }

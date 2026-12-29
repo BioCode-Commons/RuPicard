@@ -2,11 +2,9 @@
 //! Child collectors share the same header, SAM iterator, and reference walker.
 #![allow(non_snake_case)]
 use super::{
-    adapter_utility::DEFAULT_ADAPTER_SEQUENCE,
     artifacts::collect_sequencing_artifact_metrics::{
         ArtifactOptions, CollectSequencingArtifactMetrics,
     },
-    chimera_util::{DEFAULT_EXPECTED_ORIENTATIONS, DEFAULT_INSERT_SIZE_LIMIT},
     collect_alignment_summary_metrics::{CollectAlignmentSummaryMetrics, PairOrientation},
     collect_base_distribution_by_cycle::CollectBaseDistributionByCycle,
     collect_gc_bias_metrics::CollectGcBiasMetrics,
@@ -17,58 +15,55 @@ use super::{
     mean_quality_by_cycle::MeanQualityByCycle,
     metric_accumulation_level::MetricAccumulationLevel as Level,
     quality_score_distribution::QualityScoreDistribution,
-    single_pass_sam_program::{CycleOutput, SinglePassCollector, SinglePassSamProgram},
+    single_pass_sam_program::{CycleOutput, SameThread, SinglePassCollector, SinglePassSamProgram},
 };
+use crate::helpers::exceptions;
+use crate::helpers::exceptions::{illegal_argument, null, picard_error};
 use crate::{
-    helpers::hts_records::AlignmentIo,
-    picard::{cmdline::command_line_program::NativeResult, util::r_executor::RExecutor},
+    helpers::{
+        args_schema::caller_arguments,
+        collector_threads::CollectorSource,
+        hts_records::AlignmentIo,
+        lifecycle::{self, SystemErr, log4j_warning},
+    },
+    picard::{
+        cmdline::{
+            command_line_program::NativeResult,
+            command_line_syntax_translater::CommandLineSyntaxTranslater,
+        },
+        util::r_executor::RExecutor,
+    },
 };
-use ruhtsjdk::htsjdk::samtools::{metrics::MetricsFile, util::IntervalList};
+use ruhtsjdk::htsjdk::samtools::{
+    SAMFileWriterImpl,
+    metrics::{MetricHeader, MetricsFile},
+    util::IntervalList,
+};
+use rupicard_barclay::command_line_parsers::{
+    CallerArguments, Collection, CollectionClass, CommandLineArgumentParser, CommandLineParser,
+    CommandLineParserOptions, EnumClass, Field, FieldValue, LegacyCommandLineArgumentParser, Value,
+};
 use rupicard_jdk::java::lang::{j_str::JStr, throwable::JavaException};
-use std::{
-    cell::OnceCell,
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-    rc::Rc,
-    sync::atomic::Ordering,
-};
+use std::{cell::RefCell, fmt, rc::Rc, sync::OnceLock};
 fn command_error(msg: impl Into<String>) -> JavaException {
-    JavaException {
-        class: "org.broadinstitute.barclay.argparser.CommandLineException",
-        message: Some(msg.into().into()),
-    }
+    exceptions::error(
+        "org.broadinstitute.barclay.argparser.CommandLineException",
+        msg.into(),
+    )
 }
-fn missing(msg: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(msg.into()),
-    }
-}
-fn picard_error(msg: String) -> JavaException {
-    JavaException {
-        class: "picard.PicardException",
-        message: Some(msg.into()),
-    }
-}
-fn headers(source: &MetricsFile<i32>) -> MetricsFile<i32> {
-    let mut m = MetricsFile::new();
-    for h in source.getHeaders() {
-        m.addHeader(h.clone());
-    }
-    m
-}
-/// Owned fields assigned by a ProgramInterface factory before child argument parsing.
-#[derive(Clone, Debug, Default)]
+/// The arguments of `ProgramInterface.makeInstance`. The two sets are objects of the parent.
+/// Java passes them on without a copy, so an extra argument of one child changes them for all.
+#[derive(Clone)]
 pub struct Parameters {
-    pub outbase: String,
+    pub outbase: Option<String>,
     pub outext: String,
     pub input: String,
     pub reference: Option<String>,
-    pub metricAccumulationLevel: Vec<Level>,
+    pub metricAccumulationLevel: Rc<RefCell<Collection>>,
     pub dbSnp: Option<String>,
     pub intervals: Option<String>,
     pub refflat: Option<String>,
-    pub ignoreSequence: Vec<String>,
+    pub ignoreSequence: Rc<RefCell<Collection>>,
     pub skipPlotting: bool,
 }
 pub trait ProgramInterface: fmt::Display {
@@ -154,7 +149,12 @@ impl Program {
             .into_iter()
             .find(|p| p.name() == name)
             .ok_or_else(|| {
-                command_error(format!("Couldn\x27t find program with value {name}")).into()
+                let cause = illegal_argument(format!(
+                    "No enum constant picard.analysis.CollectMultipleMetrics.Program.{name}"
+                ));
+                let class = "org.broadinstitute.barclay.argparser.CommandLineException";
+                let message = format!("Couldn't find program with value {name}");
+                exceptions::caused(exceptions::error(class, message), cause).into()
             })
     }
     fn metadata(self) -> &'static dyn Metadata {
@@ -228,19 +228,13 @@ impl ProgramInterface for CollectAlignmentSummaryMetricsProgram {
         true
     }
     fn makeInstance(&self, p: &Parameters) -> NativeResult<Instance> {
-        let mut job = Child::new(Program::CollectAlignmentSummaryMetrics, p);
-        job.output = job.metric(0, p);
+        let mut job = Child::new(Program::CollectAlignmentSummaryMetrics, p)?;
+        job.set("OUTPUT", job.metric(0, p));
         if !p.skipPlotting {
-            job.put("HISTOGRAM_FILE", job.plot(1, p));
+            job.set("HISTOGRAM_FILE", job.plot(1, p));
         }
-        job.optional("REFERENCE_SEQUENCE", &p.reference);
-        job.args.insert(
-            "METRIC_ACCUMULATION_LEVEL".into(),
-            p.metricAccumulationLevel
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-        );
+        job.setReferenceSequence(p.reference.as_deref());
+        job.share("METRIC_ACCUMULATION_LEVEL", &p.metricAccumulationLevel);
         Ok(Instance::Builtin(Box::new(job)))
     }
 }
@@ -263,19 +257,13 @@ impl ProgramInterface for CollectInsertSizeMetricsProgram {
         true
     }
     fn makeInstance(&self, p: &Parameters) -> NativeResult<Instance> {
-        let mut job = Child::new(Program::CollectInsertSizeMetrics, p);
-        job.output = job.metric(0, p);
+        let mut job = Child::new(Program::CollectInsertSizeMetrics, p)?;
+        job.set("OUTPUT", job.metric(0, p));
         if !p.skipPlotting {
-            job.put("HISTOGRAM_FILE", job.plot(1, p));
+            job.set("Histogram_FILE", job.plot(1, p));
         }
-        job.optional("REFERENCE_SEQUENCE", &p.reference);
-        job.args.insert(
-            "METRIC_ACCUMULATION_LEVEL".into(),
-            p.metricAccumulationLevel
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-        );
+        job.setReferenceSequence(p.reference.as_deref());
+        job.share("METRIC_ACCUMULATION_LEVEL", &p.metricAccumulationLevel);
         Ok(Instance::Builtin(Box::new(job)))
     }
 }
@@ -295,12 +283,12 @@ impl Metadata for QualityScoreDistributionProgram {
 }
 impl ProgramInterface for QualityScoreDistributionProgram {
     fn makeInstance(&self, p: &Parameters) -> NativeResult<Instance> {
-        let mut job = Child::new(Program::QualityScoreDistribution, p);
-        job.output = job.metric(0, p);
+        let mut job = Child::new(Program::QualityScoreDistribution, p)?;
+        job.set("OUTPUT", job.metric(0, p));
         if !p.skipPlotting {
-            job.put("CHART_OUTPUT", job.plot(1, p));
+            job.set("CHART_OUTPUT", job.plot(1, p));
         }
-        job.optional("REFERENCE_SEQUENCE", &p.reference);
+        job.setReferenceSequence(p.reference.as_deref());
         Ok(Instance::Builtin(Box::new(job)))
     }
 }
@@ -320,12 +308,12 @@ impl Metadata for MeanQualityByCycleProgram {
 }
 impl ProgramInterface for MeanQualityByCycleProgram {
     fn makeInstance(&self, p: &Parameters) -> NativeResult<Instance> {
-        let mut job = Child::new(Program::MeanQualityByCycle, p);
-        job.output = job.metric(0, p);
+        let mut job = Child::new(Program::MeanQualityByCycle, p)?;
+        job.set("OUTPUT", job.metric(0, p));
         if !p.skipPlotting {
-            job.put("CHART_OUTPUT", job.plot(1, p));
+            job.set("CHART_OUTPUT", job.plot(1, p));
         }
-        job.optional("REFERENCE_SEQUENCE", &p.reference);
+        job.setReferenceSequence(p.reference.as_deref());
         Ok(Instance::Builtin(Box::new(job)))
     }
 }
@@ -348,12 +336,12 @@ impl Metadata for CollectBaseDistributionByCycleProgram {
 }
 impl ProgramInterface for CollectBaseDistributionByCycleProgram {
     fn makeInstance(&self, p: &Parameters) -> NativeResult<Instance> {
-        let mut job = Child::new(Program::CollectBaseDistributionByCycle, p);
-        job.output = job.metric(0, p);
+        let mut job = Child::new(Program::CollectBaseDistributionByCycle, p)?;
+        job.set("OUTPUT", job.metric(0, p));
         if !p.skipPlotting {
-            job.put("CHART_OUTPUT", job.plot(1, p));
+            job.set("CHART_OUTPUT", job.plot(1, p));
         }
-        job.optional("REFERENCE_SEQUENCE", &p.reference);
+        job.setReferenceSequence(p.reference.as_deref());
         Ok(Instance::Builtin(Box::new(job)))
     }
 }
@@ -383,25 +371,19 @@ impl ProgramInterface for CollectGcBiasMetricsProgram {
         true
     }
     fn makeInstance(&self, p: &Parameters) -> NativeResult<Instance> {
-        let mut job = Child::new(Program::CollectGcBiasMetrics, p);
-        job.output = job.metric(0, p);
+        let mut job = Child::new(Program::CollectGcBiasMetrics, p)?;
+        job.set("OUTPUT", job.metric(0, p));
         if !p.skipPlotting {
-            job.put("CHART_OUTPUT", job.plot(2, p));
+            job.set("CHART_OUTPUT", job.plot(2, p));
         }
-        job.put("SUMMARY_OUTPUT", job.metric(1, p));
-        job.put("SCAN_WINDOW_SIZE", "100");
-        job.put("MINIMUM_GENOME_FRACTION", "1.0E-5");
-        job.put("IS_BISULFITE_SEQUENCED", "false");
-        job.put("ASSUME_SORTED", "false");
-        job.put("ALSO_IGNORE_DUPLICATES", "false");
-        job.optional("REFERENCE_SEQUENCE", &p.reference);
-        job.args.insert(
-            "METRIC_ACCUMULATION_LEVEL".into(),
-            p.metricAccumulationLevel
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-        );
+        job.set("SUMMARY_OUTPUT", job.metric(1, p));
+        job.set("SCAN_WINDOW_SIZE", Value::Integer(100));
+        job.set("MINIMUM_GENOME_FRACTION", Value::Double(1.0e-5));
+        job.set("IS_BISULFITE_SEQUENCED", Value::Boolean(false));
+        job.set("ASSUME_SORTED", Value::Boolean(false));
+        job.set("ALSO_IGNORE_DUPLICATES", Value::Boolean(false));
+        job.setReferenceSequence(p.reference.as_deref());
+        job.share("METRIC_ACCUMULATION_LEVEL", &p.metricAccumulationLevel);
         Ok(Instance::Builtin(Box::new(job)))
     }
 }
@@ -427,23 +409,16 @@ impl ProgramInterface for RnaSeqMetricsProgram {
         true
     }
     fn makeInstance(&self, p: &Parameters) -> NativeResult<Instance> {
-        let mut job = Child::new(Program::RnaSeqMetrics, p);
-        job.output = job.metric(0, p);
+        let mut job = Child::new(Program::RnaSeqMetrics, p)?;
+        job.set("OUTPUT", job.metric(0, p));
         if !p.skipPlotting {
-            job.put("CHART_OUTPUT", job.plot(1, p));
+            job.set("CHART_OUTPUT", job.plot(1, p));
         }
-        job.optional("RIBOSOMAL_INTERVALS", &p.intervals);
-        job.optional("REF_FLAT", &p.refflat);
-        job.args
-            .insert("IGNORE_SEQUENCE".into(), p.ignoreSequence.clone());
-        job.put("STRAND_SPECIFICITY", "SECOND_READ_TRANSCRIPTION_STRAND");
-        job.args.insert(
-            "METRIC_ACCUMULATION_LEVEL".into(),
-            p.metricAccumulationLevel
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-        );
+        job.set("RIBOSOMAL_INTERVALS", file(p.intervals.as_deref()));
+        job.set("REF_FLAT", file(p.refflat.as_deref()));
+        job.share("IGNORE_SEQUENCE", &p.ignoreSequence);
+        job.set_constant("STRAND_SPECIFICITY", "SECOND_READ_TRANSCRIPTION_STRAND");
+        job.share("METRIC_ACCUMULATION_LEVEL", &p.metricAccumulationLevel);
         Ok(Instance::Builtin(Box::new(job)))
     }
 }
@@ -479,13 +454,16 @@ impl ProgramInterface for CollectSequencingArtifactMetricsProgram {
         p: &Parameters,
         include_unpaired: bool,
     ) -> NativeResult<Instance> {
-        let mut job = Child::new(Program::CollectSequencingArtifactMetrics, p);
-        job.output.clone_from(&p.outbase);
-        job.put("INCLUDE_UNPAIRED", include_unpaired.to_string());
-        job.put("FILE_EXTENSION", p.outext.clone());
-        job.optional("DB_SNP", &p.dbSnp);
-        job.optional("INTERVALS", &p.intervals);
-        job.optional("REFERENCE_SEQUENCE", &p.reference);
+        let mut job = Child::new(Program::CollectSequencingArtifactMetrics, p)?;
+        // `new File(outbase)`. The other programs append an extension to a null.
+        let outbase = p.outbase.as_deref();
+        let null = || exceptions::without_message("java.lang.NullPointerException");
+        job.set("OUTPUT", file(Some(outbase.ok_or_else(null)?)));
+        job.set("FILE_EXTENSION", Value::String(p.outext.clone()));
+        job.set("DB_SNP", file(p.dbSnp.as_deref()));
+        job.set("INTERVALS", file(p.intervals.as_deref()));
+        job.set("INCLUDE_UNPAIRED", Value::Boolean(include_unpaired));
+        job.setReferenceSequence(p.reference.as_deref());
         Ok(Instance::Builtin(Box::new(job)))
     }
 }
@@ -505,219 +483,89 @@ impl Metadata for CollectQualityYieldMetricsProgram {
 }
 impl ProgramInterface for CollectQualityYieldMetricsProgram {
     fn makeInstance(&self, p: &Parameters) -> NativeResult<Instance> {
-        let mut job = Child::new(Program::CollectQualityYieldMetrics, p);
-        job.output = job.metric(0, p);
+        let mut job = Child::new(Program::CollectQualityYieldMetrics, p)?;
+        job.set("OUTPUT", job.metric(0, p));
         Ok(Instance::Builtin(Box::new(job)))
     }
 }
-impl Program {
-    fn option(self, key: &str) -> Option<(String, bool, bool)> {
-        let k = key.to_ascii_uppercase();
-        let (name, multi, flag) = match k.as_str() {
-            "ARGUMENTS_FILE" => ("ARGUMENTS_FILE", true, false),
-            "ASSUME_SORTED" | "AS" => ("ASSUME_SORTED", false, true),
-            "COMPRESSION_LEVEL" => ("COMPRESSION_LEVEL", false, false),
-            "CREATE_INDEX" => ("CREATE_INDEX", false, true),
-            "CREATE_MD5_FILE" => ("CREATE_MD5_FILE", false, true),
-            "HELP" | "H" => ("HELP", false, true),
-            "INPUT" | "I" => ("INPUT", false, false),
-            "MAX_RECORDS_IN_RAM" => ("MAX_RECORDS_IN_RAM", false, false),
-            "OUTPUT" | "O" => ("OUTPUT", false, false),
-            "QUIET" => ("QUIET", false, true),
-            "REFERENCE_SEQUENCE" | "R" => ("REFERENCE_SEQUENCE", false, false),
-            "SHOWHIDDEN" => ("SHOWHIDDEN", false, true),
-            "STOP_AFTER" => ("STOP_AFTER", false, false),
-            "TMP_DIR" => ("TMP_DIR", true, false),
-            "USE_JDK_DEFLATER" => ("USE_JDK_DEFLATER", false, true),
-            "USE_JDK_INFLATER" => ("USE_JDK_INFLATER", false, true),
-            "VALIDATION_STRINGENCY" => ("VALIDATION_STRINGENCY", false, false),
-            "VERBOSITY" => ("VERBOSITY", false, false),
-            "VERSION" => ("VERSION", false, true),
-            _ => match self {
-                Self::CollectAlignmentSummaryMetrics => match k.as_str() {
-                    "ADAPTER_SEQUENCE" => ("ADAPTER_SEQUENCE", true, false),
-                    "COLLECT_ALIGNMENT_INFORMATION" => {
-                        ("COLLECT_ALIGNMENT_INFORMATION", false, true)
-                    }
-                    "EXPECTED_PAIR_ORIENTATIONS" => ("EXPECTED_PAIR_ORIENTATIONS", true, false),
-                    "HISTOGRAM_FILE" | "H" => ("HISTOGRAM_FILE", false, false),
-                    "IS_BISULFITE_SEQUENCED" | "BS" => ("IS_BISULFITE_SEQUENCED", false, true),
-                    "MAX_INSERT_SIZE" => ("MAX_INSERT_SIZE", false, false),
-                    "METRIC_ACCUMULATION_LEVEL" | "LEVEL" => {
-                        ("METRIC_ACCUMULATION_LEVEL", true, false)
-                    }
-                    _ => return None,
-                },
-                Self::CollectInsertSizeMetrics => match k.as_str() {
-                    "DEVIATIONS" => ("DEVIATIONS", false, false),
-                    "HISTOGRAM_FILE" | "H" => ("HISTOGRAM_FILE", false, false),
-                    "HISTOGRAM_WIDTH" | "W" => ("HISTOGRAM_WIDTH", false, false),
-                    "INCLUDE_DUPLICATES" => ("INCLUDE_DUPLICATES", false, true),
-                    "METRIC_ACCUMULATION_LEVEL" | "LEVEL" => {
-                        ("METRIC_ACCUMULATION_LEVEL", true, false)
-                    }
-                    "MINIMUM_PCT" | "M" => ("MINIMUM_PCT", false, false),
-                    "MIN_HISTOGRAM_WIDTH" | "MW" => ("MIN_HISTOGRAM_WIDTH", false, false),
-                    _ => return None,
-                },
-                Self::QualityScoreDistribution => match k.as_str() {
-                    "ALIGNED_READS_ONLY" => ("ALIGNED_READS_ONLY", false, true),
-                    "CHART_OUTPUT" | "CHART" => ("CHART_OUTPUT", false, false),
-                    "INCLUDE_NO_CALLS" => ("INCLUDE_NO_CALLS", false, true),
-                    "PF_READS_ONLY" | "PF" => ("PF_READS_ONLY", false, true),
-                    _ => return None,
-                },
-                Self::MeanQualityByCycle | Self::CollectBaseDistributionByCycle => match k.as_str()
-                {
-                    "ALIGNED_READS_ONLY" => ("ALIGNED_READS_ONLY", false, true),
-                    "CHART_OUTPUT" | "CHART" => ("CHART_OUTPUT", false, false),
-                    "PF_READS_ONLY" => ("PF_READS_ONLY", false, true),
-                    _ => return None,
-                },
-                Self::CollectGcBiasMetrics => match k.as_str() {
-                    "ALSO_IGNORE_DUPLICATES" => ("ALSO_IGNORE_DUPLICATES", false, true),
-                    "CHART_OUTPUT" | "CHART" => ("CHART_OUTPUT", false, false),
-                    "IS_BISULFITE_SEQUENCED" | "BS" => ("IS_BISULFITE_SEQUENCED", false, true),
-                    "METRIC_ACCUMULATION_LEVEL" | "LEVEL" => {
-                        ("METRIC_ACCUMULATION_LEVEL", true, false)
-                    }
-                    "MINIMUM_GENOME_FRACTION" | "MGF" => ("MINIMUM_GENOME_FRACTION", false, false),
-                    "SCAN_WINDOW_SIZE" | "WINDOW_SIZE" => ("SCAN_WINDOW_SIZE", false, false),
-                    "SUMMARY_OUTPUT" | "S" => ("SUMMARY_OUTPUT", false, false),
-                    _ => return None,
-                },
-                Self::RnaSeqMetrics => match k.as_str() {
-                    "CHART_OUTPUT" | "CHART" => ("CHART_OUTPUT", false, false),
-                    "END_BIAS_BASES" => ("END_BIAS_BASES", false, false),
-                    "IGNORE_SEQUENCE" => ("IGNORE_SEQUENCE", true, false),
-                    "METRIC_ACCUMULATION_LEVEL" | "LEVEL" => {
-                        ("METRIC_ACCUMULATION_LEVEL", true, false)
-                    }
-                    "MINIMUM_LENGTH" => ("MINIMUM_LENGTH", false, false),
-                    "REF_FLAT" => ("REF_FLAT", false, false),
-                    "RIBOSOMAL_INTERVALS" => ("RIBOSOMAL_INTERVALS", false, false),
-                    "RRNA_FRAGMENT_PERCENTAGE" => ("RRNA_FRAGMENT_PERCENTAGE", false, false),
-                    "STRAND_SPECIFICITY" | "STRAND" => ("STRAND_SPECIFICITY", false, false),
-                    _ => return None,
-                },
-                Self::CollectSequencingArtifactMetrics => match k.as_str() {
-                    "CONTEXTS_TO_PRINT" => ("CONTEXTS_TO_PRINT", true, false),
-                    "CONTEXT_SIZE" => ("CONTEXT_SIZE", false, false),
-                    "DB_SNP" => ("DB_SNP", false, false),
-                    "FILE_EXTENSION" | "EXT" => ("FILE_EXTENSION", false, false),
-                    "INCLUDE_DUPLICATES" | "DUPES" => ("INCLUDE_DUPLICATES", false, true),
-                    "INCLUDE_NON_PF_READS" | "NON_PF" => ("INCLUDE_NON_PF_READS", false, true),
-                    "INCLUDE_UNPAIRED" | "UNPAIRED" => ("INCLUDE_UNPAIRED", false, true),
-                    "INTERVALS" => ("INTERVALS", false, false),
-                    "MAXIMUM_INSERT_SIZE" | "MAX_INS" => ("MAXIMUM_INSERT_SIZE", false, false),
-                    "MINIMUM_INSERT_SIZE" | "MIN_INS" => ("MINIMUM_INSERT_SIZE", false, false),
-                    "MINIMUM_MAPPING_QUALITY" | "MQ" => ("MINIMUM_MAPPING_QUALITY", false, false),
-                    "MINIMUM_QUALITY_SCORE" | "Q" => ("MINIMUM_QUALITY_SCORE", false, false),
-                    "TANDEM_READS" | "TANDEM" => ("TANDEM_READS", false, true),
-                    "USE_OQ" => ("USE_OQ", false, true),
-                    _ => return None,
-                },
-                Self::CollectQualityYieldMetrics => match k.as_str() {
-                    "FLOW_MODE" => ("FLOW_MODE", false, true),
-                    "INCLUDE_SECONDARY_ALIGNMENTS" => ("INCLUDE_SECONDARY_ALIGNMENTS", false, true),
-                    "INCLUDE_SUPPLEMENTAL_ALIGNMENTS" => {
-                        ("INCLUDE_SUPPLEMENTAL_ALIGNMENTS", false, true)
-                    }
-                    "USE_ORIGINAL_QUALITIES" | "OQ" => ("USE_ORIGINAL_QUALITIES", false, true),
-                    _ => return None,
-                },
-            },
-        };
-        Some((name.to_owned(), multi, flag))
-    }
+/// `new File(path)`, or null.
+fn file(path: Option<&str>) -> Option<Value> {
+    path.map(|path| Value::File(path.to_owned()))
 }
-/// Values assigned to one child. Option parsing may override the initialized fields.
+/// A child program: the fields of the Java object which its own parser may change.
+/// `caller` starts with the initial values of the class, and `makeInstance` assigns the others.
 pub struct Child {
     pub kind: Program,
-    pub input: String,
-    pub output: String,
-    pub args: BTreeMap<String, Vec<String>>,
-    interval_list: OnceCell<IntervalList>,
+    caller: CallerArguments,
+    /// `REFERENCE_SEQUENCE` of the program. The argument of this name is another field, which
+    /// nothing reads after the child's parser has checked it.
+    reference: Option<String>,
 }
 impl Child {
-    fn new(kind: Program, p: &Parameters) -> Self {
+    fn new(kind: Program, p: &Parameters) -> NativeResult<Self> {
+        let class = match kind {
+            Program::RnaSeqMetrics => "CollectRnaSeqMetrics",
+            _ => kind.name(),
+        };
         let mut job = Self {
             kind,
-            input: p.input.clone(),
-            output: String::new(),
-            args: BTreeMap::new(),
-            interval_list: OnceCell::new(),
+            caller: caller_arguments(class)?,
+            reference: None,
         };
-        if kind == Program::CollectAlignmentSummaryMetrics {
-            let adapters = DEFAULT_ADAPTER_SEQUENCE.read().unwrap();
-            job.args.insert(
-                "ADAPTER_SEQUENCE".into(),
-                adapters
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .flatten()
-                    .map(|s| s.to_string_lossy())
-                    .collect(),
-            );
-            let orientations = DEFAULT_EXPECTED_ORIENTATIONS.read().unwrap();
-            job.args.insert(
-                "EXPECTED_PAIR_ORIENTATIONS".into(),
-                orientations
-                    .iter()
-                    .flatten()
-                    .map(|x| x.name().to_owned())
-                    .collect(),
-            );
-        }
-        job
+        // The parent has made its own value the default of every program created later.
+        let limit = SAMFileWriterImpl::getDefaultMaxRecordsInRam();
+        job.set("MAX_RECORDS_IN_RAM", Value::Integer(limit));
+        job.set("INPUT", file(Some(&p.input)));
+        Ok(job)
     }
-    fn metric(&self, i: usize, p: &Parameters) -> String {
-        format!("{}{}{}", p.outbase, self.kind.getExtensions()[i], p.outext)
+    fn setReferenceSequence(&mut self, reference: Option<&str>) {
+        self.reference = reference.map(str::to_owned);
     }
-    fn plot(&self, i: usize, p: &Parameters) -> String {
-        format!("{}{}", p.outbase, self.kind.getExtensions()[i])
+    fn metric(&self, i: usize, p: &Parameters) -> Option<Value> {
+        let extension = self.kind.getExtensions()[i];
+        let outbase = p.outbase.as_deref().unwrap_or("null");
+        file(Some(&format!("{outbase}{extension}{}", p.outext)))
     }
-    fn put(&mut self, k: &str, v: impl Into<String>) {
-        self.args.insert(k.into(), vec![v.into()]);
+    fn plot(&self, i: usize, p: &Parameters) -> Option<Value> {
+        let extension = self.kind.getExtensions()[i];
+        let outbase = p.outbase.as_deref().unwrap_or("null");
+        file(Some(&format!("{outbase}{extension}")))
     }
-    fn optional(&mut self, k: &str, v: &Option<String>) {
-        if let Some(v) = v {
-            self.put(k, v);
-        }
+
+    fn field(&self, name: &str) -> &Field {
+        let mut fields = self.caller.arguments.iter().map(|(_, field)| field);
+        fields
+            .find(|field| field.name == name)
+            .unwrap_or_else(|| panic!("{} has no field {name}", self.kind))
     }
-    pub fn get(&self, k: &str) -> Option<&str> {
-        self.all(k).last().map(String::as_str)
+    fn assign(&mut self, name: &str, value: FieldValue) {
+        let mut fields = self.caller.arguments.iter_mut().map(|(_, field)| field);
+        fields
+            .find(|field| field.name == name)
+            .unwrap_or_else(|| panic!("{} has no field {name}", self.kind))
+            .value = value;
     }
-    pub fn all(&self, k: &str) -> &[String] {
-        self.args.get(k).map_or(&[], Vec::as_slice)
+    fn set(&mut self, name: &str, value: impl Into<Option<Value>>) {
+        self.assign(name, FieldValue::Scalar(value.into()));
     }
-    fn flag(&self, k: &str, default: bool) -> bool {
-        self.get(k)
-            .map(|x| x.eq_ignore_ascii_case("true"))
-            .unwrap_or(default)
+    fn set_constant(&mut self, name: &str, constant: &str) {
+        let value = self.field(name).class.construct(constant);
+        self.set(name, value);
     }
-    fn int(&self, k: &str, default: i32) -> NativeResult<i32> {
-        Ok(self.get(k).map(str::parse).transpose()?.unwrap_or(default))
+    /// Assigns a collection object of the parent. What one child adds, every child gets.
+    fn share(&mut self, name: &str, collection: &Rc<RefCell<Collection>>) {
+        self.assign(name, FieldValue::Collection(Some(collection.clone())));
     }
-    fn number(&self, k: &str, default: f64) -> NativeResult<f64> {
-        Ok(self.get(k).map(str::parse).transpose()?.unwrap_or(default))
-    }
-    fn levels(&self) -> NativeResult<Vec<Level>> {
-        Ok(self
-            .all("METRIC_ACCUMULATION_LEVEL")
-            .iter()
-            .map(|v| Level::valueOf(v))
-            .collect::<Result<_, _>>()?)
-    }
+    /// `getCommandLineParserForArgs(argv).parseArguments(System.err, argv)`.
     fn parse(&mut self, argv: &[String], use_legacy_parser: &mut bool) -> NativeResult<()> {
         use crate::picard::cmdline::command_line_program::CMM_CHILD_PARSER;
-        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::{AtomicBool, Ordering};
         // Direct CMM calls retain the Java parser choice across objects. A
         // launch with an explicit session shares only that session's CMM state.
         static DEFAULT_LEGACY: AtomicBool = AtomicBool::new(false);
-        let requested = *use_legacy_parser
-            || (argv.iter().all(|s| !s.starts_with('-')) && argv.iter().any(|s| s.contains('=')));
+        let units: Vec<_> = argv.iter().map(|arg| JStr::from(arg.as_str())).collect();
+        let requested =
+            CommandLineSyntaxTranslater::isLegacyPicardStyle(&units) || *use_legacy_parser;
         let legacy = CMM_CHILD_PARSER.with_borrow(|context| {
             if let Some(mode) = context {
                 let selected = requested || mode.get();
@@ -728,188 +576,160 @@ impl Child {
             }
         });
         *use_legacy_parser = legacy;
-        let mut seen = BTreeSet::new();
-        let selected = self.kind;
-        let failed = || {
-            command_error(format!(
+        // The parser works on the collections of this object, and on copies of the other values.
+        let caller = self.caller.clone();
+        let mut parser: Box<dyn CommandLineParser> = if legacy {
+            Box::new(LegacyCommandLineArgumentParser::new(
+                caller.without_special_arguments(),
+                log4j_warning,
+            )?)
+        } else {
+            Box::new(CommandLineArgumentParser::new(
+                caller,
+                &[CommandLineParserOptions::APPEND_TO_COLLECTIONS],
+                log4j_warning,
+            )?)
+        };
+        let success = parser.parseArguments(&mut SystemErr, argv)?;
+        if !success {
+            return Err(command_error(format!(
                 "Failed to parse arguments [{}] for {}",
                 argv.join(","),
-                selected
+                self.kind
             ))
-        };
-        let mut i = 0;
-        while i < argv.len() {
-            let arg = &argv[i];
-            i += 1;
-            let token = if legacy {
-                arg.as_str()
-            } else {
-                arg.trim_start_matches('-')
-            };
-            let (key, val) = token
-                .split_once('=')
-                .map_or((token, None), |(k, v)| (k, Some(v)));
-            let Some((k, collection, boolean)) = self.kind.option(key) else {
-                if legacy {
-                    return Err(failed().into());
-                }
-                return Err(command_error(format!("{key} is not a recognized option")).into());
-            };
-            let value = if let Some(raw) = val {
-                if legacy && raw.is_empty() && i < argv.len() {
-                    i += 1;
-                    &argv[i - 1]
-                } else {
-                    raw
-                }
-            } else if !legacy && boolean && argv.get(i).is_none_or(|a| a.starts_with('-')) {
-                "true"
-            } else if !legacy && i < argv.len() {
-                i += 1;
-                &argv[i - 1]
-            } else {
-                return Err(failed().into());
-            };
-            let mut parsed = None;
-            if selected == Program::RnaSeqMetrics {
-                use rupicard_jdk::java::lang::{double, integer};
-                let bad = |message: String| {
-                    if legacy {
-                        failed()
-                    } else {
-                        JavaException {
-                            class: "org.broadinstitute.barclay.argparser.CommandLineException$BadArgumentValue",
-                            message: Some(message.into()),
-                        }
-                    }
-                };
-                if !seen.insert(k.clone()) && !collection {
-                    return Err(bad(format!(
-                        "Illegal argument value: Argument '{k}' cannot be specified more than once."
-                    ))
-                    .into());
-                }
-                let kind = match k.as_str() {
-                    "MINIMUM_LENGTH" | "END_BIAS_BASES" => Some(("int", "Integer")),
-                    "RRNA_FRAGMENT_PERCENTAGE" => Some(("double", "Double")),
-                    _ => None,
-                };
-                if let Some((primitive, boxed)) = kind {
-                    if value == "null" {
-                        if legacy {
-                            return Err(JavaException{
-                                class:"java.lang.IllegalArgumentException",
-                                message:Some(format!("Can not set {primitive} field picard.analysis.CollectRnaSeqMetrics.{k} to null value").into())
-                            }.into());
-                        }
-                        return Err(bad(format!("Illegal argument value: Argument '{k}' is not a nullable argument type.")).into());
-                    }
-                    let text = JStr::from(value);
-                    let normalized = if primitive == "int" {
-                        integer::parseInt(&text).map(|v| v.to_string())
-                    } else {
-                        double::parseDouble(&text).map(|v| v.to_string())
-                    };
-                    parsed=Some(normalized.map_err(|_|bad(format!("Argument {k} has a bad value: {value}. Failure constructing '{boxed}' from the string '{value}'.")))?);
-                } else if value != "null" {
-                    let invalid = match k.as_str() {
-                        "STRAND_SPECIFICITY" if StrandSpecificity::valueOf(value).is_err() => {
-                            Some((
-                                "StrandSpecificity",
-                                "NONE, FIRST_READ_TRANSCRIPTION_STRAND, SECOND_READ_TRANSCRIPTION_STRAND",
-                            ))
-                        }
-                        "METRIC_ACCUMULATION_LEVEL" if Level::valueOf(value).is_err() => Some((
-                            "MetricAccumulationLevel",
-                            "ALL_READS, SAMPLE, LIBRARY, READ_GROUP",
-                        )),
-                        _ => None,
-                    };
-                    if let Some((kind, values)) = invalid {
-                        return Err(bad(format!("Argument {k} has a bad value: {value}. '{value}' is not a valid value for {kind}. Allowed values are Possible values: {{{values}}} ")).into());
-                    }
-                }
-            }
-            if value == "null" {
-                self.args.remove(&k);
-                continue;
-            }
-            let value = parsed.as_deref().unwrap_or(value);
-            match k.as_str() {
-                "OUTPUT" => self.output = value.into(),
-                "INPUT" => self.input = value.into(),
-                _ if collection => {
-                    let list = self.args.entry(k).or_default();
-                    if !list.iter().any(|a| a == value) {
-                        list.push(value.into());
-                    }
-                }
-                _ => self.put(&k, value),
-            }
+            .into());
         }
-        if seen.contains("IGNORE_SEQUENCE") {
-            let names = CollectRnaSeqMetrics::orderedIgnoredSequences(self.all("IGNORE_SEQUENCE"))?;
-            self.args.insert("IGNORE_SEQUENCE".to_owned(), names);
+        for field in parser.getFields() {
+            self.assign(&field.name, field.value.clone());
         }
         Ok(())
     }
-    pub fn collector<'a>(
-        &'a self,
-        h: &MetricsFile<i32>,
-    ) -> NativeResult<Box<dyn SinglePassCollector + 'a>> {
-        let output = self.output.as_str();
-        let input = self.input.as_str();
-        let chart = self.get("CHART_OUTPUT");
+    /// The values that the program uses, as the collector reads them. Java's programs read their
+    /// fields in `setup` and later, after all children have been parsed. A later child can still
+    /// change the shared collections, so this comes after the last parser too.
+    pub fn settings(&self, headers: &MetricsFile<i32>) -> Settings {
+        let fields = self.caller.arguments.iter();
+        Settings {
+            kind: self.kind,
+            reference: self.reference.clone(),
+            headers: headers.getHeaders().to_vec(),
+            values: fields
+                .map(|(_, field)| (field.name.to_string(), Setting::of(field)))
+                .collect(),
+            interval_list: OnceLock::new(),
+        }
+    }
+}
+/// A value of a child, without the class of an enum constant, which cannot leave its thread.
+enum Setting {
+    Null,
+    Boolean(bool),
+    Integer(i32),
+    /// Any other number, as `doubleValue()`.
+    Number(f64),
+    /// A string or a path.
+    Text(String),
+    /// The name of an enum constant.
+    Constant(String),
+    /// The names of the elements.
+    Names(Vec<String>),
+}
+impl Setting {
+    fn of(field: &Field) -> Self {
+        if let Some(elements) = field.elements() {
+            return Self::Names(elements.iter().into_iter().map(Value::name).collect());
+        }
+        match field.get() {
+            None => Self::Null,
+            Some(Value::Boolean(value)) => Self::Boolean(*value),
+            Some(Value::Integer(value)) => Self::Integer(*value),
+            Some(value @ (Value::Long(_) | Value::Float(_) | Value::Double(_))) => {
+                Self::Number(value.doubleValue())
+            }
+            Some(Value::String(text) | Value::File(text) | Value::Other { source: text, .. }) => {
+                Self::Text(text.clone())
+            }
+            Some(value @ Value::Enum(..)) => Self::Constant(value.name()),
+        }
+    }
+}
+/// A child program after its parser has run. Its collector can be made on any thread.
+pub struct Settings {
+    kind: Program,
+    reference: Option<String>,
+    headers: Vec<MetricHeader>,
+    values: Vec<(String, Setting)>,
+    interval_list: OnceLock<IntervalList>,
+}
+impl CollectorSource for Settings {
+    /// Tenths of a second for three million reads of 100 bases.
+    /// Measured. The second number is for each accumulation level after the first one.
+    fn cost(&self) -> u32 {
+        let (first, further) = match self.kind {
+            Program::CollectAlignmentSummaryMetrics => (23, 17),
+            Program::RnaSeqMetrics => (20, 17),
+            Program::CollectGcBiasMetrics => (12, 4),
+            Program::CollectSequencingArtifactMetrics => (11, 0),
+            Program::QualityScoreDistribution => (6, 0),
+            Program::CollectQualityYieldMetrics | Program::CollectBaseDistributionByCycle => (5, 0),
+            Program::MeanQualityByCycle => (4, 0),
+            Program::CollectInsertSizeMetrics => (3, 1),
+        };
+        let levels = if further > 0 {
+            self.names("METRIC_ACCUMULATION_LEVEL").iter().count() as u32
+        } else {
+            1
+        };
+        first + further * levels.saturating_sub(1)
+    }
+    /// The program with the values of its fields. A file which it needs may be null.
+    fn collector(&self) -> NativeResult<Box<dyn SinglePassCollector + '_>> {
+        let input = self.text("INPUT");
+        let output = self.text("OUTPUT");
         let cycle = || CycleOutput {
             input,
             output,
-            chart,
-            aligned_only: self.flag("ALIGNED_READS_ONLY", false),
-            pf_only: self.flag("PF_READS_ONLY", false),
-            headers: headers(h),
+            chart: self.text("CHART_OUTPUT"),
+            aligned_only: self.flag("ALIGNED_READS_ONLY"),
+            pf_only: self.flag("PF_READS_ONLY"),
+            headers: self.headers(),
         };
-        let histogram = self.get("HISTOGRAM_FILE");
         Ok(match self.kind {
             Program::CollectAlignmentSummaryMetrics => Box::new(CollectAlignmentSummaryMetrics {
                 INPUT: input,
+                REFERENCE_SEQUENCE: self.reference.as_deref(),
                 OUTPUT: output,
-                HISTOGRAM_FILE: histogram,
-                MAX_INSERT_SIZE: self.int(
-                    "MAX_INSERT_SIZE",
-                    DEFAULT_INSERT_SIZE_LIMIT.load(Ordering::Relaxed),
-                )?,
+                HISTOGRAM_FILE: self.text("HISTOGRAM_FILE"),
+                MAX_INSERT_SIZE: self.int("MAX_INSERT_SIZE"),
                 EXPECTED_PAIR_ORIENTATIONS: self
-                    .all("EXPECTED_PAIR_ORIENTATIONS")
+                    .names("EXPECTED_PAIR_ORIENTATIONS")
                     .iter()
                     .map(|v| PairOrientation::valueOf(v))
                     .collect::<Result<_, _>>()?,
-                ADAPTER_SEQUENCE: self.all("ADAPTER_SEQUENCE"),
+                ADAPTER_SEQUENCE: self.names("ADAPTER_SEQUENCE"),
                 METRIC_ACCUMULATION_LEVEL: self.levels()?,
-                IS_BISULFITE_SEQUENCED: self.flag("IS_BISULFITE_SEQUENCED", false),
-                COLLECT_ALIGNMENT_INFORMATION: self.flag("COLLECT_ALIGNMENT_INFORMATION", true),
+                IS_BISULFITE_SEQUENCED: self.flag("IS_BISULFITE_SEQUENCED"),
+                COLLECT_ALIGNMENT_INFORMATION: self.flag("COLLECT_ALIGNMENT_INFORMATION"),
                 collector: None,
-                reference: None,
-                headers: headers(h),
+                headers: self.headers(),
             }),
             Program::CollectInsertSizeMetrics => Box::new(CollectInsertSizeMetrics {
                 INPUT: input,
                 OUTPUT: output,
-                Histogram_FILE: histogram,
-                DEVIATIONS: self.number("DEVIATIONS", 10.0)?,
-                HISTOGRAM_WIDTH: self.get("HISTOGRAM_WIDTH").map(str::parse).transpose()?,
-                MIN_HISTOGRAM_WIDTH: self
-                    .get("MIN_HISTOGRAM_WIDTH")
-                    .map(str::parse)
-                    .transpose()?,
-                MINIMUM_PCT: self.number("MINIMUM_PCT", 0.05)? as f32,
+                Histogram_FILE: self.text("Histogram_FILE"),
+                DEVIATIONS: self.number("DEVIATIONS"),
+                HISTOGRAM_WIDTH: self.nullable_int("HISTOGRAM_WIDTH"),
+                MIN_HISTOGRAM_WIDTH: self.nullable_int("MIN_HISTOGRAM_WIDTH"),
+                // The value is a float, so the conversion is exact.
+                MINIMUM_PCT: self.number("MINIMUM_PCT") as f32,
                 METRIC_ACCUMULATION_LEVEL: self.levels()?,
-                INCLUDE_DUPLICATES: self.flag("INCLUDE_DUPLICATES", false),
+                INCLUDE_DUPLICATES: self.flag("INCLUDE_DUPLICATES"),
                 multiCollector: None,
-                headers: headers(h),
+                headers: self.headers(),
             }),
             Program::QualityScoreDistribution => Box::new(QualityScoreDistribution::new(
                 cycle(),
-                self.flag("INCLUDE_NO_CALLS", false),
+                self.flag("INCLUDE_NO_CALLS"),
             )),
             Program::MeanQualityByCycle => Box::new(MeanQualityByCycle::new(cycle())),
             Program::CollectBaseDistributionByCycle => {
@@ -917,76 +737,134 @@ impl Child {
             }
             Program::CollectGcBiasMetrics => Box::new(CollectGcBiasMetrics {
                 OUTPUT: output,
-                CHART_OUTPUT: chart,
-                SUMMARY_OUTPUT: self.get("SUMMARY_OUTPUT").ok_or("Missing SUMMARY_OUTPUT")?,
-                REFERENCE_SEQUENCE: self.get("REFERENCE_SEQUENCE"),
-                SCAN_WINDOW_SIZE: self.int("SCAN_WINDOW_SIZE", 100)?,
-                MINIMUM_GENOME_FRACTION: self.number("MINIMUM_GENOME_FRACTION", 1.0e-5)?,
+                CHART_OUTPUT: self.text("CHART_OUTPUT"),
+                SUMMARY_OUTPUT: self.text("SUMMARY_OUTPUT"),
+                REFERENCE_SEQUENCE: self.reference.as_deref(),
+                SCAN_WINDOW_SIZE: self.int("SCAN_WINDOW_SIZE"),
+                MINIMUM_GENOME_FRACTION: self.number("MINIMUM_GENOME_FRACTION"),
                 METRIC_ACCUMULATION_LEVEL: self.levels()?,
-                IS_BISULFITE_SEQUENCED: self.flag("IS_BISULFITE_SEQUENCED", false),
-                ALSO_IGNORE_DUPLICATES: self.flag("ALSO_IGNORE_DUPLICATES", false),
+                IS_BISULFITE_SEQUENCED: self.flag("IS_BISULFITE_SEQUENCED"),
+                ALSO_IGNORE_DUPLICATES: self.flag("ALSO_IGNORE_DUPLICATES"),
                 multiCollector: None,
                 reference: None,
-                details: headers(h),
-                summary: headers(h),
+                details: self.headers(),
+                summary: self.headers(),
             }),
             Program::RnaSeqMetrics => Box::new(CollectRnaSeqMetrics {
                 INPUT: input,
                 OUTPUT: output,
-                REF_FLAT: self.get("REF_FLAT").ok_or("Missing REF_FLAT")?,
-                RIBOSOMAL_INTERVALS: self.get("RIBOSOMAL_INTERVALS"),
-                STRAND_SPECIFICITY: StrandSpecificity::valueOf(
-                    self.get("STRAND_SPECIFICITY")
-                        .unwrap_or("SECOND_READ_TRANSCRIPTION_STRAND"),
-                )?,
-                MINIMUM_LENGTH: self.int("MINIMUM_LENGTH", 500)?,
-                CHART_OUTPUT: chart,
-                IGNORE_SEQUENCE: self.all("IGNORE_SEQUENCE"),
-                RRNA_FRAGMENT_PERCENTAGE: self.number("RRNA_FRAGMENT_PERCENTAGE", 0.8)?,
+                REF_FLAT: self.text("REF_FLAT"),
+                RIBOSOMAL_INTERVALS: self.text("RIBOSOMAL_INTERVALS"),
+                // The collector compares the value with the other two constants only, so null
+                // has the same effect as this one.
+                STRAND_SPECIFICITY: match self.value("STRAND_SPECIFICITY") {
+                    Setting::Constant(name) => StrandSpecificity::valueOf(name)?,
+                    _ => StrandSpecificity::SECOND_READ_TRANSCRIPTION_STRAND,
+                },
+                MINIMUM_LENGTH: self.int("MINIMUM_LENGTH"),
+                CHART_OUTPUT: self.text("CHART_OUTPUT"),
+                IGNORE_SEQUENCE: self.names("IGNORE_SEQUENCE"),
+                RRNA_FRAGMENT_PERCENTAGE: self.number("RRNA_FRAGMENT_PERCENTAGE"),
                 METRIC_ACCUMULATION_LEVEL: self.levels()?,
-                END_BIAS_BASES: self.int("END_BIAS_BASES", 100)?,
+                END_BIAS_BASES: self.int("END_BIAS_BASES"),
                 collector: None,
                 plotSubtitle: String::new(),
-                file: headers(h),
+                file: self.headers(),
             }),
             Program::CollectSequencingArtifactMetrics => {
                 Box::new(CollectSequencingArtifactMetrics::new(
                     ArtifactOptions {
-                        output,
-                        intervals: self.get("INTERVALS"),
-                        db_snp: self.get("DB_SNP"),
-                        min_quality: self.int("MINIMUM_QUALITY_SCORE", 20)?,
-                        min_mapping: self.int("MINIMUM_MAPPING_QUALITY", 30)?,
-                        min_insert: self.int("MINIMUM_INSERT_SIZE", 60)?,
-                        max_insert: self.int("MAXIMUM_INSERT_SIZE", 600)?,
-                        unpaired: self.flag("INCLUDE_UNPAIRED", false),
-                        duplicates: self.flag("INCLUDE_DUPLICATES", false),
-                        include_non_pf: self.flag("INCLUDE_NON_PF_READS", false),
-                        tandem: self.flag("TANDEM_READS", false),
-                        use_oq: self.flag("USE_OQ", true),
-                        size: self.int("CONTEXT_SIZE", 1)?,
-                        contexts: self.all("CONTEXTS_TO_PRINT").to_vec(),
-                        extension: self.get("FILE_EXTENSION").unwrap_or(""),
+                        // Only the text of the path is used, for which Java inserts "null".
+                        output: output.unwrap_or("null"),
+                        intervals: self.text("INTERVALS"),
+                        db_snp: self.text("DB_SNP"),
+                        min_quality: self.int("MINIMUM_QUALITY_SCORE"),
+                        min_mapping: self.int("MINIMUM_MAPPING_QUALITY"),
+                        min_insert: self.int("MINIMUM_INSERT_SIZE"),
+                        max_insert: self.int("MAXIMUM_INSERT_SIZE"),
+                        unpaired: self.flag("INCLUDE_UNPAIRED"),
+                        duplicates: self.flag("INCLUDE_DUPLICATES"),
+                        include_non_pf: self.flag("INCLUDE_NON_PF_READS"),
+                        tandem: self.flag("TANDEM_READS"),
+                        use_oq: self.flag("USE_OQ"),
+                        size: self.int("CONTEXT_SIZE"),
+                        contexts: self.names("CONTEXTS_TO_PRINT").to_vec(),
+                        extension: self.text("FILE_EXTENSION").unwrap_or_default(),
                     },
-                    headers(h),
+                    self.headers(),
                     &self.interval_list,
                 ))
             }
             Program::CollectQualityYieldMetrics => Box::new(CollectQualityYieldMetrics {
                 output,
-                headers: headers(h),
-                original: self.flag("USE_ORIGINAL_QUALITIES", true),
-                secondary: self.flag("INCLUDE_SECONDARY_ALIGNMENTS", false),
-                supplementary: self.flag("INCLUDE_SUPPLEMENTAL_ALIGNMENTS", false),
-                flow: self.flag("FLOW_MODE", false),
+                headers: self.headers(),
+                original: self.flag("USE_ORIGINAL_QUALITIES"),
+                secondary: self.flag("INCLUDE_SECONDARY_ALIGNMENTS"),
+                supplementary: self.flag("INCLUDE_SUPPLEMENTAL_ALIGNMENTS"),
+                flow: self.flag("FLOW_MODE"),
                 collector: None,
             }),
         })
     }
 }
+impl Settings {
+    fn value(&self, name: &str) -> &Setting {
+        let mut values = self.values.iter();
+        match values.find(|(key, _)| key == name) {
+            Some((_, value)) => value,
+            None => panic!("{} has no field {name}", self.kind),
+        }
+    }
+    /// The path or text of a field, or `None` for null.
+    fn text(&self, name: &str) -> Option<&str> {
+        match self.value(name) {
+            Setting::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+    fn flag(&self, name: &str) -> bool {
+        matches!(self.value(name), Setting::Boolean(true))
+    }
+    fn number(&self, name: &str) -> f64 {
+        match self.value(name) {
+            Setting::Integer(value) => f64::from(*value),
+            Setting::Number(value) => *value,
+            _ => 0.0,
+        }
+    }
+    fn nullable_int(&self, name: &str) -> Option<i32> {
+        match self.value(name) {
+            Setting::Integer(value) => Some(*value),
+            _ => None,
+        }
+    }
+    /// The parsers never store null in a primitive field.
+    fn int(&self, name: &str) -> i32 {
+        self.nullable_int(name).unwrap_or_default()
+    }
+    fn names(&self, name: &str) -> &[String] {
+        match self.value(name) {
+            Setting::Names(names) => names,
+            _ => &[],
+        }
+    }
+    fn levels(&self) -> NativeResult<Vec<Level>> {
+        let names = self.names("METRIC_ACCUMULATION_LEVEL").iter();
+        Ok(names
+            .map(|name| Level::valueOf(name))
+            .collect::<Result<_, _>>()?)
+    }
+    fn headers(&self) -> MetricsFile<i32> {
+        let mut file = MetricsFile::new();
+        for header in &self.headers {
+            file.addHeader(header.clone());
+        }
+        file
+    }
+}
 pub struct CollectMultipleMetrics {
     pub INPUT: String,
-    pub OUTPUT: String,
+    pub OUTPUT: Option<String>,
     pub REFERENCE_SEQUENCE: Option<String>,
     pub ASSUME_SORTED: bool,
     pub STOP_AFTER: i32,
@@ -1010,7 +888,7 @@ impl Default for CollectMultipleMetrics {
     fn default() -> Self {
         Self {
             INPUT: String::new(),
-            OUTPUT: String::new(),
+            OUTPUT: None,
             REFERENCE_SEQUENCE: None,
             ASSUME_SORTED: true,
             STOP_AFTER: 0,
@@ -1059,15 +937,15 @@ impl CollectMultipleMetrics {
         self.setProgramsToRun(&list)?;
         if !self.DO_NOT_CREATE_PLOTS {
             let r = RExecutor::default();
-            if r.runningInGatkLiteDocker().map_err(|e| e.as_exception())? {
+            if r.runningInGatkLiteDocker()? {
                 errors.push("Histogram files cannot be written because that requires R, which is not available in the GATK Lite Docker image.".to_owned());
             }
             if let Err(e) = r.executeFromClasspath(
                 Some(&JStr::from("picard/analysis/checkRInstallation.R")),
                 Some(&[]),
             ) {
-                if e.class() != "htsjdk.samtools.SAMException" {
-                    return Err(e.as_exception().into());
+                if !exceptions::is_subclass(e.class(), "htsjdk.samtools.SAMException") {
+                    return Err(e.into());
                 }
                 errors.push(
                     "R is not installed on this machine. It is required for creating the chart."
@@ -1079,7 +957,7 @@ impl CollectMultipleMetrics {
     }
     pub fn setProgramsToRun(&mut self, programs: &[Rc<dyn ProgramInterface>]) -> NativeResult<()> {
         let target = self.programsToRun.as_mut().ok_or_else(|| {
-            missing(r#"Cannot invoke "java.util.Set.clear()" because "this.programsToRun" is null"#)
+            null(r#"Cannot invoke "java.util.Set.clear()" because "this.programsToRun" is null"#)
         })?;
         target.clear();
         for p in programs {
@@ -1092,23 +970,34 @@ impl CollectMultipleMetrics {
         }
         Ok(())
     }
+    // Equivalence: EQP-METRIC-BATCHES
     pub fn doWork(&mut self) -> NativeResult<i32> {
         let mut extra = Self::processAdditionalArguments(self.EXTRA_ARGUMENT.as_deref())?;
         let programs = self.programsToRun.as_ref().ok_or_else(|| {
-            missing(
-                r#"Cannot invoke "java.util.Set.iterator()" because "this.programsToRun" is null"#,
-            )
+            null(r#"Cannot invoke "java.util.Set.iterator()" because "this.programsToRun" is null"#)
         })?;
+        let set = |values: Vec<Value>| {
+            let values = Collection::new(CollectionClass::HashSet, values);
+            Rc::new(RefCell::new(values))
+        };
+        let names: Vec<_> = Level::values().iter().map(|v| v.name()).collect();
+        let level = EnumClass::plain("MetricAccumulationLevel", &names);
+        let levels = self
+            .METRIC_ACCUMULATION_LEVEL
+            .iter()
+            .map(|v| Value::Enum(level.clone(), v.ordinal() as usize))
+            .collect();
+        let ignored = self.IGNORE_SEQUENCE.iter().cloned().map(Value::String);
         let params = Parameters {
             outbase: self.OUTPUT.clone(),
             outext: self.FILE_EXTENSION.clone().unwrap_or_default(),
             input: self.INPUT.clone(),
             reference: self.REFERENCE_SEQUENCE.clone(),
-            metricAccumulationLevel: self.METRIC_ACCUMULATION_LEVEL.clone(),
+            metricAccumulationLevel: set(levels),
             dbSnp: self.DB_SNP.clone(),
             intervals: self.INTERVALS.clone(),
             refflat: self.REF_FLAT.clone(),
-            ignoreSequence: self.IGNORE_SEQUENCE.clone(),
+            ignoreSequence: set(ignored.collect()),
             skipPlotting: self.DO_NOT_CREATE_PLOTS,
         };
         let mut instances = Vec::with_capacity(programs.len());
@@ -1119,12 +1008,12 @@ impl CollectMultipleMetrics {
             if program.needsRefflatFile() && self.REF_FLAT.is_none() {
                 return Err(picard_error(format!("The {program} program needs a gene annotations file, please set REF_FLAT in the command line")).into());
             }
-            if self.METRIC_ACCUMULATION_LEVEL != [Level::ALL_READS]
+            if params.metricAccumulationLevel.borrow().to_string() != "[ALL_READS]"
                 && !program.supportsMetricAccumulationLevel()
             {
-                eprintln!(
+                lifecycle::log("CollectMultipleMetrics").warn([format!(
                     "The {program} program does not support a metric accumulation level, but METRIC_ACCUMULATION_LEVEL was overridden in the command line. {program} will be run against the entire input."
-                );
+                )]);
             }
             let mut child = program.makeInstanceWithUnpaired(&params, self.INCLUDE_UNPAIRED)?;
             if let Some(kind) = program.program()
@@ -1147,13 +1036,6 @@ impl CollectMultipleMetrics {
                 .collect::<String>();
             return Err(command_error(format!("EXTRA_ARGUMENT values were provided, but corresponding PROGRAM wasn't requested:{suffix}")).into());
         }
-        let mut jobs = Vec::with_capacity(instances.len());
-        for child in &mut instances {
-            jobs.push(match child {
-                Instance::Builtin(job) => Active::Owned(job.collector(&self.headers)?),
-                Instance::Custom(job) => Active::Custom(job.as_mut()),
-            });
-        }
         let mut scan = SinglePassSamProgram {
             input: &self.INPUT,
             io: self.io.clone(),
@@ -1161,17 +1043,44 @@ impl CollectMultipleMetrics {
             stop_after: i64::from(self.STOP_AFTER),
         };
         scan.setReferenceSequence(self.REFERENCE_SEQUENCE.as_deref());
-        let mut refs = jobs.iter_mut().map(Active::collector).collect::<Vec<_>>();
-        if let Err(error) = scan.makeItSo(&mut refs) {
-            if let Some(e) = error.downcast_ref::<ruhtsjdk::htsjdk::samtools::util::IOUtilError>() {
-                return Err(JavaException {
-                    class: e.className(),
-                    message: Some(e.getMessage().into()),
-                }
-                .into());
-            }
-            return Err(error);
+        let settings: Vec<_> = instances
+            .iter()
+            .filter_map(|child| match child {
+                Instance::Builtin(job) => Some(job.settings(&self.headers)),
+                Instance::Custom(_) => None,
+            })
+            .collect();
+        // See EQP-METRIC-BATCHES
+        // Keep the dedicated collector threads for mixed and non-BAM
+        // scans. For a batchable set the owner sets up and finishes the
+        // programs, and each pool job calls them all on the same records.
+        let together = ruhtsjdk::htsjdk::samtools::util::parallelism::threads() > 1
+            && self.io.policy != "LENIENT"
+            && self.INPUT.to_ascii_lowercase().ends_with(".bam")
+            && settings.iter().all(|s| {
+                s.kind != Program::CollectSequencingArtifactMetrics
+                    || s.text("INTERVALS").is_none()
+                        && s.text("DB_SNP").is_none()
+                        && s.int("CONTEXT_SIZE") <= 2
+            });
+        if settings.len() == instances.len() && !together {
+            scan.makeItSoFrom(&settings)?;
+            return Ok(0);
         }
+        // An external collector stays on this thread, and so do the others.
+        let mut settings = settings.iter();
+        let mut jobs = Vec::with_capacity(instances.len());
+        for child in &mut instances {
+            jobs.push(match child {
+                Instance::Custom(job) => Active::Custom(job.as_mut()),
+                Instance::Builtin(_) => {
+                    let settings = settings.next().expect("one for each builtin program");
+                    Active::Owned(settings.collector()?)
+                }
+            });
+        }
+        let mut collectors: Vec<_> = jobs.iter_mut().map(Active::collector).collect();
+        scan.makeItSo(&mut SameThread(&mut collectors))?;
         Ok(0)
     }
     fn processAdditionalArguments(
@@ -1179,7 +1088,7 @@ impl CollectMultipleMetrics {
     ) -> NativeResult<Vec<(Program, Vec<String>)>> {
         let mut result: Vec<(Program, Vec<String>)> = Vec::new();
         let arguments = arguments.ok_or_else(|| {
-            missing(r#"Cannot invoke "java.util.List.iterator()" because "arguments" is null"#)
+            null(r#"Cannot invoke "java.util.List.iterator()" because "arguments" is null"#)
         })?;
         for text in arguments {
             let invalid = || {
@@ -1217,5 +1126,83 @@ impl CollectMultipleMetrics {
             }
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    /// A collector that prints in `acceptRead` must say so in `printsInAcceptRead`. A line that is
+    /// new here and comes from `acceptRead` tells that another collector needs this.
+    #[test]
+    fn only_the_gc_bias_collector_prints_while_it_reads() {
+        const CHILD: &str = "RUPICARD_TEST_PRINTS";
+        if let Some(directory) = std::env::var_os(CHILD) {
+            let path = |name: &str| format!("{}/{name}", directory.to_string_lossy());
+            let mut tool = CollectMultipleMetrics {
+                INPUT: path("in.sam"),
+                OUTPUT: Some(path("out")),
+                REFERENCE_SEQUENCE: Some(path("ref.fa")),
+                PROGRAM: Program::VALUES.to_vec(),
+                REF_FLAT: Some(path("genes.txt")),
+                EXTRA_ARGUMENT: Some(Vec::new()),
+                DO_NOT_CREATE_PLOTS: true,
+                ..Default::default()
+            };
+            tool.io.reference = Some(path("ref.fa").into());
+            assert_eq!(tool.customCommandLineValidation().unwrap(), None);
+            assert_eq!(tool.doWork().unwrap(), 0);
+            return;
+        }
+        let directory = std::env::temp_dir().join(format!("rupicard-print-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let bases = "ACGTTGCAAC".repeat(100);
+        // The third read has no bases.
+        let mut sam = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:one\tLN:1000\n".to_owned();
+        for (name, flag, seq) in [
+            ("a", 0, &bases[..50]),
+            ("b", 16, &bases[..50]),
+            ("c", 256, "*"),
+        ] {
+            let qualities = if seq == "*" { "*" } else { &"I".repeat(50) };
+            sam += &format!("{name}\t{flag}\tone\t101\t60\t50M\t*\t0\t0\t{seq}\t{qualities}\n");
+        }
+        let gene = "gene\ttranscript\tone\t+\t50\t400\t60\t390\t1\t50,\t400,\n";
+        for (name, text) in [
+            ("in.sam", sam.as_str()),
+            ("ref.fa", &format!(">one\n{bases}\n")),
+            ("ref.fa.fai", "one\t1000\t5\t1000\t1001\n"),
+            ("ref.dict", "@HD\tVN:1.6\n@SQ\tSN:one\tLN:1000\n"),
+            ("genes.txt", gene),
+        ] {
+            std::fs::write(directory.join(name), text).unwrap();
+        }
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "only_the_gc_bias_collector_prints_while_it_reads",
+                "--nocapture",
+            ])
+            .env(CHILD, &directory)
+            .output()
+            .unwrap();
+        let files = std::fs::read_dir(&directory).unwrap().count();
+        std::fs::remove_dir_all(&directory).unwrap();
+        let printed = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{printed}");
+        assert!(files > 15, "{files}");
+        let lines: Vec<_> = printed
+            .lines()
+            .map(|line| line.splitn(3, '\t').nth(2).unwrap_or(line))
+            .collect();
+        let expected = [
+            "CollectRnaSeqMetrics\tLoaded 1 genes.",
+            "GcBiasMetricsCollector\tOmitting read c with '*' in SEQ field.",
+            // `finish` prints these.
+            "CollectInsertSizeMetrics\tAll data categories were discarded because they contained < 0.05 of the total aligned paired data.",
+            "CollectInsertSizeMetrics\tTotal mapped pairs in all categories: 0.0",
+        ];
+        assert_eq!(lines, expected);
     }
 }

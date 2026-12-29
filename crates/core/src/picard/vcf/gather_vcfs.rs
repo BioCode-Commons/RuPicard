@@ -1,6 +1,11 @@
 //! Port of `picard/vcf/GatherVcfs.java` (owner: T05).
 
-use super::vcf_format_converter::{CopyInput, VariantOutput};
+use crate::helpers::paths::absolute_path;
+use crate::helpers::progress::position_logger;
+use crate::helpers::{
+    exceptions::{self, throwable},
+    lifecycle,
+};
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::{
     io::{HtsPath, IOPath},
@@ -8,30 +13,36 @@ use ruhtsjdk::htsjdk::{
         SAMSequenceDictionary,
         util::{
             BlockCompressedInputStream, BlockCompressedOutputStream,
-            BlockCompressedStreamConstants, FileExtensions, FileTermination, IOUtil, Locatable,
+            BlockCompressedStreamConstants, FileExtensions, FileTermination, IOUtil,
         },
     },
-    tribble::SimpleFeature,
     variant::{
         variantcontext::{
             VariantContext, VariantContextComparator,
             writer::{Options, VariantContextWriterBuilder},
         },
-        vcf::{VCFFileReader, VCFHeader, VCFHeaderLine, VCFReader},
+        vcf::{VCFFileReader, VCFHeader, VCFHeaderLine, VCFHeaderLineError, VCFReader},
     },
 };
+use rupicard_jdk::java::util::arrays;
 use std::{
-    cmp::Ordering,
     fmt,
     fs::{self, File},
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
-pub(super) fn unroll_vcf_paths(inputs: &[String]) -> NativeResult<Vec<PathBuf>> {
+/// MergeVcfs has the inputs from `PicardHtsPath.toPath()`, which is `absolute`.
+pub(super) fn unroll_vcf_paths(inputs: &[String], absolute: bool) -> NativeResult<Vec<PathBuf>> {
     let mut paths = Vec::with_capacity(inputs.len());
     for value in inputs {
-        paths.push(HtsPath::new(value)?.toPath()?.to_owned());
+        let path = HtsPath::new(value)?;
+        let path = path.toPath()?;
+        paths.push(if absolute {
+            IOUtil::absolutePath(path)?
+        } else {
+            path.to_owned()
+        });
     }
     Ok(IOUtil::unrollPaths(paths, FileExtensions::VCF_LIST)?)
 }
@@ -47,6 +58,7 @@ pub(super) fn add_comments(
     Ok(())
 }
 
+#[derive(Clone)]
 struct FirstVariantInVcf {
     vcf_file: PathBuf,
     first_variant: Option<VariantContext>,
@@ -109,46 +121,64 @@ impl GatherVcfs {
 
     pub fn doWork(
         &self,
-        inputs: &[String],
+        inputs: NativeResult<&[String]>,
         output: &str,
         comments: &[String],
         reorder: bool,
     ) -> NativeResult<i32> {
-        let paths = unroll_vcf_paths(inputs)?;
+        let log = lifecycle::log("GatherVcfs");
+        log.info(["Checking inputs."]);
+        let paths = unroll_vcf_paths(inputs?, false)?;
         let names = paths
             .iter()
             .map(|p| p.to_str().ok_or("Non-UTF8 file name"))
             .collect::<Result<Vec<_>, _>>()?;
         check_files(&names, Some(output))?;
-        let first = paths
-            .first()
-            .ok_or("java.lang.IndexOutOfBoundsException: Index 0 out of bounds for length 0")?;
+        let first = paths.first().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.IndexOutOfBoundsException",
+                "Index 0 out of bounds for length 0",
+            )
+        })?;
         let dictionary = VCFFileReader::getSequenceDictionary(first)?;
-        super::vcf_format_converter::check_compressed_header(first)?;
         if self.create_index && dictionary.is_none() {
-            return Err("picard.PicardException: In order to index the resulting VCF input VCFs must contain ##contig lines.".into());
+            return Err(exceptions::error(
+                "picard.PicardException",
+                "In order to index the resulting VCF input VCFs must contain ##contig lines.",
+            )
+            .into());
         }
 
+        log.info(["Checking file headers and first records to ensure compatibility."]);
         let result = (|| -> NativeResult<()> {
             let paths = Self::assertSameSamplesAndValidOrdering(paths, reorder)?;
             if Self::areAllBlockCompressed(&paths)
                 && Self::areAllBlockCompressed(&[Path::new(output)])
             {
+                log.info(["Gathering by copying gzip blocks. Will not be able to validate position non-overlap of files."]);
                 if self.create_index {
-                    eprintln!(
-                        "Index creation not currently supported when gathering block compressed VCFs."
-                    );
+                    log.warn(["Index creation not currently supported when gathering block compressed VCFs."]);
                 }
                 Self::gatherWithBlockCopying(&paths, output)
             } else {
+                log.info(["Gathering by conventional means."]);
                 Self::gatherConventionally(dictionary, self.create_index, &paths, output, comments)
             }
         })();
         match result {
             Ok(()) => Ok(0),
-            Err(error) if error.is::<DictionaryAssertion>() => Err(error),
+            // Picard catches a RuntimeException. An Error leaves the command, and OUTPUT stays.
+            Err(error)
+                if error.is::<DictionaryAssertion>()
+                    || exceptions::is_instance(&*error, "java.lang.Error") =>
+            {
+                Err(error)
+            }
             Err(error) => {
-                eprintln!("There was a problem with gathering the INPUT. {error}");
+                // The logger puts toString() of the exception behind the text.
+                let cause = throwable(error.as_ref());
+                let cause = cause.map_or_else(|| error.to_string(), |cause| cause.to_string());
+                log.error(["There was a problem with gathering the INPUT.", &cause]);
                 // Delete only the named file. Picard leaves any sidecar index in place.
                 if fs::symlink_metadata(output).is_ok_and(|m| m.is_file() || m.is_symlink()) {
                     let _ = fs::remove_file(output);
@@ -173,9 +203,7 @@ impl GatherVcfs {
         let mut reader = super::vcf_format_converter::open_variant_reader(&paths[0], false)?;
         let header = reader.getFileHeader().clone();
         reader.close()?;
-        let dictionary = header.getSequenceDictionary()?.ok_or(
-            "java.lang.NullPointerException: Cannot invoke \"htsjdk.samtools.SAMSequenceDictionary.getSequences()\" because \"dictionary\" is null"
-        )?;
+        let dictionary = header.getSequenceDictionary()?.ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Cannot invoke \"htsjdk.samtools.SAMSequenceDictionary.getSequences()\" because \"dictionary\" is null"))?;
         let comparator = VariantContextComparator::fromDictionary(&dictionary)?;
         if reorder {
             let mut files = Vec::with_capacity(paths.len());
@@ -184,31 +212,27 @@ impl GatherVcfs {
                 let mut reader =
                     super::vcf_format_converter::open_variant_reader(&file.vcf_file, false)?;
                 file.first_variant = first_record(&mut reader)?;
+                if file.first_variant.is_none() {
+                    lifecycle::log("GatherVcfs")
+                        .infoLazy(|| format!("No variant in {}", file.vcf_file.display()));
+                }
                 reader.close()?;
                 files.push(file);
             }
             // A stable sort keeps the original relative order of empty files.
-            let mut failure = None;
-            files.sort_by(|a, b| {
-                if failure.is_some() {
-                    return Ordering::Equal;
-                }
+            arrays::sort_by(&mut files, |a, b| {
                 match (&a.first_variant, &b.first_variant) {
-                    (None, None) => Ordering::Equal,
-                    (Some(_), None) => Ordering::Less,
-                    (None, Some(_)) => Ordering::Greater,
-                    (Some(a), Some(b)) => match comparator.compare(a, b) {
-                        Ok(order) => order.cmp(&0),
-                        Err(error) => {
-                            failure = Some(error);
-                            Ordering::Equal
-                        }
-                    },
+                    (None, None) => Ok(0),
+                    (Some(_), None) => Ok(-1),
+                    (None, Some(_)) => Ok(1),
+                    (Some(a), Some(b)) => {
+                        let failed = |e: VCFHeaderLineError| {
+                            exceptions::error(e.className(), e.getMessage())
+                        };
+                        comparator.compare(a, b).map_err(failed)
+                    }
                 }
-            });
-            if let Some(error) = failure {
-                return Err(error.into());
-            }
+            })?;
             paths = files.into_iter().map(|file| file.vcf_file).collect();
         }
 
@@ -216,34 +240,37 @@ impl GatherVcfs {
         for path in &paths {
             let mut reader = super::vcf_format_converter::open_variant_reader(path, false)?;
             let other = reader.getFileHeader();
-            let other_dictionary = other.getSequenceDictionary()?.ok_or(
-                "java.lang.NullPointerException: Cannot read field \"mSequences\" because \"that\" is null"
-            )?;
+            let other_dictionary = other.getSequenceDictionary()?.ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    "Cannot read field \"mSequences\" because \"that\" is null",
+                )
+            })?;
             if let Err(reason) = dictionary.assertSameDictionary(&other_dictionary) {
                 if reason.starts_with("SAM dictionaries are not the same:") {
-                    eprintln!(
-                        "File #1: {}\nFile #2: {}",
-                        paths[0].display(),
-                        path.display()
-                    );
+                    let log = lifecycle::log("GatherVcfs");
+                    log.errorLazy(|| format!("File #1: {}", paths[0].display()));
+                    log.errorLazy(|| format!("File #2: {}", path.display()));
                     return Err(DictionaryAssertion(reason).into());
                 }
                 return Err(reason.into());
             }
             if header.getGenotypeSamples() != other.getGenotypeSamples() {
-                return Err(format!(
-                    "java.lang.IllegalArgumentException: VCFs do not have identical sample lists. Samples unique to first file: [{}]. Samples unique to {}: [{}].",
-                    unique_samples(&header, other), std::path::absolute(path)?.display(), unique_samples(other, &header)
-                ).into());
+                return Err(exceptions::error("java.lang.IllegalArgumentException", format!("VCFs do not have identical sample lists. Samples unique to first file: [{}]. Samples unique to {}: [{}].", unique_samples(&header, other), absolute_path(path).display(), unique_samples(other, &header))).into());
             }
             if let Some(current) = first_record(&mut reader)? {
                 if let Some((old, last)) = &previous
                     && comparator.compare(last, &current)? >= 0
                 {
-                    return Err(format!(
-                        "java.lang.IllegalArgumentException: First record in file {} is not after first record in previous file {}",
-                        std::path::absolute(path)?.display(), std::path::absolute(old)?.display()
-                    ).into());
+                    return Err(exceptions::error(
+                        "java.lang.IllegalArgumentException",
+                        format!(
+                            "First record in file {} is not after first record in previous file {}",
+                            absolute_path(path).display(),
+                            absolute_path(old).display()
+                        ),
+                    )
+                    .into());
                 }
                 previous = Some((path, current));
             }
@@ -265,14 +292,18 @@ impl GatherVcfs {
             .modifyOption(Options::INDEX_ON_THE_FLY, create_index)
             .setOutputFile(output)?
             .setReferenceDictionary(dictionary);
-        let mut writer = VariantOutput::build(&mut builder, output)?;
-        let mut last: Option<SimpleFeature> = None;
-        let mut last_file = None;
+        let mut writer = builder.build()?;
+        let mut last: Option<VariantContext> = None;
+        let mut last_file: Option<&Path> = None;
         let mut comparator = None;
+        let log = lifecycle::log("GatherVcfs");
+        let mut progress = position_logger("GatherVcfs", 10_000, "Processed", "records");
         for path in paths {
-            let mut reader = CopyInput::open(path, CopyInput::text_output(output), false)?;
-            let header = comparator.is_none().then(|| reader.header().clone());
-            let mut it = reader.iterator()?;
+            let shown = absolute_path(path);
+            log.debugLazy(|| format!("Gathering from file: {}", shown.display()));
+            let mut reader = super::vcf_format_converter::open_variant_reader(path, false)?;
+            let header = comparator.is_none().then(|| reader.getFileHeader().clone());
+            let mut it = reader.streamingIterator()?;
             let mut head = it.next().transpose()?;
             if let Some(mut header) = header {
                 add_comments(&mut header, "GatherVcfs.comment", comments)?;
@@ -283,23 +314,18 @@ impl GatherVcfs {
                 (&last, last_file, &head, &comparator)
                 && cmp.compare(vc, prev)? <= 0
             {
-                return Err(format!(
-                    "java.lang.IllegalArgumentException: First variant in file {} is at {}:{} but last variant in earlier file {} is at {}:{}",
-                    std::path::absolute(path)?.display(), vc.getContig().unwrap_or_default(), vc.getStart(),
-                    std::path::absolute(old)?.display(), prev.getContig().unwrap_or_default(), prev.getStart()
-                ).into());
+                return Err(exceptions::error("java.lang.IllegalArgumentException", format!("First variant in file {} is at {}:{} but last variant in earlier file {} is at {}:{}", absolute_path(path).display(), vc.getContig(), vc.getStart(),
+                    absolute_path(old).display(), prev.getContig(), prev.getStart())).into());
             }
             // PeekableIterator advances before returning the current record.
             while let Some(record) = head {
                 head = it.next().transpose()?;
                 if head.is_none() {
-                    last = Some(SimpleFeature::new(
-                        record.getContig(),
-                        record.getStart(),
-                        record.getEnd(),
-                    ));
+                    last = Some(record.clone());
                 }
-                writer.add_site_record(record)?;
+                let place = progress.place(&record);
+                writer.add(record)?;
+                place.record();
             }
             last_file = Some(path);
             it.close();
@@ -311,15 +337,22 @@ impl GatherVcfs {
     }
 
     fn gatherWithBlockCopying(paths: &[PathBuf], output: &str) -> NativeResult<()> {
+        let log = lifecycle::log("GatherVcfs");
         let mut out = File::create(output)?;
         for (i, path) in paths.iter().enumerate() {
+            let shown = absolute_path(path);
+            log.info([format!("Gathering {}", shown.display())]);
             let mut file = File::open(path)?;
             let term = BlockCompressedInputStream::checkTermination(path)?;
             if term == FileTermination::DEFECTIVE {
-                return Err(format!(
-                    "picard.PicardException: {} does not have a valid GZIP block at the end of the file.",
-                    std::path::absolute(path)?.display()
-                ).into());
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!(
+                        "{} does not have a valid GZIP block at the end of the file.",
+                        absolute_path(path).display()
+                    ),
+                )
+                .into());
             }
             if i != 0 {
                 // Disable read-ahead so the raw stream cursor remains exactly
@@ -331,7 +364,11 @@ impl GatherVcfs {
                     let length = input.available()? as usize;
                     bytes.resize(length, 0);
                     if length == 0 || Read::read(&mut input, &mut bytes)? != length {
-                        return Err("java.lang.IllegalStateException: Could not read available bytes from BlockCompressedInputStream.".into());
+                        return Err(exceptions::error(
+                            "java.lang.IllegalStateException",
+                            "Could not read available bytes from BlockCompressedInputStream.",
+                        )
+                        .into());
                     }
                     let first_data = bytes.iter().position(|&byte| {
                         let end = matches!(byte, b'\n' | b'\r');
@@ -359,5 +396,23 @@ impl GatherVcfs {
         out.write_all(&BlockCompressedStreamConstants::EMPTY_GZIP_BLOCK)?;
         out.flush()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_merge_vcfs_names_absolute_paths() {
+        let inputs = ["a.vcf".to_owned(), "b/c.vcf.gz".to_owned()];
+        let given = unroll_vcf_paths(&inputs, false).unwrap();
+        assert_eq!(given, ["a.vcf", "b/c.vcf.gz"].map(PathBuf::from));
+        let here = std::env::current_dir().unwrap();
+        let absolute = unroll_vcf_paths(&inputs, true).unwrap();
+        assert_eq!(
+            absolute,
+            ["a.vcf", "b/c.vcf.gz"].map(|name| here.join(name))
+        );
     }
 }

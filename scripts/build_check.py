@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build gate (D-SCOPE): `vt build check`.
+"""Build gate: `scripts/vt build check`.
 
   scripts/build_check.py [check [--keep-binaries DIR]]
 
-Takes no options that change what is checked. --keep-binaries DIR (the full
-gate's) names an existing empty directory to receive copies of the verified
-binaries, made before the session lock is released. Runs scripts/gate_env.py's preflight first (nothing runs if
+Takes no options that change what is checked. --keep-binaries DIR names an
+existing empty directory to receive copies of the verified binaries, made
+before the session lock is released. Runs scripts/gate_env.py's preflight first (nothing runs if
 it refuses), then cargo fmt --all --check once, then, for each build
 configuration in CONFIGS (all features, and default features: the set the gate
 compiles), in the controlled environment and a fresh gate-owned target
@@ -29,7 +29,7 @@ way, so nothing the gate compiles escapes the checks:
   session did not build, fails.
 
   Arguments. Every compiler command: the pinned rustc, no @response-file, no
-  --sysroot, -l only for allowlisted native libraries or a verified L468
+  --sysroot, -l only for allowlisted native libraries or a verified RuHTSJDK
   static archive in its producer, only the codegen
   options cargo itself uses (including prefer-dynamic for the private
   proc macros, no link-arg, link-args, linker, ...), and every
@@ -44,7 +44,7 @@ way, so nothing the gate compiles escapes the checks:
   .rmeta, a shared object carrying Rust metadata) in a directory a crate-capable
   -L names, must be an artifact Cargo reported in this session for an approved
   package: a workspace member or an allowlisted registry package (name,
-  version, source), or a member of deps_check's exact private L468 graph.
+  version, source), or a member of deps_check's exact RuHTSJDK graph.
   Private --externs require the resolved direct edge and crate name. Only
   core may name ruhtsjdk. Transitive inputs require dependency search paths
   in a unit that actually depends on them.
@@ -54,8 +54,9 @@ way, so nothing the gate compiles escapes the checks:
   compiler actually read, after include!, #[path], cfg_attr and macro
   expansion, in that configuration. Every file listed must be a regular file
   inside the repository, reached without symlinks, owned by a row
-  (layout/ownership.tsv, layout/modules.tsv) or generated, and no two of them
-  may be the same file (device, inode).
+  (layout/ownership.tsv, layout/modules.tsv), generated, or one of the files
+  that a generated lib.rs embeds (EMBEDDED in
+  scripts/gen_layout.py). No two of them may be the same file (device, inode).
 
   Native outcome. Every artifact Cargo reported, once per session: ELF files
   through readelf -d (NEEDED on NATIVE_BASE plus [[native_lib]] entries), nm
@@ -65,7 +66,7 @@ way, so nothing the gate compiles escapes the checks:
   omits it; Rust metadata files by their magic. No unmangled (non-Rust)
   symbol may match SYMBOL_RE (zlib, deflate/inflate, libdeflate, ISA-L, htslib,
   BGZF, lzma, lz4, zstd, bzip2, brotli, snappy, curl) unless the pinned
-  toolchain's own sysroot defines it or the L468 evidence below accounts
+  toolchain's own sysroot defines it or the RuHTSJDK evidence below accounts
   for it. Check bundled archives by package, build-script output, link
   flags, member names and bytes. Check the Rust imports and linked ELF
   definitions against that evidence. Any inspection tool that fails, or an
@@ -99,14 +100,13 @@ import gen_layout  # noqa: E402
 import rust_lex  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-# The build configurations the gate compiles (lead decision, round 3).
+# The build configurations the gate compiles.
 CONFIGS = (("all-features", ["--all-features"]), ("default", []))
 PRODUCTION = "default"  # the configuration whose binaries the gate reports
 # Native libraries any build may need (normalised names, see deps_check.native_name):
-# glibc, libm, libgcc_s, the dynamic loader, libpthread and libdl (lead's list),
+# glibc, libm, libgcc_s, the dynamic loader, libpthread and libdl,
 # plus librt and libutil, which the pinned std itself requests in
 # native-static-libs ("-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc").
-# libjvm is not here: S0A adds it as a [[native_lib]] entry when the lead approves.
 NATIVE_BASE = frozenset(("c", "m", "gcc_s", "ld-linux-x86-64", "pthread", "dl", "rt", "util"))
 # Exported APIs of compression and format libraries. Applied to unmangled
 # (non-Rust) symbols only: Rust code is governed by ownership and the crate
@@ -192,6 +192,19 @@ def expected_lints(root):
             level = v if isinstance(v, str) else (v or {}).get("level")
             exp.add(("--" + str(level), lint if tool_name == "rust" else "%s::%s" % (tool_name, lint)))
     return exp
+
+
+def clippy_settings(root):
+    """Errors of clippy.toml: its settings may only refuse more, never relax a lint."""
+    try:
+        with open(os.path.join(root, "clippy.toml"), "rb") as f:
+            keys = set(tomllib.load(f))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        return ["clippy.toml: %s" % e]
+    more = sorted(keys - {"disallowed-macros", "disallowed-methods", "disallowed-types"})
+    return ["clippy.toml: may only disallow, not set %s" % ", ".join(more)] if more else []
 
 
 def under(path, base):
@@ -626,7 +639,7 @@ def approved_packages(meta, allow):
     return ok
 
 
-# L468 does not extend the native allowlist. These are the exact outputs of
+# RuHTSJDK does not extend the native allowlist. These are the exact outputs of
 # the pinned packages on the gate host, relative to Cargo's build-script
 # OUT_DIR. Package identities (including the checksums) come exclusively
 # from deps_check.ruhtsjdk_closure. A different build needs a new review.
@@ -1055,13 +1068,14 @@ def run(root, env=None, out=sys.stdout, keep=None):
     stubs, gen, owned, _, perrs = gen_layout.plan(model)
     if e or perrs:
         return ["layout inputs: " + x for x in e + perrs]
-    # owned and generated sources, plus the approved manifests (clippy-driver
-    # records the manifest it reads its configuration from)
+    # owned and generated sources, the tables that the generated lib.rs embeds, and the
+    # approved manifests and clippy.toml (clippy-driver records where its configuration comes from)
     members, e = deps_check.load_members(real_root)
     if e:
         return e
-    allowed = set(owned) | set(gen) | {"Cargo.toml"} | {os.path.relpath(m, real_root) for m in members}
-    errs = []
+    allowed = (set(owned) | set(gen) | {e[-1] for e in gen_layout.EMBEDDED} | {"Cargo.toml", "clippy.toml"}
+               | {os.path.relpath(m, real_root) for m in members})
+    errs = clippy_settings(real_root)
     bins = []
     _, pin = gate_env.toolchain(real_root)
     with gate_env.Session(real_root, "build-fmt", env) as s:

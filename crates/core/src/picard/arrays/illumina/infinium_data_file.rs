@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 
 use super::infinium_file_toc::InfiniumFileTOC;
+use crate::helpers::{exceptions, jvm_heap};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use std::io::{self, Cursor, Read, Write};
 
@@ -15,20 +16,10 @@ pub struct InfiniumDataFile {
 
 fn io_error(e: io::Error) -> Box<dyn std::error::Error> {
     if e.kind() == io::ErrorKind::UnexpectedEof {
-        "java.io.EOFException".into()
+        exceptions::without_message("java.io.EOFException").into()
     } else {
-        format!("java.io.IOException: {e}").into()
+        exceptions::error("java.io.IOException", e.to_string()).into()
     }
-}
-
-fn array_length(length: i32) -> NativeResult<usize> {
-    if length < 0 {
-        return Err(format!("java.lang.NegativeArraySizeException: {length}").into());
-    }
-    if length == i32::MAX {
-        return Err("java.lang.OutOfMemoryError: Requested array size exceeds VM limit".into());
-    }
-    Ok(length as usize)
 }
 
 impl InfiniumDataFile {
@@ -52,7 +43,7 @@ impl InfiniumDataFile {
     fn input(&mut self) -> NativeResult<&mut (dyn Read + 'static)> {
         self.stream
             .as_deref_mut()
-            .ok_or_else(|| "java.io.IOException: Stream Closed".into())
+            .ok_or_else(|| exceptions::error("java.io.IOException", "Stream Closed").into())
     }
 
     fn fixed<const N: usize>(&mut self) -> NativeResult<[u8; N]> {
@@ -75,14 +66,15 @@ impl InfiniumDataFile {
         if length == 0 {
             return Ok(String::new());
         }
-        let mut bytes = vec![0; array_length(length)?];
+        let mut bytes = vec![0; jvm_heap::array_length(length, 1)?];
         // This is one DataInputStream.read, not readFully. In particular, a
         // short positive read is a failure even if more bytes are available.
         let count = self.input()?.read(&mut bytes).map_err(io_error)?;
         if count != bytes.len() {
             let read = if count == 0 { -1 } else { count as i32 };
-            return Err(format!(
-                "java.io.IOException: Did not fully read string. Read {read} out of {length}."
+            return Err(exceptions::error(
+                "java.io.IOException",
+                format!("Did not fully read string. Read {read} out of {length}."),
             )
             .into());
         }
@@ -94,7 +86,7 @@ impl InfiniumDataFile {
     }
 
     pub fn parseByteArray(&mut self, toc: &InfiniumFileTOC) -> NativeResult<Vec<u8>> {
-        let n = array_length(self.parseIntAt(toc)?)?;
+        let n = jvm_heap::array_length(self.parseIntAt(toc)?, 1)?;
         let mut values = Vec::with_capacity(n.min(8192));
         for _ in 0..n {
             values.push(self.parseByte()? as u8);
@@ -103,7 +95,7 @@ impl InfiniumDataFile {
     }
 
     pub fn parseByteArrayAsInts(&mut self, count: i32) -> NativeResult<Vec<i32>> {
-        let n = array_length(count)?;
+        let n = jvm_heap::array_length(count, 1)?;
         let mut values = Vec::with_capacity(n.min(8192));
         for _ in 0..n {
             values.push(i32::from(self.parseByte()?));
@@ -114,9 +106,9 @@ impl InfiniumDataFile {
     pub fn byteArrayToInt(bytes: &[u8]) -> NativeResult<i32> {
         // The Java expression accesses index 1 first, including for length zero.
         if bytes.len() < 2 {
-            return Err(format!(
-                "java.lang.ArrayIndexOutOfBoundsException: Index 1 out of bounds for length {}",
-                bytes.len()
+            return Err(exceptions::error(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                format!("Index 1 out of bounds for length {}", bytes.len()),
             )
             .into());
         }
@@ -130,8 +122,9 @@ impl InfiniumDataFile {
     pub fn byteArrayToFloat(bytes: &[u8]) -> NativeResult<f32> {
         let Some((value, _)) = bytes.split_first_chunk::<4>() else {
             let n = bytes.len();
-            return Err(format!(
-                "java.lang.ArrayIndexOutOfBoundsException: Index {n} out of bounds for length {n}"
+            return Err(exceptions::error(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                format!("Index {n} out of bounds for length {n}"),
             )
             .into());
         };
@@ -154,8 +147,9 @@ impl InfiniumDataFile {
 
     pub fn writeUnsignedShort(output: &mut impl Write, value: i32) -> NativeResult<()> {
         if !(0..=Self::MAX_UNSIGNED_SHORT).contains(&value) {
-            return Err(format!(
-                "picard.PicardException: Value {value} is out of range for a unsigned short"
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!("Value {value} is out of range for a unsigned short"),
             )
             .into());
         }
@@ -176,7 +170,7 @@ impl InfiniumDataFile {
     }
 
     pub fn parseUnsignedShortArray(&mut self, toc: &InfiniumFileTOC) -> NativeResult<Vec<i32>> {
-        let n = array_length(self.parseIntAt(toc)?)?;
+        let n = jvm_heap::array_length(self.parseIntAt(toc)?, 1)?;
         let mut values = Vec::with_capacity(n.min(8192));
         for _ in 0..n {
             values.push(self.parseShort()?);
@@ -204,7 +198,7 @@ impl InfiniumDataFile {
     }
 
     pub fn parseFloatArray(&mut self, toc: &InfiniumFileTOC) -> NativeResult<Vec<f32>> {
-        let n = array_length(self.parseIntAt(toc)?)?;
+        let n = jvm_heap::array_length(self.parseIntAt(toc)?, 1)?;
         let mut values = Vec::with_capacity(n.min(8192));
         for _ in 0..n {
             values.push(self.parseFloat()?);
@@ -243,7 +237,7 @@ impl InfiniumDataFile {
     }
 
     pub fn getTableOfContents(&mut self) -> NativeResult<Vec<InfiniumFileTOC>> {
-        let n = array_length(self.getNumberOfEntries())?;
+        let n = jvm_heap::array_length(self.getNumberOfEntries(), 1)?;
         let mut entries = Vec::with_capacity(n.min(8192));
         // Preserve the stream order, including duplicates and decreasing offsets.
         for _ in 0..n {

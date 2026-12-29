@@ -2,21 +2,18 @@
 #![allow(non_snake_case)]
 
 use super::illumina_file_map::{IlluminaFileMap, IntegerRef, Tiles, integer};
+use crate::helpers::exceptions::{self, null};
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
     ops::{Deref, DerefMut},
-    rc::Rc,
 };
 
-pub type FileMapRef = Rc<RefCell<IlluminaFileMap>>;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CycleIlluminaFileMap(BTreeMap<IntegerRef, Option<FileMapRef>>);
+pub struct CycleIlluminaFileMap(BTreeMap<IntegerRef, IlluminaFileMap>);
 
 impl Deref for CycleIlluminaFileMap {
-    type Target = BTreeMap<IntegerRef, Option<FileMapRef>>;
+    type Target = BTreeMap<IntegerRef, IlluminaFileMap>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -28,20 +25,13 @@ impl DerefMut for CycleIlluminaFileMap {
     }
 }
 
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
-
 fn mismatch(kind: &str, expected: usize, actual: usize) -> JavaException {
-    JavaException {
-        class: "picard.PicardException",
-        message: Some(format!(
+    exceptions::error(
+        "picard.PicardException",
+        format!(
             "Expected CycledIlluminaFileMap to contain {expected} {kind} but only {actual} were found!"
-        ).into()),
-    }
+        ),
+    )
 }
 
 impl CycleIlluminaFileMap {
@@ -62,9 +52,8 @@ impl CycleIlluminaFileMap {
                 let cycle = key.as_deref().copied().ok_or_else(|| null(
                     r#"Cannot invoke "java.lang.Integer.intValue()" because the return value of "java.util.Iterator.next()" is null"#
                 ))?;
-                if let Some(Some(template)) = self.get(&cycle) {
-                    let selected = template.borrow().keep(tilesToKeep)?;
-                    result.insert(integer(cycle), Some(Rc::new(RefCell::new(selected))));
+                if let Some(template) = self.get(&cycle) {
+                    result.insert(integer(cycle), template.keep(tilesToKeep)?);
                 }
             }
         }
@@ -84,13 +73,10 @@ impl CycleIlluminaFileMap {
         }
         // The first entry alone is inspected. Do not validate subsequent
         // tiles, cycle IDs, file sizes or missing files.
-        let (_, first) = self.first_key_value().ok_or_else(|| null(
+        let (_, files) = self.first_key_value().ok_or_else(|| null(
             r#"Cannot invoke "java.util.Map$Entry.getValue()" because the return value of "picard.illumina.parser.CycleIlluminaFileMap.firstEntry()" is null"#
         ))?;
-        let files = first.as_ref().ok_or_else(|| null(
-            r#"Cannot invoke "picard.illumina.parser.IlluminaFileMap.size()" because the return value of "java.util.Map$Entry.getValue()" is null"#
-        ))?;
-        let actual = files.borrow().len();
+        let actual = files.len();
         let tiles = expectedTiles.ok_or_else(|| {
             null(r#"Cannot invoke "java.util.List.size()" because "expectedTiles" is null"#)
         })?;

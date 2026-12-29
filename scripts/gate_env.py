@@ -7,7 +7,7 @@ preflight(root, env) runs before the first cargo call and refuses:
     configuration forms);
   - any .cargo/config or .cargo/config.toml in the repository or in any
     directory above it, except a repository-root .cargo/config.toml whose
-    sha256 the lead pinned in layout/cargo-config.sha256; the root and every
+    sha256 is pinned in layout/cargo-config.sha256; the root and every
     parent are examined by name first, and a `.cargo` directory or config
     file that is a symlink is refused wherever it is;
   - rust-toolchain files in the repository;
@@ -60,7 +60,7 @@ def sha256_file(p):
 
 
 def read_pin(root, rel):
-    """Rows of a lead-owned pin file (tab or space separated, '#' comments)."""
+    """Rows of a pin file (tab or space separated, '#' comments)."""
     p = os.path.join(root, rel)
     if os.path.islink(p):
         raise OSError("%s is a symlink" % rel)
@@ -155,7 +155,7 @@ def cargo_dir_errors(d, real_root, pinned):
             errs.append("cargo config %s: outside the repository; cargo would read it, the gate refuses it%s" % (
                 p, " (a symlink)" if link else ""))
         else:
-            errs.append("cargo config %s: not approved (only a lead-pinned %s may exist)%s" % (
+            errs.append("cargo config %s: not approved (only a pinned %s may exist)%s" % (
                 rel, CONFIG_PIN, " (a symlink)" if link else ""))
     return errs
 

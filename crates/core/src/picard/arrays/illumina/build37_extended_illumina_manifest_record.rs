@@ -4,6 +4,7 @@
 use super::illumina_manifest_record::{
     ColumnMap, Fields, IlluminaManifestRecord, SharedLine, field_at,
 };
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::{tribble::annotation::Strand, variant::variantcontext::Allele};
 use std::{
@@ -77,10 +78,8 @@ impl Flag {
     pub fn valueOf<'a>(name: impl Into<Option<&'a str>>) -> NativeResult<Self> {
         let name = name
             .into()
-            .ok_or("java.lang.NullPointerException: Name is null")?;
-        Self::VALUES.into_iter().find(|flag|flag.name()==name).ok_or_else(||format!(
-            "java.lang.IllegalArgumentException: No enum constant picard.arrays.illumina.Build37ExtendedIlluminaManifestRecord.Flag.{name}"
-        ).into())
+            .ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Name is null"))?;
+        Self::VALUES.into_iter().find(|flag|flag.name()==name).ok_or_else(||exceptions::error("java.lang.IllegalArgumentException", format!("No enum constant picard.arrays.illumina.Build37ExtendedIlluminaManifestRecord.Flag.{name}")).into())
     }
 }
 impl fmt::Display for Flag {
@@ -273,7 +272,7 @@ impl Build37ExtendedIlluminaManifestRecord {
         // extensions as "null". The original line includes any old suffix.
         let mut line = self.base.getLine();
         let position = self.b37Pos.map(|n| n.to_string());
-        let flag=self.flag.ok_or(r#"java.lang.NullPointerException: Cannot invoke "picard.arrays.illumina.Build37ExtendedIlluminaManifestRecord$Flag.name()" because "this.flag" is null"#)?;
+        let flag=self.flag.ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "picard.arrays.illumina.Build37ExtendedIlluminaManifestRecord$Flag.name()" because "this.flag" is null"#))?;
         for value in [
             self.getB37Chr(),
             position.as_deref(),

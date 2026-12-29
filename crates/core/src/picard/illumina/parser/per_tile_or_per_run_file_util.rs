@@ -2,12 +2,12 @@
 #![allow(non_snake_case)]
 use super::{
     illumina_file_map::{FileRef, integer},
-    parameterized_file_util::{FileUtil, Pattern, SharedFaker, SharedTiles},
+    parameterized_file_util::{BoxedFaker, FileUtil, Pattern},
     per_tile_file_util::PerTileFileUtil as Base,
-    per_tile_parser::null,
     pos_parser::SupportedIlluminaFormat,
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions::{self, Outcome};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{
     ops::{Deref, DerefMut},
     path::Path,
@@ -36,7 +36,7 @@ impl PerTileOrPerRunFileUtil {
     pub fn new(
         extension: Option<&str>,
         base: Option<&Path>,
-        faker: Option<SharedFaker>,
+        faker: Option<BoxedFaker>,
         lane: i32,
     ) -> JResult<Self> {
         let inner = Base::new(extension, base, faker, lane)?;
@@ -47,22 +47,15 @@ impl PerTileOrPerRunFileUtil {
         Ok(Self { inner, runFile })
     }
 
-    pub fn setTilesForPerRunFile(&mut self, tiles: Option<SharedTiles>) -> JResult<()> {
+    pub fn setTilesForPerRunFile(&mut self, tiles: &[Option<i32>]) -> JResult<()> {
         if let Some(file) = self.runFile.as_ref() {
-            let list=tiles.ok_or_else(||null(r#"Cannot invoke "java.util.List.forEach(java.util.function.Consumer)" because "tiles" is null"#))?;
-            // TreeMap.put is visible before the next insertion. On a null
-            // key the earlier entries survive, but the list is not replaced.
-            for &key in list.borrow().iter() {
-                let key = key.ok_or(JavaException {
-                    class: "java.lang.NullPointerException",
-                    message: None,
-                })?;
-                self.inner
-                    .fileMap
-                    .borrow_mut()
-                    .insert(integer(key), Some(file.clone()));
+            for &key in tiles {
+                let key = key
+                    .ok_or_else(|| exceptions::without_message("java.lang.NullPointerException"))?;
+                let file = Some(file.clone());
+                self.inner.fileMap.insert(integer(key), file);
             }
-            self.inner.tiles = Some(list);
+            self.inner.tiles = Some(tiles.to_vec());
         }
         Ok(())
     }
@@ -90,7 +83,7 @@ impl FileUtil for PerTileOrPerRunFileUtil {
         expected: Option<&[Option<i32>]>,
         cycles: Option<&[i32]>,
         format: Option<SupportedIlluminaFormat>,
-    ) -> JResult<Vec<String>> {
+    ) -> Outcome<Vec<String>> {
         self.inner.fakeFiles(expected, cycles, format)
     }
 }
@@ -98,7 +91,6 @@ impl FileUtil for PerTileOrPerRunFileUtil {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, rc::Rc};
     #[test]
     fn null_key_leaves_earlier_puts_visible_without_replacing_the_list() {
         let mut x = PerTileOrPerRunFileUtil {
@@ -111,19 +103,18 @@ mod tests {
             .unwrap(),
             runFile: Some(Arc::new(Path::new("s.filter").to_owned())),
         };
-        let old = x.getTiles().unwrap();
-        let tiles = Rc::new(RefCell::new(vec![Some(8), None, Some(9)]));
-        let err = x.setTilesForPerRunFile(Some(tiles.clone())).unwrap_err();
+        let old = x.getTiles();
+        let err = x
+            .setTilesForPerRunFile(&[Some(8), None, Some(9)])
+            .unwrap_err();
         assert_eq!(err.class, "java.lang.NullPointerException");
-        assert!(Rc::ptr_eq(&old, &x.getTiles().unwrap()));
-        assert!(x.getFiles().borrow().contains_key(&8));
-        assert!(!x.getFiles().borrow().contains_key(&9));
-        tiles.borrow_mut().remove(1);
-        x.setTilesForPerRunFile(Some(tiles.clone())).unwrap();
-        assert!(Rc::ptr_eq(&tiles, &x.getTiles().unwrap()));
+        assert_eq!(x.getTiles(), old);
+        assert!(x.getFiles().contains_key(&8));
+        assert!(!x.getFiles().contains_key(&9));
+        x.setTilesForPerRunFile(&[Some(8), Some(9)]).unwrap();
+        assert_eq!(x.getTiles(), Some(vec![Some(8), Some(9)]));
         assert!(!x.checkTileCount());
         let files = x.getFiles();
-        let files = files.borrow();
         assert!(Arc::ptr_eq(
             files.get(&8).unwrap().as_ref().unwrap(),
             files.get(&9).unwrap().as_ref().unwrap()

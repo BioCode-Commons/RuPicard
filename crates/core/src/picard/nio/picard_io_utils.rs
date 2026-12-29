@@ -5,6 +5,7 @@
 #![allow(non_snake_case)]
 
 use super::delete_recursive::DeleteRecursivelyOnExitPathHook;
+use crate::helpers::exceptions::{self, raised};
 use ruhtsjdk::htsjdk::samtools::util::{FileExtensions, IOUtil, nio::DeleteOnExitPathHook};
 use rupicard_jdk::java::{
     io::file::{absolute, create_temp_file, file_name},
@@ -14,16 +15,10 @@ use rupicard_jdk::java::{
     },
     util::regex::pattern::Pattern,
 };
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 
-fn message(class: &'static str, detail: &str) -> ThrowableRef {
-    ThrowableRef::message(class, Some(Arc::new(JStr::from(detail))))
-}
 fn throwable(error: JavaException) -> ThrowableRef {
-    ThrowableRef::message(error.class, error.message.map(Arc::new))
+    error.into()
 }
 
 #[must_use = "Retain this owner for the lifetime of the temporary files."]
@@ -40,7 +35,7 @@ impl Default for PicardIOUtils {
 impl PicardIOUtils {
     pub fn new() -> Self {
         Self {
-            recursive: DeleteRecursivelyOnExitPathHook::scoped(),
+            recursive: DeleteRecursivelyOnExitPathHook::new(),
             files: DeleteOnExitPathHook::scoped(),
         }
     }
@@ -62,7 +57,7 @@ impl PicardIOUtils {
         targetDir: Option<&Path>,
     ) -> Result<PathBuf, ThrowableRef> {
         let path = create_temp_file(name, extension, targetDir).map_err(|error| {
-            if error.class != "java.io.IOException" {
+            if !exceptions::is_subclass(error.class, "java.io.IOException") {
                 return throwable(error);
             }
             let mut detail = JStr::from("Cannot create temp file: ");
@@ -71,19 +66,15 @@ impl PicardIOUtils {
             } else {
                 detail.push_str("null");
             }
-            ThrowableRef::with_cause(
-                "picard.PicardException",
-                Some(Arc::new(detail)),
-                Some(throwable(error)),
-            )
+            exceptions::caused(exceptions::picard_error(detail), error)
         })?;
         let register = |p: &Path| {
             self.files
                 .register(p)
-                .map_err(|s| message("java.lang.IllegalStateException", s))
+                .map_err(|s| raised("java.lang.IllegalStateException", s))
         };
         register(&path)?;
-        let base = absolute(&path).map_err(|e| message("java.io.IOException", &e.to_string()))?;
+        let base = absolute(&path).map_err(|e| raised("java.io.IOException", e.to_string()))?;
         for suffix in [
             FileExtensions::TRIBBLE_INDEX,
             FileExtensions::TABIX_INDEX,
@@ -102,15 +93,15 @@ impl PicardIOUtils {
         Ok(path)
     }
     pub fn deleteRecursively(path: Option<&Path>) -> Result<(), ThrowableRef> {
-        let path=path.ok_or_else(||message("java.lang.NullPointerException",
+        let path=path.ok_or_else(||raised("java.lang.NullPointerException",
             r#"Cannot invoke "java.nio.file.Path.getFileSystem()" because "<parameter1>" is null"#))?;
         IOUtil::recursiveDelete(path).map_err(|error| {
             let detail = error.getMessage();
             let cause = error.getCause().map(|_| {
                 if let Some(missing) = detail.strip_prefix("java.nio.file.NoSuchFileException: ") {
-                    message("java.nio.file.NoSuchFileException", missing)
+                    raised("java.nio.file.NoSuchFileException", missing)
                 } else {
-                    message(
+                    raised(
                         "java.io.IOException",
                         detail
                             .strip_prefix("java.io.IOException: ")
@@ -118,7 +109,13 @@ impl PicardIOUtils {
                     )
                 }
             });
-            ThrowableRef::with_cause(error.className(), Some(Arc::new(JStr::from(detail))), cause)
+            {
+                let error = exceptions::error(error.className(), detail);
+                match cause {
+                    Some(cause) => exceptions::caused(error, cause),
+                    None => error.into(),
+                }
+            }
         })
     }
 }

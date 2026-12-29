@@ -1,0 +1,1038 @@
+rust_file	symbol	signs	verdict	reason
+helpers/args_schema.rs	Schema::add_field	loop	harmless	Reads the table of arguments that stands for the annotations. `chunks` groups the cells of a row
+helpers/args_schema.rs	Schema::enum_class	blocks	harmless	Reads the table of arguments that stands for the annotations. `chunks` groups the cells of a row
+helpers/args_schema.rs	Schema::new	loop	harmless	Reads the table of arguments that stands for the annotations. `chunks` groups the cells of a row
+helpers/args_schema.rs	Schema::tool	loop	harmless	Reads the table of arguments that stands for the annotations. `chunks` groups the cells of a row
+helpers/args_schema.rs	unescape_text	loop	harmless	Reads the table of arguments that stands for the annotations. `chunks` groups the cells of a row
+helpers/arguments.rs	Arguments::with_null_errors	loop	harmless	Notes the exception that a null argument gives in Java
+helpers/bam_projection.rs	Scan::fill	library:take_batch loop thread	entry	EQP-BAM-PROJECTION
+helpers/bam_projection.rs	Scan::with_scratch	thread	entry	EQP-BAM-PROJECTION
+helpers/bfq_gzip.rs	Lanes::collect	loop	entry	EQP-BFQ-GZIP
+helpers/bfq_gzip.rs	Lanes::new	thread	entry	EQP-BFQ-GZIP
+helpers/bfq_gzip.rs	Lanes::submit	loop	entry	EQP-BFQ-GZIP
+helpers/bfq_gzip.rs	compress	loop	entry	EQP-BFQ-GZIP
+helpers/collector_threads.rs	CollectorThreads::batch	loop	entry	EQP-COLLECTOR-THREADS
+helpers/collector_threads.rs	CollectorThreads::first_failure	loop	entry	EQP-COLLECTOR-THREADS
+helpers/collector_threads.rs	CollectorThreads::listen	library:is_early	entry	EQP-COLLECTOR-THREADS
+helpers/collector_threads.rs	CollectorThreads::print	loop search	entry	EQP-COLLECTOR-THREADS
+helpers/collector_threads.rs	CollectorThreads::send	loop	entry	EQP-COLLECTOR-THREADS
+helpers/collector_threads.rs	CollectorThreads::setup	loop	entry	EQP-COLLECTOR-THREADS
+helpers/collector_threads.rs	CollectorThreads::start	loop thread	entry	EQP-COLLECTOR-THREADS
+helpers/collector_threads.rs	Share::index	search	entry	EQP-COLLECTOR-THREADS
+helpers/collector_threads.rs	Share::serve	loop	entry	EQP-COLLECTOR-THREADS
+helpers/collector_threads.rs	accept	loop	entry	EQP-COLLECTOR-THREADS
+helpers/collector_threads.rs	groups	loop unstable	entry	EQP-COLLECTOR-THREADS
+helpers/exceptions.rs	as_cause	none	own	Must give class, message and cause of the exception that Java or HTSJDK throws for this failure of the system or the library
+helpers/exceptions.rs	as_record_error	none	own	Must keep class and message of each exception that a getter of SAMRecord throws, because a filter of Picard passes it on through HTSJDK's iterator unchanged
+helpers/exceptions.rs	assert_file_opens	none	own	Must accept what IOUtil.assertFileIsReadable accepts, and otherwise give the RuntimeIOException of SamReaderFactory.open with the exception of the system as its cause
+helpers/exceptions.rs	bounds	none	own	The Java exception with this class and message. The caller names both as Java's code or the JVM gives them
+helpers/exceptions.rs	cause	loop	harmless	Finds the cause for the text of an exception
+helpers/exceptions.rs	caused	none	own	Must give class, message and cause of the exception that Java or HTSJDK throws for this failure of the system or the library
+helpers/exceptions.rs	check_hash_code	library:check_fields	entry	EQP-SAM-ERRORS, EQH-DEFERRED-FIELDS. FastWgsMetricsCollector::processRecord also calls it, where Java adds a record to a HashSet. Its list tells the elements apart by identity, as in Java, whose class has no `equals`
+helpers/exceptions.rs	class_of	none	own	Must keep class, message and cause of an error that names them. `of` gives any other error the class RuntimeException, so no error that reaches it may lack its class
+helpers/exceptions.rs	codec_exception	none	own	Must keep class, message and cause of an error that names them. `of` gives any other error the class RuntimeException, so no error that reaches it may lack its class
+helpers/exceptions.rs	error	none	own	The Java exception with this class and message. The caller names both as Java's code or the JVM gives them
+helpers/exceptions.rs	file_input_stream	none	own	Must open the file as `new FileInputStream(file)` does: it refuses a directory, and gives the FileNotFoundException with the reason of the system
+helpers/exceptions.rs	file_not_found	none	own	Must give class, message and cause of the exception that Java or HTSJDK throws for this failure of the system or the library
+helpers/exceptions.rs	illegal_argument	none	own	The Java exception with this class and message. The caller names both as Java's code or the JVM gives them
+helpers/exceptions.rs	is_instance	none	own	instanceof and the class of a catch clause. The table must have the superclass of each class that a caller asks for
+helpers/exceptions.rs	is_subclass	none	own	instanceof and the class of a catch clause. The table must have the superclass of each class that a caller asks for
+helpers/exceptions.rs	library_error	none	own	The Java exception with this class and message. No message stays apart from an empty one, which Java prints otherwise
+helpers/exceptions.rs	metrics_file	none	own	Must give class, message and cause of the exception that Java or HTSJDK throws for this failure of the system or the library
+helpers/exceptions.rs	named_by	none	own	The cause of `new RuntimeIOException(cause)`, whose message is class and message of that cause. Must find it where that class is java.io.IOException, and nothing for another message
+helpers/exceptions.rs	nio_file	none	own	Must give class, message and cause of the exception that Java or HTSJDK throws for this failure of the system or the library
+helpers/exceptions.rs	null	none	own	The Java exception with this class and message. The caller names both as Java's code or the JVM gives them
+helpers/exceptions.rs	of	none	own	Must keep class, message and cause of an error that names them. `of` gives any other error the class RuntimeException, so no error that reaches it may lack its class
+helpers/exceptions.rs	parser_exception	none	own	Must give the exception of a reader of tables for both of its error types, and nothing for another error
+helpers/exceptions.rs	picard_error	none	own	The Java exception with this class and message. The caller names both as Java's code or the JVM gives them
+helpers/exceptions.rs	raised	none	own	The Java exception with this class and message. The caller names both as Java's code or the JVM gives them
+helpers/exceptions.rs	reason	none	own	Must give class, message and cause of the exception that Java or HTSJDK throws for this failure of the system or the library
+helpers/exceptions.rs	record_error	none	own	The Java exception with this class and message. The caller names both as Java's code or the JVM gives them
+helpers/exceptions.rs	runtime_io	none	own	`new RuntimeIOException(cause)`: its message is the class and the message of the cause
+helpers/exceptions.rs	runtime_io_of	none	own	`new RuntimeIOException(cause)`: its message is the class and the message of the cause
+helpers/exceptions.rs	sam_exception	none	own	Must give class, message and cause of the exception that Java or HTSJDK throws for this failure of the system or the library
+helpers/exceptions.rs	sorting_error	none	own	Must give class, message and cause of the exception that Java or HTSJDK throws for this failure of the system or the library
+helpers/exceptions.rs	superclass	none	own	instanceof and the class of a catch clause. The table must have the superclass of each class that a caller asks for
+helpers/exceptions.rs	system_error	none	own	Must give class, message and cause of the exception that Java or HTSJDK throws for this failure of the system or the library
+helpers/exceptions.rs	throwable	none	own	Must keep class, message and cause of an error that names them. `of` gives any other error the class RuntimeException, so no error that reaches it may lack its class
+helpers/exceptions.rs	unchecked	none	own	`catch (IOException e) { throw new C(e); }` for the given class. Must wrap a bare error of the system only, and let any other error pass
+helpers/exceptions.rs	without_message	none	own	The Java exception with this class and message. The caller names both as Java's code or the JVM gives them
+helpers/hts_batch.rs	register	loop	harmless	Registers the classes that Java finds by reflection
+helpers/hts_fingerprint.rs	has_read_suffix	loop	harmless	The loop is the rule of Path for separators at the end. After it come the three tests of fileContainsReads
+helpers/hts_records.rs	AlignmentIo::assert_local_reference	none	own	What HtsPath.toPath throws in ReferenceArgumentCollection.getReferencePath for a URI of another file system
+helpers/hts_records.rs	AlignmentIo::check	none	own	No counterpart. Asserts that the input can be read and the output can be written, for commands whose Java does so at this place. Refuses an output that is an input, a deliberate difference (docs/KNOWN-CONDITIONS.md), and makes TMP_DIR
+helpers/hts_records.rs	AlignmentIo::choose_writer	none	own	SAMFileWriterFactory.makeWriter and makeSAMOrBAMWriter of HTSJDK: the same format for a file name, the same options, index and MD5 file, and the same message about an unknown file extension
+helpers/hts_records.rs	AlignmentIo::default	none	own	The default values of Picard's common arguments
+helpers/hts_records.rs	AlignmentIo::mate_sort_writer	library:prepare_mate_spills	entry	EQP-MATE-PAIRS, EQH-SORT-KEYS
+helpers/hts_records.rs	AlignmentIo::open_bam	none	own	SAMFileWriterFactory.makeWriter and makeSAMOrBAMWriter of HTSJDK: the same format for a file name, the same options, index and MD5 file, and for an output that is no regular file the same warnings instead of these two
+helpers/hts_records.rs	AlignmentIo::reader	none	own	SamReaderFactory.open for a file, with the stringency and reference of the command line, as Picard's commands call it
+helpers/hts_records.rs	AlignmentIo::reader_factory	none	own	SamReaderFactory.makeDefault with the stringency and the absolute reference of the command line. Both ways to open an input take it
+helpers/hts_records.rs	AlignmentIo::reader_of	none	own	SamReaderFactory.open(SamInputResource.of(String)). Must leave a URL a URL, also that of a local file: HTSJDK recognises its format in another way, and warns if it is neither BAM nor CRAM. AddOrReplaceReadGroups opens its input like this
+helpers/hts_records.rs	AlignmentIo::refuse_index	none	own	No counterpart. Must refuse an output whose index file is an input that the object knows, and nothing if the writer makes no index. See docs/KNOWN-CONDITIONS.md
+helpers/hts_records.rs	AlignmentIo::refuse_input	loop	harmless	The test for one file as input and output is ours, see docs/KNOWN-CONDITIONS.md. The loop notes the inputs for refuse_index
+helpers/hts_records.rs	AlignmentIo::sam_or_bam_writer	none	own	SAMFileWriterFactory.makeWriter and makeSAMOrBAMWriter of HTSJDK: the same format for a file name, and the same options, index and MD5 file
+helpers/hts_records.rs	AlignmentIo::stringency	none	own	VALIDATION_STRINGENCY as SamReaderFactory.validationStringency takes it, with a null if the command line gives one
+helpers/hts_records.rs	AlignmentIo::write_records	none	entry	EQP-WRITE-RECORDS
+helpers/hts_records.rs	AlignmentIo::writer	none	own	SAMFileWriterFactory.makeWriter and makeSAMOrBAMWriter of HTSJDK: the same format for a file name, and the same options, index and MD5 file
+helpers/hts_records.rs	Blocks::flush	none	own	The streams below the writer: the file must get all bytes in their order, and the MD5 stream the same bytes. After a failure no buffered byte may follow
+helpers/hts_records.rs	Blocks::new	none	own	The streams below the writer: the file must get all bytes in their order, and the MD5 stream the same bytes. After a failure no buffered byte may follow
+helpers/hts_records.rs	Blocks::write	none	own	The streams below the writer: the file must get all bytes in their order, and the MD5 stream the same bytes. After a failure no buffered byte may follow
+helpers/hts_records.rs	PendingBam::drop	none	own	The streams below the writer: the file must get all bytes in their order, and the MD5 stream the same bytes. After a failure no buffered byte may follow
+helpers/hts_records.rs	PendingBam::flush	none	own	The streams below the writer: the file must get all bytes in their order, and the MD5 stream the same bytes. After a failure no buffered byte may follow
+helpers/hts_records.rs	PendingBam::write	none	own	The streams below the writer: the file must get all bytes in their order, and the MD5 stream the same bytes. After a failure no buffered byte may follow
+helpers/hts_records.rs	absolute_reference	none	own	ReferenceArgumentCollection.getReferencePath: the absolute path of the argument, for the messages of the library
+helpers/hts_records.rs	create	none	own	The output stream of SAMFileWriterFactory.makeWriter. A file that cannot be opened gives the SAMException of HTSJDK with its cause
+helpers/hts_records.rs	file_name	none	own	File.getName(): the text behind the last slash. A File keeps no slash at the end of its name
+helpers/hts_records.rs	output_uri	none	own	path.toUri() for an output. Must end with a slash for a directory, as that of Java does
+helpers/hts_records3.rs	MateSpill::decode	library:decode_spill	entry	EQP-MATE-PAIRS, EQH-SORTED-RUNS
+helpers/hts_records3.rs	MateSpill::encode	library:encode_mate_spill	entry	EQP-MATE-PAIRS
+helpers/hts_records3.rs	QuerySorter::add	none	own	Must pass each call to the SortingCollection. A failure of the comparator ends the call in which it happens, as its exception does in Java
+helpers/hts_records3.rs	QuerySorter::cleanup	none	own	Must pass each call to the SortingCollection. A failure of the comparator ends the call in which it happens, as its exception does in Java
+helpers/hts_records3.rs	QuerySorter::configured	cache library:encode_in_pool library:use_query_name_run_order	entry	EQP-SORT-USERS, EQH-SORT-KEYS, EQH-SPILL-POOL. `OnceLock` keeps the first failure of the comparator for the call in which it happens
+helpers/hts_records3.rs	QuerySorter::consume	none	own	Must pass each call to the SortingCollection. A failure of the comparator ends the call in which it happens, as its exception does in Java
+helpers/hts_records3.rs	QuerySorter::drop	none	own	Must pass each call to the SortingCollection. A failure of the comparator ends the call in which it happens, as its exception does in Java
+helpers/hts_records3.rs	QuerySorter::for_output	none	entry	EQP-SORT-USERS: they choose the comparator for QuerySorter::configured
+helpers/hts_records3.rs	QuerySorter::new	none	entry	EQP-SORT-USERS: they choose the comparator for QuerySorter::configured
+helpers/hts_records3.rs	QuerySorter::with_comparator	none	entry	EQP-SORT-USERS: they choose the comparator for QuerySorter::configured
+helpers/hts_records3.rs	fix_mates	none	entry	EQP-MATE-PAIRS
+helpers/hts_records3.rs	fix_mates_for_output	loop	entry	EQP-MATE-PAIRS
+helpers/hts_records3.rs	restored	none	own	Must keep class and message of the error of a record that the SortingCollection wraps when it writes a run
+helpers/jvm_heap.rs	Host::current	none	own	Must give Runtime.maxMemory() of the reference JVM on this machine. The limits of sorting and so some messages depend on it
+helpers/jvm_heap.rs	array_length	none	own	Must refuse the array for which the reference JVM throws a NegativeArraySizeException or an OutOfMemoryError, with its message
+helpers/jvm_heap.rs	check	none	own	Must read RUPICARD_MAX_HEAP as Java reads the size after -Xmx
+helpers/jvm_heap.rs	count_processors	none	own	Must give Runtime.maxMemory() of the reference JVM on this machine. The limits of sorting and so some messages depend on it
+helpers/jvm_heap.rs	default_heap	none	own	Must give Runtime.maxMemory() of the reference JVM on this machine. The limits of sorting and so some messages depend on it
+helpers/jvm_heap.rs	is_serial	none	own	Must give Runtime.maxMemory() of the reference JVM on this machine. The limits of sorting and so some messages depend on it
+helpers/jvm_heap.rs	largest_array	none	own	Must refuse the array for which the reference JVM throws an OutOfMemoryError, with its message
+helpers/jvm_heap.rs	limit_stated_sizes	none	own	Must refuse the array for which the reference JVM throws an OutOfMemoryError, with its message
+helpers/jvm_heap.rs	max_memory	cache	entry	EQP-RUN-LENGTH. The value is kept because it cannot change
+helpers/jvm_heap.rs	parse_size	none	own	Must read RUPICARD_MAX_HEAP as Java reads the size after -Xmx
+helpers/jvm_heap.rs	requested	none	own	Must read RUPICARD_MAX_HEAP as Java reads the size after -Xmx
+helpers/jvm_heap.rs	reserve	none	own	Must refuse the array for which the reference JVM throws an OutOfMemoryError, with its message
+helpers/jvm_heap.rs	reserve_words	none	own	Must refuse the array for which the reference JVM throws an OutOfMemoryError, with its message
+helpers/jvm_heap.rs	usable	none	own	Must give Runtime.maxMemory() of the reference JVM on this machine. The limits of sorting and so some messages depend on it
+helpers/lifecycle.rs	PrintStream::check_error	none	own	java.io.PrintStream: must flush and tell whether a write has ever failed, as checkError() does
+helpers/lifecycle.rs	PrintStream::flush	none	own	java.io.PrintStream: a failed write is not reported, but must be remembered for check_error
+helpers/lifecycle.rs	PrintStream::new	none	own	java.io.PrintStream: a new stream has not failed yet
+helpers/lifecycle.rs	PrintStream::write	none	own	java.io.PrintStream: a failed write is not reported, but must be remembered for check_error
+helpers/lifecycle.rs	SystemOut::flush	none	own	java.io.PrintStream: flushes the output in use and returns its result
+helpers/lifecycle.rs	SystemOut::write	none	own	java.io.PrintStream: hands the bytes to the output in use and returns its result
+helpers/lifecycle.rs	SystemOut::write_all	none	own	java.io.PrintStream: hands the bytes to the output in use and returns its result
+helpers/lifecycle.rs	command_line	none	part	CommandLineProgram::instanceMain: a line that it writes to standard error. Deflater, Inflater and the name of the program differ by decision
+helpers/lifecycle.rs	done	none	part	CommandLineProgram::instanceMain: a line that it writes to standard error. Deflater, Inflater and the name of the program differ by decision
+helpers/lifecycle.rs	elapsed_minutes	none	part	CommandLineProgram::instanceMain: a line that it writes to standard error. Deflater, Inflater and the name of the program differ by decision
+helpers/lifecycle.rs	executing_as	none	part	CommandLineProgram::instanceMain: a line that it writes to standard error. Deflater, Inflater and the name of the program differ by decision
+helpers/lifecycle.rs	kernel	none	part	CommandLineProgram::instanceMain: a line that it writes to standard error. Deflater, Inflater and the name of the program differ by decision
+helpers/lifecycle.rs	log	none	own	Must write a line in the form of HTSJDK's Log, or of the log4j configuration in the jar
+helpers/lifecycle.rs	log4j_warning	none	own	Must write a line in the form of HTSJDK's Log, or of the log4j configuration in the jar
+helpers/lifecycle.rs	system_out	none	own	System.out: a failed write is not reported. Only ViewSam asks for it
+helpers/lifecycle.rs	user_name	none	part	CommandLineProgram::instanceMain: a line that it writes to standard error. Deflater, Inflater and the name of the program differ by decision
+helpers/locus_threads.rs	LocusThreads::complete	cache loop	entry	EQP-SAM-ERROR-BATCHES. After all jobs, collect the shared rows as well as the remaining private counts
+helpers/locus_threads.rs	LocusThreads::end	library:is_full library:is_ready loop	entry	EQP-SAM-ERROR-BATCHES
+helpers/locus_threads.rs	LocusThreads::listen	library:is_early	entry	EQP-SAM-ERROR-BATCHES
+helpers/locus_threads.rs	LocusThreads::new	cache thread	entry	EQP-SAM-ERROR-BATCHES. Allow a single shared table only for multiple directives with identical stratifiers
+helpers/locus_threads.rs	LocusThreads::print	loop	entry	EQP-SAM-ERROR-BATCHES
+helpers/locus_threads.rs	LocusThreads::start	thread	entry	EQP-SAM-ERROR-BATCHES
+helpers/locus_threads.rs	LocusThreads::take	thread	entry	EQP-SAM-ERROR-BATCHES
+helpers/locus_threads.rs	LocusThreads::turn_to	loop	entry	EQP-SAM-ERROR-BATCHES
+helpers/locus_threads.rs	Spare::count	cache loop	entry	EQP-SAM-ERROR-BATCHES. Replay the selected positions in order and choose one counting table for the batch
+helpers/locus_threads.rs	Spare::merge_large	loop	entry	EQP-SAM-ERROR-BATCHES. The loop adds large private tables to the totals after a batch; the counts are sums, so the order of adding does not matter
+helpers/metric_batches.rs	Reads::each_mut	library:visit_mut	entry	EQP-METRIC-BATCHES
+helpers/metric_batches.rs	Scan::run_with	library:take_batch loop thread	entry	EQP-METRIC-BATCHES
+helpers/metric_batches.rs	Spans::new	loop unstable	entry	EQP-METRIC-BATCHES
+helpers/metric_batches.rs	Spans::overlaps	search	entry	EQP-METRIC-BATCHES
+helpers/progress.rs	AbstractProgressLogger::recordRun	loop	entry	EQP-PROGRESS
+helpers/progress.rs	SharedProgress::new	thread	entry	EQP-PROGRESS
+helpers/strings.rs	decode_utf8	loop	harmless	stands for new String(byte[]) and InputStreamReader with UTF-8, which put a replacement character in place of malformed bytes
+helpers/threads.rs	request_from_options	library:java_processors loop thread	own	Must ask the pool for the threads that an explicit option names, as far as they are more than the 8 of the library, and leave a number from RUPICARD_THREADS in force. NUM_PROCESSORS of 0 or less counts from the processors that Java sees. No result depends on the number (EQH-POOL)
+helpers/threads.rs	start	thread	harmless	Sets the number of threads for the library. No result depends on it, which each entry with threads claims for its part
+helpers/uncaught.rs	class_name	thread	harmless	The text of an exception that ends the program
+helpers/uncaught.rs	describe	loop	harmless	The text of an exception that ends the program or is logged. The loop goes through its causes
+helpers/uncaught.rs	java_class	none	own	Must find the Java class and message of each error that can end a command. TEXTS knows errors by the start of their text
+helpers/uncaught.rs	message	none	own	Must give what Java appends to a text for e.getMessage(), which is null if there is no message. For the commands that log the message of an exception
+helpers/wgs_read_counter.rs	ActiveRead::is_named_at	search	entry	EQP-WGS-COUNTS
+helpers/wgs_read_counter.rs	ReadName::eq	none	entry	EQP-WGS-COUNTS: equal if the names are, as in Java's set of names. Any hash that agrees with that is good
+helpers/wgs_read_counter.rs	ReadName::hash	none	entry	EQP-WGS-COUNTS: equal if the names are, as in Java's set of names. Any hash that agrees with that is good
+helpers/wgs_read_counter.rs	WgsReadCounter::clear	none	entry	EQP-WGS-COUNTS
+helpers/wgs_read_counter.rs	WgsReadCounter::count	library:packed_bases_and_qualities	entry	EQP-WGS-COUNTS. The packed bases: EQH-COUNT-BASES
+helpers/wgs_read_counter.rs	WgsReadCounter::enter	retain	entry	EQP-WGS-COUNTS
+helpers/wgs_read_counter.rs	WgsReadCounter::new	none	entry	EQP-WGS-COUNTS
+helpers/wgs_read_counter.rs	is_sufficient	none	entry	EQP-WGS-COUNTS
+helpers/wgs_read_counter.rs	missing	none	entry	EQP-WGS-COUNTS
+helpers/wgs_read_counter.rs	WgsReadCounter::defer	none	entry	EQP-WGS-BATCHES
+helpers/wgs_read_counter.rs	WgsReadCounter::resume	none	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	Batch::count	loop	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	Batch::pack	loop	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	Batches::accept	loop	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	Batches::finish	loop	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	Batches::send	loop retain thread	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	EdgeBatches::begin_read	loop	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	EdgeBatches::finish	loop	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	EdgeBatches::new	thread	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	EdgeBatches::submit	thread	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	Edges::count	loop	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	Edges::split	loop	entry	EQP-WGS-BATCHES
+helpers/wgs_threads.rs	add	loop	entry	EQP-WGS-BATCHES
+helpers/work_memory.rs	RunLength::add	none	entry	EQP-RUN-LENGTH
+helpers/work_memory.rs	RunLength::for_ties	none	entry	EQP-RUN-LENGTH
+helpers/work_memory.rs	RunLength::new	none	entry	EQP-RUN-LENGTH
+helpers/work_memory.rs	RunLength::restart	none	entry	EQP-RUN-LENGTH
+helpers/work_memory.rs	RunLength::with_length	none	entry	EQP-RUN-LENGTH
+helpers/work_memory.rs	check	none	entry	EQP-RUN-LENGTH
+helpers/work_memory.rs	limit	cache	entry	EQP-RUN-LENGTH
+helpers/work_memory.rs	requested	none	entry	EQP-RUN-LENGTH
+helpers/work_memory.rs	run_length	none	entry	EQP-RUN-LENGTH
+helpers/work_memory.rs	run_length_for_ties	library:java_processors	entry	EQP-RUN-LENGTH
+helpers/written_reads.rs	WrittenReads::update	loop	entry	EQP-HELD-MARKS
+picard/analysis/alignment_summary_metrics_collector.rs	AlignmentSummaryMetricsCollector::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/alignment_summary_metrics_collector.rs	Bins::flush	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/alignment_summary_metrics_collector.rs	GroupAlignmentSummaryMetricsPerUnitMetricCollector::acceptRecord	short	harmless	Its body is accept_read, which takes the record without a wrapper
+picard/analysis/alignment_summary_metrics_collector.rs	IndividualAlignmentSummaryMetricsCollector::apply_quality	loop	entry	EQP-ALIGNMENT-QUALITY
+picard/analysis/alignment_summary_metrics_collector.rs	IndividualAlignmentSummaryMetricsCollector::collectQualityData	more-loops	entry	EQP-ALIGNMENT-QUALITY
+picard/analysis/alignment_summary_metrics_collector.rs	matching_run	blocks	entry	EQP-ALIGNMENT-QUALITY
+picard/analysis/artifacts/collect_sequencing_artifact_metrics.rs	CollectSequencingArtifactMetrics::acceptRead	cache short	entry	EQP-ARTIFACT-CONTEXTS
+picard/analysis/artifacts/collect_sequencing_artifact_metrics.rs	CollectSequencingArtifactMetrics::count	cache loop	entry	EQP-ARTIFACT-CONTEXTS
+picard/analysis/artifacts/collect_sequencing_artifact_metrics.rs	CollectSequencingArtifactMetrics::getRefContext	cache	harmless	The cache is Java's currentRefString with currentRefIndex
+picard/analysis/artifacts/collect_sequencing_artifact_metrics.rs	CollectSequencingArtifactMetrics::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/artifacts/collect_sequencing_artifact_metrics.rs	CollectSequencingArtifactMetrics::new	cache	harmless	The constructor makes the empty cache that Java's fields are
+picard/analysis/artifacts/collect_sequencing_artifact_metrics.rs	CollectSequencingArtifactMetrics::plan	cache	entry	EQP-METRIC-BATCHES
+picard/analysis/artifacts/context_accumulator.rs	ContextAccumulator::fill	loop	part	ContextAccumulator::fillHalfRecords, ContextAccumulator::fillZeroRecords: their common loop
+picard/analysis/artifacts/context_accumulator.rs	ContextAccumulator::fillHalfRecords	fewer-loops short	harmless	The loop is in `fill`, which does the two merges in Java's order
+picard/analysis/artifacts/context_accumulator.rs	ContextAccumulator::fillZeroRecords	fewer-loops short	harmless	The loop is in `fill`, which does the two merges in Java's order
+picard/analysis/artifacts/context_accumulator.rs	ContextAccumulator::merge_counts	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/artifacts/context_accumulator.rs	ContextAccumulator::new	unstable	harmless	The keys of the unstable sort are distinct. It gives the order of Java's TreeSet, and fill_order the order of its HashMap
+picard/analysis/artifacts/context_accumulator.rs	ContextTable::new	loop	entry	EQP-ARTIFACT-CONTEXTS
+picard/analysis/artifacts/context_accumulator.rs	ContextTable::visit	loop	entry	EQP-ARTIFACT-CONTEXTS
+picard/analysis/artifacts/sequencing_artifact_metrics.rs	compare_details	loop	harmless	The loop is String.compareTo. The function has the four steps of the two compareTo methods of the detail metrics
+picard/analysis/collect_base_distribution_by_cycle.rs	CollectBaseDistributionByCycle::finish	fewer-loops	harmless	The call of R is in Options::plot, which four programs share. Without a warning for an empty input
+picard/analysis/collect_base_distribution_by_cycle.rs	CollectBaseDistributionByCycle::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/collect_gc_bias_metrics.rs	CollectGcBiasMetrics::acceptRead	cache	entry	EQP-BORROWED-LEVELS, EQP-COLLECTOR-THREADS. One copy for each contig takes the change of case that Java makes in the shared reference
+picard/analysis/collect_gc_bias_metrics.rs	CollectGcBiasMetrics::writeResultsToFiles	fewer-loops	harmless	The same calls of write and of R, without a loop because there is none in Java either
+picard/analysis/collect_jumping_library_metrics.rs	CollectJumpingLibraryMetrics::doWork	library:is_bam more-loops thread	entry	EQP-BAM-PROJECTION
+picard/analysis/collect_jumping_library_metrics.rs	CollectJumpingLibraryMetrics::getOutieMode	library:is_bam library:try_has_next more-loops thread	entry	EQP-BAM-PROJECTION
+picard/analysis/collect_insert_size_metrics.rs	CollectInsertSizeMetrics::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/collect_multiple_metrics.rs	Child::parse	loop thread	harmless	The flag for the old syntax is a static in Java too. The loop gives the parsed values back to the fields
+picard/analysis/collect_multiple_metrics.rs	Child::settings	cache	harmless	Makes a copy of the fields of the program for its thread. The empty OnceLock is filled by the program that reads INTERVALS
+picard/analysis/collect_multiple_metrics.rs	CollectAlignmentSummaryMetricsProgram::makeInstance	short	harmless	The same assignments. The parameters are one struct, and Child::new sets INPUT
+picard/analysis/collect_multiple_metrics.rs	CollectBaseDistributionByCycleProgram::makeInstance	short	harmless	The same assignments. The parameters are one struct, and Child::new sets INPUT
+picard/analysis/collect_multiple_metrics.rs	CollectInsertSizeMetricsProgram::makeInstance	short	harmless	The same assignments. The parameters are one struct, and Child::new sets INPUT
+picard/analysis/collect_multiple_metrics.rs	CollectMultipleMetrics::doWork	thread	entry	EQP-METRIC-BATCHES
+picard/analysis/collect_multiple_metrics.rs	CollectMultipleMetrics::setProgramsToRun	more-loops	harmless	The loop is addAll of a LinkedHashSet
+picard/analysis/collect_multiple_metrics.rs	CollectQualityYieldMetricsProgram::makeInstance	short	harmless	The same assignments. The parameters are one struct, and Child::new sets INPUT
+picard/analysis/collect_multiple_metrics.rs	CollectSequencingArtifactMetricsProgram::makeInstance	short	harmless	One call with one struct in place of eleven parameters
+picard/analysis/collect_multiple_metrics.rs	MeanQualityByCycleProgram::makeInstance	short	harmless	The same assignments. The parameters are one struct, and Child::new sets INPUT
+picard/analysis/collect_multiple_metrics.rs	ProgramInterface::makeInstanceWithUnpaired	short	harmless	One call with one struct in place of eleven parameters
+picard/analysis/collect_multiple_metrics.rs	QualityScoreDistributionProgram::makeInstance	short	harmless	The same assignments. The parameters are one struct, and Child::new sets INPUT
+picard/analysis/collect_multiple_metrics.rs	Settings::headers	loop	harmless	Copies the headers of getMetricsFile
+picard/analysis/collect_quality_yield_metrics.rs	CollectQualityYieldMetrics::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/collect_quality_yield_metrics.rs	QualityYieldMetrics::from_row	loop	harmless	Reads the metrics from a row of a file, which reflection does in Java
+picard/analysis/collect_quality_yield_metrics.rs	QualityYieldMetrics::merge	more-loops	harmless	The loop adds the fields that MergeableMetricBase.merge adds. It leaves out READ_LENGTH, which is derived
+picard/analysis/collect_quality_yield_metrics.rs	QualityYieldMetricsCollector::acceptRecord	more-loops	harmless	Counts first in local variables, then adds to the fields. No access in between can fail, and the sums wrap as in Java
+picard/analysis/collect_quality_yield_metrics_flow.rs	CollectQualityYieldMetricsFlow::run	thread	entry	EQP-FLOW-BATCHES
+picard/analysis/collect_quality_yield_metrics_flow.rs	FlowHistogram::add	blocks loop	part	QualityYieldMetricsCollectorFlow::acceptRecord: its loop for the histogram, first for the counts and then for the cycles, whose flows keep their order
+picard/analysis/collect_quality_yield_metrics_flow.rs	FlowHistogram::bins	loop	harmless	Makes the histogram from the counts. A sum of ones is exact below 2^53
+picard/analysis/collect_quality_yield_metrics_flow.rs	FlowJobs::drain	loop	entry	EQP-FLOW-BATCHES
+picard/analysis/collect_quality_yield_metrics_flow.rs	FlowJobs::submit	thread	entry	EQP-FLOW-BATCHES
+picard/analysis/collect_quality_yield_metrics_flow.rs	FlowJobs::take	loop	entry	EQP-FLOW-BATCHES
+picard/analysis/collect_quality_yield_metrics_flow.rs	QualityYieldMetricsCollectorFlow::addHistograms	more-loops	harmless	The inner loop makes Java's four calls of increment
+picard/analysis/collect_quality_yield_metrics_flow.rs	QualityYieldMetricsCollectorFlow::computeErrorProb	short	entry	EQP-FLOW-SCORES
+picard/analysis/collect_quality_yield_metrics_snvq.rs	CollectQualityYieldMetricsSNVQ::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/collect_quality_yield_metrics_snvq.rs	Distribution::add	blocks loop	entry	EQP-SNVQ-COUNTS
+picard/analysis/collect_quality_yield_metrics_snvq.rs	Distribution::bins	loop	entry	EQP-SNVQ-COUNTS
+picard/analysis/collect_quality_yield_metrics_snvq.rs	Distribution::means	loop	part	QualityYieldMetricsCollector::addHistograms: one of its two loops
+picard/analysis/collect_quality_yield_metrics_snvq.rs	Distribution::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/collect_quality_yield_metrics_snvq.rs	QualityYieldMetrics::add_counts	loop	part	QualityYieldMetrics::merge: the fields that MergeableMetricBase.merge adds
+picard/analysis/collect_quality_yield_metrics_snvq.rs	QualityYieldMetrics::calculateDerivedFields	short	harmless	The twelve quotients of Java are a loop over bases and SNVQ, all and PF, and the three limits
+picard/analysis/collect_quality_yield_metrics_snvq.rs	QualityYieldMetricsCollector::acceptRecord	library:packed_bases_and_qualities library:pending_bam_ascii_tags	entry	EQP-SNVQ-COUNTS
+picard/analysis/collect_quality_yield_metrics_snvq.rs	QualityYieldMetricsCollector::addHistograms	fewer-loops short	harmless	The two loops are in `means`
+picard/analysis/collect_quality_yield_metrics_snvq.rs	Scores::add	loop	part	QualityYieldMetricsCollector::acceptRecord: its if chain for one quality. A quality of at least 40 counts for 20, 30 and 40
+picard/analysis/collect_quality_yield_metrics_snvq.rs	Scores::add_counts	loop	harmless	The loops add the fields that MergeableMetricBase.merge adds
+picard/analysis/collect_quality_yield_metrics_snvq.rs	Scores::columns	loop	harmless	The columns of the metrics class, in the order of its fields
+picard/analysis/collect_quality_yield_metrics_snvq.rs	Scores::derive	loop	harmless	The twelve quotients of Java are a loop over bases and SNVQ, all and PF, and the three limits
+picard/analysis/collect_quality_yield_metrics_snvq.rs	check	loop	entry	EQP-SNVQ-COUNTS
+picard/analysis/collect_quality_yield_metrics_snvq.rs	count	blocks loop	entry	EQP-SNVQ-COUNTS
+picard/analysis/collect_umi_prevalence_metrics.rs	CollectUmiPrevalenceMetrics::doWork	more-loops	harmless	One additional loop is FilteringSamIterator.getNextRecord on a PeekableIterator, which reads the next record before the filters see this one. The other prints the six lines about the filters in the order of Java. The sort of the duplicate sets is in EQP-SORT-USERS
+picard/analysis/collect_wgs_metrics.rs	CollectWgsMetrics::doWork	short	harmless	Its body is run_policy, which super.doWork() of CollectWgsMetricsWithNonZeroCoverage calls too
+picard/analysis/collect_wgs_metrics.rs	CollectWgsMetrics::run_policy	cache library:counter_mut library:is_bam loop thread	part	CollectWgsMetrics::doWork: all of it. `cached` is the reader that the subclass has opened, and the loop is addAllMetrics. For the choice of counting path see EQP-WGS-BATCHES
+picard/analysis/collect_wgs_metrics_with_non_zero_coverage.rs	CollectWgsMetricsWithNonZeroCoverage::doWork	fewer-loops	harmless	The same steps, without a loop because there is none in Java either
+picard/analysis/compare_metrics.rs	CompareMetrics::run	loop	part	CompareMetrics::doWork: what follows the check of the arguments
+picard/analysis/counter_manager.rs	CounterManager::rebase	retain	harmless	The sign is the name of the length that is kept
+picard/analysis/counter_manager.rs	Counter::restore	loop	entry	EQP-WGS-BATCHES
+picard/analysis/directed/collect_hs_metrics.rs	CollectHsMetrics::getProbeSetName	retain	harmless	A sort with `dedup` is Java's TreeSet
+picard/analysis/directed/collect_targeted_metrics.rs	CollectTargetedMetrics::doWork	library:is_bam more-loops thread	entry	EQP-METRIC-BATCHES
+picard/analysis/directed/insert_size_metrics_collector.rs	Stats::measure	loop	entry	EQP-INSERT-WIDTHS
+picard/analysis/directed/rna_seq_metrics_collector.rs	Annotation::count	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/directed/rna_seq_metrics_collector.rs	PerUnitRnaSeqMetricsCollector::acceptRecord	fewer-loops short	harmless	Its body is accept_read, which takes the record without a wrapper
+picard/analysis/directed/rna_seq_metrics_collector.rs	PerUnitRnaSeqMetricsCollector::accept_read	loop	entry	EQP-TRANSCRIPTS, EQP-BORROWED-LEVELS
+picard/analysis/directed/rna_seq_metrics_collector.rs	PerUnitRnaSeqMetricsCollector::classify	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/directed/rna_seq_metrics_collector.rs	RnaSeqMetricsCollector::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/directed/rna_seq_metrics_collector.rs	RnaSeqMetricsCollector::snapshot	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/directed/target_metrics_collector.rs	PerUnitTargetMetricCollector::acceptRecord	fewer-loops library:for_each_overlap short	entry	EQP-TARGET-COVERAGE
+picard/analysis/directed/target_metrics_collector.rs	PerUnitTargetMetricCollector::accept_bases	loop	entry	EQP-TARGET-COVERAGE
+picard/analysis/directed/target_metrics_collector.rs	PerUnitTargetMetricCollector::apply	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/directed/target_metrics_collector.rs	TargetMetricsCollector::batches	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/directed/target_metrics_collector.rs	TargetRead::process	loop	entry	EQP-TARGET-COVERAGE
+picard/analysis/fast_wgs_metrics_collector.rs	FastWgsMetricsCollector::removeRecordFromMap	retain	harmless	`retain` removes the one element of the set that equals the start
+picard/analysis/gc_bias_metrics_collector.rs	GcBiasMetricsCollector::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/gc_bias_metrics_collector.rs	PerUnitGcBiasMetricsCollector::acceptRecord	short	harmless	Its body is accept_read, which takes the record without a wrapper
+picard/analysis/gc_bias_metrics_collector.rs	PerUnitGcBiasMetricsCollector::prepareGcData	short	harmless	The constructor chooses the prefix, by Java's rule
+picard/analysis/gc_bias_utils.rs	GcBiasUtils::calculateAllGcs	fewer-loops	entry	EQP-GC-WINDOWS
+picard/analysis/gc_bias_utils.rs	GcBiasUtils::calculateGc	fewer-loops short	harmless	Its body is calculate_gc_nullable
+picard/analysis/gc_bias_utils.rs	GcBiasUtils::calculateRefWindowsByGc	fewer-loops short	entry	EQP-GC-WINDOWS
+picard/analysis/gc_bias_utils.rs	GcBiasUtils::calculate_gc_nullable	loop	part	GcBiasUtils::calculateGc: all of it, also for null arguments
+picard/analysis/gc_bias_utils.rs	GcBiasUtils::calculate_ref_windows_by_gc_nullable	loop	entry	EQP-GC-WINDOWS
+picard/analysis/gc_bias_utils.rs	build_table	loop	entry	EQP-GC-WINDOWS
+picard/analysis/gc_bias_utils.rs	slide	loop	entry	EQP-GC-WINDOWS
+picard/analysis/gc_bias_utils.rs	visit	loop	entry	EQP-GC-WINDOWS
+picard/analysis/histogram_generator.rs	HistogramGenerator::add	loop	entry	EQP-MEAN-QUALITY
+picard/analysis/histogram_generator.rs	HistogramGenerator::addRecord	fewer-loops short	harmless	Its body is in `add`
+picard/analysis/histogram_generator.rs	HistogramGenerator::getMeanErrorProbHistogram	fewer-loops short	harmless	Their common body is in `histogram`
+picard/analysis/histogram_generator.rs	HistogramGenerator::getMeanQualityHistogram	fewer-loops short	harmless	Their common body is in `histogram`
+picard/analysis/histogram_generator.rs	HistogramGenerator::histogram	loop	part	HistogramGenerator::getMeanQualityHistogram, HistogramGenerator::getMeanErrorProbHistogram: their common body
+picard/analysis/mean_quality_by_cycle.rs	MeanQualityByCycle::finish	fewer-loops	harmless	The call of R is in Options::plot, which four programs share. Without a warning for an empty input
+picard/analysis/mean_quality_by_cycle.rs	MeanQualityByCycle::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/mean_quality_by_cycle.rs	MeanQualityByCycle::setup	short	harmless	Its body is Options::subtitle, which three programs share
+picard/analysis/mergeable_metric_base.rs	MergeClass::accepts	loop	harmless	The walk over the parents is Java's isAssignableFrom
+picard/analysis/mergeable_metric_base.rs	MergeableMetricBase::getAllFields	more-loops	harmless	A loop over the parents in place of the call of the method by itself, in the same order
+picard/analysis/mergeable_metric_base.rs	MergeableMetricBase::merge_collection	fewer-loops	harmless	A loop in place of a sequential stream
+picard/analysis/quality_score_distribution.rs	QualityScoreDistribution::acceptRead	more-loops	entry	EQP-MEAN-QUALITY
+picard/analysis/quality_score_distribution.rs	QualityScoreDistribution::merge	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/quality_score_distribution.rs	QualityScoreDistribution::setup	short	harmless	Its body is Options::subtitle, which three programs share
+picard/analysis/replicates/collect_independent_replicate_metrics.rs	CollectIndependentReplicateMetrics::doWork	short	harmless	Its loops are in the functions of Collector, in Java's order
+picard/analysis/replicates/collect_independent_replicate_metrics.rs	Collector::accept	loop	part	CollectIndependentReplicateMetrics::doWork: the body of the loop over the duplicate sets, with its inner loop over the sites, and the case of two reads
+picard/analysis/replicates/collect_independent_replicate_metrics.rs	Collector::advance	loop	part	CollectIndependentReplicateMetrics::doWork: the body of the loop over the duplicate sets, with its inner loop over the sites, and the case of two reads
+picard/analysis/replicates/collect_independent_replicate_metrics.rs	Collector::collect	cache loop	entry	EQP-SORT-USERS. The OnceLock holds the failure that newFallible reports
+picard/analysis/replicates/collect_independent_replicate_metrics.rs	Collector::double	loop	part	CollectIndependentReplicateMetrics::doWork: the body of the loop over the duplicate sets, with its inner loop over the sites, and the case of two reads
+picard/analysis/replicates/collect_independent_replicate_metrics.rs	Metrics::write	loop	part	CollectIndependentReplicateMetrics::doWork: the output. It fills Java's five histograms from maps
+picard/analysis/replicates/collect_independent_replicate_metrics.rs	Site::in_order	loop retain	harmless	The TreeMap of getQueryIntervalsMap. Without a negative position no difference overflows, so the comparison is a total order: a stable sort that keeps the last of equal sites gives the same keys with the same alleles. Otherwise the loop calls the model of the tree, and Java's later `get` of each site is asked of that tree
+picard/analysis/replicates/collect_independent_replicate_metrics.rs	with_query	blocks loop	harmless	Java reads the index where a query needs it, here the whole reference is read. If that fails at a truncated end, the query is made with Java's reads
+picard/analysis/rrbs_metrics_collector.rs	CpgLocation::compareTo	more-loops	harmless	The loop is String.compareTo
+picard/analysis/rrbs_metrics_collector.rs	CpgLocation::equals	short	harmless	The same two comparisons
+picard/analysis/single_pass_sam_program.rs	SameThread::accept	loop	entry	EQP-COLLECTOR-THREADS
+picard/analysis/single_pass_sam_program.rs	SameThread::batches	loop	entry	EQP-METRIC-BATCHES
+picard/analysis/single_pass_sam_program.rs	SameThread::setup	loop	entry	EQP-COLLECTOR-THREADS
+picard/analysis/single_pass_sam_program.rs	SinglePassSamProgram::makeItSo	fewer-loops library:final_bam_tag_iterator library:is_bam thread	entry	EQP-COLLECTOR-THREADS, EQP-METRIC-BATCHES, EQP-READ-ONLY
+picard/analysis/single_pass_sam_program.rs	SinglePassSamProgram::makeItSoFrom	thread	entry	EQP-COLLECTOR-THREADS
+picard/analysis/theoretical_sensitivity.rs	TheoreticalSensitivity::proportionsAboveThresholds	unstable	harmless	Equal integers are the same value, so their order cannot be seen
+picard/analysis/theoretical_sensitivity.rs	TheoreticalSensitivity::trimDistribution	short	harmless	rposition finds the last value that is not zero, as the loop does
+picard/analysis/wgs_metrics_processor_impl.rs	WgsHistograms::consistent	loop	part	WgsMetricsProcessorImpl::processFile: its last two sums
+picard/analysis/wgs_metrics_processor_impl.rs	WgsMetricsProcessorImpl::processFile	fewer-loops	harmless	The two sums at the end are in `consistent`
+picard/annotation/gene.rs	GeneTranscript::add_exon_coverage	loop	entry	EQP-TRANSCRIPTS
+picard/annotation/gene.rs	GeneTranscript::assignLocusFunctionForRange	fewer-loops short	entry	EQP-TRANSCRIPTS
+picard/annotation/gene.rs	GeneTranscript::inExon	fewer-loops	entry	EQP-TRANSCRIPTS
+picard/annotation/gene.rs	GeneTranscript::in_remaining_exons	loop	entry	EQP-TRANSCRIPTS
+picard/annotation/gene.rs	Loci::assign	loop	entry	EQP-TRANSCRIPTS
+picard/annotation/gene.rs	PicardGene::compareTo	more-loops	harmless	The loops are String.compareTo and the comparisons of start and end
+picard/annotation/ref_flat_reader.rs	GeneDetector::collect	unstable	entry	EQP-TRANSCRIPTS. The last part of the key of the unstable sort is distinct
+picard/annotation/ref_flat_reader.rs	GeneDetector::finish	loop	entry	EQP-TRANSCRIPTS. The last part of the key of the unstable sort is distinct
+picard/annotation/ref_flat_reader.rs	split_list	loop	harmless	String.split, with its rule for empty fields at the end
+picard/annotation/sort_gff.rs	Gff3SortingCollectionCodec::next_line	loop	harmless	Reads one line as LineReader of HTSJDK does. Each call of the codec borrows the stream, so the text that is read ahead stays in the codec
+picard/annotation/sort_gff.rs	SortGff::record	loop	part	SortGff::doWork: the start of each parent, for one feature
+picard/arrays/collect_arrays_variant_calling_metrics.rs	CollectArraysVariantCallingMetrics::customCommandLineValidation	library:java_processors	harmless	Java's two steps for NUM_PROCESSORS in one expression. The number is only used where Java uses it
+picard/arrays/collect_arrays_variant_calling_metrics.rs	CollectArraysVariantCallingMetrics::parseControlHeaderString	more-loops	harmless	The loop drops empty fields at the end, as String.split does
+picard/arrays/combine_genotyping_array_vcfs.rs	CombineGenotypingArrayVcfs::checkThatAllelesMatch	fewer-loops	harmless	The loop is the comparison of two lists of equal length
+picard/arrays/combine_genotyping_array_vcfs.rs	CombineGenotypingArrayVcfs::doWork	retain	harmless	`retain` is removeIf
+picard/arrays/combine_genotyping_array_vcfs.rs	CombineGenotypingArrayVcfs::merge	library:info_order unstable	entry	EQH-INFO-ORDER. The search for the first attribute that disagrees goes in this order. The unstable sort is the TreeSet of distinct filter names
+picard/arrays/create_baf_regress_metrics_file.rs	write_rows	loop	harmless	MetricsFile.write with the columns as arguments, because there is no reflection
+picard/arrays/gtc_to_vcf.rs	GtcToVcf::createVCFHeader	more-loops	harmless	Loops over tables add the same lines
+picard/arrays/gtc_to_vcf.rs	GtcToVcf::customCommandLineValidation	more-loops	harmless	The loops check files in Java's order
+picard/arrays/gtc_to_vcf.rs	GtcToVcf::doWork	more-loops thread	entry	EQP-SORT-USERS. The additional loop makes the directories of TMP_DIR, which CommandLineProgram does in Java. The lock keeps the error of the comparator, which `checked_order` can call from several threads. All its errors have the same text
+picard/arrays/gtc_to_vcf.rs	GtcToVcf::getGenotype	more-loops	harmless	A loop over a table makes six of Java's nine calls of put
+picard/arrays/gtc_to_vcf.rs	GtcToVcf::makeVariantContext	more-loops	harmless	Loops over tables make Java's calls of attribute and compare both alleles with the reference
+picard/arrays/illumina/bpm_to_normalization_manifest_csv.rs	BpmToNormalizationManifestCsv::doWork	more-loops	harmless	The additional loop checks two files in Java's order
+picard/arrays/illumina/build37_extended_illumina_manifest.rs	Build37ExtendedIlluminaManifest::extendedIterator	short	harmless	Java's anonymous class is ExtendedManifestIterator
+picard/arrays/illumina/build37_extended_illumina_manifest_record.rs	Build37ExtendedIlluminaManifestRecord::allele	cache	part	Build37ExtendedIlluminaManifestRecord::getAlleleA, Build37ExtendedIlluminaManifestRecord::getAlleleB, Build37ExtendedIlluminaManifestRecord::getRefAllele: their common body. The OnceCell is Java's field that is null at first
+picard/arrays/illumina/build37_extended_illumina_manifest_record.rs	Build37ExtendedIlluminaManifestRecord::from_record	cache	harmless	The OnceCells are Java's fields for the alleles, which are null at first
+picard/arrays/illumina/build37_extended_illumina_manifest_record.rs	Build37ExtendedIlluminaManifestRecord::from_shared	cache	harmless	The OnceCells are Java's fields for the alleles, which are null at first
+picard/arrays/illumina/build37_extended_illumina_manifest_record.rs	Build37ExtendedIlluminaManifestRecord::getLine	more-loops	harmless	The loop is String.join
+picard/arrays/illumina/build37_extended_illumina_manifest_record.rs	Build37ExtendedIlluminaManifestRecord::new	short	harmless	Its body is from_shared, which keeps the line once for the record and its copies
+picard/arrays/illumina/build37_extended_illumina_manifest_record_creator.rs	Build37ExtendedIlluminaManifestRecordCreator::new	more-loops	harmless	The loop opens the references. The command gives open ones, as in Java, to from_readers
+picard/arrays/illumina/build37_extended_illumina_manifest_record_creator.rs	Build37ExtendedIlluminaManifestRecordCreator::parseSourceSeq	more-loops	harmless	The regular expression by hand: the first bracket that fits, with the codes directly before and behind it
+picard/arrays/illumina/create_extended_illumina_manifest.rs	CreateExtendedIlluminaManifest::addHeaderLine	more-loops	harmless	The loop is arraycopy and StringUtils.join
+picard/arrays/illumina/create_extended_illumina_manifest.rs	CreateExtendedIlluminaManifest::doWork	more-loops	harmless	The additional loops check three files and sort two lists, in Java's order
+picard/arrays/illumina/create_extended_illumina_manifest.rs	CreateExtendedIlluminaManifest::makeReferenceArgumentCollection	short	harmless	Java's anonymous class is ReferenceArgumentCollection
+picard/arrays/illumina/create_extended_illumina_manifest.rs	CreateExtendedIlluminaManifest::writeExtendedIlluminaManifestHeaders	more-loops	harmless	The additional loop writes three rows in Java's order
+picard/arrays/illumina/create_extended_illumina_manifest.rs	ManifestStatistics::logStatistics	more-loops	harmless	One loop writes the block for SNPs and the one for indels. The sums come from one table of counts. The number of assays on the target build and on others is the number of all assays
+picard/arrays/illumina/illumina_adpc_file_writer.rs	Record::write	more-loops	harmless	Loops write two shorts and three floats in Java's order
+picard/arrays/illumina/illumina_manifest.rs	IlluminaManifest::validateManifestRecordHeader	more-loops	harmless	The additional loop drops empty fields at the end, as String.split does
+picard/arrays/illumina/illumina_manifest_record.rs	IlluminaManifestRecord::copy	short	harmless	A copy of all fields. Only the chromosome comes from getChr, as in Java
+picard/arrays/illumina/illumina_manifest_record.rs	IlluminaManifestRecord::getLine	more-loops	harmless	The loop is StringUtils.join
+picard/arrays/illumina/illumina_manifest_record.rs	IlluminaManifestRecord::new	short	harmless	Its body is from_shared, which keeps the line once for the record and its copies
+picard/arrays/illumina/infinium_data_file.rs	InfiniumDataFile::close	cache	harmless	The word is Java's argument cacheStream. The loop is in readStreamIntoByteArray
+picard/arrays/illumina/infinium_data_file.rs	InfiniumDataFile::new	cache fewer-loops	harmless	The word is Java's argument cacheStream. The loop is in readStreamIntoByteArray
+picard/arrays/illumina/infinium_data_file.rs	InfiniumDataFile::skipBytes	loop	harmless	DataInputStream.skipBytes: goes on until the number is reached or the stream ends
+picard/arrays/illumina/infinium_gtc_file.rs	InfiniumGTCFile::normalizeIntensities	more-loops	entry	EQP-ARRAY-ANGLES. The additional loop fills up the two arrays with zeros, which they contain from the start in Java
+picard/arrays/illumina/infinium_gtc_record.rs	InfiniumGTCRecord::fromCsv	more-loops	harmless	The loop drops empty fields at the end, as String.split does
+picard/arrays/illumina/infinium_normalization_manifest.rs	lines	loop	harmless	BufferedReader.readLine with its three line ends
+picard/arrays/illumina/infinium_normalization_manifest.rs	parse_long	loop	harmless	Long.parseLong, also for decimal digits outside ASCII
+picard/arrays/illumina/infinium_vcf_fields.rs	number	loop	harmless	One field of SimpleDateFormat.parse
+picard/arrays/merge_ped_into_vcf.rs	MergePedIntoVcf::addAdditionalHeaderFields	more-loops	harmless	Loops over tables add the same lines
+picard/arrays/merge_ped_into_vcf.rs	MergePedIntoVcf::doWork	more-loops	harmless	The additional loop checks three files in Java's order. The lock is for Java's static map
+picard/arrays/merge_ped_into_vcf.rs	MergePedIntoVcf::writeVcf	more-loops	harmless	The extra loop inlines VCFEncoder.buildAlleleStrings. After the no-call entry it assigns indices in allele order, with the last index winning for equal reference state and display bases
+picard/arrays/vcf_to_adpc.rs	VcfToAdpc::convert	loop	part	VcfToAdpc::doWork: the body of its try block
+picard/arrays/vcf_to_adpc.rs	VcfToAdpc::doWork	fewer-loops	harmless	The loops are in `convert`
+picard/arrays/vcf_to_adpc.rs	as_float	loop	harmless	Float.parseFloat, which rounds once
+picard/arrays/z_call_ped_file.rs	ZCallPedFile::fromFile	more-loops	harmless	The inner loop takes the two alleles one after the other. Both failures of Java's condition have the same message
+picard/arrays/z_call_ped_file.rs	split	loop	harmless	String.split for white space, with its rule for empty fields at the end
+picard/cmdline/command_line_defaults.rs	CommandLineDefaults::from_arguments	loop	harmless	Takes the properties that Java gets from the launcher
+picard/cmdline/command_line_program.rs	OutputFiles::register	retain	own	Tells whether two outputs of a command are one file, which Picard does not ask. The names wait in a list until their file exists
+picard/cmdline/command_line_program.rs	OutputFiles::would_share	loop	own	Checks planned output identities without opening a file or issuing a warning
+picard/cmdline/command_line_program.rs	SharedFiles::new	unstable	harmless	For a warning that Picard does not have. Looks at names and states of files and changes none. The sort is of texts, of which equal ones cannot be told apart
+picard/cmdline/command_line_program.rs	SharedFiles::warn_if_written	loop	harmless	The same warning, after the work. The result of the command is known by then and goes on unchanged
+picard/cmdline/command_line_program.rs	check_files	loop	harmless	assertFileIsReadable for each input, then assertFileIsWritable. The test for one file as input and output is ours, see KNOWN-CONDITIONS.md
+picard/cmdline/command_line_program.rs	legacy_syntax_note	loop	harmless	The text of the message about the old syntax
+picard/cmdline/command_line_program.rs	place	loop	own	Follows the links of an output that does not exist yet, for OutputFiles, which has no counterpart in Picard
+picard/cmdline/command_line_syntax_translater.rs	CommandLineSyntaxTranslater::isLegacyPicardStyle	fewer-loops short	harmless	Its two searches are in classify
+picard/cmdline/command_line_syntax_translater.rs	replace	loop	harmless	String.replace
+picard/cmdline/picard_command_line.rs	PicardCommandLine::extractCommandLineProgram	short	harmless	A table in place of the search for classes. The branches are Java's
+picard/fastq/casava18_read_name_encoder.rs	Casava18ReadNameEncoder::generate_short_name	more-loops	harmless	The loop adds tile, x and y
+picard/fastq/casava18_read_name_encoder.rs	Casava18ReadNameEncoder::new	thread	harmless	The atomic value is the size for the next buffer. It cannot be seen in a name
+picard/fastq/sam_to_bfq_writer.rs	SamToBfqWriter::countWritableRecords	library:final_bam_tag_iterator	entry	EQP-READ-ONLY
+picard/fastq/sam_to_bfq_writer.rs	SamToBfqWriter::encodeSeqsAndQuals	retain	harmless	The word is a name. `resize` is Java's second loop
+picard/fastq/sam_to_bfq_writer.rs	SamToBfqWriter::new	thread	entry	EQP-BFQ-GZIP
+picard/fastq/sam_to_bfq_writer.rs	SamToBfqWriter::writeBfqFiles	library:final_bam_tag_iterator	entry	EQP-READ-ONLY
+picard/fastq/sam_to_bfq_writer.rs	SamToBfqWriter::writeFastqRecord	library:pending_bam_bases_and_qualities retain	entry	EQP-BFQ-BYTES
+picard/fingerprint/calculate_fingerprint_metrics.rs	CalculateFingerprintMetrics::doWork	more-loops thread	entry	EQP-FINGERPRINT-COPIES
+picard/fingerprint/calculate_fingerprint_metrics.rs	CalculateFingerprintMetrics::remaining_trials	cache loop	entry	EQP-FINGERPRINT-TRIALS
+picard/fingerprint/check_fingerprint.rs	CheckFingerprint::doWork	more-loops	harmless	The additional loop copies the headers of getMetricsFile
+picard/fingerprint/crosscheck_fingerprints.rs	CrosscheckFingerprints::capFingerprints	fewer-loops	harmless	Loops in place of sequential streams. The new map gets the order of Java's HashMap
+picard/fingerprint/crosscheck_fingerprints.rs	CrosscheckFingerprints::doWork	more-loops	harmless	One loop checks six files in Java's order, the others copy headers and are addAllMetrics
+picard/fingerprint/crosscheck_fingerprints.rs	CrosscheckFingerprints::remapFingerprints	short	harmless	The checks are in missing_keys and validate_unique, the final loop in apply_names
+picard/fingerprint/crosscheck_fingerprints.rs	apply_names	loop	part	CrosscheckFingerprints::remapFingerprints, CrosscheckFingerprints::remapFingerprintsFromFiles: the last loop removes and reinserts each renamed ID in the original map
+picard/fingerprint/crosscheck_fingerprints.rs	score	loop	entry	EQP-FINGERPRINT-PAIRS
+picard/fingerprint/crosscheck_fingerprints.rs	scores	library:is_full loop thread	entry	EQP-FINGERPRINT-PAIRS
+picard/fingerprint/fingerprint.rs	Calls::of	loop	entry	EQP-FINGERPRINT-ORDER
+picard/fingerprint/fingerprint.rs	java_tree	loop	entry	EQP-FINGERPRINT-ORDER
+picard/fingerprint/fingerprint_checker.rs	FingerprintChecker::checkFingerprints	fewer-loops	harmless	The first loop is in `expected`, the innermost in `compare`
+picard/fingerprint/fingerprint_checker.rs	FingerprintChecker::checkFingerprintsFromPaths	fewer-loops	harmless	The first loop is in `expected`, the innermost in `compare`
+picard/fingerprint/fingerprint_checker.rs	FingerprintChecker::compare	loop	part	FingerprintChecker::checkFingerprints, FingerprintChecker::checkFingerprintsFromPaths: the first loop and the innermost
+picard/fingerprint/fingerprint_checker.rs	FingerprintChecker::expected	loop	part	FingerprintChecker::checkFingerprints, FingerprintChecker::checkFingerprintsFromPaths: the first loop and the innermost
+picard/fingerprint/fingerprint_checker.rs	FingerprintChecker::fingerprintFiles	more-loops thread	entry	EQP-FINGERPRINT-FILES
+picard/fingerprint/fingerprint_checker.rs	FingerprintChecker::getSamReader	library:open_for_loci	entry	EQH-SPARSE-BAM
+picard/fingerprint/fingerprint_checker.rs	FingerprintChecker::loadFingerprintsFromVariantContexts	more-loops	harmless	The additional loop makes getSampleNames in the order of its HashSet
+picard/fingerprint/fingerprint_checker.rs	FingerprintChecker::onCopies	loop thread	entry	EQP-FINGERPRINT-COPIES
+picard/fingerprint/fingerprint_checker.rs	Packet::pack	loop	entry	EQP-FINGERPRINT-FILES
+picard/fingerprint/fingerprint_checker.rs	Packet::restore	loop	entry	EQP-FINGERPRINT-FILES
+picard/fingerprint/fingerprint_checker.rs	WorkerMap::checker	loop	entry	EQP-FINGERPRINT-FILES
+picard/fingerprint/fingerprint_checker.rs	WorkerMap::snapshot	loop	entry	EQP-FINGERPRINT-FILES
+picard/fingerprint/fingerprint_checker.rs	id_order	loop	own	Insert distinct IDs in encounter order and iterate as HashMap does with equal identity hashes, including after a bucket splits
+picard/fingerprint/fingerprint_id_details.rs	FingerprintIdDetails::equals	short	harmless	The derived equality compares the same seven fields
+picard/fingerprint/fingerprint_id_details.rs	boxed	cache	harmless	Shares the values from -128 to 127, as Integer.valueOf documents
+picard/fingerprint/fingerprint_utils.rs	FingerprintUtils::getVariantContextWriter	more-loops	harmless	The loop adds three header lines
+picard/fingerprint/haplotype_block.rs	BlockImage::block	loop	entry	EQP-FINGERPRINT-FILES
+picard/fingerprint/haplotype_block.rs	HaplotypeBlock::compareTo	more-loops	harmless	The loop is String.compareTo
+picard/fingerprint/haplotype_map.rs	HaplotypeMap::fromHaplotypeDatabase	more-loops	harmless	One loop with a flag for the header in place of two. The inner loops are the rules of readLine and String.split
+picard/fingerprint/haplotype_map.rs	HaplotypeMap::writeAsVcf	more-loops	harmless	The loops add two header lines and write the sorted list. The sort is stable, as List.sort
+picard/fingerprint/haplotype_map.rs	HaplotypeMapFileEntry::compareTo	more-loops	harmless	One loop over Java's first six differences, in their order
+picard/fingerprint/haplotype_map.rs	java_string_cmp	loop	harmless	String.compareTo
+picard/fingerprint/haplotype_map.rs	sort_snps	loop	harmless	`new TreeSet<>(snps)`: the loop adds the elements in their order to the model of a TreeSet, as its constructor does, and values gives them in the order of the set
+picard/fingerprint/haplotype_probabilities_from_contaminator_sequence.rs	HaplotypeProbabilitiesFromContaminatorSequence::updateLikelihoods	more-loops	harmless	The inner loop is LOG_10_MATH.sum, in its order
+picard/fingerprint/haplotype_probabilities_from_sequence.rs	HaplotypeProbabilitiesFromSequence::merge	short	harmless	Its body is merge_for, which the contaminator model uses too
+picard/fingerprint/haplotype_probabilities_using_log_likelihoods.rs	HaplotypeProbabilitiesUsingLogLikelihoods::merge	short	harmless	Its body is merge_as, which gets the class for the message
+picard/fingerprint/haplotype_probabilities_using_log_likelihoods.rs	HaplotypeProbabilitiesUsingLogLikelihoods::setLogLikelihoods	short	harmless	Its body is set_logs_with, which gets updateDependentValues as an argument
+picard/fingerprint/match_results.rs	MatchResults::compareTo	more-loops	harmless	The loop is String.compareTo
+picard/fingerprint/match_results.rs	MatchResults::new	more-loops	harmless	The loop is the constructor of TreeSet
+picard/fingerprint/snp.rs	NativeSnp::compareTo	more-loops	harmless	The loop is String.compareTo
+picard/fingerprint/snp.rs	alternate	cache	harmless	Keeps one allele for each byte. An allele never changes
+picard/flow/flow_based_key_codec.rs	FlowBasedKeyCodec::clip	loop	part	FlowBasedKeyCodec::findLeftClipping, FlowBasedKeyCodec::findRightClipping: their common body
+picard/flow/flow_based_key_codec.rs	FlowBasedKeyCodec::findLeftClipping	fewer-loops short	harmless	Their common body is in `clip`
+picard/flow/flow_based_key_codec.rs	FlowBasedKeyCodec::findRightClipping	fewer-loops short	harmless	Their common body is in `clip`
+picard/flow/flow_based_read.rs	FlowBasedRead::add_probabilities	blocks loop	entry	EQP-FLOW-SCORES
+picard/flow/flow_read_group_info.rs	FlowReadGroupInfo::new	cache	harmless	The OnceLock is Java's field for the reversed order, which is made at the first use
+picard/illumina/barcode_extractor.rs	BarcodeExtractor::areAllQualitiesAboveMinimum	short	harmless	one iterator over all reads in place of two loops
+picard/illumina/barcode_extractor.rs	BarcodeExtractor::new	thread	harmless	the Mutex stands for the reference to a metric that several objects share in Java; the order of the set is that of the model of HashSet with Java's capacity
+picard/illumina/barcode_extractor.rs	BarcodeExtractor::worker_lookup	loop	entry	EQP-BARCODE-LOOKUP
+picard/illumina/barcode_extractor.rs	ByteString::equals	short	harmless	the same hash and comparison with iterators; the arrays are shared, and nothing changes them
+picard/illumina/barcode_extractor.rs	ByteString::new	short	harmless	the same hash and comparison with iterators; the arrays are shared, and nothing changes them
+picard/illumina/barcode_extractor.rs	append_rows	loop	entry	EQP-BARCODE-LOOKUP
+picard/illumina/basecalls_converter.rs	BasecallsConverter::interruptAndShutdownExecutors	fewer-loops	entry	EQP-FAILED-CONVERSIONS: Java's loops go over a list of pools with one element, and count jobs that wait. None does
+picard/illumina/basecalls_converter.rs	BasecallsConverter::new	more-loops retain unstable	entry	EQP-TILE-WRITERS
+picard/illumina/basecalls_converter.rs	ConversionOrder::wait	loop	entry	EQP-CONVERSION-TURNS
+picard/illumina/basecalls_converter.rs	DirectoryDataTypes::extend	loop	own	Set.addAll for the field DATA_TYPES. Must add each type to the set that all clones of the handle share
+picard/illumina/basecalls_converter.rs	DirectoryDataTypes::from_iter	thread	own	A new set, as `new TreeSet` and `new HashSet` make for DATA_TYPES and for the defaults of BasecallsConverter. Must have the given types and share its content with its clones only. The types are the bits of one atomic number, so nothing waits
+picard/illumina/basecalls_converter.rs	PendingWrite::ended	thread	entry	EQP-TILE-WRITERS
+picard/illumina/basecalls_converter.rs	Turn::drop	loop	entry	EQP-CONVERSION-TURNS
+picard/illumina/basecalls_converter.rs	WriterHandle::submit_with	thread	entry	EQP-TILE-WRITERS
+picard/illumina/basecalls_converter.rs	WriterMap::keys	loop	own	The key set of barcodeRecordWriterMap: the barcodes in the order of the writers, null for the output without one. SortedBasecallsConverter::new makes the order of the debug lines from it
+picard/illumina/basecalls_converter.rs	WriterThreads::drop	loop	entry	EQP-TILE-WRITERS
+picard/illumina/basecalls_converter.rs	WriterThreads::open	thread	entry	EQP-TILE-WRITERS
+picard/illumina/basecalls_converter.rs	WriterThreads::serve	loop	entry	EQP-TILE-WRITERS
+picard/illumina/basecalls_converter.rs	cut_files	loop	entry	EQP-FAILED-CONVERSIONS
+picard/illumina/basecalls_converter_builder.rs	BasecallsConverterBuilder::new	library:java_processors	entry	EQP-TILE-WRITERS
+picard/illumina/check_illumina_directory.rs	CheckIlluminaDirectory::doWork	retain	harmless	retain is retainAll
+picard/illumina/cluster_data_to_sam_converter.rs	ClusterDataToSamConverter::new	cache	entry	EQP-ADAPTER-ORDER. The OnceLock holds the task that made the choice of the adapters. It caches nothing
+picard/illumina/collect_illumina_basecalling_metrics.rs	CollectIlluminaBasecallingMetrics::onComplete	more-loops unstable	harmless	the keys of the map are different, so an unstable sort is enough; it is needed only where UTF-8 and UTF-16 order differ. The other loop copies the headers
+picard/illumina/collect_illumina_lane_metrics.rs	IlluminaLaneMetricsCollector::writeMetrics	more-loops	harmless	the loops copy the file with the declared types of the fields, which only the message for rows of different classes needs
+picard/illumina/collect_illumina_lane_metrics.rs	decode_xml	blocks	harmless	stand for the XML parser of Java in reading RunInfo.xml; run_structure takes the Read elements in the order of the document
+picard/illumina/collect_illumina_lane_metrics.rs	run_structure	loop	harmless	stand for the XML parser of Java in reading RunInfo.xml; run_structure takes the Read elements in the order of the document
+picard/illumina/extract_barcodes_program.rs	ExtractBarcodesProgram::createBarcodeExtractor	thread	harmless	the Mutex stands for the reference to a metric that several objects share in Java
+picard/illumina/extract_barcodes_program.rs	ExtractBarcodesProgram::outputMetrics	more-loops	harmless	the other loop copies the headers, as getMetricsFile does
+picard/illumina/extract_barcodes_program.rs	put	thread	harmless	put of a LinkedHashMap: a key that is present keeps its place
+picard/illumina/extract_illumina_barcodes.rs	ExtractIlluminaBarcodes::doWork	more-loops	entry	EQP-TILE-JOBS, EQP-WORKER-COUNTS
+picard/illumina/extract_illumina_barcodes.rs	PerTileBarcodeExtractor::fail	loop	harmless	The loop logs the two exceptions that ThreadPoolExecutorWithExceptions logs one after the other for an Error: the one thrown and the PicardException around it
+picard/illumina/extract_illumina_barcodes.rs	PerTileBarcodeExtractor::new	fewer-loops	harmless	worker_metrics makes the copies of the metrics
+picard/illumina/extract_illumina_barcodes.rs	for_each_tile	loop thread	entry	EQP-TILE-JOBS
+picard/illumina/extract_illumina_barcodes.rs	processors	library:java_processors	harmless	java_processors stands for availableProcessors
+picard/illumina/illumina_basecalls_to_fastq.rs	BufferedOutput::write_record	loop	entry	EQP-FAILED-CONVERSIONS
+picard/illumina/illumina_basecalls_to_fastq.rs	ClusterDataCodec::decode	blocks	harmless	reads the pairs of base and quality of a read with one call
+picard/illumina/illumina_basecalls_to_fastq.rs	ClusterToFastqWriter::close	fewer-loops	harmless	one list holds the files of the three arrays in their order
+picard/illumina/illumina_basecalls_to_fastq.rs	IlluminaBasecallsToFastq::buildWriter	more-loops	entry	EQP-TILE-WRITERS
+picard/illumina/illumina_basecalls_to_fastq.rs	IlluminaBasecallsToFastq::customCommandLineValidation	library:java_processors	harmless	java_processors stands for availableProcessors
+picard/illumina/illumina_basecalls_to_sam.rs	Codec::group	loop	harmless	have the loops of decode and encode of the codec in Java
+picard/illumina/illumina_basecalls_to_sam.rs	IlluminaBasecallsToSam::buildSamFileWriter	fewer-loops	entry	EQP-TILE-WRITERS
+picard/illumina/illumina_basecalls_to_sam.rs	IlluminaBasecallsToSam::customCommandLineValidation	library:java_processors	harmless	java_processors stands for availableProcessors
+picard/illumina/illumina_basecalls_to_sam.rs	SpillCodec::encode	loop	harmless	have the loops of decode and encode of the codec in Java
+picard/illumina/illumina_basecalls_to_sam.rs	marker	thread	harmless	the lock stands for the reference to a record that the adapter marker keeps in Java
+picard/illumina/mark_illumina_adapters.rs	hold	thread	harmless	the lock stands for the reference to a record that the adapter marker keeps in Java
+picard/illumina/parser/base_illumina_data_provider.rs	BaseIlluminaDataProvider::addReadDataCbcl	fewer-loops	harmless	calls the four methods that Java's overloads for the four interfaces of the data are, in the same order
+picard/illumina/parser/filter_parser.rs	FilterParser::makeTileIterator	short	harmless	the anonymous iterator of Java is the type FilterIterator
+picard/illumina/parser/illumina_data_provider.rs	IlluminaDataProvider::new	fewer-loops	harmless	keeps the list of parsers with their types instead of two arrays
+picard/illumina/parser/illumina_data_provider.rs	IlluminaDataProvider::next	fewer-loops short	harmless	the switch over the data types is ProviderData::add_to, called by transfer for the types of each parser in the same order
+picard/illumina/parser/illumina_data_provider.rs	transfer	loop	harmless	the switch over the data types is ProviderData::add_to, called by transfer for the types of each parser in the same order
+picard/illumina/parser/illumina_data_provider_factory.rs	IlluminaDataProviderFactory::decodeOnly	loop	entry	EQP-READ-VALUES
+picard/illumina/parser/illumina_data_provider_factory.rs	IlluminaDataProviderFactory::findUnmatchedTypes	more-loops retain	harmless	retain is removeAll, and the first loop is the copy into a set
+picard/illumina/parser/illumina_data_provider_factory.rs	IlluminaDataProviderFactory::with_barcodes	thread	harmless	the Mutex is there because threads share the factory; Java shares the object without a lock
+picard/illumina/parser/illumina_file_map.rs	integer	cache	harmless	stands for Integer.valueOf, which keeps one object for each value from -128 to 127
+picard/illumina/parser/illumina_file_util.rs	IlluminaFileUtil::longLaneStr	fewer-loops	harmless	the format pads with zeros on the left up to three characters, as the loop does
+picard/illumina/parser/illumina_text_iterator.rs	TextRows::files	loop	harmless	collects the files that Java's parser opens from left to right, and lets an earlier file fail first
+picard/illumina/parser/new_illumina_data_provider.rs	LocationCache::read	cache loop	harmless	Java reads the s.locs file for every tile, here it is read once for a factory; a failure is not kept. Differs only if the file changes during the run
+picard/illumina/parser/per_tile_per_cycle_file_util.rs	PerTilePerCycleFileUtil::getPerTilePerCycleFiles	more-loops	harmless	the loop over the keys is addAll; the order is that of the model of HashSet
+picard/illumina/parser/pos_parser.rs	PosIterator::next	short	harmless	the anonymous PositionalData of Java, with its methods for x and y, is the type PosRecord
+picard/illumina/parser/pos_parser.rs	PosParser::makeTileIterator	short	harmless	the anonymous iterator of Java is the type PosIterator
+picard/illumina/parser/read_structure.rs	ReadStructure::read_structure_string_to_descriptors	more-loops	harmless	the first loop is the regular expression for the whole text, the second the one for the parts
+picard/illumina/parser/read_structure.rs	Substructure::from_indices	loop	harmless	from_indices has the three loops of the Java constructor
+picard/illumina/parser/read_structure.rs	Substructure::new	fewer-loops short	harmless	from_indices has the three loops of the Java constructor
+picard/illumina/parser/readers/base_bcl_reader.rs	BaseBclReader::logPoorQualities	loop	harmless	counts the calls of a block with quality 0 and 1 together. The counters have the same totals at every place where they are read, and the maps order such small keys by value
+picard/illumina/parser/readers/bcl_quality_evaluation_strategy.rs	BclQualityEvaluationStrategy::new	cache thread	harmless	the counters stand for the synchronized DefaultedMap of Java; the order of first use is kept for the model of its map
+picard/illumina/parser/readers/bcl_quality_evaluation_strategy.rs	QualityCountFactory::make	thread	harmless	Java makes an AtomicInteger as well
+picard/illumina/parser/readers/bcl_reader.rs	BclReader::advance	fewer-loops short	harmless	advance reads the same bytes of the cycles in the same order, but the calls are kept by cluster and decoded when next hands the cluster out. Decoding a call cannot fail
+picard/illumina/parser/readers/bcl_reader.rs	BclReader::next	more-loops	harmless	advance reads the same bytes of the cycles in the same order, but the calls are kept by cluster and decoded when next hands the cluster out. Decoding a call cannot fail
+picard/illumina/parser/readers/cbcl_reader.rs	CbclReader::advance	more-loops	harmless	advance takes a block of rows of the tile that is in memory, up to the first cycle that has no more clusters. A call that cannot be decoded fails in next of its cluster, which directly follows the hasNext in which Java fails
+picard/illumina/parser/readers/cbcl_reader.rs	CbclReader::next	more-loops	harmless	advance takes a block of rows of the tile that is in memory, up to the first cycle that has no more clusters. A call that cannot be decoded fails in next of its cluster, which directly follows the hasNext in which Java fails
+picard/illumina/quality/collect_hi_seq_x_pf_fail_metrics.rs	CollectHiSeqXPfFailMetrics::doWork	library:java_processors more-loops	entry	EQP-TILE-JOBS. The extra passes restore empty entries through the first tile that failed to open and apply the entries in insertion order, as in the two LinkedHashMaps of Java
+picard/illumina/sorted_basecalls_converter.rs	SortedBasecallsConverter::awaitTileProcessingCompletion	more-loops thread	entry	EQP-TILE-WRITERS, EQP-FAILED-CONVERSIONS
+picard/illumina/sorted_basecalls_converter.rs	SortedBasecallsConverter::new	more-loops thread	entry	EQP-TILE-JOBS. The loop fills the map of the barcodes once, which Java makes anew for each tile. Only its order is used, for the debug lines
+picard/illumina/sorted_basecalls_converter.rs	SortedBasecallsConverter::processTilesAndWritePerSampleOutputs	more-loops	entry	EQP-TILE-JOBS
+picard/illumina/sorted_basecalls_converter.rs	TileProcessor::run	more-loops	harmless	The additional loop prints the debug lines about the barcodes in the order of the map of the tile. Java prints them in the loop that makes the pumps, so if a collection cannot be ended, it has printed those before it
+picard/illumina/sorted_basecalls_converter.rs	WrittenTiles::end	loop	entry	EQP-FAILED-CONVERSIONS, EQP-TILE-WRITERS
+picard/illumina/unsorted_basecalls_converter.rs	ClusterQueue::into_clusters	loop	entry	EQP-BARCODE-GROUPS
+picard/illumina/unsorted_basecalls_converter.rs	ClusterQueue::push	loop	entry	EQP-BARCODE-GROUPS
+picard/illumina/unsorted_basecalls_converter.rs	UnsortedBasecallsConverter::awaitTileWriting	more-loops	entry	EQP-TILE-WRITERS
+picard/illumina/unsorted_basecalls_converter.rs	UnsortedBasecallsConverter::read_tile	loop	entry	EQP-BARCODE-GROUPS
+picard/illumina/unsorted_basecalls_converter.rs	UnsortedBasecallsConverter::submit	loop	entry	EQP-TILE-WRITERS
+picard/illumina/unsorted_basecalls_converter.rs	write_all	loop	entry	EQP-ADAPTER-ORDER. Writes the records that were kept, in their order. Java writes each one right after its conversion
+picard/metrics/multi_level_collector.rs	MultiLevelCollector::accept_group	loop	entry	EQP-BORROWED-LEVELS, EQP-METRIC-BATCHES
+picard/metrics/multilevel_metrics.rs	MetricBean::from_metric_base	loop	harmless	Reads the metrics from a row of a file, which reflection does in Java
+picard/nio/delete_recursive.rs	DeleteRecursivelyOnExitPathHook::runHooks	short	harmless	The loop is in `drain`
+picard/nio/delete_recursive.rs	drain	loop	part	DeleteRecursivelyOnExitPathHook::runHooks: all of it, with the lock only for the set
+picard/nio/delete_recursive.rs	registry	thread	harmless	The lock is Java's monitor of the class
+picard/nio/path_provider.rs	banner	loop	harmless	The text of a message
+picard/nio/picard_bucket_utils.rs	PicardBucketUtils::drain	loop	harmless	The hook of DeleteRecursive for the paths of this object, last first
+picard/nio/picard_bucket_utils.rs	PicardBucketUtils::getTempFilePath	more-loops	harmless	The loop registers five files in Java's order
+picard/pedigree/ped_file.rs	PedFile::removeIncompleteTrios	retain	harmless	`retain` is the removal through the iterator
+picard/pedigree/ped_file.rs	PedFile::split	loop	harmless	Pattern.split for a tab or for white space, with its rule for empty fields at the end
+picard/pedigree/ped_file.rs	PedTrio::new	more-loops	harmless	The loop makes four checks in Java's order
+picard/reference/extract_sequences.rs	ExtractSequences::doWork	fewer-loops	harmless	The loop over the bases is in write_sequence
+picard/reference/non_n_fasta_size.rs	NonNFastaSize::doWork	blocks more-loops	entry	EQP-NON-N-COUNT. The additional loop goes over the blocks of a piece of a contig
+picard/reference/normalize_fasta.rs	FastaWriter::write	blocks loop	entry	EQP-FASTA-OUTPUT
+picard/reference/normalize_fasta.rs	NormalizeFasta::doWork	fewer-loops short	harmless	The loop over the bases is in write_sequence
+picard/reference/normalize_fasta.rs	PlainText::encode_block	blocks loop	entry	EQP-FASTA-OUTPUT
+picard/reference/normalize_fasta.rs	write_sequence	blocks loop	part	NormalizeFasta::doWork, ExtractSequences::doWork: the loop over the bases. It writes whole lines, and a byte that is not ASCII as Writer.write(int) does
+picard/sam/abstract_alignment_merger.rs	AbstractAlignmentMerger::createNewCigarsIfMapsOffEndOfReference	library:pending_mate_match_length	entry	EQP-MATE-CIGAR
+picard/sam/abstract_alignment_merger.rs	AbstractAlignmentMerger::header_mut	none	own	Must be called only while nothing shares the header, and panics otherwise. All calls are made before mergeAlignment shares it with the records and the output. The second attempt after an IllegalStateException begins when the records, the sorter with its jobs and the writer of the first are gone
+picard/sam/abstract_alignment_merger.rs	AbstractAlignmentMerger::isReservedTag	short	harmless	The loop over three characters is a match
+picard/sam/abstract_alignment_merger.rs	AbstractAlignmentMerger::new	short	harmless	Java passes 16 arguments on. Here they are the fields of one value
+picard/sam/abstract_alignment_merger.rs	AbstractAlignmentMerger::newWithStrategy	retain	harmless	The loop removes from the tags to retain those that are to be removed, as Java's stream does. Java leaves the second of two equal tags in the list, but a tag to remove is not copied in any case
+picard/sam/abstract_alignment_merger.rs	AbstractAlignmentMerger::setValuesFromAlignment	library:set_tags_from retain	entry	EQH-PACKED-EDITS. `set_tags_from` gets the condition of the Java loop for each name. `retain` is the name of an option here
+picard/sam/abstract_alignment_merger.rs	AbstractAlignmentMerger::transferAlignmentInfoToPairedRead	more-loops	harmless	The loop makes Java's two steps for the first and the second read
+picard/sam/abstract_alignment_merger.rs	AlignmentFilter::fetch	none	own	FilteringSamIterator of HTSJDK over the aligned records: reads one record ahead, and fails when it reads
+picard/sam/abstract_alignment_merger.rs	AlignmentFilter::getNextRecord	loop	harmless	FilteringSamIterator with the filter of the merger. HTSJDK's class cannot hold a filter that borrows the merger
+picard/sam/abstract_alignment_merger.rs	AlignmentFilter::new	none	own	FilteringSamIterator of HTSJDK over the aligned records: reads one record ahead, and fails when it reads
+picard/sam/abstract_alignment_merger.rs	AlignmentFilter::pull	none	own	FilteringSamIterator of HTSJDK over the aligned records: reads one record ahead, and fails when it reads
+picard/sam/abstract_alignment_merger.rs	argument	none	own	The Java exception with this class and message
+picard/sam/abstract_alignment_merger.rs	clipping	none	own	Must give the text of CigarUtil the class of HTSJDK's exception. After an IllegalStateException SamAlignmentMerger sorts and tries again. SAMException for the other texts of CigarUtil, IllegalArgumentException for the negative length of a CigarElement. Null arrays and wrong indexes cannot occur: the CIGAR is valid before the clip, and a hard clip begins inside the read
+picard/sam/abstract_alignment_merger.rs	picard	none	own	The Java exception with this class and message
+picard/sam/add_oa_tag.rs	AddOATag::write_tags	loop	part	AddOATag::doWork: the body of its try. The catch is in doWork: it logs an IOException and returns 1
+picard/sam/add_or_replace_read_groups.rs	AddOrReplaceReadGroups::customCommandLineValidation	short	harmless	Java's eleven checks are an iteration over the names, in Java's order
+picard/sam/best_end_mapq_primary_alignment_strategy.rs	BestEndMapqPrimaryAlignmentStrategy::default	none	own	The initial values of Java's fields: a Random with the seed 1
+picard/sam/best_end_mapq_primary_alignment_strategy.rs	BestEndMapqPrimaryAlignmentStrategy::pickPrimaryAlignment	fewer-loops	harmless	The last loop is in `stagger`, which two strategies share
+picard/sam/best_mapq_primary_alignment_selection_strategy.rs	BestMapqPrimaryAlignmentSelectionStrategy::default	none	own	The initial values of Java's fields: a Random with the seed 1
+picard/sam/build_bam_index.rs	BuildBamIndex::index_records	loop	harmless	The loop of BAMIndexer.createIndex, which HTSJDK has and the command calls
+picard/sam/downsample_sam.rs	DownsampleSam::makeReferenceArgumentCollection	short	harmless	An anonymous class with two getters
+picard/sam/duplication_metrics_factory.rs	Metrics::addDuplicateReadToMetrics	none	own	A DuplicationMetrics or its subclass: must call the method that Java's dispatch chooses
+picard/sam/duplication_metrics_factory.rs	Metrics::addReadToLibraryMetrics	none	own	A DuplicationMetrics or its subclass: must call the method that Java's dispatch chooses
+picard/sam/duplication_metrics_factory.rs	Metrics::base	none	own	A DuplicationMetrics or its subclass: must call the method that Java's dispatch chooses
+picard/sam/duplication_metrics_factory.rs	Metrics::base_mut	none	own	A DuplicationMetrics or its subclass: must call the method that Java's dispatch chooses
+picard/sam/duplication_metrics_factory.rs	Metrics::calculateDerivedFields	none	own	A DuplicationMetrics or its subclass: must call the method that Java's dispatch chooses
+picard/sam/duplication_metrics_factory.rs	Metrics::calculateDerivedMetrics	none	own	A DuplicationMetrics or its subclass: must call the method that Java's dispatch chooses
+picard/sam/duplication_metrics_factory.rs	Metrics::calculateRoiHistogram	none	own	A DuplicationMetrics or its subclass: must call the method that Java's dispatch chooses
+picard/sam/earliest_fragment_primary_alignment_selection_strategy.rs	EarliestFragmentPrimaryAlignmentSelectionStrategy::default	none	own	The initial values of Java's fields: a Random with the seed 1
+picard/sam/flow_based_duplication_metrics.rs	FlowBasedDuplicationMetrics::calculateDerivedMetrics	none	part	DuplicationMetrics::calculateDerivedMetrics: inherited in Java, calls the calculateDerivedFields of the subclass
+picard/sam/flow_based_duplication_metrics.rs	FlowBasedDuplicationMetrics::calculateRoiHistogram	none	part	DuplicationMetrics::calculateRoiHistogram: inherited in Java, calls the calculateDerivedFields of the subclass
+picard/sam/hits_for_insert.rs	HitsForInsert::getIndexOfEarliestPrimary	more-loops	harmless	The inner loop is Java's `or` over the two ends
+picard/sam/hits_for_insert.rs	HitsForInsert::setPrimaryAlignment	more-loops	harmless	The inner loop makes Java's two steps for each index, in the same order
+picard/sam/hits_for_insert.rs	argument	none	own	The Java exception with this class and message
+picard/sam/hits_for_insert.rs	assign_index	none	own	setAttribute and getIntegerAttribute for the tag HI, with their exceptions
+picard/sam/hits_for_insert.rs	bounds	none	own	The Java exception with this class and message
+picard/sam/hits_for_insert.rs	failure	none	own	The Java exception with this class and message
+picard/sam/hits_for_insert.rs	index_of	none	own	setAttribute and getIntegerAttribute for the tag HI, with their exceptions
+picard/sam/hits_for_insert.rs	null	none	own	The Java exception with this class and message
+picard/sam/hits_for_insert.rs	record_failure	none	own	The Java exception with this class and message
+picard/sam/hits_for_insert.rs	sort_records	none	own	Collections.sort with this comparator, also the order that is left if it throws. The model is java_behavior::object_sort
+picard/sam/hits_for_insert.rs	state	none	own	The Java exception with this class and message
+picard/sam/markduplicates/check_duplicate_marking.rs	compare_query_names	blocks	harmless	Two ASCII names compare like their UTF-16 texts, and the first eight bytes like one big-endian number. A tie goes to the comparator of HTSJDK
+picard/sam/markduplicates/collect_duplicate_metrics.rs	CollectDuplicateMetrics::new	loop	harmless	Copies the headers of the metrics file, as getMetricsFile does in Java
+picard/sam/markduplicates/elc_duplicates_finder.rs	Groups::summarize	loop	part	EstimateLibraryComplexity::doWork: the loop over the histogram that fills READ_PAIRS_EXAMINED, READ_PAIR_DUPLICATES and READ_PAIR_OPTICAL_DUPLICATES
+picard/sam/markduplicates/elc_hash_based_duplicates_finder.rs	ElcHashBasedDuplicatesFinder::searchDuplicates	more-loops	harmless	The additional loop is dupSet.addAll. assigned is dupSet as a flag for each read
+picard/sam/markduplicates/elc_identical_bases_duplicates_finder.rs	ElcIdenticalBasesDuplicatesFinder::matches	blocks	harmless	Counts the errors of 16 places at a time and compares after each block. The count only grows, so it passes the limit exactly if it does so after one of Java's comparisons. With a negative limit the first error is too many, as in Java
+picard/sam/markduplicates/estimate_library_complexity.rs	EstimateLibraryComplexity::constructor_limit	none	part	EstimateLibraryComplexity::new: the limit of records, with the cast to int that can wrap
+picard/sam/markduplicates/estimate_library_complexity.rs	EstimateLibraryComplexity::default	none	own	The initial values of Java's fields
+picard/sam/markduplicates/estimate_library_complexity.rs	EstimateLibraryComplexity::doWork	library:encode_in_pool library:sort_runs_by_key	entry	EQP-ELC-KEYS, EQP-SORT-USERS, EQH-EQUAL-RECORDS, EQH-SPILL-POOL
+picard/sam/markduplicates/estimate_library_complexity.rs	EstimateLibraryComplexity::getNextGroup	more-loops	harmless	The inner loop is Java's `or` over the two reads
+picard/sam/markduplicates/estimate_library_complexity.rs	PairCodec::decode	none	own	Must choose the codec that EstimateLibraryComplexity.doWork gives to the SortingCollection
+picard/sam/markduplicates/estimate_library_complexity.rs	PairCodec::encode	none	own	Must choose the codec that EstimateLibraryComplexity.doWork gives to the SortingCollection
+picard/sam/markduplicates/estimate_library_complexity.rs	PairInput::at_end	none	part	PairedReadCodec::decode: its reads from the stream. at_end is the EOFException for the first field, and the byte that it takes must come back
+picard/sam/markduplicates/estimate_library_complexity.rs	PairInput::read	none	part	PairedReadCodec::decode: its reads from the stream. at_end is the EOFException for the first field, and the byte that it takes must come back
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadCodec::decode	more-loops	harmless	The loop makes Java's two steps for the first and the second read
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadCodec::encode	more-loops	harmless	The loop makes Java's two steps for the first and the second read
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadComparator::key	loop	entry	EQP-ELC-KEYS
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadSequence::all_hashes	none	part	ElcHashBasedDuplicatesFinder::populateDupCandidates, ElcHashBasedDuplicatesFinder::getSimilarReads: the hashes of read1, then those of read2. Nothing before initHashes, where Java's arrays are null
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadSequence::first_bases	none	part	PairedReadComparator::compare, EstimateLibraryComplexity::getNextGroup: the first MIN_IDENTICAL_BASES bases of a read. None if it has fewer. Both callers then go byte by byte and fail as in Java
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadSequence::new	none	own	The initial values of Java's fields
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadSequence::reads	none	own	Access to read1 and read2 with the exceptions of Java for null and for an index outside
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadSequence::set_location	none	own	Sets the four fields that PairedReadSequence inherits. Must be the values read or parsed
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadSequenceWithBarcodes::default	none	own	The initial values of Java's fields
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadSequenceWithBarcodes::from_read	more-loops	harmless	The loop makes Java's two steps for the first and the second read
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadWithBarcodesCodec::decode	more-loops	harmless	The loop handles Java's three barcode fields in their order
+picard/sam/markduplicates/estimate_library_complexity.rs	PairedReadWithBarcodesCodec::encode	more-loops	harmless	The loop handles Java's three barcode fields in their order
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::getLibraryId	none	part	PairedReadSequence::getLibraryId, PairedReadSequence::setLibraryId, PairedReadSequence::getReadGroup, PairedReadSequence::setReadGroup
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::getReadGroup	none	part	PairedReadSequence::getLibraryId, PairedReadSequence::setLibraryId, PairedReadSequence::getReadGroup, PairedReadSequence::setReadGroup
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::getTile	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::setTile, PhysicalLocationInt::getX, PhysicalLocationInt::setX, PhysicalLocationInt::getY, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::getX	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::setTile, PhysicalLocationInt::getX, PhysicalLocationInt::setX, PhysicalLocationInt::getY, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::getY	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::setTile, PhysicalLocationInt::getX, PhysicalLocationInt::setX, PhysicalLocationInt::getY, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::new	none	own	The initial values of Java's fields
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::setLibraryId	none	part	PairedReadSequence::getLibraryId, PairedReadSequence::setLibraryId, PairedReadSequence::getReadGroup, PairedReadSequence::setReadGroup
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::setReadGroup	none	part	PairedReadSequence::getLibraryId, PairedReadSequence::setLibraryId, PairedReadSequence::getReadGroup, PairedReadSequence::setReadGroup
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::setTile	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::setTile, PhysicalLocationInt::getX, PhysicalLocationInt::setX, PhysicalLocationInt::getY, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::setX	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::setTile, PhysicalLocationInt::getX, PhysicalLocationInt::setX, PhysicalLocationInt::getY, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/estimate_library_complexity.rs	ReadLocation::setY	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::setTile, PhysicalLocationInt::getX, PhysicalLocationInt::setX, PhysicalLocationInt::getY, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/estimate_library_complexity.rs	byte_at	none	own	Access to read1 and read2 with the exceptions of Java for null and for an index outside
+picard/sam/markduplicates/estimate_library_complexity.rs	next_bytes	none	part	PairedReadCodec::decode: its reads from the stream. at_end is the EOFException for the first field, and the byte that it takes must come back
+picard/sam/markduplicates/estimate_library_complexity.rs	read_error	none	own	The Java exception with this class and message
+picard/sam/markduplicates/estimate_library_complexity.rs	write_error	none	own	The Java exception with this class and message
+picard/sam/markduplicates/mark_duplicates.rs	EndSorter::add	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	EndSorter::cleanup	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	EndSorter::doneAdding	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	EndSorter::follow_ties	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	EndSorter::iterator	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	EndSorter::new	library:java_processors library:parallel_stable_runs	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	EndSorter::prune_paired_fragments	library:retain_in_memory loop retain	entry	EQP-PAIRED-FRAGMENTS
+picard/sam/markduplicates/mark_duplicates.rs	EndSorter::push	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	EndSorter::replay	loop	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	EndSorter::restart	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::buildReadEnds	none	own	What MarkDuplicatesForFlowHelper calls in MarkDuplicates. The entries are copies, so markDuplicateFragments must not change them
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::cleanup_fragments	none	part	MarkDuplicatesForFlowHelper::generateDuplicateIndexes: its uses of the sorted collections
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::cleanup_pairs	none	part	MarkDuplicatesForFlowHelper::generateDuplicateIndexes: its uses of the sorted collections
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::finish_indices	none	part	MarkDuplicatesForFlowHelper::generateDuplicateIndexes: its uses of the sorted collections
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::flow_arguments	none	own	What MarkDuplicatesForFlowHelper calls in MarkDuplicates. The entries are copies, so markDuplicateFragments must not change them
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::generateDuplicateIndexes	none	own	What MarkDuplicatesForFlowHelper calls in MarkDuplicates. The entries are copies, so markDuplicateFragments must not change them
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::getReadDuplicateScore	none	own	What MarkDuplicatesForFlowHelper calls in MarkDuplicates. The entries are copies, so markDuplicateFragments must not change them
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::mark_duplicate_fragments	none	own	What MarkDuplicatesForFlowHelper calls in MarkDuplicates. The entries are copies, so markDuplicateFragments must not change them
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::new	none	own	What MarkDuplicatesForFlowHelper calls in MarkDuplicates. The entries are copies, so markDuplicateFragments must not change them
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::next_fragment	none	part	MarkDuplicatesForFlowHelper::generateDuplicateIndexes: its uses of the sorted collections
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::pairs_have_next	none	part	MarkDuplicatesForFlowHelper::generateDuplicateIndexes: its uses of the sorted collections
+picard/sam/markduplicates/mark_duplicates.rs	FlowContext::sort_indices_for_duplicates	none	own	What MarkDuplicatesForFlowHelper calls in MarkDuplicates. The entries are copies, so markDuplicateFragments must not change them
+picard/sam/markduplicates/mark_duplicates.rs	MarkDuplicates::buildReadEnds	library:score_for_read_end	harmless	Java keeps the score in the record. The first pass drops the record, so score_for_read_end only computes it. EQH-PACKED-TAGS covers the look-up of RG
+picard/sam/markduplicates/mark_duplicates.rs	MarkDuplicates::buildSortedReadEndLists	library:into_read_ends library:pending_group_and_program	entry	EQP-COMPACT-READ-ENDS, EQH-PACKED-TAGS
+picard/sam/markduplicates/mark_duplicates.rs	MarkDuplicates::default	none	own	The initial values of Java's fields
+picard/sam/markduplicates/mark_duplicates.rs	MarkDuplicates::doWork	library:pending_group_and_program library:reserve_output_tags library:try_insert_bam_strings_with_buffer library:try_stage_bam_program more-loops	entry	EQP-TAGS-IN-PLACE, EQP-WRITE-RECORDS
+picard/sam/markduplicates/mark_duplicates.rs	MarkDuplicates::finish_indices	none	part	MarkDuplicates::generateDuplicateIndexes: ends the adding of the indexes
+picard/sam/markduplicates/mark_duplicates.rs	MarkDuplicates::finish_pair	none	entry	EQP-COMPACT-READ-ENDS
+picard/sam/markduplicates/mark_duplicates.rs	MarkDuplicates::join_pair	none	part	MarkDuplicates::buildSortedReadEndLists: what it does when the mate is in the map. finish_pair is the rest
+picard/sam/markduplicates/mark_duplicates.rs	ReadEndsMDComparator::compare	short	harmless	The twelve steps are here and in compare_positions, in Java's order
+picard/sam/markduplicates/mark_duplicates.rs	ReadEndsMDComparator::compare_positions	none	part	ReadEndsMDComparator::compare: the steps after library and barcodes
+picard/sam/markduplicates/mark_duplicates.rs	SpillEnds::codec	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	SpillEnds::decode	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	SpillEnds::encode	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	SpillEnds::loses_mates	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	SpillMember::decode	none	own	Must call RepresentativeReadIndexerCodec, which Java gives to the SortingCollection
+picard/sam/markduplicates/mark_duplicates.rs	SpillMember::encode	none	own	Must call RepresentativeReadIndexerCodec, which Java gives to the SortingCollection
+picard/sam/markduplicates/mark_duplicates.rs	at_index	none	part	MarkDuplicates::doWork: the test for an index and the first index of a collection
+picard/sam/markduplicates/mark_duplicates.rs	base_end	none	own	The entry as its Java superclass or subclass, with the ClassCastException of the JVM
+picard/sam/markduplicates/mark_duplicates.rs	base_end_mut	none	own	The entry as its Java superclass or subclass, with the ClassCastException of the JVM
+picard/sam/markduplicates/mark_duplicates.rs	best_index	loop	part	MarkDuplicates::addRepresentativeReadIndex, MarkDuplicates::markDuplicatePairs, MarkDuplicates::markDuplicateFragments: the loop for the best score, where the first of equal ones wins
+picard/sam/markduplicates/mark_duplicates.rs	compare_ends	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	compare_members	none	own	Comparator.comparing(read -> read.readIndexInFile), which Java gives to the SortingCollection
+picard/sam/markduplicates/mark_duplicates.rs	first_index	none	part	MarkDuplicates::doWork: the test for an index and the first index of a collection
+picard/sam/markduplicates/mark_duplicates.rs	input_index	none	entry	EQP-READ-ENDS-SORTER
+picard/sam/markduplicates/mark_duplicates.rs	memory_stats	none	part	MarkDuplicates::reportMemoryStats, MarkDuplicatesWithMateCigarIterator::logMemoryStats: the three sizes of the memory. The numbers are those of this process (KNOWN-CONDITIONS, "Log lines")
+picard/sam/markduplicates/mark_duplicates.rs	read_name	none	own	The Java exception with this class and message
+picard/sam/markduplicates/mark_duplicates.rs	with_barcodes	none	own	The entry as its Java superclass or subclass, with the ClassCastException of the JVM
+picard/sam/markduplicates/mark_duplicates_for_flow_argument_collection.rs	FLOW_DUPLICATE_SELECTION_STRATEGY::compareTo	none	own	The methods that each Java enum has, with their exceptions
+picard/sam/markduplicates/mark_duplicates_for_flow_argument_collection.rs	FLOW_DUPLICATE_SELECTION_STRATEGY::fmt	none	own	The methods that each Java enum has, with their exceptions
+picard/sam/markduplicates/mark_duplicates_for_flow_argument_collection.rs	FLOW_DUPLICATE_SELECTION_STRATEGY::name	none	own	The methods that each Java enum has, with their exceptions
+picard/sam/markduplicates/mark_duplicates_for_flow_argument_collection.rs	FLOW_DUPLICATE_SELECTION_STRATEGY::ordinal	none	own	The methods that each Java enum has, with their exceptions
+picard/sam/markduplicates/mark_duplicates_for_flow_argument_collection.rs	FLOW_DUPLICATE_SELECTION_STRATEGY::valueOf	none	own	The methods that each Java enum has, with their exceptions
+picard/sam/markduplicates/mark_duplicates_for_flow_argument_collection.rs	FLOW_DUPLICATE_SELECTION_STRATEGY::values	none	own	The methods that each Java enum has, with their exceptions
+picard/sam/markduplicates/mark_duplicates_for_flow_argument_collection.rs	MarkDuplicatesForFlowArgumentCollection::default	none	own	The default values of the arguments
+picard/sam/markduplicates/mark_duplicates_for_flow_helper.rs	MarkDuplicatesForFlowHelper::clippingTagContainsAny	short	harmless	`contains` with a set of characters is the loop
+picard/sam/markduplicates/mark_duplicates_for_flow_helper.rs	checked	none	own	Access to a byte of an array, and the Java exceptions with their messages
+picard/sam/markduplicates/mark_duplicates_for_flow_helper.rs	end	none	own	The entry as its Java superclass
+picard/sam/markduplicates/mark_duplicates_for_flow_helper.rs	end_mut	none	own	The entry as its Java superclass
+picard/sam/markduplicates/mark_duplicates_for_flow_helper.rs	quality	none	own	Access to a byte of an array, and the Java exceptions with their messages
+picard/sam/markduplicates/mark_duplicates_with_mate_cigar.rs	MarkDuplicatesWithMateCigar::doWork	more-loops	harmless	The loop over the headers copies what getMetricsFile returns in Java. EQP-WRITE-RECORDS covers the output
+picard/sam/markduplicates/mark_duplicates_with_mate_cigar_iterator.rs	MarkDuplicatesWithMateCigarIterator::markDuplicatesAndGetTheNextAvailable	more-loops	harmless	The outer loop stands for the calls of the method by itself. Where Java would call itself for ever, the error is its StackOverflowError
+picard/sam/markduplicates/mark_duplicates_with_mate_cigar_iterator.rs	MarkDuplicatesWithMateCigarIterator::new	fewer-loops	harmless	Java's loop adds metrics for each library, which the constructor of LibraryIdGenerator has done already
+picard/sam/markduplicates/mark_duplicates_with_mate_cigar_iterator.rs	MarkDuplicatesWithMateCigarIterator::tryPollingTheToMarkQueue	more-loops	harmless	Java marks the objects of the set. Here a copy of the read ends is marked, and the loop writes the marks back
+picard/sam/markduplicates/simple_mark_duplicates_with_mate_cigar.rs	Mark::accept	loop	part	SimpleMarkDuplicatesWithMateCigar::run: the body of the loop over the duplicate sets
+picard/sam/markduplicates/simple_mark_duplicates_with_mate_cigar.rs	SimpleMarkDuplicatesWithMateCigar::run	cache more-loops thread	entry	EQP-SORT-USERS. The lock guards the default run length of the library, a static in Java too. The OnceLock holds the failure that newFallible reports
+picard/sam/markduplicates/umi_aware_duplicate_set_iterator.rs	UmiAwareDuplicateSetIterator::close	fewer-loops	harmless	The loop is in for_each_value_mut
+picard/sam/markduplicates/umi_aware_mark_duplicates_with_mate_cigar.rs	UmiAwareMarkDuplicatesWithMateCigar::doWork	more-loops	harmless	The loop over the headers copies what getMetricsFile returns in Java
+picard/sam/markduplicates/umi_graph.rs	cluster_labels	loop unstable	entry	EQP-UMI-EDGES. Rebuild one neighbor row at a time in the original index order. The sorted indices are distinct.
+picard/sam/markduplicates/umi_util.rs	UmiUtil::getTopStrandNormalizedUmi	none	part	UmiUtil::normalized_umi: the same method with an owned result
+picard/sam/markduplicates/umi_util.rs	exception	none	own	The Java exception with this class and message
+picard/sam/markduplicates/umi_util.rs	null	none	own	The Java exception with this class and message
+picard/sam/markduplicates/umi_util.rs	strand_error	none	own	The Java exception with this class and message
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	AbstractMarkDuplicatesCommandLineProgram::bean	none	own	The columns of DuplicationMetrics as MetricsFile finds them by reflection: the fields of the subclass first, each in the order of the source
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	AbstractMarkDuplicatesCommandLineProgram::default	none	own	The default values of the arguments and the initial values of Java's fields
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	AbstractMarkDuplicatesCommandLineProgram::finalizeAndWriteMetrics	more-loops	harmless	The second loop makes Java's three calls of addHistogram
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	AbstractMarkDuplicatesCommandLineProgram::openInputs	library:prepare_eager_scalar_tags	entry	EQP-EAGER-SCALARS
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	AbstractMarkDuplicatesCommandLineProgram::open_first_pass	library:prepare_packed_bam_scan	entry	EQP-PACKED-SCAN
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	DuplicationMetricsFile::addHeader	none	own	The methods of HTSJDK's MetricsFile, for beans that change after they were added
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	DuplicationMetricsFile::addHistogram	none	own	The methods of HTSJDK's MetricsFile, for beans that change after they were added
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	DuplicationMetricsFile::addMetric	none	own	The methods of HTSJDK's MetricsFile, for beans that change after they were added
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	DuplicationMetricsFile::getAllHistograms	none	own	The methods of HTSJDK's MetricsFile, for beans that change after they were added
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	DuplicationMetricsFile::getHistogram	none	own	The methods of HTSJDK's MetricsFile, for beans that change after they were added
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	DuplicationMetricsFile::getMetrics	none	own	The methods of HTSJDK's MetricsFile, for beans that change after they were added
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	DuplicationMetricsFile::getNumHistograms	none	own	The methods of HTSJDK's MetricsFile, for beans that change after they were added
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	DuplicationMetricsFile::new	none	own	The methods of HTSJDK's MetricsFile, for beans that change after they were added
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	DuplicationMetricsFile::setHistogram	none	own	The methods of HTSJDK's MetricsFile, for beans that change after they were added
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	DuplicationMetricsFile::writeFile	loop	harmless	Fills the MetricsFile of HTSJDK from rows that share their beans, and writes it. A null histogram leaves what Java leaves
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	Merged::close	none	part	AbstractMarkDuplicatesCommandLineProgram::open_inputs: its iterator, which must give each record the header of the result and keep the class of an exception
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	Merged::hasNext	none	part	AbstractMarkDuplicatesCommandLineProgram::open_inputs: its iterator, which must give each record the header of the result and keep the class of an exception
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	Merged::next	none	part	AbstractMarkDuplicatesCommandLineProgram::open_inputs: its iterator, which must give each record the header of the result and keep the class of an exception
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	Overridden::close	none	part	AbstractMarkDuplicatesCommandLineProgram::open_inputs: its iterator, which must give each record the header of the result and keep the class of an exception
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	Overridden::hasNext	none	part	AbstractMarkDuplicatesCommandLineProgram::open_inputs: its iterator, which must give each record the header of the result and keep the class of an exception
+picard/sam/markduplicates/util/abstract_mark_duplicates_command_line_program.rs	Overridden::next	none	part	AbstractMarkDuplicatesCommandLineProgram::open_inputs: its iterator, which must give each record the header of the result and keep the class of an exception
+picard/sam/markduplicates/util/abstract_optical_duplicate_finder_command_line_program.rs	AbstractOpticalDuplicateFinderCommandLineProgram::default	none	own	The default values of the arguments
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	Codec::base	none	own	The codec as its Java superclass, and its choice by the type of the argument
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	Codec::input	none	part	Codec::decode: its stream with the exception for null, and the call of the inner codec
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	Codec::output	none	part	Codec::encode: its stream with the exception for null, and the call of the inner codec
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	Codec::read_record	none	part	Codec::decode: its stream with the exception for null, and the call of the inner codec
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	Codec::write_record	none	part	Codec::encode: its stream with the exception for null, and the call of the inner codec
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	DiskBasedReadEndsForMarkDuplicatesMap::remove_prepared	none	part	DiskBasedReadEndsForMarkDuplicatesMap::remove: its body, for a key that is ready
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	EndCodec::from	none	own	The codec as its Java superclass, and its choice by the type of the argument
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	SpillCodec::bind	none	own	The codec that Java gives to CoordinateSortedPairInfoMap, bound to a stream for one entry. Every entry must have the bytes of Java's codec
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	SpillCodec::decode	none	own	The codec that Java gives to CoordinateSortedPairInfoMap, bound to a stream for one entry. Every entry must have the bytes of Java's codec
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	SpillCodec::encode	none	own	The codec that Java gives to CoordinateSortedPairInfoMap, bound to a stream for one entry. Every entry must have the bytes of Java's codec
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	loading_error	none	own	The exceptions of the map and of its codec with their messages. read_utf is DataInputStream.readUTF
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	map_error	none	own	The exceptions of the map and of its codec with their messages. read_utf is DataInputStream.readUTF
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	no_stream	none	own	The exceptions of the map and of its codec with their messages. read_utf is DataInputStream.readUTF
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	read_utf	none	own	The exceptions of the map and of its codec with their messages. read_utf is DataInputStream.readUTF
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	read_utf_units	loop	harmless	writeUTF and readUTF of the Java data streams, from their documentation
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	spilling_error	none	own	The exceptions of the map and of its codec with their messages. read_utf is DataInputStream.readUTF
+picard/sam/markduplicates/util/disk_based_read_ends_for_mark_duplicates_map.rs	write_utf	loop	harmless	writeUTF and readUTF of the Java data streams, from their documentation
+picard/sam/markduplicates/util/library_id_generator.rs	LibraryIdGenerator::id_for_group	none	part	LibraryIdGenerator::getLibraryId: for the ID of the read group
+picard/sam/markduplicates/util/library_id_generator.rs	LibraryIdGenerator::library_for_group	none	part	LibraryIdGenerator::getLibraryName: for the ID of the read group
+picard/sam/markduplicates/util/library_id_generator.rs	LibraryIdGenerator::row	none	own	The metrics of a library, new ones if there are none. If the only key is this name it is the entry that the map would give
+picard/sam/markduplicates/util/library_id_generator.rs	LibraryName::cmp	none	own	String.compareTo, for the order of Java's TreeMap
+picard/sam/markduplicates/util/library_id_generator.rs	LibraryName::partial_cmp	none	own	String.compareTo, for the order of Java's TreeMap
+picard/sam/markduplicates/util/memory_based_read_ends_for_mark_duplicates_map.rs	MemoryBasedReadEndsForMarkDuplicatesMap::default	none	own	The initial values of Java's fields
+picard/sam/markduplicates/util/memory_based_read_ends_for_mark_duplicates_map.rs	MemoryBasedReadEndsForMarkDuplicatesMap::put	fewer-loops	harmless	resize_with is the loop
+picard/sam/markduplicates/util/memory_based_read_ends_for_mark_duplicates_map.rs	MemoryBasedReadEndsForMarkDuplicatesMap::sequence_index	none	own	The index for ArrayList.get, with its exception for a negative one
+picard/sam/markduplicates/util/optical_duplicate_finder.rs	OpticalDuplicateFinder::default	none	own	The initial values of Java's fields
+picard/sam/markduplicates/util/optical_duplicate_finder.rs	record	none	part	OpticalDuplicateFinder::getOpticalDuplicatesFlagFast, OpticalDuplicateFinder::getOpticalDuplicatesFlagWithGraph, OpticalDuplicateFinder::fillGraphFromAGroup: the call of progress.record, whose first argument can fail
+picard/sam/markduplicates/util/optical_duplicate_finder.rs	same	none	own	The == of Java for two references. Both must come from the same list, with the same type
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::eq	none	part	PhysicalLocationForMateCigar::equals: compares the same five fields
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::equals	short	harmless	The derived equality compares the same five fields
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::fields	none	part	PhysicalLocationForMateCigar::equals: compares the same five fields
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::getTile	none	own	Inherited in Java. Must call the method of the location inside, which is that of the superclass
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::getX	none	own	Inherited in Java. Must call the method of the location inside, which is that of the superclass
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::getY	none	own	Inherited in Java. Must call the method of the location inside, which is that of the superclass
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::hash	none	own	Any hash that agrees with eq. No order of a set may depend on it
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::new_nullable	none	part	PhysicalLocationForMateCigar::new: the exception for null
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::null_record	none	part	PhysicalLocationForMateCigar::new: the exception for null
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::setTile	none	own	Inherited in Java. Must call the method of the location inside, which is that of the superclass
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::setX	none	own	Inherited in Java. Must call the method of the location inside, which is that of the superclass
+picard/sam/markduplicates/util/physical_location_for_mate_cigar.rs	PhysicalLocationForMateCigar::setY	none	own	Inherited in Java. Must call the method of the location inside, which is that of the superclass
+picard/sam/markduplicates/util/read_ends.rs	ReadEnds::default	none	own	The initial values of Java's fields
+picard/sam/markduplicates/util/read_ends.rs	ReadEnds::deref	none	own	The object as its Java superclass
+picard/sam/markduplicates/util/read_ends.rs	ReadEnds::deref_mut	none	own	The object as its Java superclass
+picard/sam/markduplicates/util/read_ends.rs	ReadEnds::getTile	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setTile, PhysicalLocationInt::setX, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/util/read_ends.rs	ReadEnds::getX	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setTile, PhysicalLocationInt::setX, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/util/read_ends.rs	ReadEnds::getY	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setTile, PhysicalLocationInt::setX, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/util/read_ends.rs	ReadEnds::setTile	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setTile, PhysicalLocationInt::setX, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/util/read_ends.rs	ReadEnds::setX	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setTile, PhysicalLocationInt::setX, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/util/read_ends.rs	ReadEnds::setY	none	part	PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setTile, PhysicalLocationInt::setX, PhysicalLocationInt::setY: inherited in Java
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates.rs	ReadEndsForMarkDuplicates::default	none	own	The initial values of Java's fields
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates.rs	ReadEndsForMarkDuplicates::deref	none	own	The object as its Java superclass
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates.rs	ReadEndsForMarkDuplicates::deref_mut	none	own	The object as its Java superclass
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_codec.rs	Fields::take	none	part	ReadEndsForMarkDuplicatesCodec::decode: its reads from the stream, big-endian. read_first gives none at the end of the stream, where Java catches the EOFException
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_codec.rs	caused_by_stream	none	own	The cause of the PicardException of this codec: an EOFException without a message at the end of the stream, otherwise the IOException
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_codec.rs	field	none	part	ReadEndsForMarkDuplicatesCodec::decode: its reads from the stream, big-endian. read_first gives none at the end of the stream, where Java catches the EOFException
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_codec.rs	io_exception	none	own	The Java exception with this class and message
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_codec.rs	read	none	part	ReadEndsForMarkDuplicatesCodec::decode: its reads from the stream, big-endian. read_first gives none at the end of the stream, where Java catches the EOFException
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_codec.rs	read_first	none	part	ReadEndsForMarkDuplicatesCodec::decode: its reads from the stream, big-endian. read_first gives none at the end of the stream, where Java catches the EOFException
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_codec.rs	write_ints	loop	part	ReadEndsForMarkDuplicatesWithBarcodesCodec::encode: its three calls of writeInt
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_with_barcodes.rs	ReadEndsForMarkDuplicatesWithBarcodes::deref	none	own	The object as its Java superclass
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_with_barcodes.rs	ReadEndsForMarkDuplicatesWithBarcodes::deref_mut	none	own	The object as its Java superclass
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_with_barcodes_codec.rs	ReadEndsForMarkDuplicatesWithBarcodesCodec::deref	none	own	The object as its Java superclass
+picard/sam/markduplicates/util/read_ends_for_mark_duplicates_with_barcodes_codec.rs	ReadEndsForMarkDuplicatesWithBarcodesCodec::deref_mut	none	own	The object as its Java superclass
+picard/sam/merge_bam_alignment.rs	MergeBamAlignment::default	retain	harmless	`retain` is the name of an option here
+picard/sam/merge_sam_files.rs	MergeSamFiles::doWork	more-loops	harmless	The additional loops refuse an INPUT that is the OUTPUT, and make the queries of INTERVALS after all files are open. So if a query and a later file fail, the message is the other one
+picard/sam/most_distant_primary_alignment_selection_strategy.rs	BestEndAlignmentsAccumulator::default	none	own	The initial values of Java's fields
+picard/sam/most_distant_primary_alignment_selection_strategy.rs	BestPairAlignmentsAccumulator::default	none	own	The initial values of Java's fields
+picard/sam/most_distant_primary_alignment_selection_strategy.rs	MostDistantPrimaryAlignmentSelectionStrategy::default	none	own	The initial values of Java's fields: a Random with the seed 1
+picard/sam/most_distant_primary_alignment_selection_strategy.rs	MostDistantPrimaryAlignmentSelectionStrategy::pickPrimaryAlignment	fewer-loops	harmless	The last loop is in `stagger`, which two strategies share
+picard/sam/multi_hit_aligned_read_iterator.rs	IntoIter::pull	none	own	The next record of an iterator in memory. Closing it does nothing
+picard/sam/multi_hit_aligned_read_iterator.rs	MultiHitAlignedReadIterator::find_passing	loop	harmless	FilteringSamIterator.getNextRecord for the filter of this iterator
+picard/sam/multi_hit_aligned_read_iterator.rs	MultiHitAlignedReadIterator::nextMaybeEmpty	more-loops	harmless	The second loop makes Java's two steps for the first and the second read
+picard/sam/multi_hit_aligned_read_iterator.rs	MultiHitAlignedReadIterator::replaceHardWithSoftClips	more-loops	harmless	The loop makes Java's two steps for the first and the last element
+picard/sam/multi_hit_aligned_read_iterator.rs	MultiHitAlignedReadIterator::take_filtered	none	own	FilteringSamIterator.next of HTSJDK: gives the record found before and looks for the next
+picard/sam/multi_hit_aligned_read_iterator.rs	MultiHitSource::close	none	own	The next record of an iterator in memory. Closing it does nothing
+picard/sam/multi_hit_aligned_read_iterator.rs	required_record	none	own	The exception for a null record in the filter, with the name of the variable
+picard/sam/multi_hit_aligned_read_iterator.rs	unmapped	none	part	AlignmentFilter::filterOut: its condition for one record
+picard/sam/primary_alignment_selection_strategy.rs	require_hits	none	part	BestMapqPrimaryAlignmentSelectionStrategy::pickPrimaryAlignment, EarliestFragmentPrimaryAlignmentSelectionStrategy::pickPrimaryAlignment, MostDistantPrimaryAlignmentSelectionStrategy::pickPrimaryAlignment: their first check, with the exception for null
+picard/sam/primary_alignment_selection_strategy.rs	stagger	none	part	BestEndMapqPrimaryAlignmentStrategy::pickPrimaryAlignment, MostDistantPrimaryAlignmentSelectionStrategy::pickPrimaryAlignment: puts first - 1 nulls after the first hit of the second end
+picard/sam/reorder_sam.rs	ReorderSam::doWork	library:count_records	own	Picard has no such count. It must give the number of records in the file, and is only asked with a CSI index (docs/KNOWN-CONDITIONS.md, "ReorderSam with a CSI index")
+picard/sam/revert_original_base_qualities_and_add_mate_cigar.rs	RevertOriginalBaseQualitiesAndAddMateCigar::canSkipSAMFile	library:try_has_next	harmless	`try_has_next` is Java's `hasNext` with its error, asked at the same two places. `hasNext` of the library keeps this error for `next`
+picard/sam/revert_sam.rs	RevertSam::createReadGroupFormatMap	more-loops	harmless	The additional loop gives records to the detector, as QualityEncodingDetector.detect does. The last one logs the formats in the order of the HashMap of Java
+picard/sam/revert_sam.rs	RevertSam::doWork	more-loops	harmless	The additional loop compares the output of each read group with INPUT before the first one is opened. It fails with the message of `refuse_input`, or changes nothing (KNOWN-CONDITIONS, "Input and output are the same file")
+picard/sam/revert_sam.rs	RevertSam::revertSamRecord	more-loops retain	entry	EQP-CLEAR-ATTRIBUTES
+picard/sam/revert_sam.rs	RevertSam::sanitize	retain	harmless	`swap_remove` takes the record that is both first and second out of a group of which nothing else is used. It is converted and written twice, as Java does with one object that is twice in the list
+picard/sam/revert_sam.rs	RevertSam::toStandardQualities	loop	part	RevertSam::sanitize: the conversion of the qualities before a record is written
+picard/sam/revert_sam.rs	RevertSamSorter::drop	loop	harmless	Removes the temporary files, as the JVM does at its end
+picard/sam/revert_sam.rs	RevertSamSorter::new	cache library:use_query_name_run_order	entry	EQP-SORT-USERS, EQH-SORT-KEYS. `OnceLock` keeps the first failure of the comparator until the sort has ended. Two ASCII names compare like their UTF-16 texts, so a difference there decides at once
+picard/sam/sam_alignment_merger.rs	SamAlignmentMerger::getQuerynameSortedAlignedRecords	blocks	harmless	`split_at_mut` separates the readers of the two ends
+picard/sam/sam_alignment_merger.rs	SamAlignmentMerger::new	short	harmless	Java passes 21 arguments on. Here they are the fields of one value
+picard/sam/sam_alignment_merger.rs	SeparateEndAlignmentIterator::close	more-loops	harmless	The loop makes Java's two calls
+picard/sam/sam_alignment_merger.rs	SeparateEndAlignmentIterator::drop	none	own	Closes the readers when a failure ends the merge. No output depends on it
+picard/sam/sam_alignment_merger.rs	SeparateEndAlignmentIterator::new	fewer-loops	harmless	The caller, getQuerynameSortedAlignedRecords, opens the files in Java's order: those of read 1, then those of read 2
+picard/sam/sam_error_metric/base_error_aggregation.rs	BaseErrorAggregation::addCounts	loop	entry	EQP-SAM-ERROR-BATCHES
+picard/sam/sam_error_metric/base_error_aggregation.rs	BaseErrorAggregation::getMetrics	unstable	entry	EQP-SAM-ERRORS
+picard/sam/sam_error_metric/base_error_aggregation.rs	SharedStrata::add_base	loop	entry	EQP-SAM-ERROR-BATCHES. Evaluate a common key once and call each calculator in directive order under one partition lock
+picard/sam/sam_error_metric/base_error_aggregation.rs	SharedStrata::add_to	loop	entry	EQP-SAM-ERROR-BATCHES. Add each shared column to its directive once after counting
+picard/sam/sam_error_metric/base_error_aggregation.rs	SharedStrata::new	thread	entry	EQP-SAM-ERROR-BATCHES. Independent locks for disjoint sets of keys
+picard/sam/sam_error_metric/collect_sam_error_metrics.rs	CollectSamErrorMetrics::addLocusBases	fewer-loops short	harmless	One loop over Java's three lists, in their order. `observations` chains them, for both forms
+picard/sam/sam_error_metric/collect_sam_error_metrics.rs	CollectSamErrorMetrics::addRecordAndOffset	fewer-loops	harmless	Java's loop over the aggregators is in `aggregate`, the checks before it are in `counts`. EQP-SAM-ERROR-BATCHES uses them apart
+picard/sam/sam_error_metric/collect_sam_error_metrics.rs	CollectSamErrorMetrics::aggregate	loop	harmless	The loop over the aggregators of Java's addRecordAndOffset, in the same order
+picard/sam/sam_error_metric/collect_sam_error_metrics.rs	CollectSamErrorMetrics::customCommandLineValidation	more-loops	harmless	The loop makes five checks in Java's order
+picard/sam/sam_error_metric/collect_sam_error_metrics.rs	CollectSamErrorMetrics::passLocusBases	loop	entry	EQP-SAM-ERROR-BATCHES
+picard/sam/sam_error_metric/collect_sam_error_metrics.rs	CollectSamErrorMetrics::processDeletionLocus	retain	entry	EQP-SAM-ERRORS
+picard/sam/sam_error_metric/collect_sam_error_metrics.rs	CollectSamErrorMetrics::read_loci	loop	part	CollectSamErrorMetrics::doWork: the body of its try, whose loop is assertFilesAreReadable, and the call of processData, which has the same catch in Java
+picard/sam/sam_error_metric/collect_sam_error_metrics.rs	CollectSamErrorMetrics::writeMetricsFileForAggregator	more-loops	harmless	The additional loop copies the headers of getMetricsFile
+picard/sam/sam_error_metric/overlapping_reads_error_calculator.rs	OverlappingReadsErrorCalculator::addCounts	loop	entry	EQP-SAM-ERROR-BATCHES
+picard/sam/sam_error_metric/read_base_stratification.rs	CycleBin::valueOf	more-loops	harmless	A loop in place of a sequential stream
+picard/sam/sam_error_metric/read_base_stratification.rs	GCContentStratifier::stratify_record	cache	entry	EQP-SAM-ERRORS. The value of the last bases is kept and used only if all bytes are equal; every check that can fail runs before
+picard/sam/sam_error_metric/read_base_stratification.rs	ReadBaseStratification::setGcCacheSize	cache	entry	EQP-SAM-ERRORS
+picard/sam/sam_error_metric/read_base_stratification.rs	flow_location	cache	harmless	Java's static parser, one per thread. It keeps the last name with its location, which are the same for every caller
+picard/sam/sam_to_fastq.rs	Factory::close	loop thread	entry	EQP-FASTQ-PIECES
+picard/sam/sam_to_fastq.rs	FastqWriters::closeAll	fewer-loops	harmless	A set of up to three writers. Java closes them in the order of identity hashes, see KNOWN-CONDITIONS.md, here in the order of insertion
+picard/sam/sam_to_fastq.rs	SamToFastq::convert	loop	entry	EQP-FASTQ-PIPELINE
+picard/sam/sam_to_fastq.rs	SamToFastq::doWork	library:is_bam thread	entry	EQP-FASTQ-PIPELINE
+picard/sam/sam_to_fastq.rs	SamToFastq::makeReadGroupFile	short	harmless	group_path builds the name before the same writability check
+picard/sam/sam_to_fastq.rs	Scratch::format_ascii	loop	entry	EQP-ASCII-FASTQ
+picard/sam/sam_to_fastq_with_tags.rs	split_tags	loop	harmless	String.trim and String.split of Java for a comma. Test: repeated_and_empty_tags_follow_java_split
+picard/sam/set_nm_md_and_uq_tags.rs	SetNmMdAndUqTags::doWork	fewer-loops	harmless	A loop in place of a sequential stream
+picard/sam/split_sam_by_library.rs	SplitSamByLibrary::doWork	more-loops	harmless	The additional loop compares only names before the first file is written, and refuses one that is the input (docs/KNOWN-CONDITIONS.md). Each file is opened where Java opens it
+picard/sam/split_sam_by_number_of_reads.rs	SplitSamByNumberOfReads::has_part	loop	harmless	For a refusal that Picard does not have, see docs/KNOWN-CONDITIONS.md. It counts the parts by the rule of doWork, writes nothing, and runs only if a file that exists would be refused
+picard/sam/util/pair.rs	JStr::compare_component	loop	harmless	String.compareTo
+picard/sam/util/physical_location.rs	T::getLibraryId	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location.rs	T::getReadGroup	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location.rs	T::getTile	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location.rs	T::getX	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location.rs	T::getY	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location.rs	T::hasLocation	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location.rs	T::setLibraryId	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location.rs	T::setReadGroup	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location.rs	T::setTile	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location.rs	T::setX	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location.rs	T::setY	none	own	A location behind a reference. Must call the method of the object
+picard/sam/util/physical_location_int.rs	PhysicalLocationInt::default	none	own	The initial values of Java's fields
+picard/sam/util/physical_location_int.rs	not_implemented	none	part	PhysicalLocationInt::getReadGroup, PhysicalLocationInt::setReadGroup, PhysicalLocationInt::getLibraryId, PhysicalLocationInt::setLibraryId: their exception
+picard/sam/util/physical_location_short.rs	PhysicalLocationShort::deref	none	own	The object as its Java superclass
+picard/sam/util/physical_location_short.rs	PhysicalLocationShort::deref_mut	none	own	The object as its Java superclass
+picard/sam/util/physical_location_short.rs	PhysicalLocationShort::getLibraryId	none	part	PhysicalLocationInt::getLibraryId, PhysicalLocationInt::getReadGroup, PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setLibraryId, PhysicalLocationInt::setReadGroup, PhysicalLocationInt::setTile: inherited in Java
+picard/sam/util/physical_location_short.rs	PhysicalLocationShort::getReadGroup	none	part	PhysicalLocationInt::getLibraryId, PhysicalLocationInt::getReadGroup, PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setLibraryId, PhysicalLocationInt::setReadGroup, PhysicalLocationInt::setTile: inherited in Java
+picard/sam/util/physical_location_short.rs	PhysicalLocationShort::getTile	none	part	PhysicalLocationInt::getLibraryId, PhysicalLocationInt::getReadGroup, PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setLibraryId, PhysicalLocationInt::setReadGroup, PhysicalLocationInt::setTile: inherited in Java
+picard/sam/util/physical_location_short.rs	PhysicalLocationShort::getX	none	part	PhysicalLocationInt::getLibraryId, PhysicalLocationInt::getReadGroup, PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setLibraryId, PhysicalLocationInt::setReadGroup, PhysicalLocationInt::setTile: inherited in Java
+picard/sam/util/physical_location_short.rs	PhysicalLocationShort::getY	none	part	PhysicalLocationInt::getLibraryId, PhysicalLocationInt::getReadGroup, PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setLibraryId, PhysicalLocationInt::setReadGroup, PhysicalLocationInt::setTile: inherited in Java
+picard/sam/util/physical_location_short.rs	PhysicalLocationShort::setLibraryId	none	part	PhysicalLocationInt::getLibraryId, PhysicalLocationInt::getReadGroup, PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setLibraryId, PhysicalLocationInt::setReadGroup, PhysicalLocationInt::setTile: inherited in Java
+picard/sam/util/physical_location_short.rs	PhysicalLocationShort::setReadGroup	none	part	PhysicalLocationInt::getLibraryId, PhysicalLocationInt::getReadGroup, PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setLibraryId, PhysicalLocationInt::setReadGroup, PhysicalLocationInt::setTile: inherited in Java
+picard/sam/util/physical_location_short.rs	PhysicalLocationShort::setTile	none	part	PhysicalLocationInt::getLibraryId, PhysicalLocationInt::getReadGroup, PhysicalLocationInt::getTile, PhysicalLocationInt::getX, PhysicalLocationInt::getY, PhysicalLocationInt::setLibraryId, PhysicalLocationInt::setReadGroup, PhysicalLocationInt::setTile: inherited in Java
+picard/sam/util/primary_alignment_key.rs	PrimaryAlignmentKey::compareTo	more-loops	harmless	The loop is String.compareTo
+picard/sam/util/read_name_parser.rs	ReadNameParser::default	none	own	The initial values of Java's fields
+picard/sam/util/read_name_parser.rs	ReadNameParser::getLastThreeFields	none	part	ReadNameParser::last_fields: calls it with the bytes of an ASCII name or the UTF-16 units of another
+picard/sam/util/read_name_parser.rs	ReadNameParser::parse_units	loop	part	ReadNameParser::rapidParseInt: all of it, for ASCII bytes and for UTF-16 units
+picard/sam/util/read_name_parser.rs	ReadNameParser::rapidParseInt	short	harmless	Its body is parse_units
+picard/sam/util/read_name_parser.rs	put	none	own	The assignment to an element of an array, with its exception
+picard/sam/util/representative_read_indexer.rs	RepresentativeReadIndexer::default	none	own	The initial values of Java's fields
+picard/sam/util/sam_comparison.rs	Duplicates::new	cache	entry	EQP-SORT-USERS. The OnceLock holds the failure that newFallible reports
+picard/sam/util/sam_comparison.rs	Primary::advance	loop	harmless	Java's iterator without secondary and supplementary records
+picard/sam/util/sam_comparison.rs	Primary::new	library:is_bam thread	entry	EQP-BAM-PROJECTION
+picard/sam/util/sam_comparison.rs	SamComparison::compareSequenceRecord	more-loops	harmless	The loop makes four comparisons in Java's order
+picard/sam/util/sam_comparison.rs	SamComparison::writeReportWithHeaders	more-loops	harmless	The loops add the headers and fill the histogram from a map
+picard/util/adapter_marker.rs	AdapterMarker::fixAlreadySeenReads	retain	harmless	`retain` removes the entry of one key
+picard/util/adapter_marker.rs	AdapterMarker::matches	loop	entry	EQP-ADAPTER-ORDER
+picard/util/adapter_marker.rs	AdapterMarker::tallyFoundAdapter	thread	harmless	The lock stands for Java's AtomicReference
+picard/util/adapter_marker.rs	AdapterMarker::with_length	more-loops thread	harmless	The additional loop is ArrayList.indexOf. The locks stand for Java's AtomicReference and synchronized methods
+picard/util/async_iterator.rs	AsyncIterator::close	more-loops	harmless	Java's reader thread and its ArrayBlockingQueue. The loops wait on a condition
+picard/util/async_iterator.rs	AsyncIterator::new	thread	harmless	Java's reader thread and its ArrayBlockingQueue. The loops wait on a condition
+picard/util/async_iterator.rs	Queue::offer	loop	harmless	Java's reader thread and its ArrayBlockingQueue. The loops wait on a condition
+picard/util/async_iterator.rs	Queue::poll	loop	harmless	Java's reader thread and its ArrayBlockingQueue. The loops wait on a condition
+picard/util/async_iterator.rs	WorkerThread::named	thread	harmless	The interrupt flag of java.lang.Thread, from its documentation
+picard/util/bait_designer.rs	format_integer	loop	harmless	NumberFormat with groups of three digits
+picard/util/basic_input_parser.rs	BasicInputParser::files	fewer-loops	harmless	The loop is in filesToInputStreams, which returns the name with the stream
+picard/util/basic_input_parser.rs	BasicInputParser::filesToInputStreams	more-loops	harmless	The inner loop is the normal form that java.io.File gives a path
+picard/util/basic_input_parser.rs	BasicInputParser::readNextLine	more-loops	harmless	A loop in place of the call of the method by itself
+picard/util/circular_byte_buffer.rs	CircularByteBuffer::new	thread	harmless	The lock and the condition are Java's monitor
+picard/util/clipping_utility.rs	AdapterClasses::differs	blocks loop	entry	EQP-ADAPTER-SEARCH
+picard/util/clipping_utility.rs	ClippingUtility::attemptOneSidedMatch	more-loops	harmless	The loop does for read 1 and then for read 2 what Java writes twice
+picard/util/db_snp_bit_set_util.rs	DbSnpBitSetUtil::loadVcf	more-loops	entry	EQH-SITE-READER. The other loops are Java's for the two iterators
+picard/util/db_snp_bit_set_util.rs	Selection::copy_of	loop	harmless	EnumSet.copyOf
+picard/util/delimited_text_file_with_header_iterator.rs	DelimitedTextFileWithHeaderIterator::new	fewer-loops	harmless	The loop is in LabelMap::new
+picard/util/delimited_text_file_with_header_iterator.rs	LabelMap::new	loop	part	DelimitedTextFileWithHeaderIterator::new: the loop over the columns, where the last of equal labels wins
+picard/util/delimited_text_file_with_header_iterator.rs	parse_integer	loop	harmless	Integer.parseInt, also for decimal digits outside ASCII
+picard/util/fifo_buffer.rs	DebugWorker::run	thread	harmless	Java's endless loop. A message from the end of the command stops it, as the end of the JVM does
+picard/util/fifo_buffer.rs	FifoBuffer::doWork	fewer-loops thread	harmless	Java's threads for input, output and messages. Their loops are in the `run` of each
+picard/util/graph_utils.rs	Coded::compare_to	none	own	Must give the order of the keys in a Java HashMap that gets them in this sequence. Rests on the hash_map model of java-behavior
+picard/util/graph_utils.rs	Coded::equals	none	own	Must give the order of the keys in a Java HashMap that gets them in this sequence. Rests on the hash_map model of java-behavior
+picard/util/graph_utils.rs	Coded::hash_code	none	own	Must give the order of the keys in a Java HashMap that gets them in this sequence. Rests on the hash_map model of java-behavior
+picard/util/graph_utils.rs	Graph::cluster	fewer-loops	harmless	The loops are in cluster_of_each_node. The order is that of Java's HashMap
+picard/util/graph_utils.rs	Graph::cluster_of_each_node	loop	part	Graph::cluster: joins the nodes in Java's order and finds the root of each
+picard/util/graph_utils.rs	Graph::default	none	own	The initial values of Java's fields
+picard/util/graph_utils.rs	Graph::index_of_or_add	none	part	Graph::add_node, Graph::add_edge: indexOf, and the new node with its empty list
+picard/util/graph_utils.rs	JStr::graph_compare	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	JStr::graph_hash	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	K::graph_compare	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	K::graph_hash	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	Option::graph_compare	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	Option::graph_hash	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	Slot::compare_to	none	own	Must give the order of the keys in a Java HashMap that gets them in this sequence. Rests on the hash_map model of java-behavior
+picard/util/graph_utils.rs	Slot::equals	none	own	Must give the order of the keys in a Java HashMap that gets them in this sequence. Rests on the hash_map model of java-behavior
+picard/util/graph_utils.rs	Slot::hash_code	none	own	Must give the order of the keys in a Java HashMap that gets them in this sequence. Rests on the hash_map model of java-behavior
+picard/util/graph_utils.rs	String::graph_compare	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	String::graph_hash	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	coded_order	none	own	Must give the order of the keys in a Java HashMap that gets them in this sequence. Rests on the hash_map model of java-behavior
+picard/util/graph_utils.rs	grouping_order	none	own	Must give the order of the keys in a Java HashMap that gets them in this sequence. Rests on the hash_map model of java-behavior
+picard/util/graph_utils.rs	groups_order	loop	harmless	The order of a HashMap after these insertions, from the model in java-behavior
+picard/util/graph_utils.rs	i32::graph_compare	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	i32::graph_hash	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	map_order	none	own	Must give the order of the keys in a Java HashMap that gets them in this sequence. Rests on the hash_map model of java-behavior
+picard/util/graph_utils.rs	map_order_with_capacity	loop	harmless	The order of a HashMap after these insertions, from the model in java-behavior
+picard/util/graph_utils.rs	objects_order	loop	harmless	The order of a HashMap after these insertions, from the model in java-behavior
+picard/util/graph_utils.rs	order	none	own	Must give the order of the keys in a Java HashMap that gets them in this sequence. Rests on the hash_map model of java-behavior
+picard/util/graph_utils.rs	str::graph_compare	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	str::graph_hash	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	usize::graph_compare	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	usize::graph_hash	none	own	hashCode and compareTo of the Java type of the key. A null key has the hash 0
+picard/util/graph_utils.rs	warn_undetermined_order	none	own	No counterpart. Says on standard error that the order is not known
+picard/util/help/help_constants.rs	HelpConstants::getSuperCategoryMap	cache	harmless	A static that is made at the first use, as in Java
+picard/util/interval_list/interval_list_scatterer.rs	IntervalListScatterer::scatter	more-loops	harmless	The loop is forEachRemaining
+picard/util/interval_list_to_bed.rs	IntervalListToBed::generateOutput	fewer-loops	harmless	The six fields are written directly
+picard/util/interval_list_tools.rs	IntervalListTools::uniqued	short	harmless	The same three calls
+picard/util/iterators.rs	atomic_iterator_of_iterator	thread	harmless	The lock is Java's monitor
+picard/util/lift_over_interval_list.rs	LiftOverIntervalList::doWork	more-loops	harmless	The additional loop checks three files in Java's order
+picard/util/math_util.rs	divide_arrays	fewer-loops	harmless	The check of the lengths and the loop are in `pairwise`
+picard/util/math_util.rs	get_log_from_probability	fewer-loops	harmless	The loop is in get_log_values, which takes log10 of each value
+picard/util/math_util.rs	index_of_best	loop	part	index_of_max, index_of_max_i64, index_of_min, index_of_min_i32, min_i16, min_i8: the loop, where the first of equal values wins
+picard/util/math_util.rs	index_of_max	fewer-loops short	harmless	The loop is in index_of_best
+picard/util/math_util.rs	index_of_max_i64	fewer-loops short	harmless	The loop is in index_of_best
+picard/util/math_util.rs	index_of_min	fewer-loops short	harmless	The loop is in index_of_best
+picard/util/math_util.rs	index_of_min_i32	fewer-loops short	harmless	The loop is in index_of_best
+picard/util/math_util.rs	min_i16	fewer-loops	harmless	The loop is in index_of_best
+picard/util/math_util.rs	min_i8	fewer-loops	harmless	The loop is in index_of_best
+picard/util/math_util.rs	multiply	fewer-loops	harmless	The check of the lengths and the loop are in `pairwise`
+picard/util/math_util.rs	p_normalize_log_probability	short	harmless	The last loop is in `shares`. The sum has the same terms in the same order
+picard/util/math_util.rs	p_normalize_vector	short	harmless	The last loop is in `shares`. The sum has the same terms in the same order
+picard/util/math_util.rs	sum_arrays	fewer-loops	harmless	The check of the lengths and the loop are in `pairwise`
+picard/util/r_executor.rs	RExecutor::executeFromFile	more-loops	harmless	The loop is arraycopy
+picard/util/r_executor.rs	ScriptDirectory::for_command	loop	harmless	The last TMP_DIR holds the script, as java.io.tmpdir does in Java
+picard/util/r_executor.rs	command_failure	loop	harmless	The text of an exception
+picard/util/reflection_util.rs	ReflectionUtil::copyFromBaseClass	fewer-loops	harmless	The loop is in copy_fields
+picard/util/reflection_util.rs	copy_fields	loop	part	ReflectionUtil::copyFromBaseClass: the loop over the fields, class by class because there is no getFields
+picard/util/scatter_intervals_by_ns.rs	ScatterIntervalsByNs::doWork	fewer-loops	harmless	A loop in place of a sequential stream
+picard/util/scatter_intervals_by_ns.rs	ScatterIntervalsByNs::segregateReference	blocks more-loops	entry	EQP-N-RUNS
+picard/util/sequence_dictionary_utils.rs	Bases::hash	more-loops	entry	EQP-DICTIONARY-AHEAD
+picard/util/sequence_dictionary_utils.rs	SamSequenceRecordsIterator::advance	loop	entry	EQP-DICTIONARY-AHEAD
+picard/util/sequence_dictionary_utils.rs	SamSequenceRecordsIterator::makeSequenceRecord	fewer-loops short	entry	EQP-DICTIONARY-AHEAD. Bases::hash makes the bases upper case and computes the MD5
+picard/util/sequence_dictionary_utils.rs	SamSequenceRecordsIterator::new	thread	entry	EQP-DICTIONARY-AHEAD
+picard/util/sequence_dictionary_utils.rs	SamSequenceRecordsIterator::next_hash	loop	entry	EQP-DICTIONARY-AHEAD
+picard/util/sequence_dictionary_utils.rs	StringCodec::decode	more-loops	harmless	readUTF and writeUTF of the Java data streams, from their documentation
+picard/util/sequence_dictionary_utils.rs	StringCodec::encode	more-loops	harmless	readUTF and writeUTF of the Java data streams, from their documentation
+picard/util/tabbed_text_file_with_header_parser.rs	TabbedTextFileWithHeaderParser::file_with_headers	fewer-loops	harmless	The loop is in LabelMap::new
+picard/util/tabbed_text_file_with_header_parser.rs	TabbedTextFileWithHeaderParser::new	fewer-loops	harmless	The loop is in LabelMap::new
+picard/util/thread_pool_executor_util.rs	ThreadPoolExecutorUtil::awaitThreadPoolTermination	fewer-loops short	entry	EQP-FAILED-CONVERSIONS: the jobs have ended before the pool is asked, so there is nothing to wait for
+picard/util/thread_pool_executor_with_exceptions.rs	ThreadPoolExecutorWithExceptions::afterExecute	short	entry	EQP-FAILED-CONVERSIONS: Java's cases for a Future, of which only the one with a failure is left. The caller has the exception already
+picard/util/thread_pool_executor_with_exceptions.rs	ThreadPoolExecutorWithExceptions::new	thread	harmless	The word is for the lock around the last failure
+picard/vcf/accumulate_variant_calling_metrics.rs	calling_metric	loop	harmless	Reads the metrics from a row of a file, which reflection does in Java
+picard/vcf/by_interval_list_variant_context_iterator.rs	ByIntervalListVariantContextIterator::advance	fewer-loops	harmless	Continues the coroutine, which has the loop
+picard/vcf/by_interval_list_variant_context_iterator.rs	ByIntervalListVariantContextIterator::new	more-loops	harmless	The loops of the coroutine are Java's advance and its filtered stream. Between two records it stops where Java returns
+picard/vcf/calling_metric_accumulator.rs	CallingMetricAccumulator::accumulate	fewer-loops	entry	EQP-VCF-SITE-METRICS: a loop in place of a sequential stream
+picard/vcf/calling_metric_accumulator.rs	CallingMetricAccumulator::setup	fewer-loops	harmless	A loop in place of a sequential stream
+picard/vcf/calling_metric_accumulator.rs	CallingResult::merge	fewer-loops	harmless	Loops in place of sequential streams. The groups come in the order of Java's HashMap
+picard/vcf/calling_metric_accumulator.rs	SampleOrder::indices	loop	harmless	The order of the HashSet of getSampleNames, kept as long as the records have the same samples in the same order
+picard/vcf/collect_variant_calling_metrics.rs	VariantCallingDetailMetrics::foldInto	loop	harmless	The static foldInto of the Java class: a merge for each
+picard/vcf/collect_variant_calling_metrics.rs	write_metrics	loop	harmless	Copies the headers of getMetricsFile, adds the rows and writes
+picard/vcf/filter/filter_applying_variant_iterator.rs	FilterApplyingVariantIterator::filter_genotypes	loop	part	FilterApplyingVariantIterator::next: both loops over the genotypes in one. The list of changed genotypes begins with the first one that changes
+picard/vcf/filter/filter_applying_variant_iterator.rs	FilterApplyingVariantIterator::filter_plain	loop	entry	EQP-PLAIN-CALLS: the filters see one genotype without values
+picard/vcf/fix_vcf_header.rs	FixVcfHeader::doWork	fewer-loops	harmless	The first pass is in discover, the second in copy_records. The loops over the lines of HEADER are streams in Java
+picard/vcf/fix_vcf_header.rs	discover	library:attribute_order library:filter_order library:info_order loop	entry	EQH-INFO-ORDER. The library gives the orders of Java's set of filters and map of attributes, too, for the messages. The branch of FixVcfHeader::doWork without HEADER. The order of new lines is not that of Java's maps, but only contig lines have an order that can be seen
+picard/vcf/fix_vcf_header.rs	unknown	retain	part	FixVcfHeader::doWork: the conditions in the loops over the ids of a record. It leaves out those that the header has or that have been added
+picard/vcf/ga4_gh_scheme.rs	GA4GHScheme::initiateScheme	more-loops	harmless	A table in place of seventeen calls of addRow, in the same order
+picard/vcf/ga4_gh_scheme_with_missing_as_hom_ref.rs	GA4GHSchemeWithMissingAsHomRef::initiateScheme	more-loops	harmless	A table in place of seventeen calls of addRow, in the same order
+picard/vcf/gather_vcfs.rs	add_comments	loop	part	GatherVcfs::doWork: a loop over COMMENT and one over INPUT
+picard/vcf/gather_vcfs.rs	unroll_vcf_paths	loop	part	GatherVcfs::doWork: a loop over COMMENT and one over INPUT
+picard/vcf/genotype_concordance.rs	GenotypeConcordance::classifyVariantsWithCounters	short	entry	EQP-VCF-STATES: the body is in count_states and classify
+picard/vcf/genotype_concordance.rs	GenotypeConcordance::customCommandLineValidation	more-loops	harmless	The loop does the check for TRUTH and then for CALL
+picard/vcf/genotype_concordance.rs	GenotypeConcordance::determineState	short	entry	EQP-VCF-STATES: the body is in count_states and classify
+picard/vcf/genotype_concordance.rs	GenotypeConcordance::doWork	more-loops	entry	EQP-VCF-STATES: Four loops do for SNPs and then for indels what Java writes twice. The last one prints the counts of the types that were not classified in the order of the HashMap of Java
+picard/vcf/genotype_concordance.rs	GenotypeConcordance::metrics	loop	harmless	Copies the headers of getMetricsFile
+picard/vcf/genotype_concordance.rs	GenotypeConcordance::normalizeAlleles	more-loops	harmless	Both sides are read by one function. The swap has the effect of remove(2), remove(1) and two calls of smartAdd on three different alleles
+picard/vcf/genotype_concordance.rs	GenotypeConcordance::writeVcfTuple	more-loops	entry	EQP-VCF-STATES: The loop is addAll of a LinkedHashSet and the removal of NO_CALL
+picard/vcf/genotype_concordance_scheme.rs	GenotypeConcordanceScheme::addRow	fewer-loops	harmless	The row is stored whole. The check of its length is that of the array type
+picard/vcf/liftover_vcf.rs	LiftoverVcf::doWork	fewer-loops	harmless	The headers are made in Outputs::open, the last lines of the log in Outputs::report, and the sorted output is written in write_sorted
+picard/vcf/liftover_vcf.rs	LiftoverVcf::makeReferenceArgumentCollection	short	harmless	An anonymous class with one getter
+picard/vcf/liftover_vcf.rs	Outputs::report	loop	part	LiftoverVcf::doWork: the lines of the log between the two passes
+picard/vcf/liftover_vcf.rs	rejected	loop	part	LiftoverVcf::doWork: the header lines for the rejected records
+picard/vcf/liftover_vcf.rs	write_sorted	loop	part	LiftoverVcf::doWork: its last loop
+picard/vcf/make_sites_only_vcf.rs	MakeSitesOnlyVcf::doWork	more-loops retain unstable	harmless	A sort with `dedup` is Java's TreeSet. Equal strings cannot be told apart. One of the two loops runs. That for text writes the same records by EQH-VCF-COPY of RuHTSJDK
+picard/vcf/mendelian_violations/find_mendelian_violations.rs	FindMendelianViolations::customCommandLineValidation	more-loops	harmless	retainAll on a HashSet, printed in its order
+picard/vcf/mendelian_violations/find_mendelian_violations.rs	FindMendelianViolations::doWork	cache	harmless	The OnceCell is the lazy header, pedigree and intervals of Java
+picard/vcf/mendelian_violations/find_mendelian_violations.rs	FindMendelianViolations::ordered_values	loop	harmless	retainAll on a HashSet, printed in its order
+picard/vcf/mendelian_violations/find_mendelian_violations.rs	FindMendelianViolations::parseIntervalLists	more-loops	harmless	The additional loop is the rule of String.split for empty fields at the end. The order of the set cannot be seen
+picard/vcf/mendelian_violations/find_mendelian_violations.rs	FindMendelianViolations::writeAllViolations	more-loops	harmless	The map keeps the first of the violations at one position, as Java's TreeSet does. The other loop adds four header lines
+picard/vcf/mendelian_violations/mendelian_violation_detector.rs	DetectorResult::mergeViolations	fewer-loops	harmless	The inner loop is in MendelianViolationsByFamily::append
+picard/vcf/mendelian_violations/mendelian_violation_metrics.rs	MendelianViolationMetrics::merge	loop	harmless	MergeableMetricBase.merge for the fields of this class
+picard/vcf/mendelian_violations/mendelian_violations_by_family.rs	MendelianViolationsByFamily::append	loop	part	DetectorResult::mergeViolations: the loop over the families, in the order of the map
+picard/vcf/processor/util/predicate_filter_decorating_closable_iterator.rs	PredicateFilterDecoratingClosableIterator::hasNext	more-loops	harmless	One loop asks the predicates in their order, as the nested iterators do. A record is read only when hasNext needs one
+picard/vcf/processor/util/predicate_filter_decorating_closable_iterator.rs	PredicateFilterDecoratingClosableIterator::new	fewer-loops	harmless	One loop asks the predicates in their order, as the nested iterators do. A record is read only when hasNext needs one
+picard/vcf/processor/variant_accumulator_executor.rs	MultiThreadedChunkBased::awaitCompletion	more-loops	entry	EQP-VCF-CHUNKS: the loop over the jobs is awaitTermination
+picard/vcf/processor/variant_accumulator_executor.rs	MultiThreadedChunkBased::start	more-loops thread	entry	EQP-VCF-CHUNKS
+picard/vcf/processor/variant_accumulator_executor.rs	MultiThreadedChunkBased::with_generator	thread	harmless	The constructor in Java's order. The segments come from one iterator that all workers share, as in Java
+picard/vcf/processor/variant_iterator_producer.rs	Readers::close	loop	part	Threadsafe::close: the loop over the readers, for the readers of one worker
+picard/vcf/processor/variant_iterator_producer.rs	Regions::insert	search	entry	EQP-VARIANT-SEGMENTS
+picard/vcf/processor/variant_iterator_producer.rs	Regions::overlapping	search	entry	EQP-VARIANT-SEGMENTS
+picard/vcf/processor/variant_iterator_producer.rs	Threadsafe::close	fewer-loops	harmless	Each worker closes its own readers. Here only the first failure to do so is thrown
+picard/vcf/processor/variant_iterator_producer.rs	Threadsafe::withIntervals	more-loops	entry	EQP-VARIANT-SEGMENTS
+picard/vcf/processor/variant_iterator_producer.rs	VariantIteratorProducer::byHundredMegabaseChunks	fewer-loops	harmless	Calls the method for paths after turning files into paths
+picard/vcf/processor/variant_iterator_producer.rs	VariantIteratorProducer::byHundredMegabaseChunksWithOnTheFlyFilteringByInterval	fewer-loops	harmless	Calls the method for paths after turning files into paths
+picard/vcf/processor/variant_iterator_producer.rs	decode_query_error	loop	harmless	Makes the text of Java's exception. It does not change what is read
+picard/vcf/processor/variant_iterator_producer.rs	query_uri	loop	harmless	File.toURI and Path.toUri, from their documentation
+picard/vcf/processor/vcf_file_segment_generator.rs	SubdivisionIterator::next	short	harmless	A struct in place of an anonymous class with four getters
+picard/vcf/processor/vcf_file_segment_generator.rs	VcfFileSegmentGenerator::excludingNonOverlaps	fewer-loops	harmless	The filter is applied in forVcf
+picard/vcf/processor/vcf_file_segment_generator.rs	VcfFileSegmentSubdivider::iterator	short	harmless	A struct in place of an anonymous class with four getters
+picard/vcf/processor/vcf_file_segment_generator.rs	WidthLimitingDecorator::forVcf	blocks	harmless	The word is a name. Where Java's subdivision does not end, this fails
+picard/vcf/processor/vcf_path_segment_generator.rs	SubdivisionIterator::next	short	harmless	A struct in place of an anonymous class with four getters
+picard/vcf/processor/vcf_path_segment_generator.rs	VcfPathSegmentGenerator::excludingNonOverlaps	fewer-loops	harmless	The filter is applied in forVcf
+picard/vcf/processor/vcf_path_segment_generator.rs	VcfPathSegmentSubdivider::iterator	short	harmless	A struct in place of an anonymous class with four getters
+picard/vcf/processor/vcf_path_segment_generator.rs	WidthLimitingDecorator::forVcf	blocks	harmless	The word is a name. Where Java's subdivision does not end, this fails
+picard/vcf/sort_vcf.rs	SortVcf::sortInputs	library:sort_runs_by_key	entry	EQP-SORT-USERS. The collection is made in Sorter::new. `sort_runs_by_key` sorts a run by contig index and position in one number, which is the order of the comparator; a run with an unknown contig or a negative position takes the comparator itself
+picard/vcf/sort_vcf.rs	Sorter::new	loop thread	entry	EQP-SORT-USERS. The loop makes the directories for temporary files. The lock keeps the error of the comparator, which `checked_order` can call from several threads. All its errors have the same text
+picard/vcf/update_vcf_sequence_dictionary.rs	UpdateVcfSequenceDictionary::doWork	fewer-loops	harmless	The loop is in copy_records
+picard/vcf/vcf_format_converter.rs	VcfFormatConverter::doWork	fewer-loops	harmless	The loop is in copy_records
+picard/vcf/vcf_format_converter.rs	copy_records	loop	part	VcfFormatConverter::doWork, UpdateVcfSequenceDictionary::doWork, FixVcfHeader::doWork: the loop from the reader to the writer
+picard/vcf/vcf_to_interval_list.rs	VcfToIntervalList::doWork	fewer-loops	harmless	The loop is in write_merged
+picard/vcf/vcf_to_interval_list.rs	write_merged	loop	part	VcfToIntervalList::doWork: the loop over the merged intervals. A failure of the reader ends it before the open group is written
+picard/vcf/vcf_utils.rs	PlainCalls::of	blocks	entry	EQP-PLAIN-CALLS: `as_chunks` cuts the text into genotypes of four bytes
+picard/vcf/vcf_utils.rs	PlainCalls::with_filter	loop	entry	EQP-PLAIN-CALLS: writes the text of each genotype and its filter

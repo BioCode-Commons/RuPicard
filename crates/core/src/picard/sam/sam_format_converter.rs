@@ -1,9 +1,11 @@
-use crate::helpers::hts_records::{self as hts, AlignmentIo};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program};
+use crate::helpers::{
+    exceptions,
+    hts_records::AlignmentIo,
+    progress::{RecordForms, progress_logger},
+};
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::SamReader;
 use ruhtsjdk::htsjdk::samtools::SortOrder;
-use rupicard_boundary::channel::{Fault, Transport};
-const CLASS: &str = "picard.sam.SamFormatConverter";
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SamFormatConverter;
 
@@ -18,7 +20,7 @@ impl SamFormatConverter {
         io: &AlignmentIo,
         create_index: bool,
     ) -> NativeResult<()> {
-        io.check_conversion(input, output)?;
+        io.check(input, output)?;
         let mut reader = io.reader(input)?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
         let mut writer = io.writer(header, true, output)?;
@@ -29,23 +31,18 @@ impl SamFormatConverter {
                 .getSortOrder()
                 != SortOrder::coordinate
         {
-            return Err("Can't CREATE_INDEX unless sort order is coordinate".into());
+            return Err(exceptions::error(
+                "picard.PicardException",
+                "Can't CREATE_INDEX unless sort order is coordinate",
+            )
+            .into());
         }
+        let mut progress = progress_logger("SamFormatConverter", 1_000_000, "Processed", "records");
         for record in reader.iterator()? {
-            writer.addAlignment(record?)?;
+            progress.addAndRecord(record?, |r| writer.addAlignment(r))?;
         }
         let _ = reader.close();
         writer.close()?;
         Ok(())
-    }
-}
-impl<T: Transport> Program<T> for SamFormatConverter {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let (input, output) = hts::paths(clp, CLASS)?;
-        let io = AlignmentIo::from_clp(clp)?;
-
-        Self::doWork(&input, &output, &io)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
     }
 }

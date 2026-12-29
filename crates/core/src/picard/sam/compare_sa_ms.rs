@@ -5,8 +5,9 @@ use super::util::{
     sam_comparison::SamComparison,
     sam_comparison_argument_collection::SAMComparisonArgumentCollection,
 };
+use crate::helpers::exceptions::{self, caused, error, raised};
 use ruhtsjdk::htsjdk::samtools::{
-    FactorySamReader, SamReader, SamReaderError, SamReaderFactory, SamReaderFactoryError,
+    FactorySamReader, SamReader, SamReaderError, SamReaderFactory,
     metrics::{Header, MetricsFile},
 };
 use rupicard_jdk::java::{
@@ -14,84 +15,17 @@ use rupicard_jdk::java::{
     lang::{j_str::JStr, throwable::ThrowableRef},
 };
 use std::{
-    io::{self, Write},
+    io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 type Checked<T> = Result<T, ThrowableRef>;
 const NPE: &str = "java.lang.NullPointerException";
 const RUNTIME_IO: &str = "htsjdk.samtools.util.RuntimeIOException";
 
-fn fail(class: &'static str, msg: impl Into<JStr>) -> ThrowableRef {
-    ThrowableRef::message(class, Some(Arc::new(msg.into())))
-}
-fn caused(class: &'static str, msg: &str, cause: ThrowableRef) -> ThrowableRef {
-    ThrowableRef::with_cause(class, Some(Arc::new(JStr::from(msg))), Some(cause))
-}
 fn full(file: &Path) -> Checked<String> {
-    absolute(file).map_err(|e| fail("java.io.IOException", e.to_string()))
+    absolute(file).map_err(|e| raised("java.io.IOException", e.to_string()))
 }
-fn reference_error(path: Option<&Path>, e: SamReaderFactoryError) -> ThrowableRef {
-    // The Rust factory wraps unsupported extensions in SAMException and
-    // preserves the native IO error for an unreadable FASTA.
-    if let SamReaderFactoryError::Reader(SamReaderError::Indexing(cause)) = &e {
-        if let Some(message) = cause.getMessage()
-            && message.starts_with("File is not a supported reference file type: ")
-        {
-            return fail("java.lang.IllegalArgumentException", message);
-        }
-        if let Some(path) = path
-            && let Some(io) = cause.getCause().and_then(|v| v.downcast_ref::<io::Error>())
-            && let Some(name) = path.to_str()
-        {
-            let class = match io.kind() {
-                io::ErrorKind::NotFound => Some("java.nio.file.NoSuchFileException"),
-                io::ErrorKind::PermissionDenied => Some("java.nio.file.AccessDeniedException"),
-                _ => None,
-            };
-            if let Some(class) = class {
-                return caused(
-                    "htsjdk.samtools.SAMException",
-                    &format!("Error opening file: {name}"),
-                    fail(class, name),
-                );
-            }
-        }
-    }
-    ThrowableRef::message(
-        e.className(),
-        e.getMessage().map(|s| Arc::new(JStr::from(s))),
-    )
-}
-fn opening(path: &Path, e: SamReaderFactoryError) -> ThrowableRef {
-    // The JDK FileInputStream constructor reports these failures as
-    // FileNotFoundException even when the file is a directory.
-    if let SamReaderFactoryError::Reader(SamReaderError::Io(io)) = &e
-        && matches!(
-            io.kind(),
-            io::ErrorKind::NotFound
-                | io::ErrorKind::PermissionDenied
-                | io::ErrorKind::IsADirectory
-                | io::ErrorKind::NotADirectory
-        )
-    {
-        let message = io.to_string();
-        let reason = message.split(" (os error ").next().unwrap_or(&message);
-        let msg = format!("{} ({reason})", path.display());
-        let cause = fail("java.io.FileNotFoundException", msg.as_str());
-        return caused(
-            RUNTIME_IO,
-            &format!("java.io.FileNotFoundException: {msg}"),
-            cause,
-        );
-    }
-    ThrowableRef::message(
-        e.className(),
-        e.getMessage().map(|s| Arc::new(JStr::from(s))),
-    )
-}
-
 pub struct CompareSAMs {
     pub SAM_FILES: Option<Vec<Option<PathBuf>>>,
     pub OUTPUT: Option<PathBuf>,
@@ -115,13 +49,13 @@ impl CompareSAMs {
         PathBuf::from(file_name(raw))
     }
     pub fn doWork(&self) -> Checked<i32> {
-        self.with_output(&mut io::stdout().lock())
+        self.with_output(&mut crate::helpers::lifecycle::system_out())
     }
     fn with_output(&self, out: &mut impl Write) -> Checked<i32> {
         let mut factory = SamReaderFactory::makeDefault();
         factory
             .referenceSequenceNullable(self.REFERENCE_SEQUENCE.as_deref())
-            .map_err(|e| reference_error(self.REFERENCE_SEQUENCE.as_deref(), e))?;
+            .map_err(|e| exceptions::of(&e))?;
         let work = self.with_reader(&factory, 0, |left, a| {
             self.with_reader(&factory, 1, |right, b| {
                 let comparison = SamComparison::try_with_output(
@@ -156,8 +90,8 @@ impl CompareSAMs {
             })
         });
         match work {
-            Err(e) if e.class() == "java.io.IOException" => {
-                Err(caused(RUNTIME_IO, "Error opening file", e))
+            Err(e) if exceptions::is_subclass(e.class(), "java.io.IOException") => {
+                Err(caused(error(RUNTIME_IO, "Error opening file"), e))
             }
             other => other,
         }
@@ -171,7 +105,7 @@ impl CompareSAMs {
         work: impl FnOnce(&mut FactorySamReader<'static>, &Path) -> Checked<i32>,
     ) -> Checked<i32> {
         let files = self.SAM_FILES.as_deref().ok_or_else(|| {
-            fail(
+            raised(
                 NPE,
                 r#"Cannot invoke "java.util.List.get(int)" because "this.SAM_FILES" is null"#,
             )
@@ -179,26 +113,23 @@ impl CompareSAMs {
         let path = files
             .get(index)
             .ok_or_else(|| {
-                fail(
+                raised(
                     "java.lang.IndexOutOfBoundsException",
                     format!("Index {index} out of bounds for length {}", files.len()),
                 )
             })?
             .as_deref()
             .ok_or_else(|| {
-                fail(
+                raised(
                     NPE,
                     r#"Cannot invoke "java.nio.file.Path.getFileName()" because "samPath" is null"#,
                 )
             })?;
-        let mut reader = factory.open(path).map_err(|e| opening(path, e))?;
+        let mut reader = factory.open(path).map_err(|e| exceptions::of(&e))?;
         let result = work(&mut reader, path);
         let closed = reader.close().map_err(|e| match e {
-            SamReaderError::Io(io) => fail("java.io.IOException", io.to_string()),
-            _ => ThrowableRef::message(
-                e.className(),
-                e.getMessage().map(|s| Arc::new(JStr::from(s))),
-            ),
+            SamReaderError::Io(io) => raised("java.io.IOException", io.to_string()),
+            _ => exceptions::of(&e),
         });
         let code = result?;
         closed?;
@@ -227,6 +158,37 @@ mod tests {
         cmd.SAM_FILES = Some(vec![None]);
         assert_eq!(cmd.doWork().unwrap_err().class(), NPE);
         assert_eq!(CompareSAMs::file("a//b/"), PathBuf::from("a/b"));
+    }
+    /// Observed with Picard: the exception for either file has a second one as its cause.
+    #[test]
+    fn a_file_that_ends_too_early_fails_with_a_cause() {
+        let root = std::env::temp_dir().join(format!("compare-cause-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let read = format!(
+            "r\t0\tc\t1\t60\t100M\t*\t0\t0\t{}\t{}\n",
+            "A".repeat(100),
+            "I".repeat(100)
+        );
+        let text = format!(
+            "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:c\tLN:1000\n{}",
+            read.repeat(4000)
+        );
+        let (whole, cut) = (root.join("whole.sam"), root.join("cut.sam.gz"));
+        std::fs::write(&whole, &text).unwrap();
+        std::fs::write(&cut, exceptions::tests::gzip_without_end(&text)).unwrap();
+        for files in [[&whole, &cut], [&cut, &whole]] {
+            let command = CompareSAMs {
+                SAM_FILES: Some(files.map(|file| Some(file.clone())).to_vec()),
+                ..Default::default()
+            };
+            let error = command.with_output(&mut Vec::new()).unwrap_err();
+            assert_eq!(error.class(), "htsjdk.samtools.util.RuntimeIOException");
+            assert_eq!(
+                error.getCause().unwrap().toString().to_string(),
+                "java.io.EOFException: Unexpected end of ZLIB input stream"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn opens_both_then_writes_before_printing() {

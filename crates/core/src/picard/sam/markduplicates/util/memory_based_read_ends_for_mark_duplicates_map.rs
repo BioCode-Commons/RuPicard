@@ -1,7 +1,9 @@
 //! Port of `picard/sam/markduplicates/util/MemoryBasedReadEndsForMarkDuplicatesMap.java` (owner: T15).
 
 use super::read_ends_for_mark_duplicates_map::ReadEndsForMarkDuplicatesMap;
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions;
+use crate::helpers::exceptions::Outcome;
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::collections::HashMap;
 
 /// Query-name input keeps all unmatched ends in memory. Empty sequence maps
@@ -20,22 +22,21 @@ impl<V> Default for MemoryBasedReadEndsForMarkDuplicatesMap<V> {
 
 impl<V> MemoryBasedReadEndsForMarkDuplicatesMap<V> {
     fn sequence_index(&self, index: i32) -> JResult<usize> {
-        usize::try_from(index).map_err(|_| JavaException {
-            class: "java.lang.IndexOutOfBoundsException",
-            message: Some(
+        usize::try_from(index).map_err(|_| {
+            exceptions::error(
+                "java.lang.IndexOutOfBoundsException",
                 format!(
                     "Index {index} out of bounds for length {}",
                     self.map_per_sequence.len()
-                )
-                .into(),
-            ),
+                ),
+            )
         })
     }
 }
 
 #[allow(non_snake_case)]
 impl<V> ReadEndsForMarkDuplicatesMap<V> for MemoryBasedReadEndsForMarkDuplicatesMap<V> {
-    fn remove(&mut self, mate_sequence_index: i32, key: &str) -> JResult<Option<V>> {
+    fn remove(&mut self, mate_sequence_index: i32, key: &str) -> Outcome<Option<V>> {
         let index = self.sequence_index(mate_sequence_index)?;
         Ok(self
             .map_per_sequence
@@ -43,7 +44,7 @@ impl<V> ReadEndsForMarkDuplicatesMap<V> for MemoryBasedReadEndsForMarkDuplicates
             .and_then(|map| map.remove(key)))
     }
 
-    fn put(&mut self, mate_sequence_index: i32, key: String, read_ends: V) -> JResult<()> {
+    fn put(&mut self, mate_sequence_index: i32, key: String, read_ends: V) -> Outcome<()> {
         let index = self.sequence_index(mate_sequence_index)?;
         if index >= self.map_per_sequence.len() {
             self.map_per_sequence.resize_with(index + 1, HashMap::new);
@@ -93,7 +94,7 @@ mod tests {
             "java.lang.IndexOutOfBoundsException: Index -1 out of bounds for length 0"
         );
         map.put(6, String::new(), 17).unwrap();
-        assert_eq!(map.remove(6, ""), Ok(Some(17)));
+        assert_eq!(map.remove(6, "").unwrap(), Some(17));
         assert_eq!(
             map.put(i32::MIN, String::new(), 88)
                 .unwrap_err()

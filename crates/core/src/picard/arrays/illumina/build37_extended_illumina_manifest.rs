@@ -14,9 +14,10 @@ pub(in crate::picard::arrays) const VERSION: &str = "CreateExtendedIlluminaManif
 
 use super::{
     build37_extended_illumina_manifest_record::Build37ExtendedIlluminaManifestRecord,
-    illumina_manifest::{IlluminaManifest, Parser, borrow_parser, parser_error},
+    illumina_manifest::{IlluminaManifest, Parser, borrow_parser},
     illumina_manifest_record::ColumnMap,
 };
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use std::{
     ops::{Deref, DerefMut},
@@ -67,7 +68,15 @@ impl Build37ExtendedIlluminaManifest {
         let mut version = Some("?");
         for row in self.getHeaderContents() {
             if row[0].as_deref() == Some(VERSION) {
-                version=row.get(1).ok_or("java.lang.ArrayIndexOutOfBoundsException: Index 1 out of bounds for length 1")?.as_deref();
+                version = row
+                    .get(1)
+                    .ok_or_else(|| {
+                        exceptions::error(
+                            "java.lang.ArrayIndexOutOfBoundsException",
+                            "Index 1 out of bounds for length 1",
+                        )
+                    })?
+                    .as_deref();
             }
         }
         Ok(version)
@@ -81,21 +90,16 @@ pub struct ExtendedManifestIterator {
 }
 impl ExtendedManifestIterator {
     pub fn hasNext(&mut self) -> NativeResult<bool> {
-        Ok(self.count < self.assays
-            && borrow_parser(&self.parser)
-                .has_next()
-                .map_err(parser_error)?)
+        Ok(self.count < self.assays && borrow_parser(&self.parser).has_next()?)
     }
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> NativeResult<Build37ExtendedIlluminaManifestRecord> {
         let index = self.count;
         self.count = self.count.wrapping_add(1);
-        let line = borrow_parser(&self.parser)
-            .next_fields()
-            .map_err(parser_error)?;
+        let line = borrow_parser(&self.parser).next_fields()?;
         Build37ExtendedIlluminaManifestRecord::new(&self.lookup, line, index)
     }
     pub fn remove(&self) -> NativeResult<()> {
-        Err("java.lang.UnsupportedOperationException".into())
+        Err(exceptions::without_message("java.lang.UnsupportedOperationException").into())
     }
 }

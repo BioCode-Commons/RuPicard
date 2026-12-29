@@ -1,9 +1,9 @@
 //! Port of picard/fingerprint/HaplotypeProbabilitiesFromGenotype.java (owner: U-FP).
 #![allow(non_snake_case)]
 use super::haplotype_probabilities::{
-    Base, Genotype, HaplotypeProbabilities, SharedBlock, SharedTriple, equal_blocks, illegal_arg,
-    null_arg,
+    Base, Genotype, HaplotypeProbabilities, SharedBlock, SharedTriple, equal_blocks,
 };
+use crate::helpers::exceptions::{illegal_argument, null};
 use crate::picard::fingerprint::snp::NativeSnp;
 use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::{any::Any, cell::RefCell, rc::Rc};
@@ -20,7 +20,7 @@ impl HaplotypeProbabilitiesFromGenotype {
     }
     pub fn copy_of(other: Option<&Self>) -> JResult<Self> {
         let other =
-            other.ok_or_else(|| null_arg(r#"Cannot read field "snp" because "other" is null"#))?;
+            other.ok_or_else(|| null(r#"Cannot read field "snp" because "other" is null"#))?;
         Ok(other.deepCopy())
     }
     pub fn new(
@@ -44,9 +44,9 @@ impl HaplotypeProbabilitiesFromGenotype {
     }
     pub fn merge(&self, other: Option<&dyn HaplotypeProbabilities>) -> JResult<&Self> {
         let lhs = self.getHaplotype();
-        let other=other.ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "other" is null"#))?;
+        let other=other.ok_or_else(||null(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "other" is null"#))?;
         let rhs = other.getHaplotype();
-        let lhs=lhs.ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.equals(Object)" because the return value of "picard.fingerprint.HaplotypeProbabilitiesFromGenotype.getHaplotype()" is null"#))?;
+        let lhs=lhs.ok_or_else(||null(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.equals(Object)" because the return value of "picard.fingerprint.HaplotypeProbabilitiesFromGenotype.getHaplotype()" is null"#))?;
         if !equal_blocks(&lhs, rhs.as_ref())? {
             let mut message =
                 JStr::from("Mismatched haplotypes in call to HaplotypeProbabilities.merge(): ");
@@ -57,10 +57,10 @@ impl HaplotypeProbabilitiesFromGenotype {
             } else {
                 message.push_str("null");
             }
-            return Err(illegal_arg(message));
+            return Err(illegal_argument(message));
         }
         if !(other as &dyn Any).is::<Self>() {
-            return Err(illegal_arg(
+            return Err(illegal_argument(
                 "Can only merge HaplotypeProbabilities of same class.",
             ));
         }
@@ -93,6 +93,18 @@ impl HaplotypeProbabilities for GenotypeModel {
     }
     fn deepCopy(&self) -> JResult<Box<dyn HaplotypeProbabilities>> {
         Ok(Box::new(Self::deepCopy(self)))
+    }
+}
+#[cfg(test)]
+impl HaplotypeProbabilitiesFromGenotype {
+    /// All fields but the block
+    pub(super) fn state(&self) -> String {
+        let Self {
+            inner: _,
+            snp,
+            likelihoods,
+        } = self;
+        format!("{snp:?} {likelihoods:?}")
     }
 }
 #[cfg(test)]

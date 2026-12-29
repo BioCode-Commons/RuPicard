@@ -1,74 +1,56 @@
 //! Port of picard/illumina/parser/PerTileParser.java.
 #![allow(non_snake_case)]
 
-use super::{cycle_illumina_file_map::FileMapRef, illumina_data::IlluminaData};
-pub use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use super::{illumina_data::IlluminaData, illumina_file_map::IlluminaFileMap};
+use crate::helpers::exceptions::{self, Outcome, error, null};
+use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{collections::BTreeSet, ops::Bound, path::Path};
 
 pub trait TileIterator {
     type Data: IlluminaData;
     fn close(&mut self);
-    fn hasNext(&mut self) -> JResult<bool>;
-    fn next(&mut self) -> JResult<Self::Data>;
-    fn remove(&self) -> JResult<()>;
+    fn hasNext(&mut self) -> Outcome<bool>;
+    fn next(&mut self) -> Outcome<Self::Data>;
+    fn remove(&self) -> Outcome;
 }
 
-type Factory<I> = dyn Fn(Option<&Path>) -> JResult<I>;
+type Factory<I> = dyn Fn(Option<&Path>) -> Outcome<I>;
 
 pub struct PerTileParser<I: TileIterator> {
-    tileToFiles: FileMapRef,
+    tileToFiles: IlluminaFileMap,
     currentIterator: Option<I>,
     nextTile: Option<i32>,
     currentTile: Option<i32>,
     factory: Box<Factory<I>>,
 }
 
-fn error(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
-}
-
-pub(super) fn null(message: &str) -> JavaException {
-    error("java.lang.NullPointerException", message)
-}
-
 pub(super) fn unsupported() -> JavaException {
-    JavaException {
-        class: "java.lang.UnsupportedOperationException",
-        message: None,
-    }
+    exceptions::without_message("java.lang.UnsupportedOperationException")
 }
 
 fn exhausted() -> JavaException {
-    JavaException {
-        class: "java.util.NoSuchElementException",
-        message: None,
-    }
+    exceptions::without_message("java.util.NoSuchElementException")
 }
 
-fn keys(map: &FileMapRef) -> String {
-    map.borrow()
-        .keys()
+fn keys(map: &IlluminaFileMap) -> String {
+    map.keys()
         .map(|k| k.to_string())
         .collect::<Vec<_>>()
         .join(",")
 }
 
 impl<I: TileIterator> PerTileParser<I> {
-    pub fn makeTileIterator(&self, file: Option<&Path>) -> JResult<I> {
+    pub fn makeTileIterator(&self, file: Option<&Path>) -> Outcome<I> {
         (self.factory)(file)
     }
 
     pub fn new(
-        tilesToFiles: Option<FileMapRef>,
-        factory: impl Fn(Option<&Path>) -> JResult<I> + 'static,
-    ) -> JResult<Self> {
-        let map=tilesToFiles.ok_or_else(|| null(r#"Cannot invoke "picard.illumina.parser.IlluminaFileMap.firstKey()" because "tilesToFiles" is null"#))?;
-        let first = **map.borrow().keys().next().ok_or_else(exhausted)?;
+        tilesToFiles: IlluminaFileMap,
+        factory: impl Fn(Option<&Path>) -> Outcome<I> + 'static,
+    ) -> Outcome<Self> {
+        let first = **tilesToFiles.keys().next().ok_or_else(exhausted)?;
         Ok(Self {
-            tileToFiles: map,
+            tileToFiles: tilesToFiles,
             currentIterator: None,
             nextTile: Some(first),
             currentTile: None,
@@ -77,22 +59,22 @@ impl<I: TileIterator> PerTileParser<I> {
     }
 
     pub fn starting_at(
-        tilesToFiles: Option<FileMapRef>,
+        tilesToFiles: IlluminaFileMap,
         nextTile: i32,
-        factory: impl Fn(Option<&Path>) -> JResult<I> + 'static,
-    ) -> JResult<Self> {
-        let map=tilesToFiles.ok_or_else(||null(r#"Cannot invoke "picard.illumina.parser.IlluminaFileMap.containsKey(Object)" because "tilesToFiles" is null"#))?;
-        if !map.borrow().contains_key(&nextTile) {
+        factory: impl Fn(Option<&Path>) -> Outcome<I> + 'static,
+    ) -> Outcome<Self> {
+        if !tilesToFiles.contains_key(&nextTile) {
             return Err(error(
                 "java.lang.IllegalArgumentException",
                 format!(
                     "NextTile ({nextTile}) is not contained by tilesToFiles ({}",
-                    keys(&map)
+                    keys(&tilesToFiles)
                 ),
-            ));
+            )
+            .into());
         }
         Ok(Self {
-            tileToFiles: map,
+            tileToFiles: tilesToFiles,
             currentIterator: None,
             nextTile: Some(nextTile),
             currentTile: None,
@@ -100,13 +82,13 @@ impl<I: TileIterator> PerTileParser<I> {
         })
     }
 
-    pub fn getTileOfNextCluster(&mut self) -> JResult<i32> {
+    pub fn getTileOfNextCluster(&mut self) -> Outcome<i32> {
         self.maybeAdvance()?;
-        self.currentTile.ok_or_else(exhausted)
+        Ok(self.currentTile.ok_or_else(exhausted)?)
     }
 
     #[doc(hidden)]
-    pub fn advanceTile(&mut self) -> JResult<()> {
+    pub fn advanceTile(&mut self) -> Outcome {
         let tile = self.nextTile.ok_or_else(|| {
             error(
                 "java.util.NoSuchElementException",
@@ -114,46 +96,46 @@ impl<I: TileIterator> PerTileParser<I> {
             )
         })?;
         self.close();
-        let file = self.tileToFiles.borrow().get(&tile).cloned().flatten();
+        let file = self.tileToFiles.get(&tile).cloned().flatten();
         // A failed open leaves the preceding, already closed iterator installed.
         let iterator = self.makeTileIterator(file.as_deref().map(|p| p.as_path()))?;
         self.currentIterator = Some(iterator);
         self.currentTile = Some(tile);
         self.nextTile = self
             .tileToFiles
-            .borrow()
             .range::<i32, _>((Bound::Excluded(tile), Bound::Unbounded))
             .next()
             .map(|(key, _)| **key);
         Ok(())
     }
 
-    pub fn seekToTile(&mut self, oneBasedTileNumber: i32) -> JResult<()> {
+    pub fn seekToTile(&mut self, oneBasedTileNumber: i32) -> Outcome {
         self.nextTile = Some(oneBasedTileNumber);
-        if !self.tileToFiles.borrow().contains_key(&oneBasedTileNumber) {
+        if !self.tileToFiles.contains_key(&oneBasedTileNumber) {
             return Err(error(
                 "picard.PicardException",
                 format!(
                     "PerTileParser does not contain key({oneBasedTileNumber}) keys available ({})",
                     keys(&self.tileToFiles)
                 ),
-            ));
+            )
+            .into());
         }
         self.close();
         self.currentIterator = None;
         Ok(())
     }
 
-    fn available(&mut self) -> JResult<bool> {
+    fn available(&mut self) -> Outcome<bool> {
         match self.currentIterator.as_mut() {
             Some(it) => it.hasNext(),
             None => Ok(false),
         }
     }
 
-    pub fn maybeAdvance(&mut self) -> JResult<()> {
+    pub fn maybeAdvance(&mut self) -> Outcome {
         if !self.hasNext()? {
-            return Err(exhausted());
+            return Err(exhausted().into());
         }
         if !self.available()? {
             self.advanceTile()?;
@@ -162,16 +144,16 @@ impl<I: TileIterator> PerTileParser<I> {
     }
 
     #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> JResult<I::Data> {
+    pub fn next(&mut self) -> Outcome<I::Data> {
         self.maybeAdvance()?;
         self.currentIterator.as_mut().ok_or_else(exhausted)?.next()
     }
 
-    pub fn remove(&self) -> JResult<()> {
-        Err(unsupported())
+    pub fn remove(&self) -> Outcome {
+        Err(unsupported().into())
     }
 
-    pub fn hasNext(&mut self) -> JResult<bool> {
+    pub fn hasNext(&mut self) -> Outcome<bool> {
         while !self.available()? && self.nextTile.is_some() {
             self.advanceTile()?;
         }
@@ -189,7 +171,7 @@ impl<I: TileIterator> PerTileParser<I> {
         tiles: Option<&[Option<i32>]>,
         _cycles: Option<&[i32]>,
     ) -> JResult<()> {
-        let map = self.tileToFiles.borrow();
+        let map = &self.tileToFiles;
         let tiles = tiles.ok_or_else(|| {
             null(
                 r#"Cannot invoke "java.util.Collection.iterator()" because "<parameter1>" is null"#,

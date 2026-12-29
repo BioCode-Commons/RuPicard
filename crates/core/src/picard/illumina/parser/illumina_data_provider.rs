@@ -3,140 +3,140 @@
 #![allow(non_snake_case)]
 
 use super::{
-    barcode_parser::{BarcodeRecord, DeferredBarcode},
-    base_illumina_data_provider::{BaseIlluminaDataProvider, BaseRows, QualityRows},
+    barcode_parser::BarcodeRecord,
+    base_illumina_data_provider::{BaseIlluminaDataProvider, Provider},
     bcl_data::BclData,
     bcl_parser::BclParser,
-    cbcl_data::CbclData,
     cluster_data::ClusterData,
     filter_parser::FilterRecord,
-    illumina_data::{BarcodeData, PfData, PositionalData},
     illumina_data_type::IlluminaDataType,
     illumina_parser::IlluminaParser,
     multi_tile_bcl_parser::MultiTileBclParser,
     multi_tile_filter_parser::FilterRecord as MultiFilterRecord,
     multi_tile_locs_parser::LocsRecord,
     output_mapping::OutputMapping,
-    per_tile_parser::{null, unsupported},
+    per_tile_parser::unsupported,
     pos_parser::PosRecord,
-    readers::m_map_backed_iterator_factory::file_path,
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions::{self, Outcome, null};
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+use rupicard_jdk::java::lang::throwable::ThrowableRef;
 use std::{
-    cell::RefCell,
-    ops::{Deref, DerefMut},
+    ops::DerefMut,
     path::{Path, PathBuf},
-    rc::Rc,
 };
 
-/// Capability checks are performed in the order requested by the caller.
-/// Merely storing a record does not evaluate any of its getters.
+/// The `switch` over the data type in `IlluminaDataProvider.next`. Picard
+/// casts one record to the interface of each requested type. Here each record
+/// knows its own transfer, and the factory binds it only to types it holds.
 pub trait ProviderData {
-    fn class_name(&self) -> &str;
-    fn position(&self) -> Option<&dyn PositionalData> {
-        None
-    }
-    fn pf(&self) -> Option<&dyn PfData> {
-        None
-    }
-    fn barcode(&self) -> Option<&dyn BarcodeData<DeferredBarcode>> {
-        None
-    }
-    fn stored_barcode(&self) -> Option<&dyn BarcodeData> {
-        None
-    }
-    fn bases(&self) -> Option<&dyn BaseRows> {
-        None
-    }
-    fn qualities(&self) -> Option<&dyn QualityRows> {
-        None
-    }
+    fn add_to(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        kind: IlluminaDataType,
+    ) -> Outcome;
 }
 
 impl ProviderData for BclData {
-    fn class_name(&self) -> &str {
-        "picard.illumina.parser.BclData"
-    }
-    fn bases(&self) -> Option<&dyn BaseRows> {
-        Some(self)
-    }
-    fn qualities(&self) -> Option<&dyn QualityRows> {
-        Some(self)
-    }
-}
-
-impl ProviderData for CbclData {
-    fn class_name(&self) -> &str {
-        "picard.illumina.parser.CbclData"
-    }
-    fn bases(&self) -> Option<&dyn BaseRows> {
-        Some(self)
-    }
-    fn qualities(&self) -> Option<&dyn QualityRows> {
-        Some(self)
-    }
-    fn position(&self) -> Option<&dyn PositionalData> {
-        Some(self)
-    }
-    fn pf(&self) -> Option<&dyn PfData> {
-        Some(self)
+    fn add_to(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        kind: IlluminaDataType,
+    ) -> Outcome {
+        if kind == IlluminaDataType::QualityScores {
+            base.addReadDataQualities(cluster, self);
+        } else {
+            base.addReadDataBases(cluster, self);
+        }
+        Ok(())
     }
 }
 
 impl ProviderData for FilterRecord {
-    fn class_name(&self) -> &str {
-        "picard.illumina.parser.FilterParser$1$1"
-    }
-    fn pf(&self) -> Option<&dyn PfData> {
-        Some(self)
+    fn add_to(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        _kind: IlluminaDataType,
+    ) -> Outcome {
+        base.addPfData(cluster, self);
+        Ok(())
     }
 }
 
 impl ProviderData for MultiFilterRecord {
-    fn class_name(&self) -> &str {
-        "picard.illumina.parser.MultiTileFilterParser$1"
-    }
-    fn pf(&self) -> Option<&dyn PfData> {
-        Some(self)
+    fn add_to(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        _kind: IlluminaDataType,
+    ) -> Outcome {
+        base.addPfData(cluster, self);
+        Ok(())
     }
 }
 
 impl ProviderData for PosRecord {
-    fn class_name(&self) -> &str {
-        "picard.illumina.parser.PosParser$1$1"
-    }
-    fn position(&self) -> Option<&dyn PositionalData> {
-        Some(self)
+    fn add_to(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        _kind: IlluminaDataType,
+    ) -> Outcome {
+        Ok(base.addPositionalData(cluster, self)?)
     }
 }
 
 impl ProviderData for LocsRecord {
-    fn class_name(&self) -> &str {
-        "picard.illumina.parser.MultiTileLocsParser$1"
-    }
-    fn position(&self) -> Option<&dyn PositionalData> {
-        Some(self)
+    fn add_to(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        _kind: IlluminaDataType,
+    ) -> Outcome {
+        Ok(base.addPositionalData(cluster, self)?)
     }
 }
 
 impl ProviderData for BarcodeRecord {
-    fn class_name(&self) -> &str {
-        "picard.illumina.parser.BarcodeParser$BarcodeDataIterator$1"
-    }
-    fn barcode(&self) -> Option<&dyn BarcodeData<DeferredBarcode>> {
-        Some(self)
+    fn add_to(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        _kind: IlluminaDataType,
+    ) -> Outcome {
+        base.addBarcodeData(cluster, self)
     }
 }
 
-/// The parser returns an object of a different concrete type for each format.
-/// A null record is distinct from an exhausted parser.
+/// The parser of one format, whatever record it produces.
 pub trait ProviderParser {
     fn class_name(&self) -> &str;
-    fn hasNext(&mut self) -> JResult<bool>;
-    fn getTileOfNextCluster(&mut self) -> JResult<i32>;
-    fn next(&mut self) -> JResult<Option<Box<dyn ProviderData>>>;
-    fn seekToTile(&mut self, tile: i32) -> JResult<()>;
-    fn close(&mut self) -> JResult<()>;
+    fn hasNext(&mut self) -> Outcome<bool>;
+    fn getTileOfNextCluster(&mut self) -> Outcome<i32>;
+    /// Take the next record, also if `types` is empty, and add its data to the cluster.
+    fn next(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        types: &[IlluminaDataType],
+    ) -> Outcome;
+    fn seekToTile(&mut self, tile: i32) -> Outcome;
+    fn close(&mut self) -> Outcome;
+}
+
+fn transfer(
+    mut record: impl ProviderData,
+    base: &BaseIlluminaDataProvider,
+    cluster: &mut ClusterData,
+    types: &[IlluminaDataType],
+) -> Outcome {
+    for &kind in types {
+        record.add_to(base, cluster, kind)?;
+    }
+    Ok(())
 }
 
 pub struct TypedParser<P> {
@@ -150,48 +150,58 @@ impl<P> TypedParser<P> {
 }
 impl<P: IlluminaParser> ProviderParser for TypedParser<P>
 where
-    P::Data: ProviderData + 'static,
+    P::Data: ProviderData,
 {
     fn class_name(&self) -> &str {
         self.java_class
     }
-    fn hasNext(&mut self) -> JResult<bool> {
+    fn hasNext(&mut self) -> Outcome<bool> {
         self.parser.hasNext()
     }
-    fn getTileOfNextCluster(&mut self) -> JResult<i32> {
+    fn getTileOfNextCluster(&mut self) -> Outcome<i32> {
         self.parser.getTileOfNextCluster()
     }
-    fn next(&mut self) -> JResult<Option<Box<dyn ProviderData>>> {
-        Ok(Some(Box::new(self.parser.next()?)))
+    fn next(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        types: &[IlluminaDataType],
+    ) -> Outcome {
+        transfer(self.parser.next()?, base, cluster, types)
     }
-    fn seekToTile(&mut self, tile: i32) -> JResult<()> {
+    fn seekToTile(&mut self, tile: i32) -> Outcome {
         self.parser.seekToTile(tile)
     }
-    fn close(&mut self) -> JResult<()> {
+    fn close(&mut self) -> Outcome {
         self.parser.close();
         Ok(())
     }
 }
 
-// BCL parsers have a fallible close. Dispatch to the inherited methods
+// The BCL parsers can fail to close. Dispatch to the inherited methods
 // explicitly so a missing cycle parser still raises its Java exception.
 impl ProviderParser for BclParser {
     fn class_name(&self) -> &str {
         "picard.illumina.parser.BclParser"
     }
-    fn hasNext(&mut self) -> JResult<bool> {
+    fn hasNext(&mut self) -> Outcome<bool> {
         self.deref_mut().hasNext()
     }
-    fn getTileOfNextCluster(&mut self) -> JResult<i32> {
+    fn getTileOfNextCluster(&mut self) -> Outcome<i32> {
         self.deref_mut().getTileOfNextCluster()
     }
-    fn next(&mut self) -> JResult<Option<Box<dyn ProviderData>>> {
-        Ok(Some(Box::new(BclParser::next(self)?)))
+    fn next(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        types: &[IlluminaDataType],
+    ) -> Outcome {
+        transfer(BclParser::next(self)?, base, cluster, types)
     }
-    fn seekToTile(&mut self, tile: i32) -> JResult<()> {
+    fn seekToTile(&mut self, tile: i32) -> Outcome {
         self.deref_mut().seekToTile(tile)
     }
-    fn close(&mut self) -> JResult<()> {
+    fn close(&mut self) -> Outcome {
         self.deref_mut().close()
     }
 }
@@ -199,248 +209,116 @@ impl ProviderParser for MultiTileBclParser {
     fn class_name(&self) -> &str {
         "picard.illumina.parser.MultiTileBclParser"
     }
-    fn hasNext(&mut self) -> JResult<bool> {
+    fn hasNext(&mut self) -> Outcome<bool> {
         self.deref_mut().hasNext()
     }
-    fn getTileOfNextCluster(&mut self) -> JResult<i32> {
+    fn getTileOfNextCluster(&mut self) -> Outcome<i32> {
         self.deref_mut().getTileOfNextCluster()
     }
-    fn next(&mut self) -> JResult<Option<Box<dyn ProviderData>>> {
-        Ok(Some(Box::new(self.deref_mut().next()?)))
+    fn next(
+        &mut self,
+        base: &BaseIlluminaDataProvider,
+        cluster: &mut ClusterData,
+        types: &[IlluminaDataType],
+    ) -> Outcome {
+        transfer(self.deref_mut().next()?, base, cluster, types)
     }
-    fn seekToTile(&mut self, tile: i32) -> JResult<()> {
+    fn seekToTile(&mut self, tile: i32) -> Outcome {
         self.deref_mut().seekToTile(tile)
     }
-    fn close(&mut self) -> JResult<()> {
+    fn close(&mut self) -> Outcome {
         self.deref_mut().close()
     }
 }
 
-pub type ParserRef<'a> = Rc<RefCell<dyn ProviderParser + 'a>>;
-
 /// One entry of the Java parser map, with its set in iteration order.
-pub struct ParserBinding<'a> {
-    pub parser: Option<ParserRef<'a>>,
-    pub data_types: Option<Vec<Option<IlluminaDataType>>>,
+pub struct ParserBinding {
+    pub parser: Box<dyn ProviderParser>,
+    pub data_types: Vec<IlluminaDataType>,
 }
 
-struct Entry<'a> {
-    parser: Option<ParserRef<'a>>,
-    data_types: Vec<Option<IlluminaDataType>>,
-}
-
-pub struct IlluminaDataProvider<'a> {
+pub struct IlluminaDataProvider {
     pub base: BaseIlluminaDataProvider,
-    basecallDirectory: Option<PathBuf>,
-    entries: Vec<Entry<'a>>,
+    basecallDirectory: PathBuf,
+    entries: Vec<ParserBinding>,
 }
 
-impl Deref for IlluminaDataProvider<'_> {
-    type Target = BaseIlluminaDataProvider;
-    fn deref(&self) -> &Self::Target {
-        &self.base
-    }
-}
-impl DerefMut for IlluminaDataProvider<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.base
-    }
+fn picard(message: impl Into<String>) -> ThrowableRef {
+    exceptions::picard_error(message.into()).into()
 }
 
-fn picard(message: impl Into<String>) -> JavaException {
-    JavaException {
-        class: "picard.PicardException",
-        message: Some(message.into().into()),
-    }
-}
-
-fn wrong_type(record: &dyn ProviderData, interface: &str) -> JavaException {
-    let actual = record.class_name();
-    let target = format!("picard.illumina.parser.{interface}");
-    JavaException{class:"java.lang.ClassCastException",message:Some(format!(
-        "class {actual} cannot be cast to class {target} ({actual} and {target} are in unnamed module of loader 'app')"
-    ).into())}
-}
-
-fn missing_parser(method: &str, which: &str) -> JavaException {
-    null(&format!(
-        r#"Cannot invoke "picard.illumina.parser.IlluminaParser.{method}" because "{which}" is null"#
-    ))
-}
-
-impl<'a> IlluminaDataProvider<'a> {
+impl IlluminaDataProvider {
     pub fn new(
-        outputMapping: Option<&OutputMapping>,
-        parsersToDataTypes: Option<Vec<ParserBinding<'a>>>,
-        basecallDirectory: Option<&Path>,
+        outputMapping: &OutputMapping,
+        parsersToDataTypes: Vec<ParserBinding>,
+        basecallDirectory: &Path,
         lane: i32,
-    ) -> JResult<Self> {
-        let base = BaseIlluminaDataProvider::new(lane, outputMapping)?;
-        let basecallDirectory = basecallDirectory.map(file_path);
-        let bindings = parsersToDataTypes.ok_or_else(|| {
-            null(r#"Cannot invoke "java.util.Map.size()" because "parsersToDataTypes" is null"#)
-        })?;
-        if bindings.is_empty() {
+    ) -> Outcome<Self> {
+        let base = BaseIlluminaDataProvider::new(lane, Some(outputMapping))?;
+        if parsersToDataTypes.is_empty() {
             return Err(picard(
                 "There were 0 parsers passed to IlluminaDataProvider!",
             ));
         }
-        let mut entries = Vec::with_capacity(bindings.len());
-        for binding in bindings {
-            let data_types = binding.data_types.ok_or_else(|| {
-                null(r#"Cannot invoke "java.util.Set.size()" because "dts" is null"#)
-            })?;
-            entries.push(Entry {
-                parser: binding.parser,
-                data_types,
-            });
-        }
         Ok(Self {
             base,
-            basecallDirectory,
-            entries,
+            basecallDirectory: IOUtil::filePath(basecallDirectory),
+            entries: parsersToDataTypes,
         })
     }
 
-    pub fn iterator(&mut self) -> &mut Self {
-        self
+    pub fn remove(&self) -> Outcome {
+        Err(unsupported().into())
     }
+}
 
-    fn first(&self) -> JResult<&ParserRef<'a>> {
-        self.entries[0]
-            .parser
-            .as_ref()
-            .ok_or_else(|| missing_parser("hasNext()", "this.parsers[0]"))
-    }
-
-    pub fn hasNext(&mut self) -> JResult<bool> {
-        if self.first()?.borrow_mut().hasNext()? {
+impl Provider for IlluminaDataProvider {
+    fn hasNext(&mut self) -> Outcome<bool> {
+        if self.entries[0].parser.hasNext()? {
             return Ok(true);
         }
         // Only an exhausted first parser triggers a length comparison.
-        for entry in &self.entries[1..] {
-            let parser = entry
-                .parser
-                .as_ref()
-                .ok_or_else(|| missing_parser("hasNext()", "this.parsers[i]"))?;
-            if parser.borrow_mut().hasNext()? {
-                let path = self
-                    .basecallDirectory
-                    .as_ref()
-                    .map(|dir| dir.to_string_lossy())
-                    .unwrap_or_else(|| "null".into());
+        for entry in &mut self.entries[1..] {
+            if entry.parser.hasNext()? {
                 return Err(picard(format!(
-                    "Unequal length Illumina files in {path}, lane {}. Failing parser: {}",
+                    "Unequal length Illumina files in {}, lane {}. Failing parser: {}",
+                    self.basecallDirectory.to_string_lossy(),
                     self.base.lane,
-                    parser.borrow().class_name()
+                    entry.parser.class_name()
                 )));
             }
         }
         Ok(false)
     }
 
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> JResult<ClusterData> {
+    fn next(&mut self) -> Outcome<ClusterData> {
         if !self.hasNext()? {
-            return Err(JavaException {
-                class: "java.util.NoSuchElementException",
-                message: None,
-            });
+            return Err(exceptions::without_message("java.util.NoSuchElementException").into());
         }
         let mut cluster = ClusterData::from_types(&self.base.outputReadTypes);
         cluster.set_lane(self.base.lane);
         // Capture the tile before next() moves any parser to another tile.
-        cluster.set_tile(self.first()?.borrow_mut().getTileOfNextCluster()?);
-        for entry in &self.entries {
-            let parser = entry
+        cluster.set_tile(self.entries[0].parser.getTileOfNextCluster()?);
+        for entry in &mut self.entries {
+            entry
                 .parser
-                .as_ref()
-                .ok_or_else(|| missing_parser("next()", "this.parsers[i]"))?;
-            let record = parser.borrow_mut().next()?;
-            // Java consumes one record even for an empty requested type set.
-            for &tag in &entry.data_types {
-                let kind=tag.ok_or_else(||null(
-                    r#"Cannot invoke "picard.illumina.parser.IlluminaDataType.ordinal()" because "ilDataType" is null"#))?;
-                self.dispatch(&mut cluster, record.as_deref(), kind)?;
-            }
+                .next(&self.base, &mut cluster, &entry.data_types)?;
         }
         Ok(cluster)
     }
 
-    fn dispatch(
-        &self,
-        cluster: &mut ClusterData,
-        record: Option<&dyn ProviderData>,
-        kind: IlluminaDataType,
-    ) -> JResult<()> {
-        // A null reference survives a Java cast. Let the inherited transfer
-        // method report the getter-specific NPE, in the original order.
-        fn cast<'r, T: ?Sized + 'r>(
-            record: Option<&'r dyn ProviderData>,
-            interface: &str,
-            get: impl FnOnce(&'r dyn ProviderData) -> Option<&'r T>,
-        ) -> JResult<Option<&'r T>> {
-            record
-                .map(|r| get(r).ok_or_else(|| wrong_type(r, interface)))
-                .transpose()
-        }
-        use IlluminaDataType::*;
-        match kind {
-            Position => self.base.addPositionalData(
-                Some(cluster),
-                cast(record, "PositionalData", |r| r.position())?,
-            ),
-            PF => self
-                .base
-                .addPfData(Some(cluster), cast(record, "PfData", |r| r.pf())?),
-            Barcodes => {
-                if let Some(deferred) = record.and_then(|r| r.barcode()) {
-                    self.base.addBarcodeData(Some(cluster), Some(deferred))
-                } else {
-                    self.base.addBarcodeData(
-                        Some(cluster),
-                        cast(record, "BarcodeData", |r| r.stored_barcode())?,
-                    )
-                }
-            }
-            BaseCalls => self.base.addReadDataBases(
-                Some(cluster),
-                self.base.numReads,
-                cast(record, "BaseData", |r| r.bases())?,
-            ),
-            QualityScores => self.base.addReadDataQualities(
-                Some(cluster),
-                self.base.numReads,
-                cast(record, "QualityData", |r| r.qualities())?,
-            ),
-        }
-    }
-
-    pub fn remove(&self) -> JResult<()> {
-        Err(unsupported())
-    }
-
-    pub fn seekToTile(&mut self, oneBasedTileNumber: Option<i32>) -> JResult<()> {
-        // Unboxing takes place before the first null receiver check.
+    fn seekToTile(&mut self, oneBasedTileNumber: Option<i32>) -> Outcome {
         let tile=oneBasedTileNumber.ok_or_else(||null(
             r#"Cannot invoke "java.lang.Integer.intValue()" because "oneBasedTileNumber" is null"#))?;
-        for entry in &self.entries {
-            let parser = entry
-                .parser
-                .as_ref()
-                .ok_or_else(|| missing_parser("seekToTile(int)", "parser"))?;
-            parser.borrow_mut().seekToTile(tile)?;
+        for entry in &mut self.entries {
+            entry.parser.seekToTile(tile)?;
         }
         Ok(())
     }
 
-    pub fn close(&mut self) -> JResult<()> {
-        for entry in &self.entries {
-            let parser = entry
-                .parser
-                .as_ref()
-                .ok_or_else(|| missing_parser("close()", "parser"))?;
-            parser.borrow_mut().close()?;
+    fn close(&mut self) -> Outcome {
+        for entry in &mut self.entries {
+            entry.parser.close()?;
         }
         Ok(())
     }
@@ -448,173 +326,140 @@ impl<'a> IlluminaDataProvider<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{illumina_data::IlluminaData, read_structure::ReadStructure};
+    use super::super::read_structure::ReadStructure;
     use super::*;
-
-    struct Stored(&'static str);
-    impl IlluminaData for Stored {}
-    impl BarcodeData for Stored {
-        fn get_barcode(&self) -> Option<&str> {
-            Some(self.0)
-        }
-    }
-    impl ProviderData for Stored {
-        fn class_name(&self) -> &str {
-            "example.Stored"
-        }
-        fn stored_barcode(&self) -> Option<&dyn BarcodeData> {
-            Some(self)
-        }
-    }
+    use std::{cell::RefCell, rc::Rc};
 
     #[derive(Default)]
-    struct Source {
+    struct State {
         calls: Vec<&'static str>,
         tile: i32,
-        data: Option<Box<dyn ProviderData>>,
+        records: i32,
         fail: bool,
+    }
+    /// The test keeps a second handle to look at the calls.
+    #[derive(Clone)]
+    struct Source(Rc<RefCell<State>>);
+    impl Source {
+        fn new() -> Self {
+            Self(Rc::new(RefCell::new(State {
+                tile: 123,
+                records: 1,
+                ..Default::default()
+            })))
+        }
+        fn log(&self, call: &'static str) -> std::cell::RefMut<'_, State> {
+            let mut state = self.0.borrow_mut();
+            state.calls.push(call);
+            state
+        }
     }
     impl ProviderParser for Source {
         fn class_name(&self) -> &str {
             "example.Source"
         }
-        fn hasNext(&mut self) -> JResult<bool> {
-            self.calls.push("has");
-            Ok(self.data.is_some())
+        fn hasNext(&mut self) -> Outcome<bool> {
+            Ok(self.log("has").records > 0)
         }
-        fn getTileOfNextCluster(&mut self) -> JResult<i32> {
-            self.calls.push("tile");
-            Ok(self.tile)
+        fn getTileOfNextCluster(&mut self) -> Outcome<i32> {
+            Ok(self.log("tile").tile)
         }
-        fn next(&mut self) -> JResult<Option<Box<dyn ProviderData>>> {
-            self.calls.push("next");
-            self.tile += 1;
-            Ok(self.data.take())
+        fn next(
+            &mut self,
+            _base: &BaseIlluminaDataProvider,
+            cluster: &mut ClusterData,
+            types: &[IlluminaDataType],
+        ) -> Outcome {
+            let mut state = self.log("next");
+            state.tile += 1;
+            state.records -= 1;
+            if types.contains(&IlluminaDataType::Barcodes) {
+                cluster.set_matched_barcode(Some("ATGA".into()));
+            }
+            Ok(())
         }
-        fn seekToTile(&mut self, tile: i32) -> JResult<()> {
-            self.calls.push("seek");
-            self.tile = tile;
-            if self.fail {
+        fn seekToTile(&mut self, tile: i32) -> Outcome {
+            let mut state = self.log("seek");
+            state.tile = tile;
+            if state.fail {
                 Err(picard("seek failed"))
             } else {
                 Ok(())
             }
         }
-        fn close(&mut self) -> JResult<()> {
-            self.calls.push("close");
-            if self.fail {
+        fn close(&mut self) -> Outcome {
+            if self.log("close").fail {
                 Err(picard("close failed"))
             } else {
                 Ok(())
             }
         }
     }
-    fn new_source() -> Rc<RefCell<Source>> {
-        Rc::new(RefCell::new(Source {
-            tile: 123,
-            data: Some(Box::new(Stored("ATGA"))),
-            ..Default::default()
-        }))
-    }
-    fn binding(parser: &Rc<RefCell<Source>>, types: &[IlluminaDataType]) -> ParserBinding<'static> {
-        ParserBinding {
-            parser: Some(parser.clone()),
-            data_types: Some(types.iter().copied().map(Some).collect()),
-        }
-    }
-    fn provider(entries: Vec<ParserBinding<'static>>) -> IlluminaDataProvider<'static> {
+    fn provider(sources: &[(&Source, &[IlluminaDataType])]) -> IlluminaDataProvider {
         let mapping = OutputMapping::new(Some(&ReadStructure::parse(Some("1T")).unwrap())).unwrap();
-        IlluminaDataProvider::new(
-            Some(&mapping),
-            Some(entries),
-            Some(Path::new("data//run/")),
-            7,
-        )
-        .unwrap()
+        let entries = sources
+            .iter()
+            .map(|(source, types)| ParserBinding {
+                parser: Box::new((*source).clone()),
+                data_types: types.to_vec(),
+            })
+            .collect();
+        IlluminaDataProvider::new(&mapping, entries, Path::new("data//run/"), 7).unwrap()
     }
 
     #[test]
     fn tile_precedes_next_and_empty_type_set_still_consumes_data() {
-        let a = new_source();
-        let b = new_source();
-        let mut p = provider(vec![
-            binding(&a, &[]),
-            binding(&b, &[IlluminaDataType::Barcodes]),
-        ]);
+        let (a, b) = (Source::new(), Source::new());
+        let mut p = provider(&[(&a, &[]), (&b, &[IlluminaDataType::Barcodes])]);
         let row = p.iterator().next().unwrap();
         assert_eq!((row.get_tile(), row.get_lane()), (123, 7));
         assert_eq!(row.get_matched_barcode(), Some("ATGA"));
-        assert_eq!(a.borrow().calls, ["has", "tile", "next"]);
-        assert_eq!(b.borrow().calls, ["next"]);
+        assert_eq!(a.0.borrow().calls, ["has", "tile", "next"]);
+        assert_eq!(b.0.borrow().calls, ["next"]);
         assert!(!p.hasNext().unwrap());
         assert_eq!(
-            p.next().unwrap_err().class,
+            p.next().unwrap_err().class(),
             "java.util.NoSuchElementException"
         );
     }
 
     #[test]
     fn extra_records_checked_only_after_first_source_ends() {
-        let a = new_source();
-        let b = new_source();
-        let mut p = provider(vec![binding(&a, &[]), binding(&b, &[])]);
+        let (a, b) = (Source::new(), Source::new());
+        let mut p = provider(&[(&a, &[]), (&b, &[])]);
         assert!(p.hasNext().unwrap());
-        assert!(b.borrow().calls.is_empty());
-        a.borrow_mut().data = None;
+        assert!(b.0.borrow().calls.is_empty());
+        a.0.borrow_mut().records = 0;
         assert_eq!(
-            p.hasNext().unwrap_err(),
+            p.hasNext().unwrap_err().toString(),
             picard(
                 "Unequal length Illumina files in data/run, lane 7. Failing parser: example.Source"
             )
+            .toString()
         );
-    }
-
-    #[test]
-    fn first_failed_cast_stops_later_dispatch_and_consumes_current_record() {
-        let a = new_source();
-        let b = new_source();
-        let mut p = provider(vec![
-            binding(&a, &[IlluminaDataType::Position, IlluminaDataType::PF]),
-            binding(&b, &[]),
-        ]);
-        let err = p.next().unwrap_err();
-        assert_eq!(err.class, "java.lang.ClassCastException");
-        assert!(err.message.unwrap().to_string().contains("PositionalData"));
-        assert!(a.borrow().data.is_none());
-        assert!(b.borrow().calls.is_empty());
     }
 
     #[test]
     fn seek_and_close_stop_after_the_first_failure() {
-        let a = new_source();
-        let b = new_source();
-        let c = new_source();
-        b.borrow_mut().fail = true;
-        let mut p = provider(vec![binding(&a, &[]), binding(&b, &[]), binding(&c, &[])]);
+        let (a, b, c) = (Source::new(), Source::new(), Source::new());
+        b.0.borrow_mut().fail = true;
+        let mut p = provider(&[(&a, &[]), (&b, &[]), (&c, &[])]);
         assert_eq!(
-            p.seekToTile(None).unwrap_err().class,
+            p.seekToTile(None).unwrap_err().class(),
             "java.lang.NullPointerException"
         );
-        assert_eq!(p.seekToTile(Some(-1)).unwrap_err(), picard("seek failed"));
-        assert_eq!(p.close().unwrap_err(), picard("close failed"));
+        assert_eq!(
+            p.seekToTile(Some(-1)).unwrap_err().toString(),
+            picard("seek failed").toString()
+        );
+        assert_eq!(
+            p.close().unwrap_err().toString(),
+            picard("close failed").toString()
+        );
         for source in [a, b] {
-            assert_eq!(source.borrow().calls, ["seek", "close"]);
-            assert_eq!(source.borrow().tile, -1);
+            assert_eq!(source.0.borrow().calls, ["seek", "close"]);
+            assert_eq!(source.0.borrow().tile, -1);
         }
-        assert!(c.borrow().calls.is_empty());
-    }
-
-    #[test]
-    fn base_rows_are_shared_and_unrequested_quality_stays_absent() {
-        let a = new_source();
-        let data = BclData::new(Some(&[1])).unwrap();
-        let original = data.bases.borrow()[0].clone().unwrap();
-        a.borrow_mut().data = Some(Box::new(data));
-        let mut p = provider(vec![binding(&a, &[IlluminaDataType::BaseCalls])]);
-        let cluster = p.next().unwrap();
-        let read = cluster.get_read(0).unwrap().unwrap();
-        let row = read.borrow().get_bases().unwrap();
-        assert!(std::ptr::eq(original.borrow(), row.borrow()));
-        assert!(read.borrow().get_qualities().is_none());
+        assert!(c.0.borrow().calls.is_empty());
     }
 }

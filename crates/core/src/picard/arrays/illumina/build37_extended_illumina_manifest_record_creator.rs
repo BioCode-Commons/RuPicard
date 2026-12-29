@@ -7,6 +7,7 @@ use super::{
     },
     illumina_manifest_record::{IlluminaManifestRecord as Record, IlluminaStrand},
 };
+use crate::helpers::{exceptions, lifecycle, strings::decode_utf8};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::{
     samtools::{
@@ -17,6 +18,7 @@ use ruhtsjdk::htsjdk::{
     tribble::annotation::Strand,
 };
 use rupicard_commons_lang::string_utils;
+use rupicard_jdk::java::lang::throwable::JavaException;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -32,7 +34,16 @@ pub struct Build37ExtendedIlluminaManifestRecordCreator {
     strand_defined: bool,
 }
 
-const NULL_SEQUENCE: &str = r#"java.lang.NullPointerException: Cannot invoke "java.lang.CharSequence.length()" because "this.text" is null"#;
+fn log() -> ruhtsjdk::htsjdk::samtools::util::Log {
+    lifecycle::log("Build37ExtendedIlluminaManifestRecordCreator")
+}
+
+fn null_sequence() -> JavaException {
+    exceptions::error(
+        "java.lang.NullPointerException",
+        r#"Cannot invoke "java.lang.CharSequence.length()" because "this.text" is null"#,
+    )
+}
 
 fn length(s: &str) -> i32 {
     if s.is_ascii() {
@@ -45,8 +56,9 @@ fn length(s: &str) -> i32 {
 fn substring(s: &str, begin: i32, end: i32) -> NativeResult<String> {
     let size = length(s);
     if begin < 0 || end > size || begin > end {
-        return Err(format!(
-            "java.lang.StringIndexOutOfBoundsException: begin {begin}, end {end}, length {size}"
+        return Err(exceptions::error(
+            "java.lang.StringIndexOutOfBoundsException",
+            format!("begin {begin}, end {end}, length {size}"),
         )
         .into());
     }
@@ -64,10 +76,10 @@ fn substring(s: &str, begin: i32, end: i32) -> NativeResult<String> {
 fn site(r: &Extended) -> NativeResult<(&str, i32)> {
     let chr = r
         .getB37Chr()
-        .ok_or("java.lang.NullPointerException: missing b37Chr")?;
+        .ok_or_else(|| exceptions::error("java.lang.NullPointerException", "missing b37Chr"))?;
     let pos = r
         .getB37Pos()
-        .ok_or("java.lang.NullPointerException: missing b37Pos")?;
+        .ok_or_else(|| exceptions::error("java.lang.NullPointerException", "missing b37Pos"))?;
     Ok((chr, pos))
 }
 
@@ -158,7 +170,7 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
         }
         if r.isAmbiguous() {
             if let Some(probe_b) = r.getAlleleBProbeSeq() {
-                let probe_a=r.getAlleleAProbeSeq().ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.length()" because the return value of "picard.arrays.illumina.Build37ExtendedIlluminaManifestRecord.getAlleleAProbeSeq()" is null"#)?;
+                let probe_a=r.getAlleleAProbeSeq().ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "String.length()" because the return value of "picard.arrays.illumina.Build37ExtendedIlluminaManifestRecord.getAlleleAProbeSeq()" is null"#))?;
                 let last_a = substring(probe_a, length(probe_a) - 1, length(probe_a))?;
                 Self::validateThatSequenceOnlyContainsACGTCharacters(
                     &format!("AlleleAProbeSeq for record: {r}"),
@@ -175,6 +187,8 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
                 }
             } else {
                 r.flag = Some(Flag::MISSING_ALLELE_B_PROBESEQ);
+                log().warnLazy(|| format!("Error in processSnp.  Record:{r}"));
+                log().warn(["  Ambiguous probe without alleleBProbeSeq"]);
             }
         }
         r.snpAlleleA = Some(a);
@@ -196,10 +210,15 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
         self.strand_defined = false;
         if r.isSnp() {
             let probe = if r.isAmbiguous() {
-                let original=r.getAlleleAProbeSeq().ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.length()" because "probeSeq" is null"#)?;
+                let original = r.getAlleleAProbeSeq().ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.NullPointerException",
+                        r#"Cannot invoke "String.length()" because "probeSeq" is null"#,
+                    )
+                })?;
                 substring(original, 0, length(original) - 1)?
             } else {
-                r.getAlleleAProbeSeq().ok_or(NULL_SEQUENCE)?.to_owned()
+                r.getAlleleAProbeSeq().ok_or_else(null_sequence)?.to_owned()
             };
             Self::validateThatSequenceOnlyContainsACGTCharacters(
                 &format!("AlleleAProbeSeq for record: {r}"),
@@ -220,14 +239,20 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
                 r.referenceStrand = Some(Strand::NEGATIVE);
             } else {
                 r.flag = Some(Flag::PROBE_SEQUENCE_MISMATCH);
+                log().warnLazy(|| format!("Error in getStrand.  Record:{r}"));
+                log().warn(["  Couldn't find alleleAProbeSeq in reference"]);
+                log().debug(["  AlleleAProbeSeq: ", &probe]);
+                log().debug(["  Reference:       ", &forward]);
+                log().debug(["  Reverse Ref:     ", &reverse]);
             }
         } else {
             r.referenceStrand = Some(match r.getIlmnStrand() {
                 IlluminaStrand::PLUS => Strand::POSITIVE,
                 IlluminaStrand::MINUS => Strand::NEGATIVE,
                 v => {
-                    return Err(format!(
-                        "picard.PicardException: Unexpected value for Illumina Strand: {v}"
+                    return Err(exceptions::error(
+                        "picard.PicardException",
+                        format!("Unexpected value for Illumina Strand: {v}"),
                     )
                     .into());
                 }
@@ -238,14 +263,18 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
 
     fn processIndel(&mut self, r: &mut Extended) -> NativeResult<()> {
         if r.isSnp() {
-            return Err("picard.PicardException: This shouldn't happen".into());
+            return Err(
+                exceptions::error("picard.PicardException", "This shouldn't happen").into(),
+            );
         }
         let [left, before, variant, right] =
-            Self::parseSourceSeq(r.getSourceSeq().ok_or(NULL_SEQUENCE)?)?;
+            Self::parseSourceSeq(r.getSourceSeq().ok_or_else(null_sequence)?)?;
         if before != "-" {
-            return Err(
-                format!("picard.PicardException: Unexpected allele '-' Record: {r}").into(),
-            );
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!("Unexpected allele '-' Record: {r}"),
+            )
+            .into());
         }
         let (mut left, mut variant, mut right) = (
             left.to_ascii_uppercase(),
@@ -269,10 +298,16 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
             self.calculateIsInsertionOrDeletion(r, &left, &variant, &right)?;
         if !insertion && !deletion {
             r.flag = Some(Flag::INDEL_NOT_FOUND);
+            log().warnLazy(|| format!("Error in processIndel.  Record: {r}"));
+            log().warn(["  Couldn't find source sequence with or without variant in reference"]);
             return Ok(());
         }
         if insertion && deletion {
             r.flag = Some(Flag::INDEL_CONFLICT);
+            log().warnLazy(|| format!("Error in processIndel.  Record: {r}"));
+            log().warn([
+                "  Conflict.  Both source sequence with and without variation found in reference",
+            ]);
             return Ok(());
         }
         if deletion {
@@ -384,9 +419,12 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
         let n = length(indel);
         loop {
             // Picard calls charAt before checking whether the base repeats.
-            let last = left.chars().next_back().ok_or(
-                "java.lang.StringIndexOutOfBoundsException: String index out of range: -1",
-            )?;
+            let last = left.chars().next_back().ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.StringIndexOutOfBoundsException",
+                    "String index out of range: -1",
+                )
+            })?;
             let unit = *last.encode_utf16(&mut [0; 2]).last().unwrap();
             if !indel.encode_utf16().eq(string_utils::repeat(unit, n)) {
                 break;
@@ -451,8 +489,9 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
             let right = after.split(|c| !iupac(c)).next().unwrap_or_default();
             return Ok([left, before, &alleles[..stop], right]);
         }
-        Err(format!(
-            "picard.PicardException: Could not find the pattern V[W/X]Y in the SourceSeq: {source}"
+        Err(exceptions::error(
+            "picard.PicardException",
+            format!("Could not find the pattern V[W/X]Y in the SourceSeq: {source}"),
         )
         .into())
     }
@@ -471,8 +510,9 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
                 .bytes()
                 .all(|b| Self::ACGT_CODES.as_bytes().contains(&b))
         {
-            return Err(format!(
-                "picard.PicardException: {description} contains non-ACGT character(s)"
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!("{description} contains non-ACGT character(s)"),
             )
             .into());
         }
@@ -481,17 +521,14 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
 
     fn liftOverToTargetBuild(&mut self, r: &mut Extended, record: &Record) -> NativeResult<()> {
         let build = record.getMajorGenomeBuild();
-        let lift = LiftOver::new(&self.chains[build])
-            .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
+        let lift = LiftOver::new(&self.chains[build])?;
         let position = record.getPosition();
         let interval = Interval::new(record.getChr()?, position, position);
-        let result = lift
-            .liftOver(&interval)
-            .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?;
-        if let Some(target) = result {
-            let chr = target
-                .getContig()
-                .ok_or("java.lang.NullPointerException: target contig")?;
+        let result = lift.liftOver(&interval)?;
+        if let Some(target) = &result {
+            let chr = target.getContig().ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "target contig")
+            })?;
             let p = target.getStart();
             r.b37Chr = Some(chr.to_owned());
             r.b37Pos = Some(p);
@@ -500,10 +537,18 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
             // A reverse chain does not trigger a complement here. Mismatches
             // retain both of the mapped coordinates when the flag is set.
             if original == mapped {
+                log().debugLazy(|| format!("Lifted over record {r}"));
+                log().debugLazy(||format!(" From build {build} chr={}, position={position} To build {} chr={chr}, position={p}",record.getChr().unwrap_or("null"),self.target_build));
                 return Ok(());
             }
         }
         r.flag = Some(Flag::LIFTOVER_FAILED);
+        log().errorLazy(|| format!("Liftover failed for record: {r}"));
+        if result.is_some() {
+            log().error([
+                " Sequence at lifted over position does not match that at original position",
+            ]);
+        }
         Ok(())
     }
 
@@ -522,30 +567,14 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
         start: i32,
         end: i32,
     ) -> NativeResult<String> {
-        let reader=self.references.get_mut(build.unwrap_or(&self.target_build)).ok_or(
-            r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.reference.ReferenceSequenceFile.getSequenceDictionary()" because "refFile" is null"#)?;
-        let dict=reader.getSequenceDictionary().ok_or(
-            r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.SAMSequenceDictionary.getSequence(String)" because the return value of "htsjdk.samtools.reference.ReferenceSequenceFile.getSequenceDictionary()" is null"#)?;
-        let n=dict.getSequence(chr).ok_or(
-            r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.SAMSequenceRecord.getSequenceLength()" because the return value of "htsjdk.samtools.SAMSequenceDictionary.getSequence(String)" is null"#)?.getSequenceLength();
+        let reader=self.references.get_mut(build.unwrap_or(&self.target_build)).ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "htsjdk.samtools.reference.ReferenceSequenceFile.getSequenceDictionary()?" because "refFile" is null"#))?;
+        let dict=reader.getSequenceDictionary()?.ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "htsjdk.samtools.SAMSequenceDictionary.getSequence(String)" because the return value of "htsjdk.samtools.reference.ReferenceSequenceFile.getSequenceDictionary()?" is null"#))?;
+        let n=dict.getSequence(chr).ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "htsjdk.samtools.SAMSequenceRecord.getSequenceLength()" because the return value of "htsjdk.samtools.SAMSequenceDictionary.getSequence(String)" is null"#))?.getSequenceLength();
         let stop = end.min(n);
         let part = reader
-            .getSubsequenceAt(chr, i64::from(start), i64::from(stop))
-            .map_err(|e| {
-                // HTSJDK exposes a negative seek as IllegalArgumentException.
-                // Nonpositive coordinates can still read header bytes, depending
-                // on the FASTA index. Translate only a rejected seek in 8ff85f6.
-                if start <= 0 && start <= stop && e.getCause()
-                    .and_then(|cause| cause.downcast_ref::<std::io::Error>())
-                    .is_some_and(|io| io.kind() == std::io::ErrorKind::InvalidInput && io.raw_os_error().is_none())
-                {
-                    "java.lang.IllegalArgumentException: Negative position".to_owned()
-                } else {
-                    e.toString()
-                }
-            })?
-            .ok_or(r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.reference.ReferenceSequence.getBases()" because the return value of "htsjdk.samtools.reference.ReferenceSequenceFile.getSubsequenceAt(String, long, long)" is null"#)?;
-        Ok(String::from_utf8_lossy(part.getBases()).to_uppercase())
+            .getSubsequenceAt(chr, i64::from(start), i64::from(stop))?
+            .ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "htsjdk.samtools.reference.ReferenceSequence.getBases()" because the return value of "htsjdk.samtools.reference.ReferenceSequenceFile.getSubsequenceAt(String, long, long)" is null"#))?;
+        Ok(decode_utf8(part.getBases()).to_uppercase())
     }
 }
 

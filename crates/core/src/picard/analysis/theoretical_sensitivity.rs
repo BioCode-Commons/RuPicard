@@ -3,8 +3,13 @@
 //! The two simulations have different depth limits and different PRNG
 //! lifetimes. In particular the last draw of every cumulative sample is
 //! discarded but still advances the next sample's wheel.
+use crate::helpers::{
+    exceptions::{error, illegal_argument},
+    lifecycle,
+};
 use rupicard_jdk::java::util::random::Random;
 
+const CLASS: &str = "TheoreticalSensitivity";
 const SEED: i64 = 51;
 pub(crate) const LOG_ODDS: f64 = 6.2;
 
@@ -13,30 +18,23 @@ pub(crate) const LOG_ODDS: f64 = 6.2;
 use super::theoretical_sensitivity_metrics::TheoreticalSensitivityMetrics;
 use commons_math::{distribution::BinomialDistribution, random::Well19937c};
 use ruhtsjdk::htsjdk::samtools::util::{Histogram, QualityUtil};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::{math, throwable::JResult};
 
 const SAMPLING_MAX: i32 = 600;
 const MAX_CONSIDERED_DEPTH_HET_SENS: usize = 1000;
 const LARGE_NUMBER_OF_DRAWS: i32 = 10;
 const DEPTH_BIN_WIDTH: f64 = 0.01;
-fn exception(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
-}
-fn invalid(message: String) -> JavaException {
-    exception("java.lang.IllegalArgumentException", message)
-}
 pub struct RouletteWheel {
     probabilities: Vec<f64>,
+    /// Every weight is NaN, as after normalizing a histogram without bases.
+    empty: bool,
     rng: Random,
 }
 #[allow(non_snake_case)]
 impl RouletteWheel {
     pub fn new(weights: &[f64]) -> JResult<Self> {
         let mut max = *weights.first().ok_or_else(|| {
-            exception(
+            error(
                 "java.lang.ArrayIndexOutOfBoundsException",
                 "Index 0 out of bounds for length 0",
             )
@@ -47,17 +45,25 @@ impl RouletteWheel {
             }
         }
         if max == 0.0 {
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 "Quality score distribution is empty.",
             ));
         }
+        let probabilities: Vec<_> = weights.iter().map(|x| x / max).collect();
         Ok(Self {
             rng: Random::new(SEED),
-            probabilities: weights.iter().map(|x| x / max).collect(),
+            empty: probabilities.iter().all(|p| p.is_nan()),
+            probabilities,
         })
     }
+    /// Shortcut for an empty wheel: no number is less than NaN, so Java rejects 600 candidates and
+    /// returns 0 each time. The generator belongs to this wheel alone, so leaving out its steps
+    /// changes no later draw.
     pub fn draw(&mut self) -> i32 {
+        if self.empty {
+            return 0;
+        }
         for _ in 0..SAMPLING_MAX {
             let n = (self.probabilities.len() as f64 * self.rng.nextDouble()) as usize;
             if self.rng.nextDouble() < self.probabilities[n] {
@@ -70,14 +76,18 @@ impl RouletteWheel {
         &mut self,
         maxNumberOfSummands: i32,
         sampleSize: i32,
-        _withLogging: bool,
+        withLogging: bool,
     ) -> Vec<Vec<i32>> {
+        let log = lifecycle::log(CLASS);
         let mut sums: Vec<_> = (0..maxNumberOfSummands).map(|_| Vec::new()).collect();
-        for _ in 0..sampleSize {
+        for iteration in 0..sampleSize {
             let mut sum = 0_i32;
             for m in &mut sums {
                 m.push(sum);
                 sum = sum.wrapping_add(self.draw())
+            }
+            if withLogging && iteration % 1000 == 0 {
+                log.info([format!("{iteration} sampling iterations completed")]);
             }
         }
         sums
@@ -105,12 +115,24 @@ impl TheoreticalSensitivity {
         threshold: f64,
         withLogging: bool,
     ) -> JResult<f64> {
+        let log = lifecycle::log(CLASS);
+        let info = |text| {
+            if withLogging {
+                log.info([text]);
+            }
+        };
         let n = depth.len().min(MAX_CONSIDERED_DEPTH_HET_SENS + 1);
+        info("Creating Roulette Wheel");
         let mut wheel = RouletteWheel::new(quality)?;
+        info("Calculating quality sums from quality sampler");
         let mut sums = wheel.sampleCumulativeSums(n as i32, sampleSize, withLogging);
+        // Java computes Math.log10(2). Its documentation allows an error of 1 ulp. This is equal
+        // for a JVM that returns the nearest double, 0x3fd34413509f79ff, which is LOG10_2. Temurin
+        // 17.0.21.1 on amd64 does, as measured in the interpreter and in compiled code.
         let thresholds: Vec<_> = (0..n)
             .map(|k| 10.0 * (k as f64 * std::f64::consts::LOG10_2 + threshold))
             .collect();
+        info("Calculating theoretical het sensitivity");
         let probabilities = Self::proportionsAboveThresholds(&mut sums, &thresholds);
         let alt = Self::hetAltDepthDistribution(n as i32);
         let mut result = 0.;
@@ -146,7 +168,7 @@ impl TheoreticalSensitivity {
     pub fn hetAltDepthDistribution(n: i32) -> Vec<Vec<f64>> {
         let mut rows: Vec<Vec<f64>> = Vec::new();
         for i in 0..n {
-            let mut row = vec![0.5f64.powf(f64::from(i))];
+            let mut row = vec![math::pow(0.5, f64::from(i))];
             for j in 1..i {
                 row.push(
                     (f64::from(i) * 0.5 / f64::from(j)) * rows[(i - 1) as usize][(j - 1) as usize],
@@ -161,7 +183,7 @@ impl TheoreticalSensitivity {
     }
     pub fn normalizeHistogram(h: Option<&Histogram<i32>>) -> JResult<Vec<f64>> {
         let h = h.ok_or_else(|| {
-            exception(
+            error(
                 "picard.PicardException",
                 "Histogram is null and cannot be normalized",
             )
@@ -173,8 +195,8 @@ impl TheoreticalSensitivity {
     }
     pub fn isCalled(totalDepth: i32, altDepth: i32, sum: f64, af: f64, threshold: f64) -> bool {
         let limit = 10.0
-            * (f64::from(altDepth) * -af.log10()
-                + f64::from(totalDepth.wrapping_sub(altDepth)) * -(1.0 - af).log10()
+            * (f64::from(altDepth) * -math::log10(af)
+                + f64::from(totalDepth.wrapping_sub(altDepth)) * -math::log10(1.0 - af)
                 + threshold);
         sum > limit
     }
@@ -195,14 +217,14 @@ impl TheoreticalSensitivity {
         let mut normal = Random::new(seed);
         let mut generator = Well19937c::from_i64(seed);
         let distribution =
-            BinomialDistribution::new(depth, af).map_err(|e| invalid(e.to_string()))?;
-        let mean = quality.getMean().map_err(invalid)?;
-        let sd = quality.getStandardDeviation().map_err(invalid)?;
+            BinomialDistribution::new(depth, af).map_err(|e| illegal_argument(e.to_string()))?;
+        let mean = quality.getMean().map_err(illegal_argument)?;
+        let sd = quality.getStandardDeviation().map_err(illegal_argument)?;
         let mut called = 0;
         for _ in 0..sampleSize {
             let alt = distribution
                 .sample(&mut generator)
-                .map_err(|e| invalid(e.to_string()))?;
+                .map_err(|e| illegal_argument(e.to_string()))?;
             let sum = if alt < LARGE_NUMBER_OF_DRAWS {
                 (0..alt).fold(0_i32, |s, _| s.wrapping_add(wheel.draw()))
             } else {
@@ -234,7 +256,9 @@ impl TheoreticalSensitivity {
         af: f64,
     ) -> JResult<f64> {
         if !af.is_nan() && !(0.0..=1.0).contains(&af) {
-            return Err(invalid("Allele fractions must be between 0 and 1.".into()));
+            return Err(illegal_argument(
+                "Allele fractions must be between 0 and 1.",
+            ));
         }
         let probabilities = Self::normalizeHistogram(Some(depth))?;
         let mut sensitivity = 0.0;

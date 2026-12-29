@@ -1,10 +1,8 @@
 //! Port of `picard/sam/markduplicates/util/RepresentativeReadIndexerCodec.java` (owner: T15).
 
-use super::read_ends_for_mark_duplicates_codec::{
-    field, io_exception, missing_stream, read_first, write_ints,
-};
+use super::read_ends_for_mark_duplicates_codec::{field, io_exception, read_first, write_ints};
+use crate::helpers::exceptions::{Outcome, null};
 use crate::picard::sam::util::representative_read_indexer::RepresentativeReadIndexer;
-use rupicard_jdk::java::lang::throwable::JResult;
 use std::io::{Read, Write};
 
 #[derive(Default)]
@@ -37,8 +35,8 @@ impl<'a> RepresentativeReadIndexerCodec<'a> {
         self.output.as_deref_mut()
     }
 
-    pub fn encode(&mut self, rni: &RepresentativeReadIndexer) -> JResult<()> {
-        let out = self.getOutputStream().ok_or_else(|| missing_stream(
+    pub fn encode(&mut self, rni: &RepresentativeReadIndexer) -> Outcome<()> {
+        let out = self.getOutputStream().ok_or_else(|| null(
             r#"Cannot invoke "java.io.DataOutputStream.writeInt(int)" because "this.out" is null"#,
         ))?;
         write_ints(
@@ -52,11 +50,9 @@ impl<'a> RepresentativeReadIndexerCodec<'a> {
         .map_err(io_exception)
     }
 
-    pub fn decode(&mut self) -> JResult<Option<RepresentativeReadIndexer>> {
+    pub fn decode(&mut self) -> Outcome<Option<RepresentativeReadIndexer>> {
         let input = self.getInputStream().ok_or_else(|| {
-            missing_stream(
-                r#"Cannot invoke "java.io.DataInputStream.readInt()" because "this.in" is null"#,
-            )
+            null(r#"Cannot invoke "java.io.DataInputStream.readInt()" because "this.in" is null"#)
         })?;
         let Some(first) = read_first(input)? else {
             return Ok(None);

@@ -28,6 +28,7 @@ use super::{
     target_metrics::TargetMetrics, target_metrics_collector::TargetMetricsCollector,
     targeted_pcr_metrics::TargetedPcrMetrics,
 };
+use crate::helpers::exceptions::Outcome;
 use crate::picard::{
     analysis::metric_accumulation_level::MetricAccumulationLevel,
     metrics::multilevel_metrics::MetricBean,
@@ -35,7 +36,6 @@ use crate::picard::{
 use ruhtsjdk::htsjdk::samtools::{
     SAMReadGroupRecord, reference::ReferenceSequenceFile, util::IntervalList,
 };
-use rupicard_jdk::java::lang::throwable::JResult;
 use std::path::PathBuf;
 pub struct TargetedPcrMetricsCollector {
     pub inner: TargetMetricsCollector,
@@ -67,7 +67,7 @@ impl TargetedPcrMetricsCollector {
         clip: bool,
         cap: i32,
         sample_size: i32,
-    ) -> JResult<Self> {
+    ) -> Outcome<Self> {
         Self::newWithOptions(
             accumulation,
             groups,
@@ -104,7 +104,7 @@ impl TargetedPcrMetricsCollector {
         indels: bool,
         cap: i32,
         sample_size: i32,
-    ) -> JResult<Self> {
+    ) -> Outcome<Self> {
         Ok(Self {
             inner: TargetMetricsCollector::newWithOptions(
                 accumulation,
@@ -128,7 +128,7 @@ impl TargetedPcrMetricsCollector {
         })
     }
 
-    pub fn convertMetric(t: &TargetMetrics) -> JResult<TargetedPcrMetrics> {
+    pub fn convertMetric(t: &TargetMetrics) -> Outcome<TargetedPcrMetrics> {
         let mut m = TargetedPcrMetrics::new();
         TargetMetricsCollector::reflectiveCopy(
             t,

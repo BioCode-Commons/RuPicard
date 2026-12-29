@@ -11,14 +11,20 @@ pub struct NormalDistribution {
 
 impl NormalDistribution {
     pub const fn standard() -> Self {
-        Self { mean: 0.0, standard_deviation: 1.0 }
+        Self {
+            mean: 0.0,
+            standard_deviation: 1.0,
+        }
     }
 
     pub fn new(mean: f64, standard_deviation: f64) -> Result<Self, &'static str> {
         if standard_deviation <= 0.0 {
             return Err("Standard deviation must be positive.");
         }
-        Ok(Self { mean, standard_deviation })
+        Ok(Self {
+            mean,
+            standard_deviation,
+        })
     }
 
     pub fn inverse_cumulative_probability(&self, p: f64) -> Result<f64, MathError> {
@@ -27,7 +33,8 @@ impl NormalDistribution {
             return Err(MathError::Probability);
         }
         Ok(self.mean
-            + self.standard_deviation * std::f64::consts::SQRT_2
+            + self.standard_deviation
+                * std::f64::consts::SQRT_2
                 * crate::special::erf_inv(2.0 * p - 1.0))
     }
 }
@@ -108,7 +115,7 @@ impl LogNormalDistribution35 {
 
     pub fn numerical_variance(&self) -> f64 {
         let square = self.shape * self.shape;
-        crate::special::expm1_nonnegative_35(square)
+        crate::exponential::expm1_nonnegative_35(square)
             * crate::special::fast_exp_35(2.0 * self.scale + square)
     }
 }
@@ -138,14 +145,6 @@ impl BinomialDistribution {
         if k < 0 || k > self.n {
             return f64::NEG_INFINITY;
         }
-        // In getDeviancePart a zero mean or overflowing x/mu produces
-        // +infinity. Keep those cases out of the normal-number log table.
-        if k > 0 && k < self.n && (self.p == 1.0
-            || (self.p < f64::MIN_POSITIVE
-                && (f64::from(k) / (f64::from(self.n) * self.p)).is_infinite()))
-        {
-            return f64::NEG_INFINITY;
-        }
         saddle_point_expansion::log_binomial_probability(k, self.n, self.p, 1.0 - self.p)
     }
 
@@ -170,7 +169,8 @@ impl BinomialDistribution {
     }
     /// First integer with CDF >= q, using Commons Math's support endpoints.
     pub fn inverse_cumulative_probability(&self, q: f64) -> Result<i32, MathError> {
-        if !(0.0..=1.0).contains(&q) {
+        // As in Java, NaN passes and gives the upper endpoint.
+        if q < 0.0 || q > 1.0 {
             return Err(MathError::Probability);
         }
         let mut lo = if self.p < 1. { 0 } else { self.n };
@@ -232,8 +232,11 @@ impl PoissonDistribution35 {
         match k {
             ..=-1 => Ok(0.0),
             i32::MAX => Ok(1.0),
-            _ => crate::special::regularized_gamma_q_35(
-                f64::from(k) + 1.0, self.mean, 1e-12, 10_000_000,
+            _ => crate::special::regularized_gamma_q(
+                f64::from(k) + 1.0,
+                self.mean,
+                1e-12,
+                10_000_000,
             ),
         }
     }
@@ -244,8 +247,12 @@ impl PoissonDistribution35 {
         if q < 0.0 || q > 1.0 {
             return Err(MathError::Probability);
         }
-        if q == 0.0 { return Ok(0); }
-        if q == 1.0 { return Ok(i32::MAX); }
+        if q == 0.0 {
+            return Ok(0);
+        }
+        if q == 1.0 {
+            return Ok(i32::MAX);
+        }
         let mut lo = -1;
         let mut hi = i32::MAX;
         let sd = self.mean.sqrt();
@@ -266,7 +273,9 @@ impl PoissonDistribution35 {
                 mid = lo + (hi - lo) / 2;
             }
             let p = self.cumulative_probability(mid)?;
-            if p.is_nan() { return Err(MathError::NonFinite); }
+            if p.is_nan() {
+                return Err(MathError::NonFinite);
+            }
             if p >= q {
                 hi = mid;
             } else {
@@ -344,7 +353,7 @@ impl HypergeometricDistribution {
 // operation order of Loader's expansion, including its stopping condition.
 #[allow(clippy::excessive_precision)]
 mod saddle_point_expansion {
-    use crate::logarithm::saddle_point_log as log;
+    use crate::logarithm::ln as log;
 
     // MathUtils.TWO_PI = 2 * FastMath.PI.
     const TWO_PI: f64 = 2.0 * (105414357.0 / 33554432.0 + 1.984187159361080883e-9);
@@ -482,19 +491,22 @@ pub fn student_t_cumulative_probability(x: f64, df: i32) -> Result<f64, MathErro
         return Ok(0.5);
     }
     let df = f64::from(df);
-    let t = crate::special::student_beta(df / (df + x * x), df)?;
+    let t = crate::special::regularized_beta_real(df / (df + x * x), 0.5 * df, 0.5)?;
     Ok(if x < 0.0 { 0.5 * t } else { 1.0 - 0.5 * t })
 }
 
-/// BetaDistribution.logDensity for the GATK minor-fraction prior, beta=1.
-/// Commons Math returns negative infinity for either endpoint in this domain.
-pub fn beta_log_density_unit_second_shape(x: f64, alpha: f64) -> f64 {
+/// BetaDistribution.logDensity for a second shape of one.
+pub fn beta_log_density_unit_second_shape(x: f64, alpha: f64) -> Result<f64, MathError> {
     use crate::{logarithm::ln, special::log_gamma};
+    if x == 0.0 && alpha < 1.0 {
+        // Java: NumberIsTooSmallException.
+        return Err(MathError::NonFinite);
+    }
     if x <= 0.0 || x >= 1.0 {
-        return f64::NEG_INFINITY;
+        return Ok(f64::NEG_INFINITY);
     }
     let z = log_gamma(alpha) + log_gamma(1.0) - log_gamma(alpha + 1.0);
-    (alpha - 1.0) * ln(x) - z
+    Ok((alpha - 1.0) * ln(x) - z)
 }
 
 /// GATK 4.7 embeds Commons Math 3.5. BetaDistribution still inherits
@@ -508,8 +520,11 @@ pub fn inverse_beta_35(p: f64, alpha: u32, beta: u32) -> Result<f64, MathError> 
     if alpha == 0 || beta == 0 {
         return Err(MathError::NonPositiveSize);
     }
-    if p == 0.0 || p == 1.0 {
-        return Ok(p);
+    if p == 0.0 {
+        return Ok(0.0);
+    }
+    if p == 1.0 {
+        return Ok(1.0);
     }
     let objective = |x| regularized_beta_35(x, alpha, beta).map(|cdf| cdf - p);
     let mid = objective(0.5)?;
@@ -604,6 +619,21 @@ mod tests {
             Err(MathError::Probability)
         );
     }
+    #[test]
+    fn draw_one_ulp_above_the_zero_count_cdf() {
+        struct Fixed;
+        impl RandomGenerator for Fixed {
+            fn next_u32(&mut self) -> u32 {
+                unreachable!()
+            }
+            fn next_double(&mut self) -> f64 {
+                f64::from_bits(0x3fec_d8a2_0d2f_7676)
+            }
+        }
+        let dist = BinomialDistribution::new(2, 0.05055571007070001).unwrap();
+        assert_eq!(dist.sample(&mut Fixed), Ok(1));
+    }
+
     #[test]
     fn degenerate_draws_consume_a_double() {
         let mut rng = Well19937c::from_i64(51);

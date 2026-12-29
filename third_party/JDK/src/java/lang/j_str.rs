@@ -199,7 +199,7 @@ impl JStr {
     }
 
     /// `indexOf(int ch, int fromIndex)`.
-    #[allow(clippy::needless_range_loop)] // imported code kept as verified; see status/B4J.md
+    #[allow(clippy::needless_range_loop)] // imported code, kept as verified
     fn indexOf_char_from(&self, ch: i32, from: i32) -> i32 {
         let n = self.v.len();
         let from = if from < 0 { 0 } else { from as usize };
@@ -308,7 +308,7 @@ impl JStr {
     }
 
     /// `equals(Object)` with a String or null argument.
-    #[allow(clippy::unnecessary_map_or)] // imported code kept as verified; see status/B4J.md
+    #[allow(clippy::unnecessary_map_or)] // imported code, kept as verified
     pub fn equals(&self, other: Option<&JStr>) -> bool {
         other.map_or(false, |o| self.v == o.v)
     }
@@ -365,13 +365,13 @@ impl JStr {
 
     /// `String.join(CharSequence delimiter, Iterable elements)` and
     /// `String.join(CharSequence delimiter, CharSequence... elements)`; a null element (`None`)
-    /// contributes `"null"`. The caller owns the collection and passes it as a slice (B4J fix
-    /// round 3, Astra r3 #4/#5): an `Iterable` is collected at the call site, exactly once.
+    /// contributes `"null"`. The caller owns the collection and passes it as a slice:
+    /// an `Iterable` is collected at the call site, exactly once.
     ///
     /// Stock Java 17 throws `OutOfMemoryError` whatever the heap when the result's compact-string
     /// byte length (code units, doubled if any unit of the delimiter or the elements is above
-    /// U+00FF) exceeds `Integer.MAX_VALUE - 2` (black-box probe, Temurin 17.0.21.1; B4J fix round
-    /// M2). That is a strict failure here ([`JdkUnsupported::StringTooLong`], exit 70), found in
+    /// U+00FF) exceeds `Integer.MAX_VALUE - 2` (black-box probe, Temurin 17.0.21.1).
+    /// That is a strict failure here ([`JdkUnsupported::StringTooLong`], exit 70), found in
     /// one pass over the slice with checked arithmetic that allocates nothing, before the result
     /// is built. Below the limit, a JVM can still run out of heap; heap exhaustion is not modelled.
     pub fn join(delimiter: &JStr, elements: &[Option<&JStr>]) -> Result<JStr, JdkUnsupported> {
@@ -549,7 +549,7 @@ mod tests {
         JStr::from(s)
     }
 
-    /// Astra M2: `String.join("a".repeat(65536), Collections.nCopies(32769, ""))` is 2^31 Latin-1
+    /// `String.join("a".repeat(65536), Collections.nCopies(32769, ""))` is 2^31 Latin-1
     /// bytes; Java 17 throws OutOfMemoryError at once. Here a strict failure, before allocating.
     #[test]
     fn join_over_the_vm_limit_is_strict() {
@@ -569,7 +569,7 @@ mod tests {
         );
     }
 
-    /// The exact boundary (Astra r2 nit 12): Latin-1 `Integer.MAX_VALUE - 2` bytes is the largest
+    /// The exact boundary: Latin-1 `Integer.MAX_VALUE - 2` bytes is the largest
     /// length Java 17 builds; `MAX_VALUE - 1` and `MAX_VALUE` throw. UTF-16: 1,073,741,822 units
     /// (2,147,483,644 bytes) build, 1,073,741,823 (2,147,483,646 bytes) do not.
     #[test]
@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(JStr::join(&w, &[Some(&a)]).unwrap(), a);
     }
 
-    /// Astra r3 #5: an iterator whose clones share state (here a `Cell`) used to lose its element
+    /// An iterator whose clones share state (here a `Cell`) used to lose its element
     /// to the length pass. The caller now collects it once into the slice; nothing is lost.
     #[test]
     fn join_of_a_shared_state_iterator_keeps_every_element() {

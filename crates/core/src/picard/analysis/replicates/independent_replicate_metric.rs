@@ -2,13 +2,14 @@
 // Copyright (c) 2016 The Broad Institute. See licenses/picard-LICENSE.txt.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions;
 use crate::picard::{
     analysis::mergeable_metric_base::{
         MergeClass, MergeField, MergeRule, MergeValue, MergeableMetricBase,
     },
     metrics::multilevel_metrics::{MetricBean, metric_fields},
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 
 // The public metric keeps Java's nullable boxes. The command's compact Counts
 // is also generated here so both paths use one field order and calculation.
@@ -139,16 +140,15 @@ impl MergeableMetricBase for IndependentReplicateMetric {
         // the computation must leave all earlier assignments visible.
         macro_rules! count {
             ($name:ident) => {
-                self.$name.ok_or_else(|| JavaException {
-                    class: "java.lang.NullPointerException",
-                    message: Some(
+                self.$name.ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.NullPointerException",
                         concat!(
                             "Cannot invoke \"java.lang.Integer.intValue()\" because \"this.",
                             stringify!($name),
                             "\" is null"
-                        )
-                        .into(),
-                    ),
+                        ),
+                    )
                 })?
             };
         }

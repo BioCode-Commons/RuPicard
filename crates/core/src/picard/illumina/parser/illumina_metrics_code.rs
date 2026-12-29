@@ -1,6 +1,7 @@
 //! Port of `picard/illumina/parser/IlluminaMetricsCode.java` (owner: T33A).
 
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions;
+use rupicard_jdk::java::lang::throwable::JResult;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IlluminaMetricsCode {
@@ -14,12 +15,6 @@ impl IlluminaMetricsCode {
     pub const CLUSTER_ID: Self = Self::new(1, "CLUSTER_ID", 102);
     pub const PHASING_BASE: Self = Self::new(2, "PHASING_BASE", 200);
     pub const PREPHASING_BASE: Self = Self::new(3, "PREPHASING_BASE", 201);
-    pub const VALUES: [Self; 4] = [
-        Self::DENSITY_ID,
-        Self::CLUSTER_ID,
-        Self::PHASING_BASE,
-        Self::PREPHASING_BASE,
-    ];
 
     const fn new(ordinal: i32, name: &'static str, metrics_code: i32) -> Self {
         Self {
@@ -42,10 +37,10 @@ impl IlluminaMetricsCode {
         phasing_type: Option<Self>,
     ) -> JResult<i32> {
         if !Self::is_phasing(phasing_type)? {
-            return Err(JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some("phasingType must be PHASING_BASE or PREPHASING_BASE".into()),
-            });
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                "phasingType must be PHASING_BASE or PREPHASING_BASE",
+            ));
         }
         // Picard accepts every signed descriptor index, including negative values.
         let code = phasing_type
@@ -55,12 +50,7 @@ impl IlluminaMetricsCode {
     }
 
     pub fn is_phasing(metrics_code: Option<Self>) -> JResult<bool> {
-        let code = metrics_code.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(
-                r#"Cannot invoke "picard.illumina.parser.IlluminaMetricsCode.equals(Object)" because "metricsCode" is null"#.into()
-            ),
-        })?;
+        let code = metrics_code.ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "picard.illumina.parser.IlluminaMetricsCode.equals(Object)" because "metricsCode" is null"#))?;
         Ok(matches!(code, Self::PHASING_BASE | Self::PREPHASING_BASE))
     }
 

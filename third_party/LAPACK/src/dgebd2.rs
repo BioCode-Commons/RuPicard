@@ -1,3 +1,4 @@
+//! DGEBD2, DLARFG, DLARF1F, DORM2R and BLAS DNRM2, Reference-LAPACK/lapack 6ec7f2bc4ecf. See LICENSE.txt.
 //! Householder reduction of the square Gram matrix and recovery of U.
 use crate::{dgesdd::EPS, dlapy2::dlapy2};
 

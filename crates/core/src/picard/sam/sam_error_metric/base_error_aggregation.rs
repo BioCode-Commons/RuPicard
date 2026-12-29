@@ -4,54 +4,22 @@ use ruhtsjdk::htsjdk::samtools::{reference::SAMLocusAndReference, util::RecordAn
 
 // Copyright (c) 2018 The Broad Institute. See licenses/picard-LICENSE.txt.
 use super::{
-    base_calculator::BaseCalculator, base_error_metric::BaseErrorMetric, error_metric::ErrorMetric,
-    indel_error_metric::IndelErrorMetric, overlapping_error_metric::OverlappingErrorMetric,
-    read_base_stratification::RecordAndOffsetStratifier,
+    base_calculator::BaseCalculator,
+    base_error_metric::BaseErrorMetric,
+    error_type::ErrorCalculator,
+    indel_error_metric::IndelErrorMetric,
+    overlapping_error_metric::OverlappingErrorMetric,
+    read_base_stratification::{BoxedStratifier, RecordAndOffsetStratifier, StratumValue},
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use ruhtsjdk::htsjdk::samtools::util::fast_hash::FastHashMap;
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{
-    collections::{HashMap, hash_map::Entry},
-    hash::Hash,
+    collections::hash_map::Entry,
+    hash::{BuildHasher, RandomState},
+    sync::Mutex,
 };
 
-/// A supplier can return null, throw, or supply a handle to an existing
-/// calculator. Only a successful return can establish a map entry.
-pub type CalculatorSupplier<'a, C> = Box<dyn FnMut() -> JResult<Option<C>> + 'a>;
-
-/// Native stratifiers receive references. A custom stratifier may also
-/// forward nullable arguments. Keys use the stratifier's natural ordering
-/// (consistent with equality), never the text printed on the report.
-pub trait Grouping {
-    type Key: Eq + Hash + Ord;
-    type Record<'a>: Copy;
-    type Locus<'a>: Copy;
-
-    fn group(&mut self, at: Self::Record<'_>, locus: Self::Locus<'_>)
-    -> JResult<Option<Self::Key>>;
-    fn group_suffix(&self) -> JResult<Option<String>>;
-    fn label(key: &Self::Key) -> JResult<Option<String>>;
-}
-impl<S: RecordAndOffsetStratifier> Grouping for S {
-    type Key = S::Stratum;
-    type Record<'a> = &'a RecordAndOffset;
-    type Locus<'a> = &'a SAMLocusAndReference;
-    fn group(
-        &mut self,
-        at: &RecordAndOffset,
-        locus: &SAMLocusAndReference,
-    ) -> JResult<Option<Self::Key>> {
-        self.stratify(at, locus)
-    }
-    fn group_suffix(&self) -> JResult<Option<String>> {
-        self.getSuffix().map(Some)
-    }
-    fn label(key: &Self::Key) -> JResult<Option<String>> {
-        Ok(Some(key.to_string()))
-    }
-}
-
-/// A callback returning a shared handle can assign the original metric
-/// directly. The built-in calculators return a fresh value at each call.
+/// The metric classes derive from ErrorMetric, whose COVARIATE names the stratum.
 pub trait Covariate {
     fn set_covariate(&mut self, value: Option<String>);
 }
@@ -62,146 +30,165 @@ macro_rules! covariate {
         })+
     }
 }
-covariate!(
-    ErrorMetric,
-    BaseErrorMetric,
-    IndelErrorMetric,
-    OverlappingErrorMetric
-);
-impl<M: Covariate> Covariate for std::rc::Rc<std::cell::RefCell<M>> {
-    fn set_covariate(&mut self, value: Option<String>) {
-        self.borrow_mut().set_covariate(value);
-    }
-}
+covariate!(BaseErrorMetric, IndelErrorMetric, OverlappingErrorMetric);
 
-pub trait Calculator<S: Grouping> {
-    type Row: Covariate;
-    fn observe(&mut self, at: S::Record<'_>, locus: S::Locus<'_>) -> JResult<()>;
-    fn calculator_suffix(&mut self) -> JResult<Option<String>>;
-    fn metric(&mut self) -> JResult<Option<Self::Row>>;
-}
-impl<S, C> Calculator<S> for C
-where
-    S: RecordAndOffsetStratifier,
-    C: BaseCalculator,
-    C::Metric: Covariate,
-{
-    type Row = C::Metric;
-    fn observe(&mut self, at: &RecordAndOffset, locus: &SAMLocusAndReference) -> JResult<()> {
-        self.addBase(at, locus)
-    }
-    fn calculator_suffix(&mut self) -> JResult<Option<String>> {
-        Ok(Some(self.getSuffix().into()))
-    }
-    fn metric(&mut self) -> JResult<Option<Self::Row>> {
-        Ok(Some(self.getMetric()))
-    }
-}
-
-fn missing(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
-
-pub struct BaseErrorAggregation<'a, C, S: Grouping> {
-    generator: Option<CalculatorSupplier<'a, C>>,
-    stratifier: Option<S>,
-    strata: HashMap<S::Key, Option<C>>,
+/// One calculator for each stratum, created on first use. The key is ordered
+/// by the stratifier's natural ordering, never by the text in the report.
+pub struct BaseErrorAggregation<C, S: RecordAndOffsetStratifier> {
+    generator: fn() -> C,
+    stratifier: S,
+    strata: FastHashMap<S::Stratum, C>,
 }
 
 #[allow(non_snake_case)]
-impl<'a, C: Calculator<S>, S: Grouping> BaseErrorAggregation<'a, C, S> {
-    pub fn new(generator: Option<CalculatorSupplier<'a, C>>, stratifier: Option<S>) -> Self {
+impl<C, S> BaseErrorAggregation<C, S>
+where
+    C: BaseCalculator,
+    C::Metric: Covariate,
+    S: RecordAndOffsetStratifier,
+{
+    pub fn new(generator: fn() -> C, stratifier: S) -> Self {
         Self {
             generator,
             stratifier,
-            strata: HashMap::new(),
+            strata: FastHashMap::default(),
         }
     }
 
+    // Equivalence: EQP-SAM-ERRORS
+    #[inline(always)]
     pub fn addBase(
         &mut self,
-        recordAndOffset: S::Record<'_>,
-        locusInfo: S::Locus<'_>,
+        recordAndOffset: &RecordAndOffset,
+        locusInfo: &SAMLocusAndReference,
     ) -> JResult<()> {
-        let stratifier=self.stratifier.as_mut().ok_or_else(||missing(concat!(
-            r#"Cannot invoke "picard.sam.SamErrorMetric.ReadBaseStratification$RecordAndOffsetStratifier."#,
-            "stratify(htsjdk.samtools.util.SamLocusIterator$RecordAndOffset, ",
-            r#"htsjdk.samtools.reference.SamLocusAndReferenceIterator$SAMLocusAndReference)" because "this.stratifier" is null"#
-        )))?;
-        let Some(key) = stratifier.group(recordAndOffset, locusInfo)? else {
+        let Some(key) = self.stratifier.stratify(recordAndOffset, locusInfo)? else {
             return Ok(());
         };
-        let slot = match self.strata.entry(key) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let supplier=self.generator.as_mut().ok_or_else(||missing(
-                    r#"Cannot invoke "java.util.function.Supplier.get()" because "simpleAggregatorGenerator" is null"#
-                ))?;
-                // DefaultingMap injects even a null result. A subsequent
-                // addBase failure also leaves the calculator in the map.
-                entry.insert(supplier()?)
-            }
+        // Most keys already have a calculator. Borrow it without moving the key into
+        // an entry. A new calculator stays in the map even if its first addBase fails.
+        let calculator = match self.strata.get_mut(&key) {
+            Some(found) => found,
+            None => self.strata.entry(key).or_insert_with(self.generator),
         };
-        let calculator = slot.as_mut().ok_or_else(|| {
-            missing(concat!(
-                r#"Cannot invoke "picard.sam.SamErrorMetric.BaseCalculator.addBase("#,
-                "htsjdk.samtools.util.SamLocusIterator$RecordAndOffset, ",
-                r#"htsjdk.samtools.reference.SamLocusAndReferenceIterator$SAMLocusAndReference)" "#,
-                r#"because the return value of "java.util.Map.get(Object)" is null"#
-            ))
-        })?;
-        calculator.observe(recordAndOffset, locusInfo)
+        calculator.addBase(recordAndOffset, locusInfo)
     }
 
-    pub fn getSuffix(&mut self) -> JResult<String> {
-        let supplier=self.generator.as_mut().ok_or_else(||missing(
-            r#"Cannot invoke "java.util.function.Supplier.get()" because "this.simpleAggregatorGenerator" is null"#
-        ))?;
-        let mut calculator = supplier()?.ok_or_else(|| {
-            missing(concat!(
-                r#"Cannot invoke "picard.sam.SamErrorMetric.BaseCalculator.getSuffix()" "#,
-                r#"because the return value of "java.util.function.Supplier.get()" is null"#
-            ))
-        })?;
-        let left = calculator.calculator_suffix()?;
-        let stratifier=self.stratifier.as_ref().ok_or_else(||missing(concat!(
-            r#"Cannot invoke "picard.sam.SamErrorMetric.ReadBaseStratification$RecordAndOffsetStratifier."#,
-            r#"getSuffix()" because "this.stratifier" is null"#
-        )))?;
-        let right = stratifier.group_suffix()?;
+    pub(crate) fn strata_count(&self) -> usize {
+        self.strata.len()
+    }
+
+    // Equivalence: EQP-SAM-ERROR-BATCHES
+    /// Move the counts into the larger table, leaving the smaller one empty for reuse.
+    pub(crate) fn addCounts(&mut self, other: &mut Self) {
+        if self.strata.len() < other.strata.len() {
+            std::mem::swap(&mut self.strata, &mut other.strata);
+        }
+        for (stratum, calculator) in other.strata.drain() {
+            self.add_counts(stratum, calculator);
+        }
+    }
+
+    /// A deep locus can overshoot the private limit in one batch. Keep enough space
+    /// to reuse an ordinary table, but do not carry that peak in every spare list.
+    pub(crate) fn release_excess(&mut self, max_capacity: usize) {
+        debug_assert!(self.strata.is_empty());
+        if self.strata.capacity() > max_capacity {
+            self.strata = FastHashMap::default();
+        }
+    }
+
+    fn add_counts(&mut self, stratum: S::Stratum, calculator: C) {
+        match self.strata.entry(stratum) {
+            Entry::Occupied(mut own) => own.get_mut().addCounts(&calculator),
+            Entry::Vacant(place) => {
+                place.insert(calculator);
+            }
+        }
+    }
+
+    /// A calculator as this makes one for each stratum.
+    pub fn calculator(&self) -> C {
+        (self.generator)()
+    }
+
+    pub fn getSuffix(&self) -> JResult<String> {
         Ok(format!(
             "{}_by_{}",
-            left.as_deref().unwrap_or("null"),
-            right.as_deref().unwrap_or("null")
+            (self.generator)().getSuffix(),
+            self.stratifier.getSuffix()?
         ))
     }
 
-    pub fn getMetrics(&mut self) -> JResult<Vec<C::Row>> {
-        // Compare the original keys before invoking any metric callbacks.
-        let mut entries: Vec<_> = self.strata.iter_mut().collect();
+    // Equivalence: EQP-SAM-ERRORS
+    pub fn getMetrics(&self) -> Vec<C::Metric> {
+        // Table order is unobservable. See EQP-SAM-ERRORS.
+        let mut entries: Vec<_> = self.strata.iter().collect();
         entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        let mut rows = Vec::with_capacity(entries.len());
-        for (key, slot) in entries {
-            let calculator = slot.as_mut().ok_or_else(|| {
-                missing(concat!(
-                    r#"Cannot invoke "picard.sam.SamErrorMetric.BaseCalculator.getMetric()" "#,
-                    r#"because the return value of "java.util.Map.get(Object)" is null"#
-                ))
-            })?;
-            let metric = calculator.metric()?;
-            // Java evaluates stratum.toString before checking the receiver
-            // of the field assignment, even when getMetric returned null.
-            let label = S::label(key)?;
-            let mut row = metric.ok_or_else(|| {
-                missing(r#"Cannot assign field "COVARIATE" because "metric" is null"#)
-            })?;
-            row.set_covariate(label);
-            rows.push(row);
+        entries
+            .into_iter()
+            .map(|(stratum, calculator)| {
+                let mut metric = calculator.getMetric();
+                metric.set_covariate(Some(stratum.to_string()));
+                metric
+            })
+            .collect()
+    }
+}
+
+type Rows = FastHashMap<StratumValue, Box<[ErrorCalculator]>>;
+
+// Equivalence: EQP-SAM-ERROR-BATCHES
+/// Directives with identical stratifiers have the same keys. Keep one row of calculators
+/// per key, in directive order. Partition by a separate hash so that the choice of lock
+/// does not constrain the choice of bucket in the map.
+pub(crate) struct SharedStrata {
+    hash: RandomState,
+    parts: Vec<Mutex<Rows>>,
+}
+
+impl SharedStrata {
+    pub(crate) fn new() -> Self {
+        Self {
+            hash: RandomState::new(),
+            parts: (0..1024).map(|_| Mutex::default()).collect(),
         }
-        Ok(rows)
+    }
+
+    pub(crate) fn add_base(
+        &self,
+        list: &mut [BaseErrorAggregation<ErrorCalculator, BoxedStratifier>],
+        at: &RecordAndOffset,
+        info: &SAMLocusAndReference,
+    ) -> JResult<()> {
+        let Some(key) = list[0].stratifier.stratify(at, info)? else {
+            return Ok(());
+        };
+        let part = self.hash.hash_one(&key) as usize % self.parts.len();
+        let mut rows = self.parts[part].lock().unwrap_or_else(|e| e.into_inner());
+        let row = rows
+            .entry(key)
+            .or_insert_with(|| list.iter().map(BaseErrorAggregation::calculator).collect());
+        for calculator in row {
+            calculator.addBase(at, info)?;
+        }
+        Ok(())
+    }
+
+    /// Expand keys only once, after the last job. Counts made before the switch or
+    /// on the calling thread still belong to the individual aggregations.
+    pub(crate) fn add_to(
+        &self,
+        list: &mut [BaseErrorAggregation<ErrorCalculator, BoxedStratifier>],
+    ) {
+        for part in &self.parts {
+            let mut rows = part.lock().unwrap_or_else(|e| e.into_inner());
+            for (key, row) in rows.drain() {
+                for (sum, calculator) in list.iter_mut().zip(row) {
+                    sum.add_counts(key.clone(), calculator);
+                }
+            }
+        }
     }
 }
 
@@ -213,7 +200,6 @@ mod aggregation_tests {
     };
     use super::*;
     use ruhtsjdk::htsjdk::samtools::{SAMRecord, SAMSequenceRecord, util::LocusInfo};
-    use std::cell::Cell;
 
     fn observed(quality: i32) -> RecordAndOffset {
         let mut record = SAMRecord::new(None);
@@ -229,23 +215,17 @@ mod aggregation_tests {
     }
 
     #[test]
-    fn lazy_factory_separate_suffix_and_natural_sort() {
-        let calls = Cell::new(0);
+    fn strata_are_created_on_use_and_sorted_by_value() {
         let mut agg = BaseErrorAggregation::new(
-            Some(Box::new(|| {
-                calls.set(calls.get() + 1);
-                Ok(Some(SimpleErrorCalculator::new()))
-            })),
-            Some(Stratifier::MAPPING_QUALITY.makeStratifier()),
+            SimpleErrorCalculator::new,
+            Stratifier::MAPPING_QUALITY.makeStratifier(),
         );
-        assert!(agg.getMetrics().unwrap().is_empty());
-        assert_eq!(calls.get(), 0);
+        assert!(agg.getMetrics().is_empty());
         assert_eq!(agg.getSuffix().unwrap(), "error_by_mapping_quality");
         for quality in [10, 2, 10, 41] {
             agg.addBase(&observed(quality), &locus()).unwrap();
         }
-        let mut rows = agg.getMetrics().unwrap();
-        assert_eq!(calls.get(), 4);
+        let rows = agg.getMetrics();
         let state = rows
             .iter()
             .map(|m| {
@@ -257,68 +237,61 @@ mod aggregation_tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(state, [("2", 1, 1), ("10", 2, 2), ("41", 1, 1)]);
-        rows[0].COVARIATE = None;
-        assert_eq!(agg.getMetrics().unwrap()[0].COVARIATE.as_deref(), Some("2"));
-        assert_eq!(agg.getSuffix().unwrap(), "error_by_mapping_quality");
-        assert_eq!(calls.get(), 5);
     }
 
     #[test]
-    fn null_key_skips_the_missing_supplier() {
-        let mut agg = BaseErrorAggregation::<SimpleErrorCalculator, _>::new(
-            None,
-            Some(Stratifier::READ_ORDINALITY.makeStratifier()),
+    fn merging_keeps_each_count_once_and_empties_the_other_table() {
+        let make = || {
+            BaseErrorAggregation::new(
+                SimpleErrorCalculator::new,
+                Stratifier::MAPPING_QUALITY.makeStratifier(),
+            )
+        };
+        let mut total = make();
+        let mut private = make();
+        let mut serial = make();
+        for batch in [&[10, 20, 30][..], &[20], &[40, 30, 10, 50]] {
+            for &q in batch {
+                private.addBase(&observed(q), &locus()).unwrap();
+                serial.addBase(&observed(q), &locus()).unwrap();
+            }
+            total.addCounts(&mut private);
+            assert_eq!(private.strata_count(), 0);
+            let capacity = private.strata.capacity();
+            private.release_excess(capacity);
+            assert_eq!(private.strata.capacity(), capacity);
+            private.release_excess(0);
+            assert_eq!(private.strata.capacity(), 0);
+            let rows = |a: &BaseErrorAggregation<SimpleErrorCalculator, _>| {
+                a.getMetrics()
+                    .into_iter()
+                    .map(|m| (m.COVARIATE.clone(), m.TOTAL_BASES, m.ERROR_BASES))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rows(&total), rows(&serial));
+        }
+    }
+
+    #[test]
+    fn null_stratum_creates_no_calculator() {
+        let mut agg = BaseErrorAggregation::new(
+            SimpleErrorCalculator::new,
+            Stratifier::READ_ORDINALITY.makeStratifier(),
         );
         agg.addBase(&observed(1), &locus()).unwrap();
-        assert!(agg.getMetrics().unwrap().is_empty());
-        assert_eq!(
-            agg.getSuffix().unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
+        assert!(agg.getMetrics().is_empty());
     }
-    #[test]
-    fn thrown_factory_result_is_retried_while_null_is_retained() {
-        let calls = Cell::new(0);
-        let mut agg = BaseErrorAggregation::<SimpleErrorCalculator, _>::new(
-            Some(Box::new(|| {
-                calls.set(calls.get() + 1);
-                if calls.get() == 1 {
-                    Err(missing("factory"))
-                } else {
-                    Ok(None)
-                }
-            })),
-            Some(Stratifier::ALL.makeStratifier()),
-        );
-        assert_eq!(
-            agg.addBase(&observed(27), &locus()).unwrap_err().message,
-            Some("factory".into())
-        );
-        assert!(agg.getMetrics().unwrap().is_empty());
-        for _ in 0..2 {
-            assert_eq!(
-                agg.addBase(&observed(27), &locus()).unwrap_err().class,
-                "java.lang.NullPointerException"
-            );
-        }
-        assert_eq!(calls.get(), 2);
-        assert_eq!(
-            agg.getMetrics().unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-    }
+
     #[test]
     fn deletion_error_retains_partial_counter() {
         use ruhtsjdk::htsjdk::samtools::util::AlignmentType;
-        let mut agg = BaseErrorAggregation::new(
-            Some(Box::new(|| Ok(Some(IndelErrorCalculator::new())))),
-            Some(Stratifier::ALL.makeStratifier()),
-        );
+        let mut agg =
+            BaseErrorAggregation::new(IndelErrorCalculator::new, Stratifier::ALL.makeStratifier());
         let mut record = SAMRecord::new(None);
         record.setCigarString("1D");
         let bad = RecordAndOffset::withAlignmentType(record, -2, AlignmentType::Deletion);
         assert!(agg.addBase(&bad, &locus()).is_err());
-        let m = agg.getMetrics().unwrap();
+        let m = agg.getMetrics();
         assert_eq!((m[0].NUM_DELETIONS, m[0].NUM_DELETED_BASES), (1, 0));
     }
 }

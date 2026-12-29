@@ -3,10 +3,11 @@
 //! A class supplies the resource namespace. Resource names are passed through
 //! verbatim, including a leading slash or a nonstandard extension.
 
+use crate::helpers::exceptions;
 use rupicard_jdk::java::lang::{j_str::JStr, throwable::ThrowableRef};
 use rupicard_jdk::java::util::properties::LoadError;
 pub use rupicard_jdk::java::util::properties::Properties;
-use std::{io, sync::Arc};
+use std::io;
 
 pub trait PropertyStream: io::Read {
     fn close(&mut self) -> io::Result<()> {
@@ -38,7 +39,7 @@ pub struct PropertyFailure {
 }
 
 fn exception(class: &'static str, msg: impl Into<JStr>) -> ThrowableRef {
-    ThrowableRef::message(class, Some(Arc::new(msg.into())))
+    exceptions::error(class, msg).into()
 }
 
 fn io_failure(e: io::Error) -> ThrowableRef {
@@ -57,10 +58,9 @@ impl PropertyFailure {
     fn wrap(path: &JStr, cause: ThrowableRef) -> Self {
         let mut msg = JStr::from("IOException loading properties file ");
         msg.push_jstr(path);
-        Self::plain(ThrowableRef::with_cause(
-            "java.lang.RuntimeException",
-            Some(Arc::new(msg)),
-            Some(cause),
+        Self::plain(exceptions::caused(
+            exceptions::error("java.lang.RuntimeException", msg),
+            cause,
         ))
     }
 }
@@ -96,7 +96,7 @@ impl PropertyUtils {
         let mut stream = match loader.get_resource_as_stream(path) {
             Ok(Some(stream)) => stream,
             Ok(None) => return Ok(None),
-            Err(e) if e.class() == "java.io.IOException" => {
+            Err(e) if exceptions::is_subclass(e.class(), "java.io.IOException") => {
                 return Err(PropertyFailure::wrap(path, e));
             }
             Err(e) => return Err(PropertyFailure::plain(e)),

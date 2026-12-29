@@ -1,12 +1,28 @@
-# Approved non-mirrored Rust modules (D-SCOPE). Only the lead edits this file.
-# module <area> <path from the repository root> <owning package>
+# Rust files that mirror no Java file of Picard, and approved macros and inline modules.
+# module <area> <path from the repository root> <package>
 # Areas are defined in scripts/gen_layout.py. Generated files
 # (lib.rs, mod.rs, registry.rs) are not listed: scripts/gen_layout.py owns them.
+# The last column names the work package of the port. It has no effect on the build.
 module	cli	crates/rupicard/src/main.rs	P0-LAYOUT
-module	cli	crates/rupicard/src/cli.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/command.rs	Barclay
+module	cli	crates/rupicard/src/cli/commands.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/dispatch.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/nulls.rs	Barclay
+module	cli	crates/rupicard/src/cli/tools/analysis.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/tools/annotation.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/tools/arrays.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/tools/fastq.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/tools/fingerprint.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/tools/illumina.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/tools/markduplicates.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/tools/reference.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/tools/sam.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/tools/util.rs	P0-LAYOUT
+module	cli	crates/rupicard/src/cli/tools/vcf.rs	P0-LAYOUT
 module	registry	crates/rupicard/src/tool.rs	P0-LAYOUT
-# B4J (lead-rows): clean-room JDK value semantics imported from RuGATK 5ad05b3 staging/j1, staging/j2 (D-SCOPE exception 2)
+# Imported from RuGATK 5ad05b3, see third_party/JDK/IMPORT.md.
 module	jdk	third_party/JDK/src/java/io/file.rs	JavaIO
+module	jdk	third_party/JDK/src/java/io/streams.rs	JavaIO
 module	jdk	third_party/JDK/src/java/lang/character.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/character_data.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/double.rs	B4J
@@ -15,89 +31,50 @@ module	jdk	third_party/JDK/src/java/lang/j_str.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/jls.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/long.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/math.rs	B4J
-module	jdk-private	third_party/JDK/src/java/lang/math_exp.rs	B4J
-module	jdk-private	third_party/JDK/src/java/lang/math_log10.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/object.rs	B4J
 module	jdk	third_party/JDK/src/java/lang/throwable.rs	B4J
+module	jdk	third_party/JDK/src/java/math/big_decimal.rs	B4J
+module	jdk	third_party/JDK/src/java/text/decimal_format.rs	B4J
 module	jdk	third_party/JDK/src/java/util/arrays.rs	B4J
 module	jdk	third_party/JDK/src/java/util/date.rs	B4J
-module	jdk	third_party/JDK/src/java/util/formatter.rs	JavaFormatter
+module	jdk	third_party/JDK/src/java/util/concurrent_hash_map.rs	B4J
+module	jdk	third_party/JDK/src/java/util/double_stream.rs	B4J
+module	jdk	third_party/JDK/src/java/util/formatter.rs	B4J
 module	jdk	third_party/JDK/src/java/util/hash_map.rs	B4J
 module	jdk	third_party/JDK/src/java/util/hash_set.rs	B4J
-module	jdk	third_party/JDK/src/java/util/linked_hash_map.rs	B4J
-module	jdk	third_party/JDK/src/java/util/linked_hash_set.rs	B4J
 module	jdk	third_party/JDK/src/java/util/properties.rs	B4J
 module	jdk	third_party/JDK/src/java/util/random.rs	B4J
 module	jdk-private	third_party/JDK/src/java/util/gaussian.rs	B4J
 module	jdk	third_party/JDK/src/java/util/regex/pattern.rs	B4J
-module	jdk-private	third_party/JDK/src/java/util/regex/pattern_data.rs	B4J
-# L25.1 frozen Gaussian module: sha256 pin, read by verify/b4j rust-tests/jdk/checks/strict_math_callers.py
-# (gen_layout.py ignores `#` lines). A change to the file needs a new pin from the lead.
+# The Gaussian generator is frozen. A test outside this repository reads this sha256.
 #pin	sha256	third_party/JDK/src/java/util/gaussian.rs	ceb92f4c14b112407035839c206b4592be3d576c08100f80c29e592267f87c09	B4J
 module	jdk	third_party/JDK/src/java/util/tree_map.rs	B4J
 module	jdk	third_party/JDK/src/java/util/tree_set.rs	U-FP
-module	cli	crates/rupicard/src/bin/rupicard.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/bin/rupicard_route.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/launch.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/routing.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/ioargs.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/preflight.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/pins.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/sha256.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/toml_subset.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/argschema.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/approvals.rs	P0-LAUNCH
-module	boundary	crates/boundary/src/wire.rs	S0A
-module	boundary	crates/boundary/src/value.rs	S0A
-module	boundary	crates/boundary/src/status.rs	S0A
-module	boundary	crates/boundary/src/token.rs	S0A
-module	boundary	crates/boundary/src/tally.rs	S0A
-module	boundary	crates/boundary/src/effects.rs	S0A
-module	boundary	crates/boundary/src/channel.rs	S0A
-module	boundary	crates/boundary/src/session.rs	S0A
-module	boundary	crates/boundary/src/batch.rs	S0A
-module	spi	crates/spi/src/runtime.rs	S0A
-module	spi	crates/spi/src/arguments.rs	S0A
-module	spi	crates/spi/src/selftest.rs	S0A
-module	spi	crates/spi/src/reads.rs	S0B
-module	spi	crates/spi/src/bytes.rs	S0B
-module	spi	crates/spi/src/functions.rs	U-BASE
-module	spi	crates/spi/src/bgzf.rs	B8
-module	spi	crates/spi/src/markdup_sort.rs	T15
-module	spi	crates/spi/src/process.rs	B9
-module	spi	crates/spi/src/pull.rs	S0P
-module	cli	crates/rupicard/src/provenance.rs	S0A
-module	cli	crates/rupicard/src/platform.rs	S0A
 module	helpers	crates/core/src/helpers/hts_records.rs	T01
-module	helpers	crates/core/src/helpers/hts_bamtime.rs	T01
-module	helpers	crates/core/src/helpers/hts_pipeline2.rs	T01
-module	helpers	crates/core/src/helpers/hts_vcf.rs	T05
 module	helpers	crates/core/src/helpers/hts_vcf2.rs	T05
-module	helpers	crates/core/src/helpers/hts_fastq.rs	T04
-module	helpers	crates/core/src/helpers/hts_metrics2.rs	T10
-module	helpers	crates/core/src/helpers/hts_records2.rs	T01
 module	helpers	crates/core/src/helpers/hts_intervals.rs	T06
 module	helpers	crates/core/src/helpers/hts_records3.rs	T03
 module	helpers	crates/core/src/helpers/hts_fingerprint.rs	T25
-module	cli	crates/rupicard/src/bin/rupicard_precheck.rs	P0-LAUNCH
-module	cli	crates/rupicard/src/precheck.rs	P0-LAUNCH
-module	helpers	crates/core/src/helpers/hts_precheck.rs	T02
-module	helpers	crates/core/src/helpers/hts_illumina.rs	T33C
-module	helpers	crates/core/src/helpers/hts_runfolder.rs	T33C
 module	helpers	crates/core/src/helpers/hts_batch.rs	T10
+module	helpers	crates/core/src/helpers/args_schema.rs	Barclay
+module	helpers	crates/core/src/helpers/arguments.rs	Barclay
+module	helpers	crates/core/src/helpers/lifecycle.rs	Barclay
+module	helpers	crates/core/src/helpers/locus_threads.rs	T31
+macro	crates/core/src/helpers/arguments.rs	from_value	Barclay
+module	helpers	crates/core/src/helpers/exceptions.rs	T10
 module	math	third_party/Commons Math/src/combinatorics.rs	CommonsMath
 module	math	third_party/Commons Math/src/distribution.rs	CommonsMath
 module	inline	third_party/Commons Math/src/distribution.rs#saddle_point_expansion	CommonsMath
 module	math	third_party/Commons Math/src/error.rs	CommonsMath
+module	math-private	third_party/Commons Math/src/exponential.rs	CommonsMath
 module	math	third_party/Commons Math/src/inference.rs	CommonsMath
 module	math	third_party/Commons Math/src/integration.rs	CommonsMath
+module	math-private	third_party/Commons Math/src/java_bits.rs	CommonsMath
 module	math	third_party/Commons Math/src/linear.rs	CommonsMath
 module	math	third_party/Commons Math/src/logarithm.rs	CommonsMath
 module	math	third_party/Commons Math/src/optim.rs	CommonsMath
 module	math	third_party/Commons Math/src/random.rs	CommonsMath
 module	math	third_party/Commons Math/src/special.rs	CommonsMath
-module	inline	third_party/JDK/src/java/lang/double.rs#rendering	B4J
-module	inline	third_party/JDK/src/java/util/hash_map.rs#comparable_key	B4J
 macro	crates/core/src/picard/arrays/collect_arrays_variant_calling_metrics.rs	merge_equal	T32B
 macro	crates/core/src/picard/arrays/illumina/arrays_control_info.rs	controls	T32B
 macro	crates/core/src/picard/arrays/illumina/infinium_vcf_fields.rs	genotype_fields	T32B
@@ -105,19 +82,32 @@ macro	crates/core/src/picard/arrays/illumina/compare_gtc_files.rs	scalar	T32B
 macro	crates/core/src/picard/arrays/illumina/compare_gtc_files.rs	text	T32B
 macro	crates/core/src/picard/arrays/illumina/compare_gtc_files.rs	percentile	T32B
 macro	crates/core/src/picard/arrays/illumina/compare_gtc_files.rs	array	T32B
+module	helpers	crates/core/src/helpers/bam_projection.rs	T04
 module	helpers	crates/core/src/helpers/bfq_gzip.rs	T04
+module	helpers	crates/core/src/helpers/jvm_heap.rs	T15
+module	helpers	crates/core/src/helpers/open_files.rs	T15
+module	helpers	crates/core/src/helpers/threads.rs	T15
+module	helpers	crates/core/src/helpers/uncaught.rs	T15
+module	helpers	crates/core/src/helpers/wgs_read_counter.rs	T19
+module	helpers	crates/core/src/helpers/wgs_threads.rs	T19
+module	helpers	crates/core/src/helpers/oxo_read_counter.rs	T13
+module	helpers	crates/core/src/helpers/work_memory.rs	T15
+module	helpers	crates/core/src/helpers/written_reads.rs	T33C
+module	helpers	crates/core/src/helpers/collector_threads.rs	U-COLLECT
+module	helpers	crates/core/src/helpers/metric_batches.rs	U-COLLECT
+module	helpers	crates/core/src/helpers/progress.rs	U-COLLECT
+module	helpers	crates/core/src/helpers/paths.rs	U-COLLECT
+module	helpers	crates/core/src/helpers/strings.rs	U-COLLECT
 module	zlib-private	third_party/zlib/src/matcher.rs	T04
 module	zlib-private	third_party/zlib/src/huffman.rs	T04
 module	zlib	third_party/zlib/src/gzip.rs	T04
-module	zlib	third_party/zlib/src/gzip_input.rs	T04
-module	htsjdk	third_party/HTSJDK/src/format_util.rs	HTSJDK
-module	htsjdk	third_party/HTSJDK/src/metrics_file.rs	HTSJDK
 module	htsjdk	third_party/HTSJDK/src/quality_util.rs	HTSJDK
 module	barclay	third_party/Barclay/src/help.rs	Barclay
 module	barclay	third_party/Barclay/src/argparser/command_line_argument_parser.rs	Barclay
 module	barclay	third_party/Barclay/src/argparser/command_line_exception.rs	Barclay
 module	barclay	third_party/Barclay/src/argparser/strict_boolean_converter.rs	Barclay
 module	barclay	third_party/Barclay/src/argparser/tagged_argument_parser.rs	Barclay
+module	barclay	third_party/Barclay/src/command_line_parsers.rs	Barclay
 module	gcs-nio	third_party/Google Cloud Storage NIO/src/path.rs	CloudStorageNIO
 module	commons-io	third_party/Commons IO/src/filename_utils.rs	CommonsIO
 module	lang	third_party/Commons Lang/src/string_utils.rs	CommonsLang
@@ -145,9 +135,7 @@ module	inline	crates/core/src/picard/fingerprint/haplotype_block.rs#block_tests	
 module	inline	crates/core/src/picard/fingerprint/fingerprint_results.rs#native_fingerprint_tests	U-FP
 module	inline	crates/core/src/picard/fingerprint/match_results.rs#native_match_tests	U-FP
 module	jdk	third_party/JDK/src/java/util/comparator_tree.rs	B4J
-module	jdk	third_party/JDK/src/java/util/tim_sort.rs	B4J
 macro	crates/core/src/picard/analysis/abstract_wgs_metrics_collector.rs	impl_collector	T19
-module	jdk	third_party/JDK/src/java/util/insertion_map.rs	B4J
 module	commons-compress	third_party/Commons Compress/src/block_sort.rs	CommonsCompress
 module	commons-compress	third_party/Commons Compress/src/bzip2_compressor_output_stream.rs	CommonsCompress
 module	commons-compress	third_party/Commons Compress/src/constants.rs	CommonsCompress
@@ -178,4 +166,3 @@ module	ojalgo	third_party/ojAlgo/src/diagonal.rs	ojAlgo
 module	ojalgo	third_party/ojAlgo/src/primitive.rs	ojAlgo
 module	ojalgo	third_party/ojAlgo/src/raw_singular_value.rs	ojAlgo
 module	ojalgo	third_party/ojAlgo/src/singular_value.rs	ojAlgo
-macro	third_party/JDK/src/java/util/formatter.rs	fail	JavaFormatter

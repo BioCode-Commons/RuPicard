@@ -48,7 +48,7 @@ impl JavaException {
 
     /// `NumberFormatException: For input string: "<s>"`, plus
     /// ` under radix <r>` when `radix != 10` (the integer parsers' form).
-    #[allow(clippy::collapsible_if)] // imported code kept as verified; see status/B4J.md
+    #[allow(clippy::collapsible_if)] // imported code, kept as verified
     pub(crate) fn for_input_string(s: &JStr, radix: Option<i32>) -> Self {
         let mut m = JStr::from("For input string: \"");
         m.push_jstr(s);
@@ -88,13 +88,9 @@ impl std::error::Error for JavaException {}
 ///
 /// It is a strict failure, never a Java exception: the command layer maps it to exit 70 (internal
 /// error), and the command gate requires [`JdkUnsupported::occurrences`] to stay 0 over the case
-/// corpus (L19.2). Java exceptions that rupicard-jdk does reproduce are [`JavaException`] values.
+/// corpus. Java exceptions that rupicard-jdk does reproduce are [`JavaException`] values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JdkUnsupported {
-    /// A `java.util.HashMap` or `HashSet` bin would become a tree bin. Iteration order inside a
-    /// tree bin is not modelled; JVM replay is B4's (L19.2). The map stays failed for good:
-    /// `clear()` does not reset it, and every later operation on it returns this error.
-    Treeify,
     /// `String.join` would build a string whose compact-string byte length (code units, times 2
     /// if any unit is above U+00FF) exceeds `Integer.MAX_VALUE - 2`. Stock Java 17 throws
     /// `OutOfMemoryError` there whatever the heap ("Requested string length exceeds VM limit"
@@ -106,25 +102,22 @@ pub enum JdkUnsupported {
 impl JdkUnsupported {
     /// The process exit status the command layer uses for this error (internal error).
     pub const EXIT_STATUS: i32 = 70;
-    const ALL: [JdkUnsupported; 2] = [JdkUnsupported::Treeify, JdkUnsupported::StringTooLong];
+    const ALL: [JdkUnsupported; 1] = [JdkUnsupported::StringTooLong];
 
     fn slot(self) -> usize {
         match self {
-            JdkUnsupported::Treeify => 0,
-            JdkUnsupported::StringTooLong => 1,
+            JdkUnsupported::StringTooLong => 0,
         }
     }
 
     /// A stable name for evidence records.
     pub fn name(self) -> &'static str {
         match self {
-            JdkUnsupported::Treeify => "treeify",
             JdkUnsupported::StringTooLong => "string-too-long",
         }
     }
 
-    /// How many times this process hit the condition (each event counts once; later refusals by
-    /// an already failed map do not). The command gate's evidence: it must be 0 on every case.
+    /// How many times this process hit the condition (each event counts once). The command gate's evidence: it must be 0 on every case.
     pub fn occurrences(self) -> u64 {
         OCCURRENCES[self.slot()].load(Ordering::SeqCst)
     }
@@ -151,7 +144,7 @@ impl JdkUnsupported {
     }
 }
 
-static OCCURRENCES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static OCCURRENCES: [AtomicU64; 1] = [AtomicU64::new(0)];
 static EVIDENCE_HOOK: RwLock<Option<fn(JdkUnsupported)>> = RwLock::new(None);
 
 /// Installs (or, with `None`, removes) the function called at every [`JdkUnsupported`] event, so
@@ -166,12 +159,6 @@ pub fn set_evidence_hook(hook: Option<fn(JdkUnsupported)>) {
 impl fmt::Display for JdkUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            JdkUnsupported::Treeify => {
-                write!(
-                    f,
-                    "rupicard-jdk: a HashMap/HashSet bin would treeify (L19.2)"
-                )
-            }
             JdkUnsupported::StringTooLong => write!(
                 f,
                 "rupicard-jdk: String.join result exceeds the JVM string length limit"
@@ -194,6 +181,20 @@ struct ThrowableState {
     class: &'static str,
     message: Option<Arc<JStr>>,
     cause: OnceLock<Option<ThrowableRef>>,
+}
+
+/// `toString()`.
+impl fmt::Display for ThrowableRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.toString().fmt(f)
+    }
+}
+/// The source is `getCause()`.
+impl std::error::Error for ThrowableRef {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        let cause = self.0.cause.get()?.as_ref()?;
+        Some(cause)
+    }
 }
 
 impl ThrowableRef {
@@ -272,5 +273,12 @@ impl ThrowableRef {
     }
     pub fn initCause(&self, cause: Option<Self>) -> JResult<Self> {
         self.init_cause_checked(cause).map_err(|e| e.as_exception())
+    }
+}
+
+/// An exception without a cause.
+impl From<JavaException> for ThrowableRef {
+    fn from(exception: JavaException) -> Self {
+        Self::message(exception.class, exception.message.map(Arc::new))
     }
 }

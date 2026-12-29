@@ -1,6 +1,7 @@
 //! Port of `picard/vcf/filter/AlleleBalanceFilter.java` (owner: T28).
 
-use super::variant_filter::VariantFilter;
+use super::{super::vcf_utils::PlainCalls, variant_filter::VariantFilter};
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::variant::{
     variantcontext::{Allele, VariantContext},
@@ -35,12 +36,10 @@ impl VariantFilter for AlleleBalanceFilter {
         )?])
     }
 
+    // Equivalence: EQP-PLAIN-CALLS
     fn filter(&self, ctx: &VariantContext) -> NativeResult<Option<&str>> {
-        if ctx
-            .getHetCount()
-            .map_err(|e| format!("{}: {e}", e.className()))?
-            == 0
-        {
+        // Without AD no genotype counts.
+        if PlainCalls::of(ctx).is_some() || ctx.getHetCount()? == 0 {
             return Ok(None);
         }
 
@@ -50,10 +49,7 @@ impl VariantFilter for AlleleBalanceFilter {
         type AlleleKey<'a> = (bool, &'a [u8]);
         let mut groups: HashMap<Vec<AlleleKey<'_>>, Counts> = HashMap::new();
         let mut key = Vec::new();
-        for gt in ctx
-            .getGenotypesOrderedByName()
-            .map_err(|e| format!("{}: {e}", e.className()))?
-        {
+        for gt in ctx.getGenotypesOrderedByName()? {
             if gt.isNoCall() || !gt.isHet() {
                 continue;
             }
@@ -72,7 +68,10 @@ impl VariantFilter for AlleleBalanceFilter {
             let depth = |allele: &Allele| {
                 let index = ctx.getAlleleIndex(allele);
                 ad.get(index as usize).copied().ok_or_else(|| {
-                    format!("java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}", ad.len())
+                    exceptions::error(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        format!("Index {index} out of bounds for length {}", ad.len()),
+                    )
                 })
             };
             // isHet() guarantees at least two alleles, but AD can be short.
@@ -90,5 +89,45 @@ impl VariantFilter for AlleleBalanceFilter {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruhtsjdk::htsjdk::variant::variantcontext::{GenotypeBuilder, VariantContextBuilder};
+
+    #[test]
+    fn polyploid_balance_groups_by_every_display_allele() {
+        let call = |name: &str, third, depths: [i32; 4]| {
+            GenotypeBuilder::new()
+                .name(name)
+                .alleles([Allele::REF_A, Allele::ALT_C, third])
+                .AD(depths)
+                .make()
+        };
+        let filter = AlleleBalanceFilter::new(0.3);
+        for (third, expected) in [
+            (Allele::SV_SIMPLE_DEL, None),
+            (Allele::SV_SIMPLE_INS, Some(AlleleBalanceFilter::AB_FILTER)),
+        ] {
+            let ctx = VariantContextBuilder::new()
+                .chr("1")
+                .start(1)
+                .stop(1)
+                .alleles([
+                    Allele::REF_A,
+                    Allele::ALT_C,
+                    Allele::SV_SIMPLE_DEL,
+                    Allele::SV_SIMPLE_INS,
+                ])
+                .genotypeList([
+                    call("a", Allele::SV_SIMPLE_DEL, [9, 1, 0, 0]),
+                    call("b", third, [1, 9, 0, 0]),
+                ])
+                .make()
+                .unwrap();
+            assert_eq!(filter.filter(&ctx).unwrap(), expected);
+        }
     }
 }

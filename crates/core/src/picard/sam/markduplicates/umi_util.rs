@@ -1,9 +1,10 @@
 //! Port of picard/sam/markduplicates/UmiUtil.java (owner: T15).
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions;
 use ruhtsjdk::htsjdk::samtools::{SAMRecord, SAMTagValue, SAMUtils, SAMUtilsError};
 use rupicard_jdk::java::lang::{j_str::JStr, throwable::ThrowableRef};
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadStrand {
@@ -14,7 +15,10 @@ pub enum ReadStrand {
 pub struct UmiUtil;
 type Checked<T> = Result<T, ThrowableRef>;
 fn exception(class: &'static str, message: Option<String>) -> ThrowableRef {
-    ThrowableRef::message(class, message.map(|m| Arc::new(JStr::from(m))))
+    match message {
+        Some(message) => exceptions::error(class, message).into(),
+        None => exceptions::without_message(class).into(),
+    }
 }
 fn null(message: &str) -> ThrowableRef {
     exception("java.lang.NullPointerException", Some(message.into()))

@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
-"""Minimal `vt` shim for P0-LAYOUT.
+"""The checks of this repository.
 
   vt env check      the controlled-environment preflight alone (scripts/gate_env.py)
   vt deps check     preflight, then the dependency gate (scripts/deps_check.py)
   vt layout check   the layout and ownership gate (scripts/gen_layout.py --check)
+  vt equivalences check
+                    docs/EQUIVALENCES.md, here and in the pinned RuHTSJDK, against the
+                    code (scripts/check_equivalences.py)
   vt build check    preflight, then fmt, check with dep-info ownership, clippy,
                     build and the native outcome check (scripts/build_check.py)
   vt build check --keep-binaries DIR
                     the same check; also copies the verified binaries into the
-                    existing empty DIR while the build lock is held (the full
-                    gate's form: an output location, not a check input)
+                    existing empty DIR while the build lock is held
 
-Apart from that output directory, the entry points take no options: they always check this repository, with the
-real inputs (layout/, deps-allowlist.toml) and, for the layout, the stock tool
-count. Fixture inputs are for the test harness only, which calls the
-checkers' run() functions directly. Every cargo call runs under env -i in a
-gate-owned environment (scripts/gate_env.py).
+There are no other options: the commands always check this repository with its own
+layout/ and deps-allowlist.toml. Every cargo call runs under env -i in an environment
+of its own (scripts/gate_env.py).
 """
 import os
 import subprocess
 import sys
 
-STOCK_TOOLS = "121"  # Picard 3.5.0 command-line programs (P0-INVENTORY)
+STOCK_TOOLS = "121"  # command-line programs of Picard 3.5.0
 
 here = os.path.dirname(os.path.realpath(__file__))
 args = sys.argv[1:]
@@ -39,12 +39,15 @@ elif args == ["deps", "check"]:
     cmd = py + [os.path.join(here, "deps_check.py"), "check"]
 elif args == ["layout", "check"]:
     cmd = py + [os.path.join(here, "gen_layout.py"), "--check", "--expect-tools", STOCK_TOOLS]
+elif args == ["equivalences", "check"]:
+    cmd = py + [os.path.join(here, "check_equivalences.py")]
 elif args == ["build", "check"]:
     cmd = py + [os.path.join(here, "build_check.py"), "check"]
 elif len(args) == 4 and args[:3] == ["build", "check", "--keep-binaries"] and args[3]:
     cmd = py + [os.path.join(here, "build_check.py"), "check", "--keep-binaries", os.path.abspath(args[3])]
 else:
-    print("usage: vt env check | vt deps check | vt layout check | vt build check [--keep-binaries DIR]",
+    print("usage: vt env check | vt deps check | vt layout check | vt equivalences check | "
+          "vt build check [--keep-binaries DIR]",
           file=sys.stderr)
     sys.exit(2)
 sys.exit(subprocess.call(cmd))

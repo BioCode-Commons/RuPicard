@@ -13,8 +13,10 @@ use super::{
         read_ends_for_mark_duplicates::ReadEndsForMarkDuplicates as Ends,
     },
 };
-use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, SAMRecordError};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions::{Outcome, error, illegal_argument, null, record_error};
+use crate::helpers::lifecycle::log;
+use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// A streaming interface to the standard MarkDuplicates implementation.
@@ -23,17 +25,17 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 /// representative indices when the caller requested set membership tags.
 pub trait FlowHost: MarkDuplicatesHelper {
     fn flow_arguments(&self) -> &Arguments;
-    fn sort_indices_for_duplicates(&mut self, optical: bool) -> JResult<()>;
-    fn pairs_have_next(&mut self) -> JResult<bool>;
-    fn cleanup_pairs(&mut self) -> JResult<()>;
-    fn next_fragment(&mut self) -> JResult<Option<SharedReadEnds>>;
+    fn sort_indices_for_duplicates(&mut self, optical: bool) -> Outcome<()>;
+    fn pairs_have_next(&mut self) -> Outcome<bool>;
+    fn cleanup_pairs(&mut self) -> Outcome<()>;
+    fn next_fragment(&mut self) -> Outcome<Option<SharedReadEnds>>;
     fn mark_duplicate_fragments(
         &mut self,
         chunk: &[SharedReadEnds],
         contains_pairs: bool,
-    ) -> JResult<()>;
-    fn cleanup_fragments(&mut self) -> JResult<()>;
-    fn finish_indices(&mut self) -> JResult<()>;
+    ) -> Outcome<()>;
+    fn cleanup_fragments(&mut self) -> Outcome<()>;
+    fn finish_indices(&mut self) -> Outcome<()>;
 }
 
 pub struct MarkDuplicatesForFlowHelper<'a> {
@@ -52,35 +54,17 @@ fn end_mut(r: &mut Record) -> &mut Ends {
         Record::Barcoded(e) => &mut e.read,
     }
 }
-fn error(class: &'static str, message: &str) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
-fn illegal(message: &str) -> JavaException {
-    error("java.lang.IllegalArgumentException", message)
-}
-fn npe(message: &str) -> JavaException {
-    error("java.lang.NullPointerException", message)
-}
-fn record_error(e: SAMRecordError) -> JavaException {
-    JavaException {
-        class: e.className(),
-        message: e.getMessageOrNull().map(Into::into),
-    }
-}
 fn checked(bytes: &[u8], i: i32) -> JResult<u8> {
     bytes.get(i as usize).copied().ok_or_else(|| {
         error(
             "java.lang.ArrayIndexOutOfBoundsException",
-            &format!("Index {i} out of bounds for length {}", bytes.len()),
+            format!("Index {i} out of bounds for length {}", bytes.len()),
         )
     })
 }
 fn quality(qualities: Option<&[u8]>, i: i32) -> JResult<i32> {
     let q = qualities
-        .ok_or_else(|| npe(r#"Cannot load from byte/boolean array because "quals" is null"#))?;
+        .ok_or_else(|| null(r#"Cannot load from byte/boolean array because "quals" is null"#))?;
     Ok(i32::from(checked(q, i)? as i8))
 }
 
@@ -90,13 +74,15 @@ impl MarkDuplicatesHelper for MarkDuplicatesForFlowHelper<'_> {
         &mut self,
         use_barcodes: bool,
         index_optical_duplicates: bool,
-    ) -> JResult<()> {
+    ) -> Outcome<()> {
         self.md
             .sort_indices_for_duplicates(index_optical_duplicates)?;
         if self.md.pairs_have_next()? {
-            return Err(illegal("Flow based code does not support paired reads"));
+            return Err(illegal_argument("Flow based code does not support paired reads").into());
         }
         self.md.cleanup_pairs()?;
+        log("MarkDuplicatesForFlowHelper")
+            .info(["Traversing fragment information and detecting duplicates."]);
         let mut chunk: Vec<SharedReadEnds> = Vec::with_capacity(200);
         let mut first = 0usize;
         let (mut min1, mut max1) = (i32::MAX, i32::MIN);
@@ -154,6 +140,7 @@ impl MarkDuplicatesHelper for MarkDuplicatesForFlowHelper<'_> {
         // The final call is unconditional, including the empty case.
         self.md.mark_duplicate_fragments(&chunk, pairs)?;
         self.md.cleanup_fragments()?;
+        log("MarkDuplicatesForFlowHelper").info(["Sorting list of duplicate records."]);
         self.md.finish_indices()
     }
 
@@ -163,22 +150,23 @@ impl MarkDuplicatesHelper for MarkDuplicatesForFlowHelper<'_> {
         index: i64,
         rec: Option<Rc<RefCell<SAMRecord>>>,
         use_barcodes: bool,
-    ) -> JResult<Option<SharedReadEnds>> {
+    ) -> Outcome<Option<SharedReadEnds>> {
         let ends = self
             .md
             .buildReadEnds(header, index, rec.clone(), use_barcodes)?;
-        let handle=rec.ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadPairedFlag()" because "rec" is null"#))?;
+        let handle=rec.ok_or_else(||null(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadPairedFlag()" because "rec" is null"#))?;
         let r = handle.borrow();
         if r.getReadPairedFlag() && !r.getMateUnmappedFlag().map_err(record_error)? {
-            return Err(illegal(&format!(
+            return Err(illegal_argument(format!(
                 "FLOW_MODE does not support paired reads. offending read: {}",
                 r.toString().map_err(record_error)?
-            )));
+            ))
+            .into());
         }
         let args = self.md.flow_arguments();
         let start = Self::getReadEndCoordinate(&r, !r.getReadNegativeStrandFlag(), true, args)?;
         let e = ends.as_ref().ok_or_else(|| {
-            npe(r#"Cannot assign field "read1Coordinate" because "ends" is null"#)
+            null(r#"Cannot assign field "read1Coordinate" because "ends" is null"#)
         })?;
         end_mut(&mut e.borrow_mut()).read1_coordinate = start;
         if args.FLOW_USE_END_IN_UNPAIRED_READS {
@@ -201,7 +189,7 @@ impl MarkDuplicatesHelper for MarkDuplicatesForFlowHelper<'_> {
             return self.md.getReadDuplicateScore(rec, paired_ends);
         }
         let e = paired_ends.ok_or_else(|| {
-            npe(r#"Cannot read field "read2Coordinate" because "pairedEnds" is null"#)
+            null(r#"Cannot read field "read2Coordinate" because "pairedEnds" is null"#)
         })?;
         let finish = end(&e.borrow()).read2_coordinate;
         let r = rec.as_ref().map(|x| x.borrow());
@@ -227,7 +215,7 @@ impl<'a> MarkDuplicatesForFlowHelper<'a> {
     fn validateFlowParameteres(&self) -> JResult<()> {
         let args = self.md.flow_arguments();
         if args.FLOW_UNPAIRED_END_UNCERTAINTY != 0 && !args.FLOW_USE_END_IN_UNPAIRED_READS {
-            return Err(illegal(
+            return Err(illegal_argument(
                 "Invalid parameter combination. UNPAIRED_END_UNCERTAINTY can not be specified when USE_END_IN_UNPAIRED_READS not specified",
             ));
         }
@@ -301,10 +289,11 @@ impl<'a> MarkDuplicatesForFlowHelper<'a> {
     }
 
     pub fn getFlowSumOfBaseQualities(rec: &SAMRecord, threshold: i32) -> JResult<i32> {
-        let quals = rec.getBaseQualities();
+        let quals = rec.tryGetBaseQualities().map_err(record_error)?;
         let bases = rec
-            .getReadBases()
-            .ok_or_else(|| npe(r#"Cannot read the array length because "bases" is null"#))?;
+            .tryGetReadBases()
+            .map_err(record_error)?
+            .ok_or_else(|| null(r#"Cannot read the array length because "bases" is null"#))?;
         let (mut score, mut last, mut effective) = (0i32, 0u8, 0);
         for j in 0..bases.len() {
             let i = if rec.getReadNegativeStrandFlag() {
@@ -324,10 +313,11 @@ impl<'a> MarkDuplicatesForFlowHelper<'a> {
         Ok(score)
     }
     pub fn getFlowSumOfBaseQualitiesNearEnds(rec: &SAMRecord, dist: i32) -> JResult<i32> {
-        let quals = rec.getBaseQualities();
+        let quals = rec.tryGetBaseQualities().map_err(record_error)?;
         let bases = rec
-            .getReadBases()
-            .ok_or_else(|| npe(r#"Cannot read the array length because "bases" is null"#))?;
+            .tryGetReadBases()
+            .map_err(record_error)?
+            .ok_or_else(|| null(r#"Cannot read the array length because "bases" is null"#))?;
         let n = bases.len() as i32;
         let dist = dist.min(n);
         let mut score = 100;
@@ -352,7 +342,7 @@ impl<'a> MarkDuplicatesForFlowHelper<'a> {
         if finish == Self::END_INSIGNIFICANT_VALUE {
             return Ok(-1);
         }
-        let rec=rec.ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getTransientAttribute(Object)" because "rec" is null"#))?;
+        let rec=rec.ok_or_else(||null(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getTransientAttribute(Object)" because "rec" is null"#))?;
         if let Some(v) = rec.getTransientAttribute(Self::ATTR_DUPLICATE_SCORE) {
             if let Some(s) = v.downcast_ref::<i16>() {
                 return Ok(*s);
@@ -376,7 +366,7 @@ impl<'a> MarkDuplicatesForFlowHelper<'a> {
             };
             return Err(error(
                 "java.lang.ClassCastException",
-                &format!(
+                format!(
                     "class {class} cannot be cast to class java.lang.Short ({class} and java.lang.Short are in module java.base of loader 'bootstrap')"
                 ),
             ));
@@ -389,7 +379,11 @@ impl<'a> MarkDuplicatesForFlowHelper<'a> {
             Some(Strategy::FLOW_END_QUALITY_STRATEGY) => {
                 Self::getFlowSumOfBaseQualitiesNearEnds(rec, Self::DIST_FROM_END)?
             }
-            None => return Err(illegal("Unknown flow duplicate selection strategy: null")),
+            None => {
+                return Err(illegal_argument(
+                    "Unknown flow duplicate selection strategy: null",
+                ));
+            }
         };
         let mut score = raw.min(i32::from(i16::MAX / 2)) as i16;
         if rec.getReadFailsVendorQualityCheckFlag() {
@@ -424,13 +418,16 @@ impl<'a> MarkDuplicatesForFlowHelper<'a> {
             return Ok(alignment);
         }
         if certain && args.FLOW_SKIP_FIRST_N_FLOWS != 0 {
-            let bases = rec.getReadBases().ok_or_else(|| {
-                npe(if start_end {
-                    r#"Cannot load from byte/boolean array because "bases" is null"#
-                } else {
-                    r#"Cannot read the array length because "bases" is null"#
-                })
-            })?;
+            let bases = rec
+                .tryGetReadBases()
+                .map_err(record_error)?
+                .ok_or_else(|| {
+                    null(if start_end {
+                        r#"Cannot load from byte/boolean array because "bases" is null"#
+                    } else {
+                        r#"Cannot read the array length because "bases" is null"#
+                    })
+                })?;
             let n = bases.len() as i32;
             let at = |i: i32| checked(bases, if start_end { i } else { n - 1 - i });
             let mut base = at(0)?;
@@ -502,7 +499,7 @@ impl<'a> FlowOrder<'a> {
             .and_then(|g| g.getFlowOrder());
         let value=match own{
             Some(s)=>Some(s),
-            None=>rec.getHeader().ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.SAMFileHeader.getReadGroups()" because "header" is null"#))?
+            None=>rec.getHeader().ok_or_else(||null(r#"Cannot invoke "htsjdk.samtools.SAMFileHeader.getReadGroups()" because "header" is null"#))?
                 .getReadGroups().iter().find_map(|rg|rg.getFlowOrder()),
         };
         Ok(Self {

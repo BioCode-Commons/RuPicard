@@ -29,10 +29,14 @@ use super::{
         CollectWgsMetricsWithNonZeroCoverage, WgsMetricsWithNonZeroCoverageCollector,
     },
 };
-use ruhtsjdk::htsjdk::samtools::{
-    reference::ReferenceSequenceFileWalker,
-    util::{SamLocusIterator, SequenceUtil},
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{
+    exceptions::{self, error, null},
+    progress::PositionLogger,
+    wgs_read_counter::WgsReadCounter,
 };
+use crate::picard::util::sequence_dictionary_utils::SequenceDictionaryUtils;
+use ruhtsjdk::htsjdk::samtools::reference::ReferenceSequenceFileWalker;
 use std::rc::Rc;
 const CLASS: &str = "picard.analysis.CollectWgsMetrics";
 #[derive(Clone, Copy, Default)]
@@ -45,7 +49,7 @@ pub enum WgsMode {
 // Native policy and ordinary collector used by WgsMetricsProcessorImpl.
 use super::{
     abstract_wgs_metrics_collector::{
-        AbstractWgsMetricsCollector, WgsIntervals, WgsPolicy, bump, error, impl_collector, null,
+        AbstractWgsMetricsCollector, WgsIntervals, WgsPolicy, bump, impl_collector,
     },
     fast_wgs_metrics_collector::FastWgsMetricsCollector,
     wgs_metrics::WgsMetrics,
@@ -53,10 +57,9 @@ use super::{
 };
 use ruhtsjdk::htsjdk::samtools::{
     reference::ReferenceSequence,
-    util::{AbstractLocusInfo, Histogram, LocusInfo, RecordAndOffset},
+    util::{CountedLocus, CountingLocusIterator, Histogram},
 };
-use rupicard_jdk::java::lang::throwable::JResult;
-use std::collections::HashSet;
+use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 #[allow(non_snake_case)]
 pub struct CollectWgsMetrics {
     pub mode: WgsMode,
@@ -93,7 +96,7 @@ impl Default for CollectWgsMetrics {
             ALLELE_FRACTION: Self::DEFAULT_ALLELE_FRACTIONS.to_vec(),
             INTERVALS: None,
             header: None,
-            log: Log::getInstance(CLASS),
+            log: crate::helpers::lifecycle::log(CLASS),
             MINIMUM_MAPPING_QUALITY: 20,
             MINIMUM_BASE_QUALITY: 20,
             COVERAGE_CAP: 250,
@@ -223,6 +226,9 @@ impl CollectWgsMetrics {
         )
     }
 }
+/// A position with the counts of its reads in place of the list of reads.
+pub type WgsLocus = CountedLocus<WgsReadCounter>;
+
 pub struct WgsMetricsCollector {
     pub base: AbstractWgsMetricsCollector,
 }
@@ -237,52 +243,45 @@ impl WgsMetricsCollector {
             base: AbstractWgsMetricsCollector::new(policy, coverageCap, intervals)?,
         })
     }
+    fn finish_batches(&mut self) {
+        self.base.finish_batches();
+    }
+    // Equivalence: EQP-WGS-COUNTS
     pub fn addInfo(
         &mut self,
-        info: Option<&AbstractLocusInfo<RecordAndOffset>>,
+        info: Option<&WgsLocus>,
         _r: Option<&ReferenceSequence>,
         referenceBaseN: bool,
     ) -> JResult<()> {
         if referenceBaseN {
             return Ok(());
         }
-        let records=info.ok_or_else(||null("Cannot invoke \"htsjdk.samtools.util.AbstractLocusInfo.getRecordAndOffsets()\" because \"info\" is null"))?.getRecordAndOffsets();
-        let mut names = HashSet::with_capacity(records.len());
-        let mut pileup = 0_i32;
-        let mut depth = 0_i32;
-        let b = &mut self.base;
-        let read_error = |m: String| {
-            error(
-                if m.starts_with("Cannot ") {
-                    "java.lang.NullPointerException"
-                } else {
-                    "java.lang.ArrayIndexOutOfBoundsException"
-                },
-                m,
-            )
-        };
-        for rec in records {
-            let quality = i32::from(rec.getBaseQuality().map_err(read_error)?);
-            if quality <= 2 {
-                b.basesExcludedByBaseq = b.basesExcludedByBaseq.wrapping_add(1);
-                continue;
-            }
-            if depth < b.coverageCap {
-                bump(&mut b.unfilteredBaseQHistogramArray, quality)?;
-                depth = depth.wrapping_add(1);
-            }
-            if quality < b.collectWgsMetrics.borrow().MINIMUM_BASE_QUALITY
-                || SequenceUtil::isNoCall(rec.getReadBase().map_err(read_error)? as u8)
-            {
-                b.basesExcludedByBaseq = b.basesExcludedByBaseq.wrapping_add(1);
-                continue;
-            }
-            if !names.insert(rec.getRecord().getReadName()) {
-                b.basesExcludedByOverlap = b.basesExcludedByOverlap.wrapping_add(1);
-                continue;
-            }
-            pileup = pileup.wrapping_add(1);
+        let info = info.ok_or_else(|| {
+            null("Cannot invoke \"htsjdk.samtools.util.AbstractLocusInfo.getRecordAndOffsets()\" because \"info\" is null")
+        })?;
+        // WgsReadCounter has done Picard's loop over the reads. See docs/EQUIVALENCES.md.
+        if let Some(batches) = &self.base.batches
+            && info.size() != 0
+            && batches.borrow_mut().locus(info.getPosition())
+        {
+            return Ok(());
         }
+        let counts = info.counts();
+        let pileup = counts.pileup;
+        let depth = counts.qualities.len() as i32;
+        let b = &mut self.base;
+        for &quality in &counts.qualities {
+            bump(&mut b.unfilteredBaseQHistogramArray, i32::from(quality))?;
+        }
+        if let Some(failure) = &counts.failure {
+            return Err((**failure).clone());
+        }
+        b.basesExcludedByBaseq = b
+            .basesExcludedByBaseq
+            .wrapping_add(i64::from(info.size() - pileup - counts.overlaps));
+        b.basesExcludedByOverlap = b
+            .basesExcludedByOverlap
+            .wrapping_add(i64::from(counts.overlaps));
         let high = pileup.min(b.coverageCap);
         if high < pileup {
             b.basesExcludedByCapping = b
@@ -293,15 +292,14 @@ impl WgsMetricsCollector {
         bump(&mut b.unfilteredDepthHistogramArray, depth)
     }
 }
-impl_collector!(WgsMetricsCollector, LocusInfo);
-impl_collector!(WgsMetricsCollector, AbstractLocusInfo<RecordAndOffset>);
+impl_collector!(WgsMetricsCollector, WgsLocus);
 
 use super::{
     collect_quality_yield_metrics::metrics_file,
     theoretical_sensitivity::TheoreticalSensitivity,
     wgs_metrics_processor::{WgsMetricFile, WgsMetricsProcessor, WgsPairFilter},
     wgs_metrics_processor_impl::{
-        ProcessorLocus, WgsCollector, WgsLoci, WgsMetricsProcessorImpl, WgsProgress, WgsReferences,
+        WgsCollector, WgsLoci, WgsMetricsProcessorImpl, WgsProgress, WgsReferences,
     },
 };
 use crate::picard::{
@@ -316,7 +314,9 @@ use crate::picard::{
 use ruhtsjdk::htsjdk::samtools::{
     FactorySamReader, SAMFileHeader, SAMRecord, SAMRecordError, SamReader, SamReaderFactory,
     filter::{SamRecordFilter, SecondaryAlignmentFilter},
-    util::{EdgeReadIterator, IOUtil, Interval, IntervalList, Log, ProgressLogger},
+    util::{
+        EdgeReadIterator, IOUtil, Interval, IntervalList, Locatable, Locus, Log, ProgressLogger,
+    },
 };
 use std::{
     cell::RefCell,
@@ -337,7 +337,7 @@ impl CollectWgsMetricsIntervalArgumentCollection {
 }
 pub enum WgsIterator<'a> {
     Fast(EdgeReadIterator<'a, 'static>),
-    Ordinary(SamLocusIterator<'a, 'static>),
+    Ordinary(CountingLocusIterator<'a, 'static, WgsReadCounter>),
 }
 struct Counted(WgsFilter);
 impl SamRecordFilter for Counted {
@@ -347,7 +347,10 @@ impl SamRecordFilter for Counted {
             .filterOut(r)
             .map_err(|e| match e.downcast::<SAMRecordError>() {
                 Ok(e) => *e,
-                Err(e) => SAMRecordError::IllegalArgument(e.to_string()),
+                Err(e) => match e.downcast::<JavaException>() {
+                    Ok(e) => exceptions::as_record_error(*e),
+                    Err(e) => SAMRecordError::IllegalArgument(e.to_string()),
+                },
             })
     }
     fn filterOutPair(&mut self, r: &SAMRecord, s: &SAMRecord) -> Result<bool, SAMRecordError> {
@@ -397,7 +400,12 @@ impl CollectWgsMetrics {
     }
     pub fn getSamReader(&mut self) -> NativeResult<FactorySamReader<'static>> {
         let reader = SamReaderFactory::makeDefault()
-            .referenceSequenceNullable(self.REFERENCE_SEQUENCE.as_deref())?
+            .referenceSequenceNullable(
+                crate::helpers::hts_records::absolute_reference(
+                    self.REFERENCE_SEQUENCE.as_deref(),
+                )?
+                .as_deref(),
+            )?
             .open(self.INPUT.as_ref().ok_or("Missing required INPUT")?)?;
         self.header = Some(
             reader
@@ -442,16 +450,17 @@ impl CollectWgsMetrics {
                 input, intervals, indexed,
             )?));
         }
-        let mut iter = SamLocusIterator::withOptions(input, intervals, indexed)?;
+        let counter = WgsReadCounter::new(self.MINIMUM_BASE_QUALITY, self.COVERAGE_CAP);
+        let mut iter = CountingLocusIterator::withCounter(input, intervals, indexed, counter)?;
         iter.setMaxReadsToAccumulatePerLocus(self.LOCUS_ACCUMULATION_CAP)?;
         iter.setEmitUncoveredLoci(true)?;
         iter.setQualityScoreCutoff(0)?;
         Ok(WgsIterator::Ordinary(iter))
     }
-    pub fn getWgsMetricsProcessor<'a, L: ProcessorLocus>(
+    pub fn getWgsMetricsProcessor<'a, L: Locus + Locatable>(
         progress: &'a mut dyn WgsProgress,
         walker: &'a mut dyn WgsReferences,
-        iterator: &'a mut dyn WgsLoci<L>,
+        iterator: &'a mut dyn WgsLoci<Locus = L>,
         collector: &'a mut dyn WgsCollector<L>,
     ) -> WgsMetricsProcessorImpl<'a, L> {
         WgsMetricsProcessorImpl::new(
@@ -486,14 +495,20 @@ impl CollectWgsMetrics {
         if let Some(p) = &cfg.THEORETICAL_SENSITIVITY_OUTPUT {
             IOUtil::assertFileIsWritable(p)?;
         }
-        cfg.LOCUS_ACCUMULATION_CAP = cfg.LOCUS_ACCUMULATION_CAP.max(cfg.COVERAGE_CAP);
-        let mut progress =
-            ProgressLogger::withNames(cfg.log.clone(), 10_000_000, "Processed", "loci")?;
+        if cfg.LOCUS_ACCUMULATION_CAP < cfg.COVERAGE_CAP {
+            cfg.log.warn([format!(
+                "Setting the LOCUS_ACCUMULATION_CAP to be equal to the COVERAGE_CAP ({}) because it should not be lower",
+                cfg.COVERAGE_CAP
+            )]);
+            cfg.LOCUS_ACCUMULATION_CAP = cfg.COVERAGE_CAP;
+        }
+        let progress = ProgressLogger::withNames(cfg.log.clone(), 10_000_000, "Processed", "loci")?;
+        let mut progress = PositionLogger::new(progress.withoutLog());
         let reference = cfg
             .REFERENCE_SEQUENCE
             .clone()
             .ok_or("Missing required REFERENCE_SEQUENCE")?;
-        let mut walker = ReferenceSequenceFileWalker::fromFile(&reference)?;
+        let mut walker = ReferenceSequenceFileWalker::fromFile(IOUtil::absolutePath(&reference)?)?;
         let mut input = match cached {
             Some(r) => r,
             None => cfg.getSamReader()?,
@@ -503,15 +518,21 @@ impl CollectWgsMetrics {
             .as_ref()
             .map(IntervalList::fromFile)
             .transpose()?;
+        let batch = ruhtsjdk::htsjdk::samtools::util::parallelism::threads() > 1
+            && input.is_bam()
+            && input.underlyingReader().getValidationStringency()
+                != ruhtsjdk::htsjdk::samtools::ValidationStringency::LENIENT;
         let mut it = cfg.getLocusIterator(&mut input, list.as_ref())?;
         let dict = cfg.getSamFileHeader()?.getSequenceDictionary();
         if !dict.isEmpty() {
-            let file = std::path::absolute(cfg.INPUT.as_ref().ok_or("Missing required INPUT")?)?;
-            let reference = std::path::absolute(reference)?;
-            SequenceUtil::assertSequenceDictionariesEqual(dict,walker.getSequenceDictionary())
-             .map_err(|cause|error("picard.PicardException",format!(
-                "Sequence dictionary for ({}) does not match sequence dictionary for ({})\nCaused by: {}: {}",
-                file.display(),reference.display(),cause.className(),cause.getMessage())))?;
+            let file = absolute_path(cfg.INPUT.as_ref().ok_or("Missing required INPUT")?);
+            let reference = absolute_path(&reference);
+            SequenceDictionaryUtils::assertSequenceDictionariesEqual(
+                Some(dict),
+                &file.to_string_lossy(),
+                walker.getSequenceDictionary()?,
+                &reference.to_string_lossy(),
+            )?;
         }
         let filters = PolicyFilters::new(cfg.MINIMUM_MAPPING_QUALITY)?;
         let ordered = filters.ordered(cfg.COUNT_UNPAIRED);
@@ -531,6 +552,7 @@ impl CollectWgsMetrics {
         let cap = cfg.COVERAGE_CAP;
         let bq = cfg.INCLUDE_BQ_HISTOGRAM;
 
+        let batch_edges = batch && cfg.STOP_AFTER <= 0 && (1..=1000000).contains(&cfg.READ_LENGTH);
         drop(cfg);
         let file: WgsMetricFile = Rc::new(RefCell::new(metrics_file(command, started)?));
         let mut original;
@@ -538,6 +560,12 @@ impl CollectWgsMetrics {
             Some(c) => {
                 match &mut it {
                     WgsIterator::Ordinary(i) => {
+                        if batch {
+                            crate::helpers::wgs_threads::start(
+                                i.counter_mut(),
+                                &mut c.ordinary.base,
+                            );
+                        }
                         Self::process(&mut progress, &mut walker, i, c, file.clone(), bq, filters)?
                     }
                     WgsIterator::Fast(i) => {
@@ -550,10 +578,16 @@ impl CollectWgsMetrics {
                 original = Self::getCollector(policy.clone(), cap, Some(intervals))?;
                 match (&mut it, &mut original) {
                     (WgsIterator::Ordinary(i), Collector::Ordinary(c)) => {
+                        if batch {
+                            crate::helpers::wgs_threads::start(i.counter_mut(), &mut c.base);
+                        }
                         Self::process(&mut progress, &mut walker, i, c, file.clone(), bq, filters)?;
                         &c.base
                     }
                     (WgsIterator::Fast(i), Collector::Fast(c)) => {
+                        if batch_edges {
+                            c.start_batches();
+                        }
                         Self::process(&mut progress, &mut walker, i, c, file.clone(), bq, filters)?;
                         &c.base
                     }
@@ -568,6 +602,10 @@ impl CollectWgsMetrics {
             .writeFile(policy.OUTPUT.as_ref().ok_or("Missing required OUTPUT")?)?;
         if let Some(path) = &policy.THEORETICAL_SENSITIVITY_OUTPUT {
             let mut output = metrics_file(command, started)?;
+            crate::helpers::lifecycle::log(CLASS).info([format!(
+                "Calculating theoretical sentitivity at {} allele fractions.",
+                policy.ALLELE_FRACTION.len()
+            )]);
             let rows = TheoreticalSensitivity::calculateSensitivities(
                 policy.SAMPLE_SIZE,
                 &base.getUnfilteredDepthHistogram(),
@@ -577,15 +615,19 @@ impl CollectWgsMetrics {
             for row in rows {
                 output.addMetric(row.to_metric_base())
             }
-            output.writeFile(path)?;
+            output
+                .writeFile(path)
+                .map_err(|e| exceptions::metrics_file(path, e))?;
         }
         Ok(0)
     }
 
-    fn process<L: ProcessorLocus>(
+    // Keep the concrete iterator and collector visible inside the per-locus loop.
+    #[inline(always)]
+    fn process<L: Locus + Locatable>(
         progress: &mut dyn WgsProgress,
         walker: &mut dyn WgsReferences,
-        iterator: &mut dyn WgsLoci<L>,
+        iterator: &mut dyn WgsLoci<Locus = L>,
         collector: &mut dyn WgsCollector<L>,
         file: WgsMetricFile,
         bq: bool,

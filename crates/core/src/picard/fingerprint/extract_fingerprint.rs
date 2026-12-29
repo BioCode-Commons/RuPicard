@@ -1,9 +1,13 @@
 //! Port of picard/fingerprint/ExtractFingerprint.java.
 #![allow(non_snake_case)]
 use super::{fingerprint_checker::FingerprintChecker, fingerprint_utils::FingerprintUtils};
-use crate::picard::cmdline::command_line_program::{NativeResult, local_path, native_double_text};
+use crate::helpers::{exceptions, lifecycle, uncaught};
+use crate::picard::cmdline::command_line_program::{NativeResult, any_path, native_double_text};
 use ruhtsjdk::htsjdk::samtools::{ValidationStringency, util::IOUtil};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub struct ExtractFingerprint<'a> {
     pub input: &'a str,
@@ -15,12 +19,13 @@ pub struct ExtractFingerprint<'a> {
     pub extract_contamination: bool,
     pub test_input_readability: bool,
     pub extract_non_representatives_too: bool,
-    pub validation_stringency: &'a str,
+    pub validation_stringency: ValidationStringency,
     pub verbosity: &'a str,
-    pub reference_sequence: &'a str,
-    // CommandLineProgram populates REFERENCE_SEQUENCE only after parsing.
-    // A direct call from IdentifyContaminant bypasses that step.
-    pub reader_reference: Option<&'a str>,
+    /// `referenceSequence.getReferenceFile()`. It can write a warning.
+    pub reference_file: &'a dyn Fn() -> NativeResult<Option<PathBuf>>,
+    /// CommandLineProgram populates REFERENCE_SEQUENCE only after parsing.
+    /// A direct call from IdentifyContaminant bypasses that step.
+    pub reader_has_reference: bool,
 }
 impl ExtractFingerprint<'_> {
     pub fn requiresReference(&self) -> bool {
@@ -28,28 +33,41 @@ impl ExtractFingerprint<'_> {
     }
 
     pub fn doWork(&mut self) -> NativeResult<i32> {
-        let input_path = local_path(self.input)?;
+        let input_path = any_path(self.input)?;
         if self.test_input_readability {
             IOUtil::assertFileIsReadable(&input_path)?;
         }
         IOUtil::assertFileIsReadable(self.haplotype_map)?;
         IOUtil::assertFileIsWritable(self.output)?;
-        let reference = local_path(self.reference_sequence)?;
+        let reference = (self.reference_file)()?.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.IllegalArgumentException",
+                "Cannot check readability of null file.",
+            )
+        })?;
         IOUtil::assertFileIsReadable(&reference)?;
         let mut checker = FingerprintChecker::from_file(Some(Path::new(self.haplotype_map)))?;
         if !self.extract_contamination {
             self.contamination = 1.0 - self.contamination;
         }
         checker.setLocusMaxReads(self.locus_max_reads);
-        let reader_reference = self.reader_reference.map(local_path).transpose()?;
-        checker.setReferenceFasta(reader_reference.as_deref());
-        checker.setValidationStringency(ValidationStringency::valueOf(self.validation_stringency)?);
+        checker.setReferenceFasta(self.reader_has_reference.then_some(reference.as_path()));
+        checker.setValidationStringency(self.validation_stringency);
         if let Some(alias) = self.sample_alias {
             checker.setDefaultSampleID(Some(Arc::new(alias.into())));
         }
         let map = checker.identifyContaminant(&input_path, self.contamination)?;
         if map.len() != 1 {
-            return Err(format!("java.lang.IllegalArgumentException: Expected exactly 1 fingerprint in Input file, found {}",map.len()).into());
+            lifecycle::log("ExtractFingerprint")
+                .errorLazy(|| format!("Expected exactly 1 fingerprint, found {}", map.len()));
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!(
+                    "Expected exactly 1 fingerprint in Input file, found {}",
+                    map.len()
+                ),
+            )
+            .into());
         }
         // The checker initializes the fingerprint and its ID from the same
         // read-group sample. Its SAMPLE merge keeps that key on the value.
@@ -71,7 +89,11 @@ impl ExtractFingerprint<'_> {
             &source,
             !self.extract_non_representatives_too,
         ) {
-            eprintln!("ERROR\tExtractFingerprint\t{err}");
+            if exceptions::is_instance(&*err, "java.lang.Error") {
+                return Err(err);
+            }
+            lifecycle::log("ExtractFingerprint")
+                .errorWithThrowable(&uncaught::describe(err.as_ref()), [""]);
         }
         Ok(0)
     }

@@ -1,6 +1,8 @@
 //! Counts and library complexity estimates from picard.sam.DuplicationMetrics.
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::{NativeResult, native_double_text};
 use ruhtsjdk::htsjdk::samtools::{SAMRecord, util::Histogram};
+use rupicard_jdk::java::lang::math;
 use std::io::Write;
 
 #[derive(Default, Debug, Clone)]
@@ -53,8 +55,9 @@ impl DuplicationMetrics {
         let (c, n) = (unique as f64, read_pairs as f64);
         let (mut low, mut high) = (1., 100.);
         if unique >= read_pairs || Self::f(low * c, c, n) < 0. {
-            return Err(format!(
-                "Invalid values for pairs and unique pairs: {read_pairs}, {unique}"
+            return Err(exceptions::error(
+                "java.lang.IllegalStateException",
+                format!("Invalid values for pairs and unique pairs: {read_pairs}, {unique}"),
             )
             .into());
         }
@@ -76,10 +79,10 @@ impl DuplicationMetrics {
         Ok(Some((c * (low + high) / 2.) as i64))
     }
     fn f(x: f64, c: f64, n: f64) -> f64 {
-        c / x - 1. + (-n / x).exp()
+        c / x - 1. + math::exp(-n / x)
     }
     pub fn estimateRoi(size: i64, x: f64, pairs: i64, unique: i64) -> f64 {
-        size as f64 * (1. - (-(x * pairs as f64) / size as f64).exp()) / unique as f64
+        size as f64 * (1. - math::exp(-(x * pairs as f64) / size as f64)) / unique as f64
     }
     pub fn calculateRoiHistogram(&mut self) -> Option<Histogram<f64>> {
         if self.estimated_library_size.is_none() {
@@ -105,10 +108,12 @@ impl DuplicationMetrics {
             let s = args
                 .get(i)
                 .ok_or_else(|| format!("Index {i} out of bounds for length {}", args.len()))?;
-            Ok(i64::from(
-                s.parse::<i32>()
-                    .map_err(|_| format!("For input string: {s:?}"))?,
-            ))
+            Ok(i64::from(s.parse::<i32>().map_err(|_| {
+                exceptions::error(
+                    "java.lang.NumberFormatException",
+                    format!("For input string: {s:?}"),
+                )
+            })?))
         };
         let mut m = Self {
             read_pairs_examined: parse(0)?,
@@ -127,9 +132,12 @@ impl DuplicationMetrics {
             m.estimated_library_size
                 .map_or_else(|| "null".into(), |n| n.to_string())
         )?;
-        let hist = m
-            .calculateRoiHistogram()
-            .ok_or("NullPointerException: calculateRoiHistogram() is null")?;
+        let hist = m.calculateRoiHistogram().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "calculateRoiHistogram() is null",
+            )
+        })?;
         for bin in hist.values() {
             writeln!(
                 out,

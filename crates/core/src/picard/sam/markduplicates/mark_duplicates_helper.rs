@@ -24,6 +24,7 @@
  */
 
 use super::util::disk_based_read_ends_for_mark_duplicates_map::Record;
+use crate::helpers::exceptions::Outcome;
 use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord};
 use rupicard_jdk::java::lang::throwable::JResult;
 use std::{cell::RefCell, rc::Rc};
@@ -40,7 +41,7 @@ pub trait MarkDuplicatesHelper {
         &mut self,
         use_barcodes: bool,
         index_optical_duplicates: bool,
-    ) -> JResult<()>;
+    ) -> Outcome<()>;
 
     fn buildReadEnds(
         &mut self,
@@ -48,7 +49,7 @@ pub trait MarkDuplicatesHelper {
         index: i64,
         rec: Option<Rc<RefCell<SAMRecord>>>,
         use_barcodes: bool,
-    ) -> JResult<Option<SharedReadEnds>>;
+    ) -> Outcome<Option<SharedReadEnds>>;
 
     fn getReadDuplicateScore(
         &mut self,

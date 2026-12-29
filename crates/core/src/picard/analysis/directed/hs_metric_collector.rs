@@ -28,6 +28,7 @@ use super::{
     hs_metrics::HsMetrics, target_metrics::TargetMetrics,
     target_metrics_collector::TargetMetricsCollector,
 };
+use crate::helpers::exceptions::Outcome;
 use crate::picard::sam::duplication_metrics::DuplicationMetrics;
 use crate::picard::{
     analysis::metric_accumulation_level::MetricAccumulationLevel,
@@ -36,7 +37,6 @@ use crate::picard::{
 use ruhtsjdk::htsjdk::samtools::{
     SAMReadGroupRecord, reference::ReferenceSequenceFile, util::IntervalList,
 };
-use rupicard_jdk::java::lang::throwable::JResult;
 use std::path::PathBuf;
 pub struct HsMetricCollector {
     pub inner: TargetMetricsCollector,
@@ -68,7 +68,7 @@ impl HsMetricCollector {
         clip: bool,
         cap: i32,
         sample_size: i32,
-    ) -> JResult<Self> {
+    ) -> Outcome<Self> {
         Self::newWithOptions(
             accumulation,
             groups,
@@ -105,7 +105,7 @@ impl HsMetricCollector {
         indels: bool,
         cap: i32,
         sample_size: i32,
-    ) -> JResult<Self> {
+    ) -> Outcome<Self> {
         Ok(Self {
             inner: TargetMetricsCollector::newWithOptions(
                 accumulation,
@@ -129,7 +129,7 @@ impl HsMetricCollector {
         })
     }
 
-    pub fn convertMetric(t: &TargetMetrics) -> JResult<HsMetrics> {
+    pub fn convertMetric(t: &TargetMetrics) -> Outcome<HsMetrics> {
         let mut m = HsMetrics::new();
         TargetMetricsCollector::reflectiveCopy(
             t,

@@ -11,23 +11,27 @@ use super::{
 };
 use crate::{
     helpers::{
+        exceptions,
         hts_records::AlignmentIo,
         hts_records3::{QuerySorter, RecordStream},
+        lifecycle::log,
+        uncaught::message,
     },
     picard::cmdline::command_line_program::NativeResult,
 };
 use ruhtsjdk::htsjdk::{
     samtools::{
         CigarOperator as Op, MergingSamRecordIterator, SAMFileHeader, SAMProgramRecord,
-        SAMRecord as Read, SAMRecordError, SAMSequenceDictionary as Dictionary,
-        SamFileHeaderMerger, SamMergeError, SamReader, SamReaderError, SortOrder,
+        SAMRecord as Read, SAMSequenceDictionary as Dictionary, SamFileHeaderMerger, SamReader,
+        SortOrder,
         filter::{OverclippedReadFilter, SamRecordFilter},
         util::IOUtil,
     },
     variant::utils::SAMSequenceDictionaryExtractor,
 };
-use rupicard_jdk::java::lang::throwable::JavaException;
 use std::{cell::RefCell, sync::Arc};
+
+const CLASS: &str = "SamAlignmentMerger";
 
 pub struct SamAlignmentMerger {
     pub base: RefCell<AbstractAlignmentMerger>,
@@ -43,13 +47,14 @@ pub struct SamAlignmentMerger {
 }
 impl SamAlignmentMerger {
     pub fn new(mut opts: MergeBamAlignment, pg: Option<SAMProgramRecord>) -> NativeResult<Self> {
-        opts.unmapping = UnmappingReadStrategy::DO_NOT_CHANGE;
+        opts.unmapping = Some(UnmappingReadStrategy::DO_NOT_CHANGE);
         opts.matching_tags = Dictionary::DEFAULT_DICTIONARY_EQUAL_TAG
             .iter()
             .map(|tag| (*tag).to_owned())
             .collect();
         Self::newWithStrategy(opts, pg)
     }
+    // Equivalence: EQP-SORT-USERS
     pub fn newWithStrategy(
         opts: MergeBamAlignment,
         pg: Option<SAMProgramRecord>,
@@ -63,7 +68,7 @@ impl SamAlignmentMerger {
             IOUtil::assertFileIsReadable(file)
                 .map_err(|e| failure(e.className(), Some(e.getMessage())))?;
         }
-        Ok(Self {
+        let value = Self {
             alignment: cfg.aligned.clone(),
             read1: cfg.read1.clone(),
             read2: cfg.read2.clone(),
@@ -75,7 +80,13 @@ impl SamAlignmentMerger {
             selection: RefCell::new(cfg.strategy.newInstance()),
             forceSort: false,
             base: RefCell::new(base),
-        })
+        };
+        // The list is never null in Java, but empty with separate files for the two ends.
+        log(CLASS).info([format!(
+            "Processing SAM file(s): [{}]",
+            value.alignment.join(", ")
+        )]);
+        Ok(value)
     }
     pub fn mergeAlignment(&mut self) -> NativeResult<()> {
         let run = |this: &Self| {
@@ -84,7 +95,16 @@ impl SamAlignmentMerger {
                 .mergeAlignment(this, this.selection.borrow_mut().as_mut())
         };
         match run(self) {
-            Err(e) if is_illegal_state(e.as_ref()) && self.base.get_mut().inputIsRegularFile => {
+            Err(e) if exceptions::is_instance(e.as_ref(), "java.lang.IllegalStateException") => {
+                let log = log(CLASS);
+                if !self.base.get_mut().inputIsRegularFile {
+                    log.error(["Input is not regular file, cannot sort and restart. Please queryname sort the input prior to piping it in."]);
+                    return Err(e);
+                }
+                log.warn([
+                    "Exception merging bam alignment - attempting to sort aligned reads and try again: ",
+                    &message(e.as_ref()),
+                ]);
                 self.forceSort = true;
                 self.base.get_mut().resetRefSeqFileWalker()?;
                 run(self)
@@ -96,17 +116,6 @@ impl SamAlignmentMerger {
         self.forceSort
     }
 }
-fn is_illegal_state(e: &(dyn std::error::Error + 'static)) -> bool {
-    const STATE: &str = "java.lang.IllegalStateException";
-    e.downcast_ref::<JavaException>()
-        .is_some_and(|v| v.class == STATE)
-        || e.downcast_ref::<SAMRecordError>()
-            .is_some_and(|v| v.className() == STATE)
-        || e.downcast_ref::<SamMergeError>()
-            .is_some_and(|v| v.className() == STATE)
-        || e.downcast_ref::<SamReaderError>()
-            .is_some_and(|v| v.className() == STATE)
-}
 struct SortedAlignment(QuerySorter);
 impl SortedAlignment {
     fn close(&mut self) {
@@ -115,10 +124,19 @@ impl SortedAlignment {
 }
 impl AlignmentProvider for SamAlignmentMerger {
     fn getDictionaryForMergedBam(&self, aligned: &Dictionary) -> NativeResult<Dictionary> {
-        let path = self.io.reference.as_ref().ok_or("Missing reference")?;
-        let dict=SAMSequenceDictionaryExtractor::extractDictionary(path)?.ok_or_else(||picard(&format!("No sequence dictionary found for {}.  Use Picard's CreateSequenceDictionary to create a sequence dictionary.",std::path::absolute(path).unwrap_or_else(|_|path.clone()).display())))?;
+        let path = self
+            .io
+            .reference
+            .as_ref()
+            .ok_or_else(|| exceptions::error("picard.PicardException", "Missing reference"))?;
+        let dict=SAMSequenceDictionaryExtractor::extractDictionary(path)?.ok_or_else(||picard(&format!("No sequence dictionary found for {}.  Use Picard's CreateSequenceDictionary to create a sequence dictionary.",IOUtil::absolutePath(path).unwrap_or_else(|_|path.clone()).display())))?;
         let tags: Vec<_> = self.required.iter().map(String::as_str).collect();
-        Ok(Dictionary::mergeDictionaries(aligned, &dict, &tags).map_err(argument)?)
+        Ok(
+            Dictionary::mergeDictionariesWithWarnings(aligned, &dict, &tags, |message| {
+                log("SAMSequenceDictionary").warn([message]);
+            })
+            .map_err(argument)?,
+        )
     }
     fn getQuerynameSortedAlignedRecords<F>(
         &self,
@@ -161,7 +179,7 @@ impl AlignmentProvider for SamAlignmentMerger {
                         .ok_or("Missing SAM header")?
                         .getSequenceDictionary(),
                 )
-                .map_err(|s| failure("htsjdk.samtools.SAMException", Some(&s)))?;
+                .map_err(|s| failure("java.lang.AssertionError", Some(&s)))?;
             }
         }
         let order = if separate {
@@ -197,15 +215,20 @@ impl AlignmentProvider for SamAlignmentMerger {
             // The retry uses AbstractAlignmentMerger.MAX_RECORDS_IN_RAM, not the output spill limit.
             settings.max_records = Some(500000);
             let mut sorter = SortedAlignment(QuerySorter::new(header.clone(), &settings)?);
+            let log = log(CLASS);
+            let mut count = 0i32;
             for r in stream.by_ref() {
                 sorter.0.add(r?)?;
+                count = count.wrapping_add(1);
+                if count > 0 && count % 1_000_000 == 0 {
+                    log.info([format!("Read {count} records from alignment SAM/BAM.")]);
+                }
             }
+            log.info([format!(
+                "Finished reading {count} total records from alignment SAM/BAM."
+            )]);
             drop(stream);
-            // The retry alone uses query-name runs. The first insertion
-            // into an empty Java merge tree also invokes the comparator.
-            let result = sorter
-                .0
-                .consume_sorted(true, |sorted| visit(base, sorted, dict));
+            let result = sorter.0.consume(|sorted| visit(base, sorted, dict));
             sorter.close();
             result
         } else {
@@ -267,7 +290,7 @@ impl<'a> SuffixTrimingSamRecordIterator<'a> {
         }
         let mut rec = self.it.nextOrError()?;
         if let Some(name) = rec
-            .getReadName()
+            .tryGetReadName()?
             .and_then(|s| s.strip_suffix(self.suffix))
             .map(str::to_owned)
         {
@@ -319,10 +342,10 @@ impl<'a> SeparateEndAlignmentIterator<'a> {
     fn next(&mut self) -> NativeResult<Read> {
         let i = match &self.ahead {
             [Some(a), Some(b)] => usize::from(
-                a.getReadName()
+                a.tryGetReadName()?
                     .unwrap_or_default()
                     .encode_utf16()
-                    .cmp(b.getReadName().unwrap_or_default().encode_utf16())
+                    .cmp(b.tryGetReadName()?.unwrap_or_default().encode_utf16())
                     .is_gt(),
             ),
             [Some(_), None] => 0,

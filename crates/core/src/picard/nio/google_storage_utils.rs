@@ -23,14 +23,12 @@
  */
 //! Picard defaults for the local Google Cloud Storage NIO settings provider.
 #![allow(non_snake_case)]
+use crate::helpers::exceptions;
 pub use rupicard_gcs_nio::configuration::{
     CloudStorageConfiguration, HttpTransportOptions, ProviderSettings, RetrySettings,
     StorageOptions, StorageOptionsBuilder,
 };
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::sync::{Arc, LazyLock, Mutex};
 static SETTINGS: LazyLock<Mutex<ProviderSettings>> = LazyLock::new(Mutex::default);
 
@@ -93,13 +91,10 @@ impl GoogleStorageUtils {
     pub fn setGenerousTimeouts(
         builder: Option<&mut StorageOptionsBuilder>,
     ) -> JResult<&mut StorageOptionsBuilder> {
-        let builder=builder.ok_or_else(||JavaException {
-            class:"java.lang.NullPointerException",
-            message:Some(JStr::from(concat!(
+        let builder=builder.ok_or_else(||exceptions::error("java.lang.NullPointerException", JStr::from(concat!(
                 "Cannot invoke \"com.google.cloud.storage.StorageOptions$Builder.",
                 "setTransportOptions(com.google.cloud.TransportOptions)\" because \"builder\" is null"
-            )))
-        })?;
+            ))))?;
         Ok(builder
             .setTransportOptions(HttpTransportOptions {
                 connectTimeout: 120_000,
@@ -122,6 +117,7 @@ impl GoogleStorageUtils {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rupicard_jdk::java::lang::throwable::JavaException;
     #[test]
     fn project_keeps_raw_units_and_reference() {
         for units in [vec![], vec![32], vec![0, 0xd800], vec![0xdc00, 65]] {

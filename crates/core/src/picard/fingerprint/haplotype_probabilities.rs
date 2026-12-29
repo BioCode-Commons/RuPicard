@@ -1,6 +1,7 @@
 //! Port of `picard/fingerprint/HaplotypeProbabilities.java` (owner: U-FP).
 
 // Native probability models retain the mutable arrays returned by the original getters.
+use crate::helpers::exceptions::{illegal_argument, null};
 use crate::picard::{
     fingerprint::{
         diploid_genotype::DiploidGenotype, diploid_haplotype::DiploidHaplotype,
@@ -8,10 +9,7 @@ use crate::picard::{
     },
     util::math_util::{self as math, Log10},
 };
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::{any::Any, cell::RefCell, rc::Rc};
 
 pub type SharedBlock = Rc<RefCell<HaplotypeBlock>>;
@@ -29,18 +27,6 @@ pub struct Base(Option<SharedBlock>);
 impl Base {
     pub fn new(block: Option<SharedBlock>) -> Self {
         Self(block)
-    }
-}
-pub(super) fn null_arg(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
-pub(super) fn illegal_arg(message: impl Into<JStr>) -> JavaException {
-    JavaException {
-        class: "java.lang.IllegalArgumentException",
-        message: Some(message.into()),
     }
 }
 pub(super) fn equal_blocks(left: &SharedBlock, right: Option<&SharedBlock>) -> JResult<bool> {
@@ -69,7 +55,7 @@ pub trait HaplotypeProbabilities: Any {
         self.base().0.clone()
     }
     fn getPriorProbablities(&self) -> JResult<SharedTriple> {
-        let h=self.getHaplotype().ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.getHaplotypeFrequencies()" because the return value of "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" is null"#))?;
+        let h=self.getHaplotype().ok_or_else(||null(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.getHaplotypeFrequencies()" because the return value of "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" is null"#))?;
         Ok(h.borrow().getHaplotypeFrequencies())
     }
     fn getPosteriorProbabilities(&self) -> JResult<SharedTriple> {
@@ -123,7 +109,7 @@ pub trait HaplotypeProbabilities: Any {
             .getGenotype(Some(self.getMostLikelyHaplotype()?))
     }
     fn assertSnpPartOfHaplotype(&self, snp: Option<&NativeSnp>) -> JResult<()> {
-        let h=self.base().0.as_ref().ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.contains(picard.fingerprint.Snp)" because "this.haplotypeBlock" is null"#))?.borrow();
+        let h=self.base().0.as_ref().ok_or_else(||null(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.contains(picard.fingerprint.Snp)" because "this.haplotypeBlock" is null"#))?.borrow();
         if h.contains(snp)? {
             return Ok(());
         }
@@ -132,7 +118,7 @@ pub trait HaplotypeProbabilities: Any {
         msg.push_str(" does not belong to haplotype ");
         msg.push_jstr(&h.toString());
         msg.push_str(".");
-        Err(illegal_arg(msg))
+        Err(illegal_argument(msg))
     }
     fn scaledEvidenceProbabilityUsingGenotypeFrequencies(
         &self,
@@ -153,11 +139,11 @@ pub trait HaplotypeProbabilities: Any {
         &self,
         other: Option<&dyn HaplotypeProbabilities>,
     ) -> JResult<f64> {
-        let other=other.ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "otherHp" is null"#))?;
+        let other=other.ok_or_else(||null(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "otherHp" is null"#))?;
         let rhs = other.getHaplotype();
-        let lhs=self.base().0.as_ref().ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.equals(Object)" because "this.haplotypeBlock" is null"#))?;
+        let lhs=self.base().0.as_ref().ok_or_else(||null(r#"Cannot invoke "picard.fingerprint.HaplotypeBlock.equals(Object)" because "this.haplotypeBlock" is null"#))?;
         if !equal_blocks(lhs, rhs.as_ref())? {
-            return Err(illegal_arg(
+            return Err(illegal_argument(
                 "Haplotypes are from different HaplotypeBlocks!",
             ));
         }

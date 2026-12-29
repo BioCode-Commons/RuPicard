@@ -2,9 +2,9 @@
 
 use super::super::readers::m_map_backed_iterator_factory::ByteBuffer;
 use super::file_faker::{
-    FakerState, FileFaker, allocate, create, expected_tiles, int_buffer, null, tile_count,
-    write_index,
+    FakerState, FileFaker, allocate, create, expected_tiles, int_buffer, tile_count, write_index,
 };
+use crate::helpers::exceptions::null;
 use rupicard_jdk::java::lang::throwable::JResult;
 use std::path::Path;
 #[derive(Debug, Default)]

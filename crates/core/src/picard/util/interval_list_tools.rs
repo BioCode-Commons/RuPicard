@@ -3,6 +3,7 @@
 use super::interval_list::{
     interval_list_scatter::IntervalListScatter, interval_list_scatter_mode::IntervalListScatterMode,
 };
+use crate::helpers::{exceptions, lifecycle::log};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::{
     samtools::{
@@ -32,7 +33,11 @@ struct IntervalOutput;
 impl Output for NoOutput {
     fn output(&self, _: i64, _: i64, _: &mut dyn Write, to_file: bool) -> NativeResult<()> {
         if to_file {
-            Err("Asked to output NONE with COUNT_OUTPUT set.".into())
+            Err(exceptions::error(
+                "picard.PicardException",
+                "Asked to output NONE with COUNT_OUTPUT set.",
+            )
+            .into())
         } else {
             Ok(())
         }
@@ -136,7 +141,7 @@ impl<'a> Action<'a> {
         if self.name == "INTERSECT" {
             Intersection::reduceEach(a, b)
         } else {
-            a.concatenate(b)
+            IntervalList::concatenateAll([a, b])
         }
     }
 }
@@ -150,7 +155,8 @@ impl VariantInput {
 }
 impl ListInput {
     fn getIntervalListInternal(path: &Path, _: bool) -> io::Result<IntervalList> {
-        IntervalList::fromPath(path)
+        // An error names the absolute path.
+        IntervalList::fromPath(IOUtil::absolutePath(path)?)
     }
 }
 pub struct IntervalListInputType {
@@ -182,6 +188,10 @@ impl IntervalListInputType {
         );
         if vcf.extensions.iter().any(|ext| path.ends_with(ext)) {
             return vcf;
+        }
+        if !path.ends_with(FileExtensions::INTERVAL_LIST) {
+            log("IntervalListTools")
+                .info(["Unrecognized file extension, defaulting to .interval_list"]);
         }
         Self::new(
             "INTERVAL_LIST",
@@ -224,9 +234,9 @@ pub struct IntervalListTools<'a> {
     pub scatter_content: Option<i32>,
     pub include_filtered: bool,
     pub band: i32,
-    pub mode: IntervalListScatterMode,
+    pub mode: Option<IntervalListScatterMode>,
     pub invert: bool,
-    pub output_value: &'a str,
+    pub output_value: Option<&'a str>,
     pub command_line: String,
 }
 impl IntervalListTools<'_> {
@@ -249,31 +259,30 @@ impl IntervalListTools<'_> {
         unique.addall(intervals)?;
         Ok(unique)
     }
-    fn customCommandLineValidation(&self) -> NativeResult<()> {
-        let mut errors = Vec::new();
-        if self.input.is_empty() {
-            errors.push("Missing INPUT");
-        }
+    pub fn customCommandLineValidation(&self) -> Option<Vec<String>> {
+        let mut errors: Vec<String> = Vec::new();
         if self.scatter_count < 1 {
-            errors.push("SCATTER_COUNT must be greater than 0.");
+            errors.push("SCATTER_COUNT must be greater than 0.".into());
         }
         if self.band < 0 {
-            errors.push("BREAK_BANDS_AT_MULTIPLES_OF must be greater than or equal to 0.");
+            errors.push("BREAK_BANDS_AT_MULTIPLES_OF must be greater than or equal to 0.".into());
         }
         if self.second_input.is_empty() && self.action.second {
-            errors.push("Missing required SECOND_INPUT");
+            errors.push(format!(
+                "SECOND_INPUT was not provided but action {} requires a second input.",
+                self.action.name
+            ));
         }
         if !self.second_input.is_empty() && !self.action.second {
-            errors.push("Unexpected SECOND_INPUT");
+            errors.push(format!(
+                "SECOND_INPUT was provided but action {} doesn't take a second input.",
+                self.action.name
+            ));
         }
-        if self.count_output.is_some() && self.output_value == "NONE" {
-            errors.push("COUNT_OUTPUT was provided but OUTPUT_VALUE is set to NONE.");
+        if self.count_output.is_some() && self.output_value == Some("NONE") {
+            errors.push("COUNT_OUTPUT was provided but OUTPUT_VALUE is set to NONE.".into());
         }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("\n").into())
-        }
+        (!errors.is_empty()).then_some(errors)
     }
     fn writeScatterIntervals(
         &self,
@@ -281,7 +290,7 @@ impl IntervalListTools<'_> {
         dir: &Path,
         count: i32,
     ) -> NativeResult<ScatterSummary> {
-        let policy = self.mode.make();
+        let policy = self.mode()?.make();
         let source = IntervalListScatter::new(policy.as_ref(), list, count)?;
         let mut iter = source.iterator()?;
         drop(source);
@@ -294,9 +303,13 @@ impl IntervalListTools<'_> {
                 i64::from(count),
                 &format!("{:04}", summary.size),
             )?;
-            part.write(path)?;
+            part.writeBulk(path)?;
         }
         Ok(summary)
+    }
+    fn mode(&self) -> NativeResult<IntervalListScatterMode> {
+        let null = r#"Cannot invoke "picard.util.IntervalListScatterMode.make()" because "this.SUBDIVISION_MODE" is null"#;
+        self.mode.ok_or_else(|| exceptions::null(null).into())
     }
     pub fn createSubDirectoryAndGetScatterFile(
         output: &Path,
@@ -308,24 +321,21 @@ impl IntervalListTools<'_> {
         Ok(dir.join("scattered.interval_list"))
     }
     pub fn doWork(&self) -> NativeResult<()> {
-        self.customCommandLineValidation()?;
-        let report: &dyn Output = match self.output_value {
-            "NONE" => &NoOutput,
-            "BASES" => &BaseOutput,
-            "INTERVALS" => &IntervalOutput,
-            _ => return Err("Invalid OUTPUT_VALUE".into()),
-        };
         for path in self.input.iter().chain(self.second_input) {
             IOUtil::assertFileIsReadable(path)?;
         }
         let first = self.openIntervalLists(self.input)?.ok_or("Missing INPUT")?;
         let second = self.openIntervalLists(self.second_input)?;
+        let log = log("IntervalListTools");
+        if self.unique && !self.sort {
+            log.warn(["UNIQUE=true requires sorting but SORT=false was specified.  Results will be sorted."]);
+        }
         let mut result = self.action.act(first, second)?;
         // Picard takes the header from the action result, before any optional sorting.
         let mut header = result.getHeader().tryClone()?;
         let union = self.action.name == "UNION";
         if (self.sort && !self.invert) || union {
-            result.sort();
+            result.sort().map_err(exceptions::illegal_argument)?;
         }
         if self.invert {
             result = result.invert()?;
@@ -359,19 +369,54 @@ impl IntervalListTools<'_> {
         drop(result);
         let mut count = self.scatter_count;
         if let Some(content) = self.scatter_content {
-            let weight = self.mode.make().listWeight(&list);
+            let weight = self.mode()?.make().listWeight(&list);
             // Math.round(double) yields a long, then Picard narrows to int.
             count = (weight as f64 / f64::from(content) + 0.5).floor() as i64 as i32;
+            log.infoLazy(|| {
+                format!(
+                    "Using SCATTER_CONTENT = {content} and an interval of size {weight}, attempting to scatter into {count} intervals."
+                )
+            });
         }
         let summary = if let Some(out) = self.output.filter(|_| count > 1) {
-            self.writeScatterIntervals(&list, Path::new(out), count)?
+            let scattered = self.writeScatterIntervals(&list, Path::new(out), count)?;
+            log.infoLazy(|| format!("Wrote {} scatter subdirectories to {out}.", scattered.size));
+            if scattered.size != i64::from(count) {
+                log.warnLazy(|| {
+                    format!(
+                        "Requested scatter width of {count}, but only emitted {}.  (This may be an expected consequence of running in {} mode.)",
+                        scattered.size,
+                        self.mode.map_or("null", |mode| mode.name)
+                    )
+                });
+            }
+            scattered
         } else {
             if let Some(out) = self.output {
-                list.write(out)?;
+                list.writeBulk(IOUtil::absolutePath(out)?)?;
             }
             let mut s = ScatterSummary::default();
             s.record(&list);
             s
+        };
+        log.infoLazy(|| {
+            format!(
+                "Produced {} intervals totalling {} bases.",
+                summary.intervals, summary.bases
+            )
+        });
+        let report: &dyn Output = match self.output_value {
+            Some("NONE") => &NoOutput,
+            Some("BASES") => &BaseOutput,
+            Some("INTERVALS") => &IntervalOutput,
+            Some(_) => return Err("Invalid OUTPUT_VALUE".into()),
+            None => {
+                let call = "output(long, long, java.io.PrintStream)";
+                return Err(exceptions::null(format!(
+                    r#"Cannot invoke "picard.util.IntervalListTools$Output.{call}" because "this.OUTPUT_VALUE" is null"#
+                ))
+                .into());
+            }
         };
         if let Some(path) = self.count_output {
             report.output(
@@ -384,7 +429,7 @@ impl IntervalListTools<'_> {
             report.output(
                 summary.bases,
                 summary.intervals,
-                &mut io::stdout().lock(),
+                &mut crate::helpers::lifecycle::system_out(),
                 false,
             )
         }

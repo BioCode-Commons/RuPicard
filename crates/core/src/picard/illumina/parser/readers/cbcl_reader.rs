@@ -3,102 +3,76 @@
 
 use super::{
     super::{
+        bcl_data::BclData,
         cbcl_data::CbclData,
         illumina_file_map::{FileRef, IlluminaFileMap},
+        read_data::ReadData,
         read_structure::SharedInts,
     },
     abstract_illumina_position_file_reader::PositionInfo,
-    base_bcl_reader::{BaseBclReader, BclInput, CycleData, TileData},
+    base_bcl_reader::{BaseBclReader, BclInput, CycleData, TileData, io_exception, rethrown},
     filter_file_reader::FilterFileReader,
-    m_map_backed_iterator_factory::{ByteBuffer, absolute_path, file_path},
+    m_map_backed_iterator_factory::ByteBuffer,
 };
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{
+    exceptions::{self, Outcome, raised},
+    lifecycle,
+};
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+use ruhtsjdk::htsjdk::samtools::util::{Log, zip::ZlibInflate};
 use rupicard_jdk::java::{
-    lang::throwable::{JResult, JavaException, JdkUnsupported},
-    util::{hash_map::HashMap, regex::pattern::Pattern},
+    io::streams::GzipInput, lang::throwable::ThrowableRef, util::regex::pattern::Pattern,
 };
-use rupicard_zlib::gzip_input::GzipReader;
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
     io::{self, Read},
+    ops::Range,
     path::Path,
-    rc::Rc,
+    sync::Arc,
 };
 
-type Shared<T> = Rc<RefCell<T>>;
-pub type Locations = Shared<Vec<Option<Rc<PositionInfo>>>>;
-pub type CycleArray = Shared<Vec<Option<Rc<CycleData>>>>;
-pub type TileList = Shared<Vec<Rc<TileData>>>;
-pub type TileMap = Shared<HashMap<i32, Option<TileList>>>;
+/// The locations of a flow cell are the same for all of its tiles.
+pub type Locations = Arc<[PositionInfo]>;
+/// The tiles in the header of each cycle's file, by the number of the cycle.
+pub type TileMap = BTreeMap<i32, Vec<TileData>>;
 type SurfaceFiles = BTreeMap<i32, BTreeMap<i32, FileRef>>;
-type ResultOf<T> = Result<T, CbclFailure>;
 const PICARD: &str = "picard.PicardException";
 const RUNTIME_IO: &str = "htsjdk.samtools.util.RuntimeIOException";
 const INITIAL_HEADER_SIZE: i32 = 6;
 const PATTERN: &str = r"^.+C(\d{1,4}).+L(\d{1,3})_(\d).cbcl$";
 
-#[derive(Debug)]
-pub enum CbclFailure {
-    Java(JavaException),
-    Unsupported(JdkUnsupported),
+/// Clusters decoded in one go.
+const BLOCK: usize = 128;
+
+fn log() -> Log {
+    lifecycle::log("CbclReader")
 }
-impl From<JavaException> for CbclFailure {
-    fn from(e: JavaException) -> Self {
-        Self::Java(e)
-    }
+fn null(message: &str) -> ThrowableRef {
+    exceptions::null(message).into()
 }
-impl From<JdkUnsupported> for CbclFailure {
-    fn from(e: JdkUnsupported) -> Self {
-        Self::Unsupported(e)
-    }
+fn bounds(i: usize, n: usize) -> ThrowableRef {
+    exceptions::bounds(i as i32, n).into()
 }
-fn error(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
+fn exhausted() -> ThrowableRef {
+    exceptions::without_message("java.util.NoSuchElementException").into()
 }
-fn null(message: &str) -> JavaException {
-    error("java.lang.NullPointerException", message)
-}
-fn bounds(i: usize, n: usize) -> JavaException {
-    error(
-        "java.lang.ArrayIndexOutOfBoundsException",
-        format!("Index {i} out of bounds for length {n}"),
-    )
-}
-fn exhausted() -> JavaException {
-    JavaException {
-        class: "java.util.NoSuchElementException",
-        message: None,
-    }
-}
-fn array_size(n: i32) -> JResult<usize> {
+fn array_size(n: i32) -> Outcome<usize> {
     if n >= i32::MAX - 1 {
-        return Err(error(
+        return Err(raised(
             "java.lang.OutOfMemoryError",
             "Requested array size exceeds VM limit",
         ));
     }
-    usize::try_from(n).map_err(|_| error("java.lang.NegativeArraySizeException", n.to_string()))
+    usize::try_from(n).map_err(|_| raised("java.lang.NegativeArraySizeException", n.to_string()))
 }
 fn path_text(path: &Path) -> String {
-    if path.as_os_str().is_empty() {
-        std::env::current_dir()
-            .unwrap_or_default()
-            .display()
-            .to_string()
-    } else {
-        absolute_path(&file_path(path)).display().to_string()
-    }
+    absolute_path(path).display().to_string()
 }
-fn missing_cycle() -> JavaException {
+fn missing_cycle() -> ThrowableRef {
     null(r#"Cannot read field "tileInfo" because "this.cycleData[totalCycleCount]" is null"#)
 }
-fn no_cache() -> JavaException {
-    null(r#"Cannot load from object array because "this.cachedTile" is null"#)
-}
-fn read_block(stream: &mut BclInput, size: usize) -> JResult<Option<Vec<u8>>> {
+fn read_block(stream: &mut BclInput, size: usize) -> Outcome<Option<Vec<u8>>> {
     // A regular CBCL input may advertise a much longer block than it has.
     // Bound the allocation by the remaining bytes and still do the short read.
     let available = stream.available()? as usize;
@@ -109,210 +83,173 @@ fn read_block(stream: &mut BclInput, size: usize) -> JResult<Option<Vec<u8>>> {
 
 pub struct CbclReader {
     pub base: BaseBclReader,
-    cached_tile: Option<Vec<Option<Vec<u8>>>>,
-    cached_position: Vec<usize>,
+    /// The calls of every cycle without the clusters that failed the filter.
+    cached_tile: Vec<Option<Vec<u8>>>,
+    /// The next cluster to copy from the cache.
+    cached_position: usize,
     tile_num: i32,
     tile_cached: bool,
-    queue: Option<CbclData>,
-    positions: Option<std::vec::IntoIter<Option<Rc<PositionInfo>>>>,
+    /// The next clusters, one row of all cycles each, and the rows still to return.
+    calls: Vec<u8>,
+    rows: Range<usize>,
+    positions: Option<std::vec::IntoIter<PositionInfo>>,
     locs: Option<Locations>,
-    cycles: CycleArray,
-    filter_files: Shared<IlluminaFileMap>,
+    cycles: Vec<Option<CycleData>>,
+    filter_files: Arc<IlluminaFileMap>,
     filters: BTreeMap<i32, Vec<bool>>,
     surfaces: SurfaceFiles,
     header_size: i32,
     all_tiles: TileMap,
-    output_cycles: Option<SharedInts>,
+    output_cycles: SharedInts,
 }
 
 impl CbclReader {
     pub fn new(
-        cbcls: Option<&[Option<FileRef>]>,
-        filter_file_map: Option<Shared<IlluminaFileMap>>,
-        output_lengths: Option<SharedInts>,
+        cbcls: &[FileRef],
+        filter_files: Arc<IlluminaFileMap>,
+        output_lengths: SharedInts,
         tile_num: i32,
         locs: Option<Locations>,
-        output_cycles: Option<SharedInts>,
-    ) -> ResultOf<Self> {
-        let base = BaseBclReader::withoutStrategy(output_lengths)?;
-        let filter_files = filter_file_map.ok_or_else(|| {
-            null(concat!(
-                r#"Cannot invoke "java.util.Map.containsKey(Object)" "#,
-                r#"because "filterFileMap" is null"#
-            ))
-        })?;
-        if !filter_files.borrow().contains_key(&tile_num) {
-            return Err(error(
+        output_cycles: SharedInts,
+    ) -> Outcome<Self> {
+        let base = BaseBclReader::withoutStrategy(Some(output_lengths))?;
+        if !filter_files.contains_key(&tile_num) {
+            return Err(raised(
                 PICARD,
                 format!("Filter file for tile {tile_num} does not exist."),
-            )
-            .into());
+            ));
         }
         let surfaces = Self::sortCbcls(cbcls)?;
         let n = base.cycles as usize;
-        let mut all_tiles = HashMap::new();
-        for i in 1..=base.cycles {
-            all_tiles.put(i, Some(Rc::new(RefCell::new(Vec::new()))))?;
-        }
         Ok(Self {
-            base,
-            cached_tile: Some(vec![None; n]),
-            cached_position: vec![0; n],
+            cached_tile: vec![None; n],
+            cached_position: 0,
             tile_num,
             tile_cached: false,
-            queue: None,
+            calls: vec![0; n * BLOCK],
+            rows: 0..0,
             positions: None,
             locs,
-            cycles: Rc::new(RefCell::new(vec![None; n])),
+            cycles: vec![None; n],
             filter_files,
             filters: BTreeMap::new(),
             surfaces,
             header_size: 0,
-            all_tiles: Rc::new(RefCell::new(all_tiles)),
+            all_tiles: (1..=base.cycles).map(|cycle| (cycle, Vec::new())).collect(),
             output_cycles,
+            base,
         })
     }
 
-    pub fn readHeader(&mut self, tile_num: i32) -> ResultOf<()> {
-        let result = self.read_surfaces(tile_num);
-        match result {
-            Err(CbclFailure::Java(e)) if e.class == "java.io.IOException" => {
-                let detail = e
-                    .message
-                    .map_or_else(|| e.class.to_string(), |m| format!("{}: {m}", e.class));
-                Err(error(RUNTIME_IO, detail).into())
-            }
-            other => other,
-        }
-    }
-
-    fn read_surfaces(&mut self, tile_num: i32) -> ResultOf<()> {
-        for (surface, files) in &self.surfaces {
-            for i in 0..self.base.cycles as usize {
-                let output = self
-                    .output_cycles
-                    .as_ref()
-                    .ok_or_else(|| {
-                        null(r#"Cannot load from int array because "this.outputCycles" is null"#)
-                    })?
-                    .borrow();
-                let cycle = *output.get(i).ok_or_else(|| bounds(i, output.len()))?;
-                let file=files.get(&cycle).ok_or_else(||error(PICARD,format!(
-                    "Expected cbcl file for surface {surface} cycle {} but it was not found.",i+1)))?;
-                let mut stream = self.base.open(Some(file), false, false, false)?;
-                let invalid = || format!("BCL {} has invalid header structure.", path_text(file));
-                let mut prefix = [0u8; INITIAL_HEADER_SIZE as usize];
-                if stream.read(&mut prefix)? != INITIAL_HEADER_SIZE {
-                    return Err(error(RUNTIME_IO, invalid()).into());
-                }
-                let version = i16::from_le_bytes([prefix[0], prefix[1]]);
-                self.header_size = i32::from_le_bytes(prefix[2..].try_into().unwrap());
-                let cap = self.header_size.wrapping_sub(INITIAL_HEADER_SIZE);
-                if cap < 0 {
-                    return Err(error(
-                        "java.lang.IllegalArgumentException",
-                        format!("capacity < 0: ({cap} < 0)"),
-                    )
-                    .into());
-                }
-                let raw = read_block(&mut stream, array_size(cap)?)?
-                    .ok_or_else(|| error(PICARD, invalid()))?;
-                let mut header = ByteBuffer::little_endian(raw);
-                let bases = header.get()?;
-                let qualities = header.get()?;
-                // The two tests are joined by && in Picard, even for non-2-bit encodings.
-                if bases != 2 && bases != qualities {
-                    return Err(error(PICARD,format!(
-                        "CBCL data not encoded in nibbles. (not currently supported) bitsPerBasecall : {bases} bitsPerQualityScore : {qualities}"
-                    )).into());
-                }
-                let nbins = header.get_int()?;
-                let mut bins =
-                    Vec::with_capacity(array_size(nbins)?.min(header.remaining() as usize / 8));
-                for _ in 0..nbins {
-                    header.get_int()?;
-                    bins.push(header.get_int()? as u8);
-                }
-                let mut offset = 0i64;
-                let ntiles = header.get_int()?;
-                let mut selected = None;
-                for _ in 0..ntiles {
-                    let tile = header.get_int()?;
-                    let rows = header.get_int()?;
-                    let size = header.get_int()?;
-                    let compressed = header.get_int()?;
-                    let info = Rc::new(TileData::new(tile, rows, size, compressed, offset));
-                    let all = self.all_tiles.borrow();
-                    let list=all.get(&(i as i32+1))?.and_then(Option::as_ref).ok_or_else(||null(concat!(
-                        r#"Cannot invoke "java.util.List.add(Object)" because the return value "#,
-                        r#"of "java.util.Map.get(Object)" is null"#)))?;
-                    list.borrow_mut().push(info.clone());
-                    if tile == tile_num {
-                        selected = Some(info);
+    pub fn readHeader(&mut self, tile_num: i32) -> Outcome {
+        log().info([format!("Processing tile {tile_num}")]);
+        let result = (|| {
+            for (surface, files) in &self.surfaces {
+                for i in 0..self.base.cycles as usize {
+                    let output = &self.output_cycles;
+                    let cycle = *output.get(i).ok_or_else(|| bounds(i, output.len()))?;
+                    let file=files.get(&cycle).ok_or_else(||raised(PICARD,format!(
+                        "Expected cbcl file for surface {surface} cycle {} but it was not found.",i+1)))?;
+                    let mut stream = self.base.open(Some(file), false, false, false)?;
+                    let invalid =
+                        || format!("BCL {} has invalid header structure.", path_text(file));
+                    let mut prefix = [0u8; INITIAL_HEADER_SIZE as usize];
+                    if stream.read(&mut prefix)? != INITIAL_HEADER_SIZE {
+                        return Err(raised(RUNTIME_IO, invalid()));
                     }
-                    offset = offset.wrapping_add(i64::from(compressed));
+                    let version = i16::from_le_bytes([prefix[0], prefix[1]]);
+                    self.header_size = i32::from_le_bytes(prefix[2..].try_into().unwrap());
+                    let cap = self.header_size.wrapping_sub(INITIAL_HEADER_SIZE);
+                    if cap < 0 {
+                        return Err(raised(
+                            "java.lang.IllegalArgumentException",
+                            format!("capacity < 0: ({cap} < 0)"),
+                        ));
+                    }
+                    let raw = read_block(&mut stream, array_size(cap)?)?
+                        .ok_or_else(|| raised(PICARD, invalid()))?;
+                    let mut header = ByteBuffer::little_endian(raw);
+                    let bases = header.get()?;
+                    let qualities = header.get()?;
+                    // The two tests are joined by && in Picard, even for non-2-bit encodings.
+                    if bases != 2 && bases != qualities {
+                        return Err(raised(
+                            PICARD,
+                            format!(
+                                "CBCL data not encoded in nibbles. (not currently supported) bitsPerBasecall : {bases} bitsPerQualityScore : {qualities}"
+                            ),
+                        ));
+                    }
+                    let nbins = header.get_int()?;
+                    let mut bins =
+                        Vec::with_capacity(array_size(nbins)?.min(header.remaining() as usize / 8));
+                    for _ in 0..nbins {
+                        header.get_int()?;
+                        bins.push(header.get_int()? as u8);
+                    }
+                    let mut offset = 0i64;
+                    let ntiles = header.get_int()?;
+                    let mut selected = None;
+                    for _ in 0..ntiles {
+                        let tile = header.get_int()?;
+                        let rows = header.get_int()?;
+                        let size = header.get_int()?;
+                        let compressed = header.get_int()?;
+                        let info = TileData::new(tile, rows, size, compressed, offset);
+                        let list = self.all_tiles.entry(i as i32 + 1).or_default();
+                        list.push(info.clone());
+                        if tile == tile_num {
+                            selected = Some(info);
+                        }
+                        offset = offset.wrapping_add(i64::from(compressed));
+                    }
+                    let excluded = header.get()? == 1;
+                    if selected.is_none() {
+                        continue;
+                    }
+                    self.cycles[i] = Some(CycleData::new(
+                        version,
+                        self.header_size,
+                        bases,
+                        qualities,
+                        nbins,
+                        bins,
+                        ntiles,
+                        selected,
+                        excluded,
+                    ));
+                    self.base.streams[i] = Some(stream);
+                    self.base.streamFiles[i] = Some(IOUtil::filePath(file.as_path()));
                 }
-                let excluded = header.get()? == 1;
-                if selected.is_none() {
-                    continue;
-                }
-                self.cycles.borrow_mut()[i] = Some(Rc::new(CycleData::new(
-                    version,
-                    self.header_size,
-                    bases,
-                    qualities,
-                    nbins,
-                    Some(crate::picard::illumina::parser::read_data::SharedBytes::new(bins)),
-                    ntiles,
-                    selected,
-                    excluded,
-                )));
-                self.base.streams[i] = Some(stream);
-                self.base.streamFiles[i] = Some(file_path(file));
             }
-        }
-        Ok(())
+            Ok(())
+        })();
+        result.map_err(|e: ThrowableRef| {
+            let text = e.to_string();
+            rethrown(e, RUNTIME_IO, text)
+        })
     }
 
-    fn cycle_at(&self, i: usize) -> JResult<Rc<CycleData>> {
-        let cycles = self.cycles.borrow();
-        cycles
+    fn cycle_at(&self, i: usize) -> Outcome<&CycleData> {
+        self.cycles
             .get(i)
-            .ok_or_else(|| bounds(i, cycles.len()))?
-            .clone()
+            .ok_or_else(|| bounds(i, self.cycles.len()))?
+            .as_ref()
             .ok_or_else(missing_cycle)
     }
 
-    fn readTileData(&mut self, tile_num: i32, locs: Option<&Locations>) -> ResultOf<()> {
+    fn readTileData(&mut self, tile_num: i32) -> Outcome {
         self.readHeader(tile_num)?;
-        if self.cycle_at(0)?.tileInfo.is_none() {
-            return Err(error(PICARD, format!("Could not find tile {tile_num}")).into());
-        }
-        let mut i = 0;
-        let lengths = self.base.outputLengths.clone();
-        for &len in lengths.borrow().iter() {
-            for _ in 0..len {
-                if self
-                    .cached_tile
-                    .as_ref()
-                    .ok_or_else(no_cache)?
-                    .get(i)
-                    .ok_or_else(|| bounds(i, self.base.cycles as usize))?
-                    .is_none()
-                {
-                    let cycle = self.cycle_at(i)?;
-                    let tile = cycle.tileInfo.as_ref().ok_or_else(|| {
-                        null(concat!(
-                            r#"Cannot read field "tileNum" because "#,
-                            r#""this.cycleData[totalCycleCount].tileInfo" is null"#
-                        ))
-                    })?;
-                    if !self.filters.contains_key(&tile.tileNum) {
-                        self.cacheFilterAndLocs(tile, locs)?;
-                    }
-                    self.cacheTile(i, tile, &cycle)?;
+        for i in 0..self.cached_tile.len().max(1) {
+            // readHeader stores a cycle only together with its tile.
+            let cycle = self.cycle_at(i)?.clone();
+            let tile = cycle.getTileInfo().ok_or_else(missing_cycle)?;
+            if self.cached_tile[i].is_none() {
+                if !self.filters.contains_key(&tile.tileNum) {
+                    self.cacheFilterAndLocs(tile)?;
                 }
-                i += 1;
+                self.cacheTile(i, tile, &cycle)
+                    .map_err(|e| rethrown(e, PICARD, self.failed(i, "reading from CBCL file")))?;
             }
         }
         self.tile_cached = true;
@@ -320,22 +257,13 @@ impl CbclReader {
         Ok(())
     }
 
-    fn sortCbcls(files: Option<&[Option<FileRef>]>) -> JResult<SurfaceFiles> {
-        let files = files.ok_or_else(|| {
-            null(r#"Cannot invoke "java.util.List.iterator()" because "cbcls" is null"#)
-        })?;
+    fn sortCbcls(files: &[FileRef]) -> Outcome<SurfaceFiles> {
         let pattern = Pattern::compile(PATTERN)?;
         let mut sorted = SurfaceFiles::new();
         for file in files {
-            let file = file.as_ref().ok_or_else(|| {
-                null(concat!(
-                    r#"Cannot invoke "java.io.File.getAbsolutePath()" "#,
-                    r#"because "cbcl" is null"#
-                ))
-            })?;
             let path = path_text(file);
             let invalid = || {
-                error(
+                raised(
                     PICARD,
                     format!("CBCL File {path} does not match expected pattern."),
                 )
@@ -358,20 +286,46 @@ impl CbclReader {
         Ok(sorted)
     }
 
-    pub fn hasNext(&mut self) -> ResultOf<bool> {
-        if self.queue.is_none() {
+    pub fn hasNext(&mut self) -> Outcome<bool> {
+        if self.rows.is_empty() {
             self.advance()?;
         }
-        Ok(self.queue.is_some())
+        Ok(!self.rows.is_empty())
     }
 
-    // Java returns null at EOF and may throw even after a previous EOF.
+    /// None at the end of the tile.
     #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> ResultOf<Option<CbclData>> {
-        if self.queue.is_none() {
-            self.advance()?;
+    pub fn next(&mut self) -> Outcome<Option<CbclData>> {
+        if !self.hasNext()? {
+            return Ok(None);
         }
-        Ok(self.queue.take())
+        let n = self.cycles.len();
+        let row = self.rows.next().expect("hasNext checked the rows") * n;
+        let mut calls = self.calls[row..row + n].iter().zip(&self.cycles);
+        let mut reads = Vec::with_capacity(self.base.outputLengths.len());
+        for &length in &*self.base.outputLengths {
+            let mut bases = Vec::with_capacity(length as usize);
+            let mut qualities = Vec::with_capacity(length as usize);
+            for (&call, cycle) in calls.by_ref().take(length as usize) {
+                let cycle = cycle.as_ref().ok_or_else(missing_cycle)?;
+                let (base, quality) = BaseBclReader::decodeQualityBinnedBasecall(call, cycle)?;
+                bases.push(base);
+                qualities.push(quality);
+            }
+            let mut read = ReadData::new();
+            read.set_bases(Some(bases));
+            read.set_qualities(Some(qualities));
+            reads.push(read);
+        }
+        let mut data = CbclData::new(BclData { reads }, self.tile_num);
+        let positions = self.positions.as_mut().ok_or_else(|| {
+            null(concat!(
+                r#"Cannot invoke "java.util.Iterator.next()" "#,
+                r#"because "this.positionInfoIterator" is null"#
+            ))
+        })?;
+        data.set_position_info(Some(positions.next().ok_or_else(exhausted)?));
+        Ok(Some(data))
     }
 
     pub fn close(&mut self) {
@@ -380,92 +334,65 @@ impl CbclReader {
         }
     }
 
-    fn advance(&mut self) -> ResultOf<()> {
+    /// The calls of a cycle for the clusters that its tile has.
+    fn column(&self, i: usize) -> Outcome<&[u8]> {
+        let tile = self.cycle_at(i)?.getTileInfo().ok_or_else(missing_cycle)?;
+        let clusters = tile.getNumClustersInTile().max(0) as usize;
+        let calls = self.cached_tile[i].as_deref().unwrap_or_default();
+        Ok(&calls[..calls.len().min(clusters)])
+    }
+
+    /// Copy the next clusters of the cached tile. Picard keeps a position per
+    /// cycle and stops at the first cycle that has no call for a cluster.
+    fn advance(&mut self) -> Outcome {
         if !self.tile_cached {
-            let locs = self.locs.clone();
-            self.readTileData(self.tile_num, locs.as_ref())?;
+            self.readTileData(self.tile_num)?;
         }
-        let lengths = self.base.outputLengths.borrow();
-        let first = self.cycle_at(0)?;
-        let info = first.tileInfo.as_ref().ok_or_else(|| {
-            null(concat!(
-                r#"Cannot read field "tileNum" because "#,
-                r#""this.cycleData[totalCycleCount].tileInfo" is null"#
-            ))
-        })?;
-        let mut data = CbclData::new(Some(&lengths), info.tileNum)?;
-        let mut i = 0;
-        for (read, &len) in lengths.iter().enumerate() {
-            for col in 0..len {
-                let pos = *self
-                    .cached_position
-                    .get(i)
-                    .ok_or_else(|| bounds(i, self.cached_position.len()))?;
-                let bytes = self.cached_tile.as_ref().ok_or_else(no_cache)?[i]
-                    .as_ref()
-                    .ok_or_else(|| {
-                        null(concat!(
-                            r#"Cannot read the array length because "#,
-                            r#""this.cachedTile[totalCycleCount]" is null"#
-                        ))
-                    })?;
-                if pos >= bytes.len() {
-                    return Ok(());
+        let start = self.cached_position;
+        let mut end = start + BLOCK;
+        for i in 0..self.cycles.len() {
+            end = end.min(self.column(i)?.len());
+        }
+        let rows = end.saturating_sub(start);
+        let n = self.cycles.len();
+        if rows == 0 {
+            // Picard decodes the calls of this cluster in the cycles before the first one without
+            // a call. An unknown quality fails there. Another attempt takes the next cluster.
+            for i in 0..n {
+                let Some(&call) = self.column(i)?.get(start) else {
+                    break;
+                };
+                BaseBclReader::decodeQualityBinnedBasecall(call, self.cycle_at(i)?)?;
+            }
+            self.cached_position += 1;
+        }
+        for (i, column) in self.cached_tile.iter().flatten().enumerate() {
+            if rows != 0 {
+                for (row, &call) in self.calls.chunks_exact_mut(n).zip(&column[start..end]) {
+                    row[i] = call;
                 }
-                let cycle = self.cycle_at(i)?;
-                let tile=cycle.getTileInfo().ok_or_else(||null(concat!(
-                    r#"Cannot invoke "picard.illumina.parser.readers.BaseBclReader$TileData.getNumClustersInTile()" "#,
-                    r#"because the return value of "picard.illumina.parser.readers.BaseBclReader$CycleData.getTileInfo()" is null"#)))?;
-                if pos as i32 >= tile.getNumClustersInTile() {
-                    return Ok(());
-                }
-                // Positions from earlier cycles stay advanced if this cycle fails.
-                self.cached_position[i] += 1;
-                self.base.decodeQualityBinnedBasecall(
-                    Some(&data),
-                    read as i32,
-                    col,
-                    i32::from(bytes[pos]),
-                    Some(&cycle),
-                )?;
-                i += 1;
             }
         }
-        let positions = self.positions.as_mut().ok_or_else(|| {
-            null(concat!(
-                r#"Cannot invoke "java.util.Iterator.next()" "#,
-                r#"because "this.positionInfoIterator" is null"#
-            ))
-        })?;
-        data.set_position_info(positions.next().ok_or_else(exhausted)?);
-        self.queue = Some(data);
+        self.cached_position += rows;
+        self.rows = 0..rows;
         Ok(())
     }
 
-    fn cacheFilterAndLocs(&mut self, tile: &TileData, locs: Option<&Locations>) -> JResult<()> {
-        let file = self
-            .filter_files
-            .borrow()
-            .get(&tile.tileNum)
-            .cloned()
-            .flatten();
+    fn cacheFilterAndLocs(&mut self, tile: &TileData) -> Outcome {
+        let file = self.filter_files.get(&tile.tileNum).cloned().flatten();
         let mut reader = FilterFileReader::try_new(file.as_deref().map(|v| v.as_path()))?;
-        let locs = locs
-            .ok_or_else(|| {
-                null(r#"Cannot invoke "java.util.List.iterator()" because "locs" is null"#)
-            })?
-            .borrow();
+        let locs = self.locs.as_ref().ok_or_else(|| {
+            null(r#"Cannot invoke "java.util.List.iterator()" because "locs" is null"#)
+        })?;
         let mut values = Vec::new();
         while reader.has_next() {
             values.push(reader.next()?);
         }
-        let mut positions = Vec::new();
-        for (index, &passed) in values.iter().enumerate() {
-            let position = locs.get(index).ok_or_else(exhausted)?;
-            if passed {
-                positions.push(position.clone());
-            }
+        if locs.len() < values.len() {
+            return Err(exhausted());
         }
+        let passed = locs.iter().zip(&values).filter(|(_, passed)| **passed);
+        let positions: Vec<_> = passed.map(|(position, _)| position.clone()).collect();
         self.positions = Some(positions.into_iter());
         self.filters.insert(tile.tileNum, values);
         Ok(())
@@ -477,20 +404,14 @@ impl CbclReader {
             .map(path_text)
             .unwrap_or_default()
     }
-    fn cycle_error(&self, i: usize, action: &str) -> JavaException {
-        error(
-            PICARD,
-            format!(
-                "Error while {action} for cycle {}. Offending file on disk is {}",
-                i + 1,
-                self.file_name(i)
-            ),
-        )
+    fn failed(&self, i: usize, action: &str) -> String {
+        let (cycle, file) = (i + 1, self.file_name(i));
+        format!("Error while {action} for cycle {cycle}. Offending file on disk is {file}")
     }
 
-    fn cacheTile(&mut self, i: usize, tile: &TileData, cycle: &CycleData) -> JResult<()> {
+    fn cacheTile(&mut self, i: usize, tile: &TileData, cycle: &CycleData) -> Outcome {
         let size = array_size(tile.compressedBlockSize)?;
-        let mut read = || -> JResult<Option<Vec<u8>>> {
+        let mut read = || -> Outcome<Option<Vec<u8>>> {
             let stream = self.base.streams[i].as_mut().ok_or_else(|| {
                 null(r#"Cannot invoke "java.io.InputStream.skip(long)" because "stream" is null"#)
             })?;
@@ -500,20 +421,12 @@ impl CbclReader {
             }
             read_block(stream, size)
         };
-        let block = read()
-            .map_err(|e| {
-                if e.class == "java.io.IOException" {
-                    self.cycle_error(i, "reading from CBCL file")
-                } else {
-                    e
-                }
-            })?
-            .ok_or_else(|| self.cycle_error(i, "reading from BCL file"))?;
+        let block =
+            read()?.ok_or_else(|| raised(PICARD, self.failed(i, "reading from BCL file")))?;
         let bytes = self.decompressTile(i, tile, &block)?;
         let expanded = Self::promoteNibblesToBytes(&bytes)?;
         let filtered = self.filterNonPfReads(tile, cycle, expanded)?;
-        self.cached_tile.as_mut().ok_or_else(no_cache)?[i] = Some(filtered);
-        self.cached_position[i] = 0;
+        self.cached_tile[i] = Some(filtered);
         Ok(())
     }
 
@@ -522,7 +435,7 @@ impl CbclReader {
         tile: &TileData,
         cycle: &CycleData,
         bytes: Vec<u8>,
-    ) -> JResult<Vec<u8>> {
+    ) -> Outcome<Vec<u8>> {
         if cycle.pfExcluded {
             return Ok(bytes);
         }
@@ -537,7 +450,7 @@ impl CbclReader {
         Ok(out)
     }
 
-    fn promoteNibblesToBytes(bytes: &[u8]) -> JResult<Vec<u8>> {
+    fn promoteNibblesToBytes(bytes: &[u8]) -> Outcome<Vec<u8>> {
         let mut out = Vec::with_capacity(array_size((bytes.len() as i32).wrapping_mul(2))?);
         for b in bytes {
             out.push(b & 15);
@@ -546,14 +459,18 @@ impl CbclReader {
         Ok(out)
     }
 
-    fn decompressTile(&self, i: usize, tile: &TileData, block: &[u8]) -> JResult<Vec<u8>> {
+    fn decompressTile(&self, i: usize, tile: &TileData, block: &[u8]) -> Outcome<Vec<u8>> {
         let size = array_size(tile.uncompressedBlockSize)?;
         if size == 0 {
+            log().warn([format!(
+                "Ignoring tile {} there are no PF reads.",
+                tile.tileNum
+            )]);
             return Ok(Vec::new());
         }
         let failure = |e: io::Error, n: usize| {
             if e.kind() == io::ErrorKind::UnexpectedEof {
-                error(
+                raised(
                     PICARD,
                     format!(
                         "Unexpected end of file {} this file is likely corrupt or truncated. We have read {n} and were expecting to read {size}",
@@ -561,13 +478,13 @@ impl CbclReader {
                     ),
                 )
             } else {
-                self.cycle_error(i, "reading from CBCL file")
+                io_exception(e).into()
             }
         };
         // The input is a finite byte array. A larger inflater buffer could
         // never receive more than the entire block in a single refill.
-        let mut gzip =
-            GzipReader::new(block, size.min(block.len().max(1))).map_err(|e| failure(e, 0))?;
+        let mut gzip = GzipInput::new(block, size.min(block.len().max(1)), ZlibInflate::new())
+            .map_err(|e| failure(e, 0))?;
         // Do not force an extra read through the trailer after the announced
         // number of output bytes. The original requests zero bytes at that point.
         let mut out = Vec::new();
@@ -582,13 +499,16 @@ impl CbclReader {
             n += read;
         }
         if n != size {
-            return Err(self.cycle_error(i, "decompressing from BCL file"));
+            return Err(raised(
+                PICARD,
+                self.failed(i, "decompressing from BCL file"),
+            ));
         }
         Ok(out)
     }
 
-    pub fn getCycleData(&self) -> CycleArray {
-        self.cycles.clone()
+    pub fn getCycleData(&self) -> &[Option<CycleData>] {
+        &self.cycles
     }
     pub fn getHeaderSize(&self) -> i32 {
         self.header_size
@@ -599,11 +519,11 @@ impl CbclReader {
             .filter_map(|map| map.get(&i).cloned())
             .collect()
     }
-    pub fn getAllTiles(&self) -> TileMap {
-        self.all_tiles.clone()
+    pub fn getAllTiles(&self) -> &TileMap {
+        &self.all_tiles
     }
     pub fn clear(&mut self) {
-        self.cached_tile = None;
+        self.cached_tile.fill(None);
     }
 }
 
@@ -611,20 +531,12 @@ impl CbclReader {
 mod tests {
     use super::*;
     use crate::picard::illumina::parser::illumina_file_map::integer;
-    use std::{path::PathBuf, sync::Arc};
+    use std::path::PathBuf;
 
     fn sample() -> CbclReader {
         let mut filters = IlluminaFileMap::new();
         filters.insert(integer(1101), None);
-        CbclReader::new(
-            Some(&[]),
-            Some(Rc::new(RefCell::new(filters))),
-            Some(Rc::new(RefCell::new(vec![1]))),
-            1101,
-            None,
-            None,
-        )
-        .unwrap()
+        CbclReader::new(&[], filters.into(), [1].into(), 1101, None, [].into()).unwrap()
     }
 
     #[test]
@@ -645,13 +557,13 @@ mod tests {
             "C1.1/L001_1.cbcl",
             "C0001.1/L002_2Xcbcl",
         ];
-        let files = names.map(|v| Some(Arc::new(PathBuf::from(v))));
+        let files = names.map(|v| Arc::new(PathBuf::from(v)));
         let mut reader = sample();
-        reader.surfaces = CbclReader::sortCbcls(Some(&files)).unwrap();
+        reader.surfaces = CbclReader::sortCbcls(&files).unwrap();
         let selected = reader.getFilesForCycle(1);
         assert_eq!(selected.len(), 2);
-        assert!(Arc::ptr_eq(&selected[0], files[2].as_ref().unwrap()));
-        assert!(Arc::ptr_eq(&selected[1], files[3].as_ref().unwrap()));
+        assert!(Arc::ptr_eq(&selected[0], &files[2]));
+        assert!(Arc::ptr_eq(&selected[1], &files[3]));
         assert!(reader.getFilesForCycle(2).is_empty());
         assert_eq!(reader.getFilesForCycle(3).len(), 1);
     }
@@ -660,7 +572,7 @@ mod tests {
     fn filter_checks_input_length_even_on_rejected_rows() {
         let mut r = sample();
         let tile = TileData::new(1101, 4, 2, 0, 0);
-        let mut c = CycleData::new(1, 6, 2, 2, 0, None, 1, None, false);
+        let mut c = CycleData::new(1, 6, 2, 2, 0, Vec::new(), 1, None, false);
         r.filters.insert(1101, vec![true, false, true, false]);
         let b = vec![2, 4, 8, 9];
         assert_eq!(
@@ -668,7 +580,7 @@ mod tests {
             vec![2, 8]
         );
         let err = r.filterNonPfReads(&tile, &c, b[..3].to_vec()).unwrap_err();
-        assert_eq!(err.class, "java.lang.ArrayIndexOutOfBoundsException");
+        assert_eq!(err.class(), "java.lang.ArrayIndexOutOfBoundsException");
         c.pfExcluded = true;
         assert_eq!(r.filterNonPfReads(&tile, &c, b.clone()).unwrap(), b);
     }
@@ -682,9 +594,9 @@ mod tests {
         assert_eq!(r.decompressTile(0, &tile, &data).unwrap(), vec![135]);
         tile.uncompressedBlockSize = 2;
         let err = r.decompressTile(0, &tile, &data).unwrap_err();
-        assert_eq!(err.class, PICARD);
+        assert_eq!(err.class(), PICARD);
         assert!(
-            err.message
+            err.getMessage()
                 .unwrap()
                 .to_string()
                 .contains("We have read 1 and were expecting to read 2")
@@ -694,14 +606,62 @@ mod tests {
     }
 
     #[test]
-    fn cycle_and_tile_accessors_keep_aliases_after_clear() {
-        let mut r = sample();
-        let cycles = r.getCycleData();
-        let all = r.getAllTiles();
-        r.clear();
-        assert!(Rc::ptr_eq(&cycles, &r.getCycleData()));
-        assert!(Rc::ptr_eq(&all, &r.getAllTiles()));
-        assert_eq!(all.borrow().size().unwrap(), 1);
-        assert_eq!(cycles.borrow().len(), 1);
+    fn a_short_cycle_does_not_hide_an_unknown_quality_in_an_earlier_one() {
+        let short = |first: &[u8], clusters: i32| {
+            let mut filters = IlluminaFileMap::new();
+            filters.insert(integer(7), None);
+            let mut r =
+                CbclReader::new(&[], filters.into(), [2].into(), 7, None, [].into()).unwrap();
+            let cycle = |clusters| {
+                let tile = TileData::new(7, clusters, 0, 0, 0);
+                CycleData::new(1, 6, 2, 2, 1, vec![31], 1, Some(tile), true)
+            };
+            r.cycles = vec![Some(cycle(clusters)), Some(cycle(1))];
+            r.cached_tile = vec![Some(first.to_vec()), Some(vec![1; 3])];
+            r.tile_cached = true;
+            let position = PositionInfo::new(1., 2., 1, 7).unwrap();
+            r.positions = Some(vec![position; 3].into_iter());
+            // The complete cluster comes first.
+            assert!(r.next().unwrap().is_some());
+            r
+        };
+        let unknown = |result: Outcome<bool>| {
+            let message = result.unwrap_err().getMessage().unwrap().to_string();
+            assert_eq!(message, "Index 3 out of bounds for length 1");
+        };
+        unknown(short(&[1, 12], 2).hasNext());
+        // The tile of the first cycle ends before that call.
+        assert!(!short(&[1, 12], 1).hasNext().unwrap());
+        // The provider asks again before it goes on to the next tile.
+        let mut r = short(&[1, 1, 12], 3);
+        assert!(!r.hasNext().unwrap());
+        unknown(r.hasNext());
+    }
+
+    #[test]
+    fn the_shortest_cycle_ends_the_tile() {
+        let mut filters = IlluminaFileMap::new();
+        filters.insert(integer(7), None);
+        let mut r =
+            CbclReader::new(&[], filters.into(), [2, 1].into(), 7, None, [].into()).unwrap();
+        let tile = TileData::new(7, 200, 0, 0, 0);
+        let bins = vec![2, 12, 23, 37];
+        let cycle = CycleData::new(1, 6, 2, 2, 4, bins, 1, Some(tile), true);
+        r.cycles = vec![Some(cycle); 3];
+        r.cached_tile = vec![
+            Some(vec![0b0101; 180]),
+            Some(vec![0; 150]),
+            Some(vec![15; 300]),
+        ];
+        r.tile_cached = true;
+        let position = PositionInfo::new(1., 2., 1, 7).unwrap();
+        r.positions = Some(vec![position; 200].into_iter());
+        for _ in 0..150 {
+            assert!(r.hasNext().unwrap());
+            let data = r.next().unwrap().unwrap();
+            assert_eq!(data.get_tile(), 7);
+        }
+        assert!(!r.hasNext().unwrap());
+        assert!(r.next().unwrap().is_none());
     }
 }

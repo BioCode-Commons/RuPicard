@@ -5,6 +5,12 @@ use super::{
     gc_bias_detail_metrics::GcBiasDetailMetrics, gc_bias_summary_metrics::GcBiasSummaryMetrics,
     gc_bias_utils::GcBiasUtils, metric_accumulation_level::MetricAccumulationLevel,
 };
+use crate::helpers::metric_batches::Groups;
+use crate::helpers::{
+    exceptions::{self, Outcome, bounds, null, record_error},
+    lifecycle,
+};
+use crate::picard::cmdline::command_line_program::NativeResult;
 use crate::picard::metrics::{
     gc_bias_metrics::GcBiasMetrics,
     multi_level_collector::{ChildRef, CollectorFactory, MultiLevelCollector},
@@ -12,33 +18,15 @@ use crate::picard::metrics::{
     per_unit_metric_collector::PerUnitMetricCollector,
     sam_record_and_reference::{RecordRef, ReferenceRef},
 };
+use ruhtsjdk::htsjdk::samtools::reference::ReferenceSequence;
 use ruhtsjdk::htsjdk::samtools::{
-    SAMReadGroupRecord, SAMRecordError,
+    SAMReadGroupRecord,
     util::{QualityUtil, StringUtil},
 };
 use ruhtsjdk::htsjdk::samtools::{SAMRecord, util::SequenceUtil};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
 const BINS: usize = 101;
-fn null(message: &'static str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
-fn array_bounds(index: i32, len: usize) -> JavaException {
-    JavaException {
-        class: "java.lang.ArrayIndexOutOfBoundsException",
-        message: Some(format!("Index {index} out of bounds for length {len}").into()),
-    }
-}
-fn record_error(e: SAMRecordError) -> JavaException {
-    JavaException {
-        class: e.className(),
-        message: e.getMessageOrNull().map(Into::into),
-    }
-}
 pub struct GcBiasCollectorArgs {
     rec: Option<RecordRef>,
     reference: Option<ReferenceRef>,
@@ -82,7 +70,8 @@ pub struct GcState {
     bisulfite: bool,
     windowsByGc: Vec<i32>,
     ignoreDuplicates: bool,
-    gc: Option<Vec<i8>>,
+    gc: Option<Arc<Vec<i8>>>,
+    shared: Option<Arc<ReferenceSequence>>,
     referenceIndex: i32,
     refBases: Option<ReferenceRef>,
 }
@@ -97,7 +86,7 @@ impl GcBiasMetricsCollector {
         samRgRecords: &[SAMReadGroupRecord],
         scanWindowSize: i32,
         bisulfite: bool,
-    ) -> JResult<Self> {
+    ) -> Outcome<Self> {
         Self::newWithDuplicates(
             accumulationLevels,
             windowsByGc,
@@ -114,13 +103,14 @@ impl GcBiasMetricsCollector {
         scanWindowSize: i32,
         bisulfite: bool,
         ignoreDuplicates: bool,
-    ) -> JResult<Self> {
+    ) -> Outcome<Self> {
         let state = GcState {
             scanWindowSize,
             bisulfite,
             windowsByGc,
             ignoreDuplicates,
             gc: None,
+            shared: None,
             referenceIndex: -1,
             refBases: None,
         };
@@ -146,19 +136,19 @@ impl GcBiasMetricsCollector {
         readsByGc: &[i32],
         start: usize,
         end: usize,
-    ) -> JResult<f64> {
+    ) -> Outcome<f64> {
         let mut windowsTotal = 0i32;
         let mut sum = 0.0;
         for i in start..=end {
             let windows = *state
                 .windowsByGc
                 .get(i)
-                .ok_or_else(|| array_bounds(i as i32, state.windowsByGc.len()))?;
+                .ok_or_else(|| bounds(i as i32, state.windowsByGc.len()))?;
             if windows != 0 {
                 sum += f64::from(
                     *readsByGc
                         .get(i)
-                        .ok_or_else(|| array_bounds(i as i32, readsByGc.len()))?,
+                        .ok_or_else(|| bounds(i as i32, readsByGc.len()))?,
                 );
                 windowsTotal = windowsTotal.wrapping_add(windows);
             }
@@ -197,41 +187,36 @@ impl GcBiasMetricsCollector {
         summary.GC_DROPOUT = gc;
     }
     fn addRead(
-        state: &GcState,
+        (width, bisulfite): (i32, bool),
         gcObj: &mut GcObject,
         rec: &SAMRecord,
         group: &'static str,
         gc: &[i8],
         refBases: &[u8],
-    ) -> JResult<()> {
+    ) -> Outcome<()> {
         if !rec.getReadPairedFlag() || rec.getFirstOfPairFlag().map_err(record_error)? {
             gcObj.totalClusters += 1;
         }
         let pos = if rec.getReadNegativeStrandFlag() {
             rec.getAlignmentEnd()
                 .map_err(record_error)?
-                .wrapping_sub(state.scanWindowSize)
+                .wrapping_sub(width)
         } else {
             rec.getAlignmentStart()
         };
         gcObj.totalAlignedReads += 1;
         if pos > 0 {
-            let bin = *gc
-                .get(pos as usize)
-                .ok_or_else(|| array_bounds(pos, gc.len()))?;
+            let bin = *gc.get(pos as usize).ok_or_else(|| bounds(pos, gc.len()))?;
             if bin >= 0 {
                 let i = bin as usize;
                 let count = gcObj
                     .readsByGc
                     .get_mut(i)
-                    .ok_or_else(|| array_bounds(i32::from(bin), BINS))?;
+                    .ok_or_else(|| bounds(i32::from(bin), BINS))?;
                 *count = count.wrapping_add(1);
                 gcObj.basesByGc[i] += i64::from(rec.getReadLength());
-                let n = SequenceUtil::countMismatchesWithBisulfite(rec, refBases, state.bisulfite)
-                    .map_err(|e| JavaException {
-                        class: e.className(),
-                        message: Some(e.getMessage().into()),
-                    })?;
+                let n = SequenceUtil::countMismatchesWithBisulfite(rec, refBases, bisulfite)
+                    .map_err(exceptions::library_error)?;
                 let cigar = rec.getCigar().map_err(record_error)?;
                 gcObj.errorsByGc[i] += i64::from(
                     n.wrapping_add(SequenceUtil::countInsertedBases(cigar))
@@ -246,6 +231,98 @@ impl GcBiasMetricsCollector {
     }
 }
 
+use super::single_pass_sam_program::{Plan, Totals};
+pub(super) struct GcCounts {
+    all: GcObject,
+    unique: Option<GcObject>,
+}
+
+impl GcBiasMetricsCollector {
+    // Equivalence: EQP-METRIC-BATCHES
+    pub(super) fn plan(&self, reference: &Arc<ReferenceSequence>) -> Option<Plan> {
+        let mut state = self.levels.factory.0.borrow_mut();
+        if state.referenceIndex != reference.getContigIndex() {
+            return None;
+        }
+        let gc = state.gc.clone()?;
+        let options = (state.scanWindowSize, state.bisulfite);
+        let unique = state.ignoreDuplicates;
+        if state.shared.is_none() {
+            let shared = {
+                let upper = state.refBases.as_ref()?.borrow();
+                if upper.getBases() == reference.getBases() {
+                    reference.clone()
+                } else {
+                    Arc::new(ReferenceSequence::new(
+                        upper.getName(),
+                        upper.getContigIndex(),
+                        upper.getBases(),
+                    ))
+                }
+            };
+            state.shared = Some(shared);
+        }
+        let bases = state.shared.clone()?;
+        Some(Plan::new(
+            || Ok(Groups::new()),
+            move |counts, rec| {
+                let row = counts.for_read(rec, || GcCounts {
+                    all: GcObject::default(),
+                    unique: unique.then(GcObject::default),
+                })?;
+                let add = |obj: &mut GcObject| -> Outcome<()> {
+                    if rec.getReadUnmappedFlag() {
+                        if !rec.getReadPairedFlag()
+                            || rec.getFirstOfPairFlag().map_err(record_error)?
+                        {
+                            obj.totalClusters += 1;
+                        }
+                        Ok(())
+                    } else {
+                        Self::addRead(options, obj, rec, "", &gc, bases.getBases())
+                    }
+                };
+                add(&mut row.all)?;
+                if let Some(obj) = &mut row.unique
+                    && !rec.getDuplicateReadFlag()
+                {
+                    add(obj)?;
+                }
+                Ok(())
+            },
+            Totals::Gc,
+        ))
+    }
+
+    // Equivalence: EQP-METRIC-BATCHES
+    pub(super) fn merge(&mut self, counts: Groups<GcCounts>) -> NativeResult<()> {
+        for (group, row) in counts.rows {
+            self.levels.accept_group(group.as_ref(), |unit| {
+                let add = |data: &mut GcData, from: &GcObject| {
+                    let to = data.get_mut(&unit.prefix).expect("prepared group");
+                    to.totalClusters = to.totalClusters.wrapping_add(from.totalClusters);
+                    to.totalAlignedReads =
+                        to.totalAlignedReads.wrapping_add(from.totalAlignedReads);
+                    if from.group.is_some() {
+                        to.group = Some(unit.group);
+                    }
+                    for i in 0..BINS {
+                        to.readsByGc[i] = to.readsByGc[i].wrapping_add(from.readsByGc[i]);
+                        to.basesByGc[i] = to.basesByGc[i].wrapping_add(from.basesByGc[i]);
+                        to.errorsByGc[i] = to.errorsByGc[i].wrapping_add(from.errorsByGc[i]);
+                    }
+                };
+                add(&mut unit.gcData, &row.all);
+                if let (Some(to), Some(from)) = (&mut unit.gcDataNonDups, &row.unique) {
+                    add(to, from);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
 impl CollectorFactory for GcFactory {
     type Arg = GcBiasCollectorArgs;
     type Child = PerUnitGcBiasMetricsCollector;
@@ -253,7 +330,7 @@ impl CollectorFactory for GcFactory {
         &mut self,
         record: Option<RecordRef>,
         reference: Option<ReferenceRef>,
-    ) -> JResult<Self::Arg> {
+    ) -> Outcome<Self::Arg> {
         Ok(GcBiasMetricsCollector::makeArg(record, reference))
     }
     fn makeChildCollector(
@@ -261,7 +338,7 @@ impl CollectorFactory for GcFactory {
         sample: Option<&str>,
         library: Option<&str>,
         readGroup: Option<&str>,
-    ) -> JResult<Option<ChildRef<Self::Child>>> {
+    ) -> Outcome<Option<ChildRef<Self::Child>>> {
         Ok(Some(Rc::new(RefCell::new(
             GcBiasMetricsCollector::makeChildCollector(self.0.clone(), sample, library, readGroup),
         ))))
@@ -309,7 +386,7 @@ impl PerUnitGcBiasMetricsCollector {
     fn prepareGcData(prefix: &str) -> GcData {
         GcData::from([(prefix.to_owned(), GcObject::default())])
     }
-    fn updateTotalClusters(rec: &SAMRecord, gcData: &mut GcData) -> JResult<()> {
+    fn updateTotalClusters(rec: &SAMRecord, gcData: &mut GcData) -> Outcome<()> {
         for obj in gcData.values_mut() {
             if !rec.getReadPairedFlag() || rec.getFirstOfPairFlag().map_err(record_error)? {
                 obj.totalClusters += 1
@@ -323,10 +400,10 @@ impl PerUnitGcBiasMetricsCollector {
         gcData: &mut GcData,
         prefix: &str,
         group: &'static str,
-    ) -> JResult<()> {
+    ) -> Outcome<()> {
         let gc = state
             .gc
-            .as_deref()
+            .as_ref()
             .ok_or_else(|| null("Missing GC window cache"))?;
         let reference = state
             .refBases
@@ -336,7 +413,14 @@ impl PerUnitGcBiasMetricsCollector {
         let obj = gcData
             .get_mut(prefix)
             .ok_or_else(|| null("Missing GC group"))?;
-        GcBiasMetricsCollector::addRead(state, obj, rec, group, gc, reference.getBases())
+        GcBiasMetricsCollector::addRead(
+            (state.scanWindowSize, state.bisulfite),
+            obj,
+            rec,
+            group,
+            gc,
+            reference.getBases(),
+        )
     }
     fn sum(values: &[i32]) -> f64 {
         values.iter().fold(0.0, |sum, &v| sum + f64::from(v))
@@ -346,7 +430,7 @@ impl PerUnitGcBiasMetricsCollector {
         mut file: Option<&mut Vec<GcBiasMetrics>>,
         gcData: &GcData,
         includeDuplicates: bool,
-    ) -> JResult<()> {
+    ) -> Outcome<()> {
         let state = self.state.borrow();
         for (name, obj) in gcData {
             let totalWindows = Self::sum(&state.windowsByGc);
@@ -372,11 +456,8 @@ impl PerUnitGcBiasMetricsCollector {
                 let mut d = GcBiasDetailMetrics::new();
                 d.GC = i as i32;
                 d.WINDOWS = windows;
-                d.READ_STARTS = i64::from(
-                    *obj.readsByGc
-                        .get(i)
-                        .ok_or_else(|| array_bounds(i as i32, BINS))?,
-                );
+                d.READ_STARTS =
+                    i64::from(*obj.readsByGc.get(i).ok_or_else(|| bounds(i as i32, BINS))?);
                 if obj.errorsByGc[i] > 0 {
                     d.MEAN_BASE_QUALITY = QualityUtil::getPhredScoreFromObsAndErrors(
                         obj.basesByGc[i] as f64,
@@ -425,64 +506,108 @@ impl PerUnitGcBiasMetricsCollector {
         }
         Ok(())
     }
-}
-impl PerUnitMetricCollector<GcBiasCollectorArgs> for PerUnitGcBiasMetricsCollector {
-    type File = Vec<GcBiasMetrics>;
-    fn acceptRecord(&mut self, args: &GcBiasCollectorArgs) -> JResult<()> {
-        let record = args.getRec().ok_or_else(|| {
-            null(
-                r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadBases()" because "rec" is null"#,
-            )
-        })?;
-        let rec = record.borrow();
+    pub(super) fn accept_read(
+        &mut self,
+        rec: &SAMRecord,
+        reference: Option<&ReferenceRef>,
+    ) -> Outcome<()> {
         // Java skips the first 100 empty reads. Later empty reads continue through the normal path.
-        if self.logCounter < 100 && rec.getReadBases().unwrap_or_default().is_empty() {
+        if self.logCounter < 100
+            && rec
+                .tryGetReadBases()
+                .map_err(record_error)?
+                .unwrap_or_default()
+                .is_empty()
+        {
+            let log = lifecycle::log("GcBiasMetricsCollector");
+            let name = rec.tryGetReadName().map_err(record_error)?;
+            log.warn([format!(
+                "Omitting read {} with '*' in SEQ field.",
+                name.unwrap_or("null")
+            )]);
             self.logCounter += 1;
+            if self.logCounter == 100 {
+                log.warn(["There are more than 100 reads with '*' in SEQ field in file."]);
+            }
             return Ok(());
         }
         if !rec.getReadUnmappedFlag() {
             let mut state = self.state.borrow_mut();
             let index = rec.getReferenceIndex().map_err(record_error)?;
             if state.referenceIndex != index || state.gc.is_none() {
-                let reference=args.getRef().ok_or_else(||null(r#"Cannot invoke "htsjdk.samtools.reference.ReferenceSequence.getBases()" because "ref" is null"#))?;
+                let reference=reference.ok_or_else(||null(r#"Cannot invoke "htsjdk.samtools.reference.ReferenceSequence.getBases()" because "ref" is null"#))?;
                 {
                     let mut seq = reference.borrow_mut();
                     let bases = seq.getBasesMut();
                     StringUtil::toUpperCaseInPlace(bases);
                     let last = (bases.len() as i32).wrapping_sub(state.scanWindowSize);
-                    state.gc = Some(GcBiasUtils::calculateAllGcs(
+                    state.shared = None;
+                    state.gc = Some(Arc::new(GcBiasUtils::calculateAllGcs(
                         bases,
                         last,
                         state.scanWindowSize,
-                    )?);
+                    )?));
                 }
-                state.refBases = Some(reference);
+                state.refBases = Some(reference.clone());
                 state.referenceIndex = index;
             }
-            Self::addReadToGcData(&state, &rec, &mut self.gcData, &self.prefix, self.group)?;
+            Self::addReadToGcData(&state, rec, &mut self.gcData, &self.prefix, self.group)?;
             if let Some(unique) = self.gcDataNonDups.as_mut()
                 && !rec.getDuplicateReadFlag()
             {
-                Self::addReadToGcData(&state, &rec, unique, &self.prefix, self.group)?;
+                Self::addReadToGcData(&state, rec, unique, &self.prefix, self.group)?;
             }
         } else {
-            Self::updateTotalClusters(&rec, &mut self.gcData)?;
+            Self::updateTotalClusters(rec, &mut self.gcData)?;
             if let Some(unique) = self.gcDataNonDups.as_mut()
                 && !rec.getDuplicateReadFlag()
             {
-                Self::updateTotalClusters(&rec, unique)?;
+                Self::updateTotalClusters(rec, unique)?;
             }
         }
         Ok(())
     }
-    fn finish(&mut self) -> JResult<()> {
+}
+impl PerUnitMetricCollector<GcBiasCollectorArgs> for PerUnitGcBiasMetricsCollector {
+    type File = Vec<GcBiasMetrics>;
+    fn acceptRecord(&mut self, args: &GcBiasCollectorArgs) -> Outcome<()> {
+        let record = args.rec.as_ref().ok_or_else(|| {
+            null(
+                r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadBases()" because "rec" is null"#,
+            )
+        })?;
+        self.accept_read(&record.borrow(), args.reference.as_ref())
+    }
+    fn finish(&mut self) -> Outcome<()> {
         Ok(())
     }
-    fn addMetricsToFile(&mut self, mut file: Option<&mut Self::File>) -> JResult<()> {
+    fn addMetricsToFile(&mut self, mut file: Option<&mut Self::File>) -> Outcome<()> {
         self.addGcDataToFile(file.as_deref_mut(), &self.gcData, true)?;
         if let Some(unique) = &self.gcDataNonDups {
             self.addGcDataToFile(file, unique, false)?;
         }
         Ok(())
     }
+}
+
+#[test]
+fn gc_dropout_keeps_the_order_of_the_bins() {
+    // Reversing the three positive contributions changes the last bit.
+    let details: Vec<_> = [14335, 33095, 9147, 18490, 9178, 49552]
+        .into_iter()
+        .zip([13, 80, 33, 69, 91, 78])
+        .enumerate()
+        .map(|(i, (windows, reads))| GcBiasDetailMetrics {
+            GC: i as i32,
+            WINDOWS: windows,
+            READ_STARTS: reads,
+            ..Default::default()
+        })
+        .collect();
+    let mut summary = GcBiasSummaryMetrics::new();
+    GcBiasMetricsCollector::calculateDropoutMetrics(&details, &mut summary);
+    assert_eq!(
+        summary.AT_DROPOUT.to_bits(),
+        25.506413397958056_f64.to_bits()
+    );
 }

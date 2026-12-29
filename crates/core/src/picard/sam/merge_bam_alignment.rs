@@ -102,7 +102,7 @@ pub struct MergeBamAlignment {
     pub unmap_contaminant: bool,
     pub min_unclipped: i32,
     pub matching_tags: Vec<String>,
-    pub unmapping: UnmappingReadStrategy,
+    pub unmapping: Option<UnmappingReadStrategy>,
 }
 impl Default for MergeBamAlignment {
     fn default() -> Self {
@@ -142,7 +142,7 @@ impl Default for MergeBamAlignment {
             unmap_contaminant: false,
             min_unclipped: 32,
             matching_tags: tags(SAMSequenceDictionary::DEFAULT_DICTIONARY_EQUAL_TAG),
-            unmapping: UnmappingReadStrategy::DO_NOT_CHANGE,
+            unmapping: Some(UnmappingReadStrategy::DO_NOT_CHANGE),
         }
     }
 }

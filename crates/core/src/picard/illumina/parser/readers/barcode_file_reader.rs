@@ -2,8 +2,7 @@
 #![allow(non_snake_case)]
 
 use super::super::illumina_text_iterator::TextRows;
-use super::locs_file_reader::exception;
-use rupicard_jdk::java::lang::throwable::JResult;
+use crate::helpers::exceptions::{Outcome, error};
 use std::path::Path;
 
 const Y_OR_N_COLUMN: usize = 1;
@@ -14,19 +13,19 @@ pub struct BarcodeFileReader {
 }
 
 impl BarcodeFileReader {
-    pub fn new(file: Option<&Path>) -> JResult<Self> {
+    pub fn new(file: Option<&Path>) -> Outcome<Self> {
         Ok(Self {
             text_iterator: TextRows::files(false, [file])?,
         })
     }
 
     #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> JResult<Option<String>> {
+    pub fn next(&mut self) -> Outcome<Option<String>> {
         // The parser prefetches another row before the column accesses below.
         let mut fields = self.text_iterator.next_fields()?;
         let len = fields.len();
         let bounds = |index| {
-            exception(
+            error(
                 "java.lang.ArrayIndexOutOfBoundsException",
                 format!("Index {index} out of bounds for length {len}"),
             )
@@ -36,33 +35,32 @@ impl BarcodeFileReader {
             .ok_or_else(|| bounds(Y_OR_N_COLUMN))?
             .as_deref()
             .ok_or_else(|| {
-                exception(
+                error(
                     "java.lang.NullPointerException",
                     r#"Cannot invoke "String.equals(Object)" because "fields[1]" is null"#,
                 )
             })?;
         if flag == "Y" {
-            fields
-                .get_mut(BARCODE_COLUMN)
-                .map(Option::take)
-                .ok_or_else(|| bounds(BARCODE_COLUMN))
+            let barcode = fields.get_mut(BARCODE_COLUMN).map(Option::take);
+            Ok(barcode.ok_or_else(|| bounds(BARCODE_COLUMN))?)
         } else {
             Ok(None)
         }
     }
 
-    pub fn hasNext(&mut self) -> JResult<bool> {
+    pub fn hasNext(&mut self) -> Outcome<bool> {
         self.text_iterator.has_next()
     }
 
-    pub fn remove(&self) -> JResult<()> {
-        Err(exception(
+    pub fn remove(&self) -> Outcome {
+        Err(error(
             "java.lang.UnsupportedOperationException",
             "Remove is not supported by picard.illumina.parser.readers.BarcodeFileReader",
-        ))
+        )
+        .into())
     }
 
-    pub fn close(&mut self) -> JResult<()> {
+    pub fn close(&mut self) -> Outcome {
         self.text_iterator.close();
         Ok(())
     }
@@ -93,8 +91,8 @@ mod tests {
         }
         assert!(!r.hasNext().unwrap());
         let err = r.next().unwrap_err();
-        assert_eq!(err.class, "java.util.NoSuchElementException");
-        assert!(err.message.is_none());
+        assert_eq!(err.class(), "java.util.NoSuchElementException");
+        assert!(err.getMessage().is_none());
     }
 
     #[test]
@@ -102,12 +100,12 @@ mod tests {
         let mut r = reader(b"TT N\nAA Y\n");
         assert_eq!(r.next().unwrap(), None);
         assert_eq!(
-            r.next().unwrap_err().class,
+            r.next().unwrap_err().class(),
             "java.lang.ArrayIndexOutOfBoundsException"
         );
         let mut r = reader(b"AA\t\tCC\n");
         assert_eq!(
-            r.next().unwrap_err().class,
+            r.next().unwrap_err().class(),
             "java.lang.NullPointerException"
         );
     }
@@ -115,7 +113,7 @@ mod tests {
     #[test]
     fn lookahead_can_fail_before_the_current_row_is_returned() {
         let mut r = reader(b"AA Y CC\nTT Y AC extra\nGG Y TA\n");
-        assert_eq!(r.next().unwrap_err().class, "picard.PicardException");
+        assert_eq!(r.next().unwrap_err().class(), "picard.PicardException");
         assert_eq!(r.next().unwrap().as_deref(), Some("CC"));
         assert_eq!(r.next().unwrap().as_deref(), Some("TA"));
     }

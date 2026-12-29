@@ -1,4 +1,6 @@
 //! Linux File path spelling used by the Picard reference arguments.
+use crate::java::lang::throwable::{JResult, JavaException};
+use java_behavior::temp_file_name;
 use std::{io, path::Path};
 
 /// Unix File(String) normalizes separators and leaves dot components untouched.
@@ -49,90 +51,21 @@ pub fn file_uri(file: &Path) -> io::Result<String> {
     Ok(uri)
 }
 
-/// Java's Unix File.createTempFile shortens the parts in UTF-16 units.
-/// The reference filesystem on Sphere has a NAME_MAX of 255.
-fn temporary_name(prefix: &str, number: u64, suffix: &str) -> String {
-    let digits = number.to_string();
-    let path = file_name(prefix);
-    let base = path.rsplit('/').next().unwrap_or_default();
-    let (mut p, mut r, mut s) = (
-        base.encode_utf16().count(),
-        digits.len(),
-        suffix.encode_utf16().count(),
-    );
-    let shorten =
-        |len: usize, extra: usize, min: usize| len.saturating_sub(extra).max(min).min(len);
-    let over = |p: usize, r: usize, s: usize| (p + r + s).saturating_sub(255);
-    p = shorten(p, over(p, r, s), 3);
-    let extra = over(p, r, s);
-    if extra > 0 {
-        s = shorten(s, extra, if suffix.starts_with('.') { 4 } else { 0 });
-        // The second pass intentionally uses the same excess as the first.
-        s = shorten(s, extra, 3);
-        let rest = over(p, r, s);
-        if rest <= r.saturating_sub(5) {
-            r = shorten(r, rest, 5);
-        }
-    }
-    let units = base
-        .encode_utf16()
-        .take(p)
-        .chain(digits.encode_utf16().take(r))
-        .chain(suffix.encode_utf16().take(s));
-    let name: String = char::decode_utf16(units)
-        .map(|c| c.unwrap_or('?'))
-        .collect();
-    file_name(&name)
-}
-
-/// Create exclusively, retaining a relative directory when supplied.
+/// `File.createTempFile`. The model of the name is `java_behavior::temp_file_name`; without a
+/// directory the file goes into TMPDIR.
 pub fn create_temp_file(
     prefix: Option<&str>,
     suffix: Option<&str>,
     dir: Option<&Path>,
-) -> crate::java::lang::throwable::JResult<std::path::PathBuf> {
-    use crate::java::lang::throwable::JavaException;
-    use std::{
-        fs::{File, OpenOptions},
-        io::Read,
-    };
+) -> JResult<PathBuf> {
     let prefix = prefix.ok_or_else(|| {
         JavaException::new(
             "java.lang.NullPointerException",
             r#"Cannot invoke "String.length()" because "<parameter1>" is null"#,
         )
     })?;
-    if prefix.encode_utf16().count() < 3 {
-        return Err(JavaException::new(
-            "java.lang.IllegalArgumentException",
-            format!("Prefix string \"{prefix}\" too short: length must be at least 3"),
-        ));
-    }
-    let suffix = suffix.unwrap_or(".tmp");
-    let directory = dir.map_or_else(std::env::temp_dir, Path::to_owned);
-    let exception = |e: io::Error| {
-        let detail = e.to_string();
-        let msg = detail.split(" (os error ").next().unwrap_or(&detail);
-        JavaException::new("java.io.IOException", msg)
-    };
-    let mut random = File::open("/dev/urandom").map_err(exception)?;
-    loop {
-        let mut bytes = [0; 8];
-        random.read_exact(&mut bytes).map_err(exception)?;
-        let name = temporary_name(prefix, u64::from_ne_bytes(bytes), suffix);
-        if name.contains(['/', '\0']) || directory.as_os_str().as_encoded_bytes().contains(&0) {
-            return Err(JavaException::new(
-                "java.io.IOException",
-                format!("Unable to create temporary file, {name}"),
-            ));
-        }
-        let path = directory.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => return Ok(path),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(exception(e)),
-        }
-    }
+    temp_file_name::create_temp_file(prefix, suffix, dir)
+        .map_err(|e| JavaException::new(e.class, e.message))
 }
 
 use std::{

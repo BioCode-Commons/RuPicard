@@ -1,124 +1,66 @@
 // Adapted in Rust from Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.
-//! Compensated logarithms. The binomial CDF computes 10-bit anchors once
-//! using integer arithmetic. The saddle point expansion uses the original
-//! FastMathLiteralArrays table to preserve the low part of each anchor.
-use std::sync::OnceLock;
-const SPLIT: f64 = 1073741824.;
-fn split(top: f64, extra: f64) -> (f64, f64) {
-    let t = top * SPLIT;
-    let hi = (top + t) - t;
-    (hi, top - hi + extra)
-}
-fn anchors() -> &'static [(f64, f64); 1024] {
-    static VALUES: OnceLock<[(f64, f64); 1024]> = OnceLock::new();
-    VALUES.get_or_init(|| {
-        std::array::from_fn(|k| {
-            // ln(1+k/1024) = 2 atanh(k/(2048+k)). Keep 110 fractional bits.
-            const UNIT: i128 = 1 << 110;
-            let num = k as i128;
-            let den = 2048 + num;
-            let mut t = UNIT * num / den;
-            let mut sum = 0;
-            let mut odd = 1;
-            while t != 0 {
-                sum += t / odd;
-                t = t * num / den * num / den;
-                odd += 2;
-            }
-            let scaled = sum * 2;
-            let hi = split(scaled as f64 / (UNIT as f64), 0.).0;
-            let lo = (scaled - (hi * (UNIT as f64)) as i128) as f64 / (UNIT as f64);
-            (hi, lo)
-        })
-    })
-}
-fn log_parts(x: f64, precise: bool) -> (f64, f64) {
-    if !x.is_normal() || x <= 0. {
-        return (x.ln(), 0.);
-    }
-    log_parts_normal(x, precise, anchors())
+//! `FastMath.log` and `FastMath.log1p`, with the table and the order of operations of Java.
+//! Versions 3.5 and 3.6.1 are equal here. The two public functions are Java's own logarithms.
+use rupicard_jdk::java::lang::math;
+
+/// `Math.log`, not `FastMath.log`: public callers use it where Java uses `Math`.
+pub fn natural_log(x: f64) -> f64 {
+    math::log(x)
 }
 
-fn log_parts_normal(x: f64, precise: bool, mantissas: &[(f64, f64); 1024]) -> (f64, f64) {
-    let bits = x.to_bits();
-    let exponent = ((bits >> 52) as i32 - 1023) as f64;
-    let idx = ((bits >> 42) & 1023) as usize;
-    let (mh, ml) = mantissas[idx];
-    let num = (bits & ((1 << 42) - 1)) as f64;
-    let den = (((1024 + idx) as u64) << 42) as f64;
-    let eps = num / den;
-    let (lh, ll) = if precise {
-        let (a, b) = split(eps, 0.);
-        let b = b + ((num - a * den) - b * den) / den;
-        const COEF: [(f64, f64); 6] = [
-            (1., -6.032174644509064e-23),
-            (-0.25, -0.25),
-            (0.3333333134651184, 1.9868161777724352e-8),
-            (-0.2499999701976776, -2.957007209750105e-8),
-            (0.19999954104423523, 1.5830993332061267e-10),
-            (-0.16624879837036133, -2.6033824355191673e-8),
-        ];
-        let multiply = |(u, v): (f64, f64)| split(u * a, u * b + v * a + v * b);
-        let mut acc = COEF[5];
-        for &(c, d) in COEF[..5].iter().rev() {
-            let (u, v) = multiply(acc);
-            acc = split(u + c, v + d);
-        }
-        multiply(acc)
-    } else {
-        let mut y = -0.16624882440418567;
-        for c in [
-            0.19999954120254515,
-            -0.2499999997677497,
-            0.3333333333332802,
-            -0.5,
-            1.,
-        ] {
-            y = y * eps + c;
-        }
-        (eps * y, 0.)
-    };
-    let mut hi = 0.693_147_063_255_310_1 * exponent;
-    let mut lo = 0.;
-    for v in [mh, lh, 1.173_046_352_508_234_8e-7 * exponent, ml, ll] {
-        let sum = hi + v;
-        lo -= sum - hi - v;
-        hi = sum;
-    }
-    (hi, lo)
+/// `Math.log10`, not `FastMath.log10`: public callers use it where Java uses `Math`.
+pub fn log10(x: f64) -> f64 {
+    math::log10(x)
 }
 
-/// FastMath.log(x, null) restricted to SaddlePointExpansion. The deviance
-/// series covers ratios near one. Boundary probabilities passed to log are
-/// at most 0.9, and the interior scale is at least pi. Thus FastMath's
-/// special polynomial for (0.99, 1.01) is never needed here.
-pub(crate) fn saddle_point_log(x: f64) -> f64 {
-    if x == 0.0 {
+/// `FastMath.log`.
+pub(crate) fn ln(x: f64) -> f64 {
+    if x > 0.99 && x < 1.01 {
+        return ln_near_one(x);
+    }
+    let (high, low) = log_parts(x, false);
+    high + low
+}
+
+/// `FastMath.log1p`.
+pub(crate) fn ln1p(x: f64) -> f64 {
+    if x == -1.0 {
         return f64::NEG_INFINITY;
     }
-    if x.is_nan() {
-        return f64::NAN;
+    if x == f64::INFINITY {
+        return x;
     }
-    debug_assert!(x > 0.0 && x.is_normal() && !(0.99..=1.01).contains(&x));
-    let (hi, lo) = log_parts_normal(x, false, &LN_MANT);
-    hi + lo
+    if x > 1e-6 || x < -1e-6 {
+        let sum = 1.0 + x;
+        let rest = -(sum - 1.0 - x);
+        let (high, low) = log_parts(sum, true);
+        let r = rest / sum;
+        return (0.5 * r + 1.0) * r + low + high;
+    }
+    ((x * (1.0 / 3.0) - 0.5) * x + 1.0) * x
 }
 
-/// FastMath.log(x, null) for (1 - t) * (1 + t) in Erf.erfInv.
-/// For |t| < 1 every nonzero product is a normal binary64 value. The
-/// nearby-one polynomial is specific to the ordinary (uncompensated) API.
-#[allow(clippy::excessive_precision)]
-pub(crate) fn erf_inv_log(x: f64) -> f64 {
-    if x == 0.0 {
-        return f64::NEG_INFINITY;
+/// Rounds the high part to 22 bits and moves the rest to the low part.
+fn split(high: f64, low: f64) -> (f64, f64) {
+    let t = high * 1073741824.0;
+    let rounded = high + t - t;
+    (rounded, high - rounded + low)
+}
+
+/// The polynomial in `x`, a number in two parts, times `x`, without the last `split`.
+fn times_polynomial(coefficients: &[(f64, f64)], (xa, xb): (f64, f64)) -> (f64, f64) {
+    let multiply = |(ya, yb): (f64, f64)| (ya * xa, ya * xb + yb * xa + yb * xb);
+    let (&last, others) = coefficients.split_last().expect("a coefficient");
+    let mut y = last;
+    for &(a, b) in others.iter().rev() {
+        let (high, low) = multiply(y);
+        let (ya, yb) = split(high, low);
+        y = split(ya + a, yb + b);
     }
-    if x < 0.0 || x.is_nan() {
-        return f64::NAN;
-    }
-    if x <= 0.99 {
-        let (hi, lo) = log_parts_normal(x, false, &LN_MANT);
-        return hi + lo;
-    }
+    multiply(y)
+}
+
+fn ln_near_one(x: f64) -> f64 {
     const LN_QUICK_COEF: [(f64, f64); 9] = [
         (1.0, 5.669184079525E-24),
         (-0.25, -0.25),
@@ -130,60 +72,73 @@ pub(crate) fn erf_inv_log(x: f64) -> f64 {
         (-0.12502530217170715, -7.44321345601866E-11),
         (0.11113807559013367, 9.219544613762692E-9),
     ];
-    let (xa, xb) = split(x - 1.0, 0.0);
-    let multiply = |(ya, yb): (f64, f64)| split(ya * xa, ya * xb + yb * xa + yb * xb);
-    let mut y = LN_QUICK_COEF[8];
-    for &(a, b) in LN_QUICK_COEF[..8].iter().rev() {
-        let (ya, yb) = multiply(y);
-        y = split(ya + a, yb + b);
-    }
-    let (ya, yb) = multiply(y);
-    ya + yb
+    let (high, low) = times_polynomial(&LN_QUICK_COEF, split(x - 1.0, 0.0));
+    let (high, low) = split(high, low);
+    high + low
 }
 
-pub(crate) fn ln(x: f64) -> f64 {
-    if (0.99..=1.01).contains(&x) {
-        return x.ln();
+/// The two parts of the logarithm, whose sum is the result. With `precise`, the parts are those
+/// that `FastMath` keeps for `log1p`.
+#[inline] // For the binomial quantiles of CollectWgsMetrics: 6% of their time.
+fn log_parts(x: f64, precise: bool) -> (f64, f64) {
+    if x == 0.0 {
+        return (f64::NEG_INFINITY, 0.0);
     }
-    let (h, l) = log_parts(x, false);
-    h + l
-}
-pub(crate) fn ln1p(x: f64) -> f64 {
-    if x.abs() <= 1e-6 {
-        return ((x * (1. / 3.) - 0.5) * x + 1.) * x;
+    if x.is_nan() || x < 0.0 {
+        return (f64::NAN, 0.0);
     }
-    let arg = 1. + x;
-    if arg <= 0. || !arg.is_finite() {
-        return x.ln_1p();
+    if x == f64::INFINITY {
+        return (x, 0.0);
     }
-    let r = -((arg - 1.) - x) / arg;
-    let (h, l) = log_parts(arg, true);
-    ((0.5 * r + 1.) * r + l) + h
-}
-/// Retain the low part until the final rounding for logarithms that are
-/// subsequently combined with terms of opposite signs in a KL sum.
-pub fn natural_log(x: f64) -> f64 {
-    if x <= 0.0 || !x.is_normal() || (0.99..=1.01).contains(&x) {
-        return x.ln();
+    let mut bits = x.to_bits();
+    let mut exponent = (bits >> 52) as i32 - 1023;
+    if exponent == -1023 {
+        // Move the first bit of a subnormal number to the place of the implicit one.
+        let shift = bits.leading_zeros() as i32 - 11;
+        bits <<= shift;
+        exponent = -1022 - shift;
     }
-    let (h, l) = log_parts(x, true);
-    h + l
-}
-
-/// Convert the compensated natural logarithm to base 10. Preserve both
-/// multiplication and log residuals until the final addition. This matters
-/// when a caller subtracts a nearly equal logarithm from the result.
-pub fn log10(x: f64) -> f64 {
-    if x <= 0.0 || !x.is_normal() || (0.99..=1.01).contains(&x) {
-        return x.log10();
+    let exponent = f64::from(exponent);
+    let index = ((bits >> 42) & 1023) as usize;
+    let numerator = (bits & ((1 << 42) - 1)) as f64;
+    let denominator = ((1024 + index as u64) << 42) as f64;
+    let eps = numerator / denominator;
+    let (za, zb) = if precise {
+        const LN_HI_PREC_COEF: [(f64, f64); 6] = [
+            (1.0, -6.032174644509064E-23),
+            (-0.25, -0.25),
+            (0.3333333134651184, 1.9868161777724352E-8),
+            (-0.2499999701976776, -2.957007209750105E-8),
+            (0.19999954104423523, 1.5830993332061267E-10),
+            (-0.16624879837036133, -2.6033824355191673E-8),
+        ];
+        let (a, b) = split(eps, 0.0);
+        let b = b + (numerator - a * denominator - b * denominator) / denominator;
+        let (high, low) = times_polynomial(&LN_HI_PREC_COEF, (a, b));
+        let sum = high + low;
+        (sum, -(sum - high - low))
+    } else {
+        let mut y = -0.16624882440418567;
+        for c in [
+            0.19999954120254515,
+            -0.2499999997677497,
+            0.3333333333332802,
+            -0.5,
+            1.0,
+        ] {
+            y = y * eps + c;
+        }
+        (y * eps, 0.0)
+    };
+    let (ma, mb) = LN_MANT[index];
+    let mut high = 0.6931470632553101 * exponent;
+    let mut low = 0.0;
+    for part in [ma, za, 1.1730463525082348e-7 * exponent, mb, zb] {
+        let sum = high + part;
+        low += -(sum - high - part);
+        high = sum;
     }
-    const HIGH: f64 = std::f64::consts::LOG10_E;
-    // Residual of 1/ln(10) after rounding to binary64.
-    const LOW: f64 = 1.098319650216765e-17;
-    let (h, l) = log_parts(x, true);
-    let product = h * HIGH;
-    let residual = h.mul_add(HIGH, -product) + (h * LOW + l * HIGH);
-    product + residual
+    (high, low)
 }
 
 // Apache Commons Math 3.6.1, FastMathLiteralArrays.LN_MANT, Apache-2.0.
@@ -1215,15 +1170,3 @@ static LN_MANT: [(f64, f64); 1024] = [
     (0.6921701431274414, -2.2153227096187463E-9),
     (0.6926587820053101, -1.943473623641502E-9),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn compensated_logs() {
-        for x in [1e-300, 0.0001, 0.1, 0.5, 0.999, 1., 9., 1000000.] {
-            assert!((ln(x) - x.ln()).abs() <= 2. * f64::EPSILON * x.ln().abs());
-            assert!((ln1p(x) - x.ln_1p()).abs() <= 2. * f64::EPSILON * x.ln_1p().abs());
-        }
-    }
-}

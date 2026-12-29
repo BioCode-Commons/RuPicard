@@ -2,20 +2,6 @@
 //! RuPicard crate `rupicard`.
 #![forbid(unsafe_code)]
 
-pub mod approvals;
-pub mod argschema;
 pub mod cli;
-pub mod ioargs;
-pub mod launch;
-pub mod pins;
-pub mod platform;
-pub mod precheck;
-pub mod preflight;
-pub mod provenance;
 pub mod registry;
-pub mod routing;
-pub mod sha256;
-pub mod toml_subset;
 pub mod tool;
-pub(crate) const ARG_SCHEMA: &[u8] = include_bytes!("../../../layout/args-schema.tsv");
-pub(crate) const NATIVE_HELP: &str = include_str!("../../../layout/native-help.tsv");

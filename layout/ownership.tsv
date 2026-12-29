@@ -1,7 +1,8 @@
-# RuPicard ownership.tsv (P0-INVENTORY), in the row format of P0-LAYOUT scripts/gen_layout.py (docs/LAYOUT.md).
-# file <java path under picard/> <package>: PLAN-v1 Appendix D with the seven PLAN-v2 2.3 moves.
+# The Java source files and commands of Picard 3.5.0. Row format: scripts/gen_layout.py.
+# file <java path under picard/> <package>
 # tool <name> <java path> <program group> <package>: the 121 @CommandLineProgramProperties classes.
-# helper <id> <donor java path> <members> <owner> <consumers>: PLAN-v2 2.3 helper table (consumers adjusted, see STATUS.md).
+# helper <id> <donor java path> <members> <owner> <consumers>: members of a Java class that live in a file of their own.
+# <package>, <owner> and <consumers> name work packages of the port. They have no effect on the build.
 file	PicardException.java	S0C
 file	Test.java	X-NONE
 file	analysis/AbstractWgsMetricsCollector.java	T19
@@ -622,8 +623,5 @@ tool	UpdateVcfSequenceDictionary	vcf/UpdateVcfSequenceDictionary.java	Variant Ma
 tool	VcfFormatConverter	vcf/VcfFormatConverter.java	Variant Manipulation	T05
 tool	VcfToIntervalList	vcf/VcfToIntervalList.java	Variant Manipulation	T05
 tool	FilterVcf	vcf/filter/FilterVcf.java	Variant Filtering	T28
-helper	U-ALNFIX	sam/AbstractAlignmentMerger.java	fixNmMdAndUq,fixUq,createNewCigarsIfMapsOffEndOfReference,createNewCigarIfMapsOffEndOfReference,HARD_CLIPPED_BASES_TAG,HARD_CLIPPED_BASE_QUALITIES_TAG	U-ALNFIX	T02,T03,T20
-helper	H-BARCODE	sam/markduplicates/EstimateLibraryComplexity.java	getReadBarcodeValue	T15	T15,T16
-helper	H-FPREADS	fingerprint/CheckFingerprint.java	fileContainsReads	U-FP	U-FP,T25
 helper	H-TILE	illumina/BasecallsConverter.java	TILE_NUMBER_COMPARATOR,getTiledFiles	T33A	T33A,T33B,T33C
 helper	H-DISCOVER	cmdline/PicardCommandLine.java	extractCommandLineProgram	S0C	S0C,X-FRONT

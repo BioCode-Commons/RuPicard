@@ -1,115 +1,106 @@
 #!/usr/bin/env python3
-"""Generate layout/args-schema.tsv (P0-LAUNCH; review M3) from the oracle's dump-args output.
+"""Generate layout/args-definitions.tsv from the pinned Picard jar.
 
-  scripts/gen_args_schema.py ARGS_SCHEMA_JSONL            write layout/args-schema.tsv
-  scripts/gen_args_schema.py ARGS_SCHEMA_JSONL --check    compare; exit 1 on any difference
+  scripts/gen_args_schema.py --jar PICARD_JAR             write layout/args-definitions.tsv
+  scripts/gen_args_schema.py --jar PICARD_JAR --check     compare; exit 1 on any difference
 
-ARGS_SCHEMA_JSONL is the oracle's `dump-args` output (rupicard-oracle/1, kind args-schema:
-Barclay's own argument definitions of every tool in the pinned jar), normally
-<verify worktree>/oracle/schemas/args-schema.jsonl. The output is a lead input: the launcher
-validates every routing table's names against it (crates/rupicard/src/argschema.rs documents
-the format). One `arg` row per named argument, in the oracle's order:
-  arg <Tool> <long> <other aliases, comma separated, or -> <collection> <flag> <special> <type> <default> [constant]
-type = the Java type Barclay parses each value into (the element type of a collection);
-default = 1 if the argument has a value when it is not given (a non-null default, or a collection that
-is not empty); special = 1 for Barclay's SpecialArgumentsCollection (arguments_file, help, version, showHidden).
-The optional last column is a literal from a reviewed scalar initializer in this jar.
-CompareSAMs.SAM_FILES denotes exactly two leading positional files, never a named option.
-All other positional arguments are outside the weak grammar.
+This compiles and runs scripts/ArgumentDump.java, so it needs a JDK 17. args-definitions.tsv holds
+all that Barclay reads from the tool classes. crates/core/src/helpers/args_schema.rs documents the
+format and builds the parsers' input from it. Two defaults depend on the process that made the dump
+and are written as {cwd} and {heap}.
 """
 import hashlib
-import json
+import os
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "layout" / "args-schema.tsv"
-SPECIAL = "org.broadinstitute.barclay.argparser.SpecialArgumentsCollection#"
-
-
-# Only initializers checked in the pinned Picard 3.5.0 sources. A dump alone
-# cannot distinguish a constant from the environment of the dump process.
-# CommandLineProgram.USE_JDK_DEFLATER, the VCF constructors (CREATE_INDEX),
-# ValidationStringency.DEFAULT_STRINGENCY, AdapterMarker's prune threshold,
-# and AddOrReplaceReadGroups.RGID. In particular, do not generalize the
-# CREATE_INDEX override to tools that inherit Defaults.CREATE_INDEX.
-CONSTANTS = {
-    # File modes reviewed in the respective command field initializers.
-    "SCATTER_COUNT": ("1", {"IntervalListTools"}),
-    "WRITE_READS_FILES": ("false", {"FilterSamReads"}),
-    "OUTPUT_BY_READGROUP": ("false", {"RevertSam"}),
-    "USE_JDK_DEFLATER": ("false", {
-        "AddCommentsToBam", "AddOrReplaceReadGroups", "CleanSam", "FastqToSam",
-        "GatherBamFiles", "MarkIlluminaAdapters", "ReorderSam", "ReplaceSamHeader",
-        "SamFormatConverter", "SetNmAndUqTags", "SetNmMdAndUqTags", "SplitSamByNumberOfReads",
-    }),
-    "CREATE_INDEX": ("true", {
-        "GatherVcfs", "MakeSitesOnlyVcf", "MergeVcfs", "SortVcf", "SplitVcfs", "VcfFormatConverter",
-    }),
-    "VALIDATION_STRINGENCY": ("STRICT", {"MakeSitesOnlyVcf", "RenameSampleInVcf", "VcfFormatConverter"}),
-    "PRUNE_ADAPTER_LIST_AFTER_THIS_MANY_ADAPTERS_SEEN": ("100", {"MarkIlluminaAdapters"}),
-    "RGID": ("1", {"AddOrReplaceReadGroups"}),
+DEFINITIONS = ROOT / "layout" / "args-definitions.tsv"
+JAR_SHA256 = "b7d97861c3a54ba5a421f5a317f38382f955803862d30ef4aca2bcdc54943631"
+VALUE_CLASSES = {
+    "java.lang." + name: name for name in ("String", "Integer", "Long", "Float", "Double", "Boolean")
+} | {"java.io.File": "File"}
+COLLECTIONS = {
+    "-": "-", "null": "null", "java.util.ArrayList": "List", "java.util.HashSet": "HashSet",
+    "java.util.LinkedHashSet": "LinkedHashSet", "java.util.TreeSet": "TreeSet",
+    "java.util.RegularEnumSet": "EnumSet",
+    "picard.sam.RevertSam$1": "List",  # an anonymous subclass of ArrayList
 }
+# Defaults which depend on the environment of the process: (tool, field) -> placeholder.
+DYNAMIC = {("EstimateLibraryComplexity", "MAX_RECORDS_IN_RAM"): "{heap}"}
 
 
-def generate(src):
-    raw = src.read_bytes()
-    lines = raw.decode("utf-8").splitlines()
-    head = json.loads(lines[0])
-    if head.get("format") != "rupicard-oracle/1" or head.get("kind") != "args-schema":
-        raise SystemExit(f"{src}: not a rupicard-oracle/1 args-schema file")
-    if head.get("failed") != 0 or head.get("unloadable"):
-        raise SystemExit(f"{src}: the dump has failures")
-    jar = head["env"]["picard_jar_sha256"]
-    if jar != "b7d97861c3a54ba5a421f5a317f38382f955803862d30ef4aca2bcdc54943631":
-        raise SystemExit(f"{src}: review constant defaults for the new Picard jar")
-    out = ["# @generated by scripts/gen_args_schema.py from the oracle's dump-args output. Do not edit.",
-           "# Barclay's argument definitions of every tool in the pinned jar (P0-LAUNCH, review M3).",
-           "schema\trupicard-args/3",
-           "source_sha256\t" + hashlib.sha256(raw).hexdigest(),
-           "picard_jar_sha256\t" + jar]
-    tools = 0
-    for line in lines[1:]:
-        t = json.loads(line)
-        tools += 1
-        if t["tool"] == "CompareSAMs":
-            # CompareSAMs.java:91-92. The oracle gives positional fields separately.
-            if t["positional"] != {"field": "picard.sam.CompareSAMs#SAM_FILES", "type": "java.io.File"}:
-                raise SystemExit("review CompareSAMs positional inputs")
-            out.append("arg\tCompareSAMs\tSAM_FILES\t-\t1\t0\t0\tjava.io.File\t0")
-        for a in t["args"]:
-            aliases = [x for x in dict.fromkeys(a["aliases"]) if x != a["long"]]
-            default = a.get("default") not in (None, "null") or bool(a.get("defaultElements"))
-            value, tools_with_constant = CONSTANTS.get(a["long"], (None, ()))
-            literal = []
-            if t["tool"] in tools_with_constant:
-                if a["collection"] or a["default"] != value:
-                    raise SystemExit(f"{src}: review {t['tool']}.{a['long']} default")
-                literal.append(a["default"])
-            out.append("\t".join(["arg", t["tool"], a["long"], ",".join(aliases) or "-",
-                                  "1" if a["collection"] else "0", "1" if a["flag"] else "0",
-                                  "1" if a["field"].startswith(SPECIAL) else "0", a["type"],
-                                  "1" if default else "0", *literal]))
-    if tools != head["tools"]:
-        raise SystemExit(f"{src}: {tools} tools, header says {head['tools']}")
+def dump(jar):
+    """The rows of ArgumentDump for this jar."""
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != JAR_SHA256:
+        raise SystemExit(f"{jar}: not the pinned Picard jar")
+    with tempfile.TemporaryDirectory() as tmp:
+        source = ROOT / "scripts" / "ArgumentDump.java"
+        subprocess.run(["javac", "-cp", jar, "-d", tmp, source], check=True)
+        out = Path(tmp) / "dump.tsv"
+        subprocess.run(["java", "-cp", f"{jar}{os.pathsep}{tmp}", "ArgumentDump", out], check=True)
+        return out.read_text(encoding="utf-8").split("\n")[:-1]
+
+
+def definitions(jar):
+    rows = dump(jar)
+    cwd = rows[0].split("\t")[1]
+    enums, fields, tools = {}, {}, []
+    for row in rows[1:]:
+        kind, *cells = row.split("\t")
+        if kind == "tool":
+            java_class, simple, package, version, feature, summary = cells
+            tools.append(([java_class, simple, package, version, feature, summary], []))
+            continue
+        (declaring, name, java_type, type_name, enum, constants, collection, initial,
+         flags, bounds, full, short, mutex, deprecated, doc) = cells
+        if enum != "-":
+            key = "\t".join([java_type, type_name, enum, constants])
+            value_class = "enum:%d" % enums.setdefault(key, len(enums))
+        elif java_type in VALUE_CLASSES:
+            value_class = VALUE_CLASSES[java_type]
+        else:
+            value_class = "class:" + java_type
+        tool = tools[-1][0][1]
+        if (tool, name) in DYNAMIC:
+            initial = "=" + DYNAMIC[tool, name]
+        elif cwd in initial:
+            initial = initial.replace(cwd, "{cwd}")
+        if cwd in doc or "{cwd}" in doc:
+            raise SystemExit(f"review the text of {tool} {name}")
+        key = "\t".join([declaring, name, value_class, COLLECTIONS[collection], initial,
+                         flags or "-", bounds or "-", full, short, mutex, deprecated, doc])
+        tools[-1][1].append(fields.setdefault(key, len(fields)))
+    out = ["# @generated by scripts/gen_args_schema.py from the pinned Picard jar. Do not edit.",
+           "# Barclay's view of every tool: see crates/core/src/helpers/args_schema.rs.",
+           "# The texts are Picard documentation. See licenses/picard-LICENSE.txt.",
+           "schema\trupicard-args/4", "picard_jar_sha256\t" + JAR_SHA256]
+    out += ["enum\t%d\t%s" % (i, key) for key, i in enums.items()]
+    out += ["field\t%d\t%s" % (i, key) for key, i in fields.items()]
+    out += ["tool\t%s\t%s" % ("\t".join(head), ",".join(map(str, numbers))) for head, numbers in tools]
     return ("\n".join(out) + "\n").encode()
 
 
 def main(argv):
-    if len(argv) not in (1, 2) or (len(argv) == 2 and argv[1] != "--check"):
+    check = argv[-1:] == ["--check"]
+    argv = argv[:-1] if check else argv
+    if len(argv) == 2 and argv[0] == "--jar":
+        path, data = DEFINITIONS, definitions(Path(argv[1]))
+    else:
         print(__doc__, file=sys.stderr)
         return 2
-    data = generate(Path(argv[0]))
-    if len(argv) == 2:
-        if not OUT.exists() or OUT.read_bytes() != data:
-            print(f"{OUT}: differs from the generator's output", file=sys.stderr)
+    if check:
+        if not path.exists() or path.read_bytes() != data:
+            print(f"{path}: differs from the generator's output", file=sys.stderr)
             return 1
-        print(f"{OUT}: up to date")
+        print(f"{path}: up to date")
         return 0
-    tmp = OUT.with_name(OUT.name + ".tmp")
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
-    tmp.replace(OUT)
-    print(f"wrote {OUT}")
+    tmp.replace(path)
+    print(f"wrote {path}")
     return 0
 
 

@@ -1,5 +1,6 @@
 #![allow(non_snake_case)]
 use super::interval_list_scatterer::{IntervalListScatterer, Split, whole};
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::util::{Interval, IntervalList};
 pub struct IntervalListScattererByIntervalCount;
 impl IntervalListScatterer for IntervalListScattererByIntervalCount {
@@ -12,7 +13,7 @@ impl IntervalListScatterer for IntervalListScattererByIntervalCount {
     fn takeSome(&self, i: Interval, ideal: i64, current: i64, _: f64) -> Split {
         whole(i, ideal.wrapping_sub(current) > 0)
     }
-    fn deduceIdealSplitWeight(&self, list: &IntervalList, count: i32) -> Result<i32, String> {
+    fn deduceIdealSplitWeight(&self, list: &IntervalList, count: i32) -> NativeResult<i32> {
         Ok((list.size() / count).max(1))
     }
 }

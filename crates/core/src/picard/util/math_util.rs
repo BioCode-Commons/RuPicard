@@ -1,22 +1,20 @@
 //! Native translation of picard.util.MathUtil.
+use crate::helpers::exceptions::{self, error, illegal_argument};
 use commons_math::random::RandomGenerator;
 use rupicard_jdk::java::lang::math;
 use rupicard_jdk::java::lang::throwable::JavaException;
 use rupicard_jdk::java::util::{arrays, random::Random};
+use rupicard_jdk::java::{
+    math::big_decimal::{BigDecimal, RoundingMode},
+    util::formatter,
+};
 use std::borrow::Cow;
 
-fn illegal_argument(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.IllegalArgumentException",
-        message: Some(message.into()),
-    }
-}
-
 fn null_pointer(action: &str, var: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(format!("Cannot {action} because \"{var}\" is null").into()),
-    }
+    exceptions::error(
+        "java.lang.NullPointerException",
+        format!("Cannot {action} because \"{var}\" is null"),
+    )
 }
 
 /// The element types of Java's arrays, as the JVM names them in its messages.
@@ -52,9 +50,11 @@ fn load<T: Element>(arr: Option<&[T]>, i: i32, var: &str) -> Result<T, JavaExcep
         .ok()
         .and_then(|at| arr.get(at))
         .copied()
-        .ok_or_else(|| JavaException {
-            class: "java.lang.ArrayIndexOutOfBoundsException",
-            message: Some(format!("Index {i} out of bounds for length {}", arr.len()).into()),
+        .ok_or_else(|| {
+            exceptions::error(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                format!("Index {i} out of bounds for length {}", arr.len()),
+            )
         })
 }
 
@@ -389,7 +389,7 @@ pub fn random_sublist<'a, T: Clone>(
         return Ok(Cow::Borrowed(list));
     }
     if n < 0 {
-        return Err(illegal_argument(&format!("Illegal Capacity: {n}")));
+        return Err(illegal_argument(format!("Illegal Capacity: {n}")));
     }
     let random =
         random.ok_or_else(|| null_pointer("invoke \"java.util.Random.nextDouble()\"", "random"))?;
@@ -417,13 +417,6 @@ impl MathUtil {
     }
 }
 
-fn error(class: &'static str, message: impl Into<String>) -> JavaException {
-    let message: String = message.into();
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
 fn decimal_input(x: f64) -> Result<(), JavaException> {
     if x.is_finite() {
         Ok(())
@@ -431,62 +424,14 @@ fn decimal_input(x: f64) -> Result<(), JavaException> {
         Err(error("java.lang.NumberFormatException", "Infinite or NaN"))
     }
 }
-/// BigDecimal(double) preserves the exact binary input. Even the smallest
-/// subnormal has at most 1074 fractional decimal places. Round the magnitude
-/// half up and convert the scaled integer back with a single binary rounding.
+/// Scales beyond those of the model are refused; Picard has no caller with such a precision.
 pub fn round_precision(num: f64, precision: i32) -> Result<f64, JavaException> {
-    decimal_input(num)?;
-    if num == 0.0 {
-        return Ok(0.0);
-    }
-    let text = format!("{:.1074}", num.abs());
-    let (whole, frac) = text.split_once('.').unwrap();
-    let scale = frac.trim_end_matches('0').len() as i64;
-    let p = i64::from(precision);
-    let drop = scale - p;
-    if drop > i64::from(i32::MAX) {
-        return Err(error("java.lang.ArithmeticException", "Underflow"));
-    }
-    // BigInteger stores the magnitude in at most i32::MAX bits.
-    if drop.abs() > 646_456_992
-        || (p > scale
-            && num.abs().log2() + p as f64 * std::f64::consts::LOG2_10 >= f64::from(i32::MAX))
-    {
-        return Err(error(
-            "java.lang.ArithmeticException",
-            "BigInteger would overflow supported range",
-        ));
-    }
-    if p >= scale {
-        return Ok(num);
-    }
-    let Ok(cut) = usize::try_from(whole.len() as i64 + p) else {
-        return Ok(0.0);
-    };
-    let mut digits: Vec<_> = whole.bytes().chain(frac.bytes()).collect();
-    let mut carry = digits[cut] >= b'5';
-    digits.truncate(cut);
-    if carry {
-        for d in digits.iter_mut().rev() {
-            if *d != b'9' {
-                *d += 1;
-                carry = false;
-                break;
-            }
-            *d = b'0';
-        }
-        if carry {
-            digits.insert(0, b'1')
-        }
-    }
-    if digits.iter().all(|d| *d == b'0') {
-        return Ok(0.0);
-    }
-    let coefficient = std::str::from_utf8(&digits).unwrap();
-    Ok(format!("{coefficient}e{}", -p)
-        .parse::<f64>()
-        .unwrap()
-        .copysign(num))
+    let exact =
+        BigDecimal::exact(num).map_err(|e| error("java.lang.NumberFormatException", e.0))?;
+    exact
+        .set_scale(precision, RoundingMode::HalfUp)
+        .map(|rounded| rounded.to_f64())
+        .map_err(|e| error("java.lang.ArithmeticException", e.0))
 }
 /// Repeated exact decimal addition is equivalent to one rounding of from + i * by.
 pub fn seq(from: f64, to: f64, by: f64) -> Result<Vec<f64>, JavaException> {
@@ -517,7 +462,7 @@ pub fn seq(from: f64, to: f64, by: f64) -> Result<Vec<f64>, JavaException> {
 
 pub const LOG_4_BASE_E: f64 = 2.0 * std::f64::consts::LN_2;
 pub fn log10_1p(x: f64) -> f64 {
-    x.ln_1p() / LOG_10_MATH.log_of_base
+    math::log1p(x) / LOG_10_MATH.log_of_base
 }
 
 pub fn log_likelihoods_to_probs<'a>(
@@ -531,17 +476,17 @@ pub fn get_probability_from_log<'a>(
     let values = likelihood.into();
     let largest = max(values)?;
     if largest < -300.0 {
-        let value = if largest.is_infinite() {
-            "-Infinity".to_owned()
-        } else {
-            format!("{largest:.6}")
-        };
+        let value = formatter::fixed(largest);
         return Err(error(
             "picard.PicardException",
             format!("Underflow detected, needed to calculate pow(10,x) with x={value}."),
         ));
     }
-    Ok(values.unwrap().iter().map(|&x| 10.0f64.powf(x)).collect())
+    Ok(values
+        .unwrap()
+        .iter()
+        .map(|&x| math::pow(10.0, x))
+        .collect())
 }
 pub fn get_log_from_probability<'a>(
     likelihood: impl Into<Option<&'a [f64]>>,
@@ -556,7 +501,7 @@ pub fn p_normalize_log_probability<'a>(
         return Ok(Vec::new());
     }
     let bump = 300.0 - max(values)?;
-    let tmp: Vec<_> = values.iter().map(|&x| 10.0f64.powf(x + bump)).collect();
+    let tmp: Vec<_> = values.iter().map(|&x| math::pow(10.0, x + bump)).collect();
     Ok(shares(&tmp, sum(tmp.as_slice())?))
 }
 pub fn kl_divergance<'a, 'b>(
@@ -566,7 +511,7 @@ pub fn kl_divergance<'a, 'b>(
     let m = array(measured.into(), "measured")?;
     let d = array(distribution.into(), "distribution")?;
     if m.len() != d.len() {
-        return Err(illegal_argument(&format!(
+        return Err(illegal_argument(format!(
             "length of measuered and distribution differ. Found {} and {}.",
             m.len(),
             d.len()
@@ -626,20 +571,20 @@ pub const LOG_10_MATH: LogMath = LogMath {
 pub struct NaturalLog;
 impl NaturalLog {
     pub fn get_log_value(value: f64) -> f64 {
-        commons_math::special::natural_log(value)
+        math::log(value)
     }
 }
 pub struct Log10;
 impl Log10 {
     pub fn get_log_value(value: f64) -> f64 {
-        commons_math::special::log10(value)
+        math::log10(value)
     }
 }
 impl LogMath {
     pub fn new(base: f64) -> Self {
         Self {
             base,
-            log_of_base: base.ln(),
+            log_of_base: math::log(base),
             kind: LogKind::Generic,
         }
     }
@@ -647,15 +592,11 @@ impl LogMath {
         self.log_of_base
     }
     pub fn get_non_log_value(&self, value: f64) -> f64 {
-        if value.is_nan() || (value.is_infinite() && self.base.abs() == 1.0) {
-            f64::NAN
-        } else {
-            self.base.powf(value)
-        }
+        math::pow(self.base, value)
     }
     pub fn get_log_value(&self, value: f64) -> f64 {
         match self.kind {
-            LogKind::Generic => value.ln() / self.log_of_base,
+            LogKind::Generic => math::log(value) / self.log_of_base,
             LogKind::Natural => NaturalLog::get_log_value(value),
             LogKind::Decimal => Log10::get_log_value(value),
         }

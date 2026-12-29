@@ -4,8 +4,11 @@
 use super::abstract_illumina_position_file_reader::{
     AbstractIlluminaPositionFileReader, JResult, PositionInfo, PositionReader,
 };
-use super::locs_file_reader::{BinaryInput, absolute_path, exception};
+use super::locs_file_reader::BinaryInput;
+use crate::helpers::exceptions::{Outcome, error};
+use crate::helpers::paths::absolute_path;
 use crate::picard::util::unsigned_type_util::u_int_to_long;
+use rupicard_jdk::java::lang::double::floatToString;
 use std::path::Path;
 
 const HEADER_SIZE: usize = 5;
@@ -76,11 +79,7 @@ impl ClocsFileReader {
 }
 
 impl PositionReader for ClocsFileReader {
-    fn base(&self) -> &AbstractIlluminaPositionFileReader {
-        &self.base
-    }
-
-    fn unsafe_next_info(&mut self) -> JResult<PositionInfo> {
+    fn unsafe_next_info(&mut self) -> Outcome<PositionInfo> {
         let [x] = self.byte_iterator.read_element()?;
         let [y] = self.byte_iterator.read_element()?;
         let x_pos = f32::from(x) / 10.0 + self.x_offset;
@@ -88,7 +87,12 @@ impl PositionReader for ClocsFileReader {
         self.current_cluster_in_bin += 1;
         // A missing count in the next bin fails before the current position is returned.
         self.check_and_advance_bin()?;
-        PositionInfo::new(x_pos, y_pos, self.base.get_lane(), self.base.get_tile())
+        Ok(PositionInfo::new(
+            x_pos,
+            y_pos,
+            self.base.get_lane(),
+            self.base.get_tile(),
+        )?)
     }
 
     fn make_exception_msg(&self) -> String {
@@ -105,39 +109,27 @@ impl PositionReader for ClocsFileReader {
             self.base.get_tile(),
             self.current_bin,
             self.num_bins,
-            offset_string(self.x_offset),
-            offset_string(self.y_offset),
+            floatToString(self.x_offset),
+            floatToString(self.y_offset),
             self.current_cluster_in_bin,
             self.num_clusters_in_bin,
         )
     }
 
-    fn has_next(&mut self) -> JResult<bool> {
+    fn has_next(&mut self) -> Outcome<bool> {
         let remain = self.current_cluster_in_bin < i64::from(self.num_clusters_in_bin)
             || self.current_bin < self.num_bins - 1;
         if !remain && self.byte_iterator.remaining() > 0 {
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!(
                     "Read the number of expected bins( {}) but still had more elements in file( {}) ",
                     self.num_bins,
                     absolute_path(self.base.get_file()).display(),
                 ),
-            ));
+            )
+            .into());
         }
         Ok(remain)
-    }
-}
-
-// Offsets are nonnegative integer multiples of the bin size, stored as Java floats.
-fn offset_string(value: f32) -> String {
-    if value < 10_000_000.0 {
-        return format!("{value:.1}");
-    }
-    let scientific = format!("{value:E}");
-    if scientific.contains('.') {
-        scientific
-    } else {
-        scientific.replace('E', ".0E")
     }
 }

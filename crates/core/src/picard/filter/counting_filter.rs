@@ -1,10 +1,17 @@
 //! picard.filter.CountingFilter. Count aligned bases only for rejected records.
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::SAMRecord;
 #[derive(Default, Debug, Clone, Copy)]
 pub struct FilterCounts {
     records: i64,
     bases: i64,
+}
+impl FilterCounts {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.records = self.records.wrapping_add(other.records);
+        self.bases = self.bases.wrapping_add(other.bases);
+    }
 }
 #[allow(non_snake_case)]
 pub trait CountingFilter {
@@ -29,6 +36,6 @@ pub trait CountingFilter {
         Ok(filtered)
     }
     fn filterOutPair(&mut self, _first: &SAMRecord, _second: &SAMRecord) -> NativeResult<bool> {
-        Err("UnsupportedOperationException".into())
+        Err(exceptions::without_message("java.lang.UnsupportedOperationException").into())
     }
 }

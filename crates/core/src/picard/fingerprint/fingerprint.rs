@@ -5,16 +5,24 @@
 use super::{
     crosscheck_metric::DataType,
     fingerprint_id_details::{FingerprintIdDetails, Text},
-    haplotype_probabilities::{HaplotypeProbabilities, SharedBlock, null_arg},
+    haplotype_probabilities::{HaplotypeProbabilities, SharedBlock},
 };
-use crate::picard::nio::picard_hts_path::ResolvedPath;
+use crate::helpers::{
+    exceptions::{self, null},
+    hts_fingerprint::path_uri,
+};
+use crate::picard::{
+    nio::picard_hts_path::ResolvedPath,
+    util::graph_utils::{groups_order, objects_order},
+};
 use rupicard_jdk::java::{
-    io::file::path_uri,
-    lang::{
-        j_str::JStr,
-        throwable::{JResult, JavaException, JdkUnsupported},
+    lang::{j_str::JStr, throwable::JResult},
+    util::{
+        comparator_tree::ComparatorTree,
+        hash_map::JavaKey,
+        hash_set::JavaHashSet,
+        tree_map::{Comparator, TreeMap},
     },
-    util::tree_map::{Comparator, TreeMap},
 };
 use std::{
     cell::RefCell,
@@ -28,281 +36,149 @@ pub type SharedProbabilities = Rc<dyn HaplotypeProbabilities>;
 pub type FingerprintEntry = (Rc<RefCell<FingerprintIdDetails>>, Rc<NativeFingerprint>);
 pub type GroupBy<'a> = dyn Fn(Option<&FingerprintIdDetails>) -> JResult<Option<Text>> + 'a;
 
-#[derive(Debug)]
-pub enum MergeError {
-    Java(JavaException),
-    Unsupported(JdkUnsupported),
+/// An entry of the `TreeMap` that `Fingerprint` extends. A later `put` replaces only the value.
+struct Call {
+    block: SharedBlock,
+    value: RefCell<Option<SharedProbabilities>>,
+    /// The number of entries that were there before this one.
+    before: usize,
 }
-impl From<JavaException> for MergeError {
-    fn from(error: JavaException) -> Self {
-        Self::Java(error)
-    }
+/// The value of `Calls::Sorted`, as in `Call`.
+struct Added {
+    value: SharedProbabilities,
+    before: usize,
 }
-impl From<JdkUnsupported> for MergeError {
-    fn from(error: JdkUnsupported) -> Self {
-        Self::Unsupported(error)
-    }
-}
-
-#[derive(Clone)]
+/// An entry with the number of those that were there before it.
+pub(super) type Numbered = (usize, SharedBlock, SharedProbabilities);
 struct Key(SharedBlock);
 impl Comparator<Key> for Key {
     fn compare(a: &Key, b: &Key) -> Ordering {
-        a.0.borrow()
-            .compareTo(Some(&b.0.borrow()))
-            .expect("block validated before insertion")
-            .cmp(&0)
+        compare_blocks(&a.0, &b.0).cmp(&0)
     }
 }
-// HaplotypeBlock has a value hash and a Java comparator. Unlike arbitrary
-// Object keys it can be ordered in a tree bin without an identity hash.
-// Adapt the existing JDK StringValueMap tree insertion and split logic
-// (third_party/JDK/src/java/util/hash_map.rs) to these comparable keys.
-// The input is already deduplicated by the two source TreeMaps.
-fn block_order(keys: &[Key]) -> JResult<Vec<usize>> {
-    let hashes: Vec<_> = keys
-        .iter()
-        .map(|key| key.0.borrow().hashCode().map(spread))
-        .collect::<JResult<_>>()?;
-    Ok(ordered_slots(
-        &hashes,
-        (0..keys.len()).map(Some),
-        false,
-        |i, j| Key::compare(&keys[i], &keys[j]),
-    ))
+// Equivalence: EQP-FINGERPRINT-ORDER
+/// The entries of a fingerprint.
+enum Calls {
+    /// While no position is negative. Their differences do not wrap, so the order is a total one, and
+    /// Java's tree has the entries of any sorted map.
+    Sorted(TreeMap<Key, Added, Key>),
+    /// With other blocks the order can contradict itself. Then the steps of Java's tree count.
+    Tree(ComparatorTree<Call>),
 }
-
-pub(super) fn spread(h: i32) -> i32 {
-    let h = h as u32;
-    (h ^ (h >> 16)) as i32
-}
-
-// Replay only the insertion order of distinct keys. None is a repeated
-// lookup: computeIfAbsent can still resize the table on that call.
-// groupingBy prepends nodes and tests the load *before* lookup. HashSet
-// and toMap append them and test the load after a successful insertion.
-pub(super) fn ordered_slots(
-    hashes: &[i32],
-    events: impl IntoIterator<Item = Option<usize>>,
-    compute: bool,
-    tie: impl Fn(usize, usize) -> Ordering,
-) -> Vec<usize> {
-    let compare = |i: usize, j: usize| hashes[i].cmp(&hashes[j]).then_with(|| tie(i, j));
-    let mut bins = Vec::new();
-    bins.resize_with(16, BlockBin::default);
-    let mut size = 0;
-    for event in events {
-        if compute && size > bins.len() / 4 * 3 {
-            grow_bins(&mut bins, hashes, &compare);
-        }
-        let Some(i) = event else { continue };
-        debug_assert_eq!(i, size);
-        let n = bins.len();
-        let bin = &mut bins[hashes[i] as usize & (n - 1)];
-        if bin.tree.is_some() {
-            bin.add_to_tree(i, &compare);
-        } else {
-            if compute {
-                bin.order.insert(0, i);
-            } else {
-                bin.order.push(i);
-            }
-            if bin.order.len() >= (if compute { 8 } else { 9 }) {
-                if n < 64 {
-                    grow_bins(&mut bins, hashes, &compare);
-                } else {
-                    bin.build_tree(&compare);
-                }
-            }
-        }
-        size += 1;
-        if !compute && size > bins.len() / 4 * 3 {
-            grow_bins(&mut bins, hashes, &compare);
+impl Calls {
+    fn len(&self) -> usize {
+        match self {
+            Self::Sorted(map) => map.size(),
+            Self::Tree(tree) => tree.len(),
         }
     }
-    debug_assert_eq!(size, hashes.len());
-    bins.into_iter().flat_map(|bin| bin.order).collect()
-}
-
-fn grow_bins(
-    bins: &mut Vec<BlockBin>,
-    hashes: &[i32],
-    compare: &impl Fn(usize, usize) -> Ordering,
-) {
-    let n = bins.len();
-    if n >= 1 << 30 {
-        return;
-    }
-    let mut next = Vec::new();
-    next.resize_with(2 * n, BlockBin::default);
-    for (j, bin) in bins.drain(..).enumerate() {
-        let Some(&first) = bin.order.first() else {
-            continue;
+    /// All entries in the order of the map.
+    fn list(&self) -> Vec<Numbered> {
+        let shared = |before, block: &SharedBlock, value: &SharedProbabilities| {
+            (before, block.clone(), value.clone())
         };
-        let side = |k: usize| n & hashes[k] as usize;
-        let bit = side(first);
-        if bin.order.iter().all(|&k| side(k) == bit) {
-            next[j + bit] = bin;
-            continue;
-        }
-        for k in bin.order {
-            next[j + side(k)].order.push(k);
-        }
-        if bin.tree.is_some() {
-            for k in [j, j + n] {
-                if next[k].order.len() > 6 {
-                    next[k].build_tree(compare);
-                }
+        match self {
+            Self::Sorted(map) => {
+                let entries = map.entrySet();
+                entries
+                    .map(|(k, v)| shared(v.before, &k.0, &v.value))
+                    .collect()
+            }
+            Self::Tree(tree) => {
+                let entry = |call: &Call| {
+                    let value = call.value.borrow();
+                    Some(shared(call.before, &call.block, value.as_ref()?))
+                };
+                tree.iter().filter_map(entry).collect()
             }
         }
     }
-    *bins = next;
-}
-
-#[derive(Default)]
-struct BlockBin {
-    order: Vec<usize>,
-    tree: Option<Box<BlockTree>>,
-}
-
-impl BlockBin {
-    fn promote_root(&mut self) {
-        if let Some(tree) = &self.tree {
-            let root = tree.links[tree.root].node;
-            if let Some(at) = self.order.iter().position(|&n| n == root) {
-                self.order[..=at].rotate_right(1);
-            }
+    // Equivalence: EQP-FINGERPRINT-ORDER
+    /// The map with these entries.
+    fn of(list: Vec<Numbered>) -> Self {
+        if list.iter().any(|entry| entry.1.borrow().is_below_zero()) {
+            return Self::Tree(java_tree(list));
+        }
+        let mut map = TreeMap::new();
+        for (before, block, value) in list {
+            map.put(Key(block), Added { value, before });
+        }
+        Self::Sorted(map)
+    }
+    fn tree(&mut self) -> &mut ComparatorTree<Call> {
+        if let Self::Sorted(_) = self {
+            *self = Self::Tree(java_tree(self.list()));
+        }
+        match self {
+            Self::Tree(tree) => tree,
+            Self::Sorted(_) => unreachable!("it has just been replaced"),
         }
     }
-
-    fn build_tree(&mut self, compare: &impl Fn(usize, usize) -> std::cmp::Ordering) {
-        let mut tree = BlockTree {
-            root: 0,
-            links: vec![BlockLink {
-                node: self.order[0],
-                parent: None,
-                children: [None; 2],
-                red: false,
-            }],
+}
+// Equivalence: EQP-FINGERPRINT-ORDER
+/// Java's tree. It takes the entries in the order in which they were added.
+fn java_tree(mut list: Vec<Numbered>) -> ComparatorTree<Call> {
+    list.sort_by_key(|entry| entry.0);
+    let mut tree = ComparatorTree::new();
+    for (before, block, value) in list {
+        let value = RefCell::new(Some(value));
+        let call = Call {
+            block,
+            value,
+            before,
         };
-        for &node in &self.order[1..] {
-            tree.insert(node, compare);
-        }
-        self.tree = Some(Box::new(tree));
-        self.promote_root();
+        tree.insert(call, compare_calls);
     }
-
-    fn add_to_tree(&mut self, node: usize, compare: &impl Fn(usize, usize) -> std::cmp::Ordering) {
-        if let Some(tree) = &mut self.tree {
-            // In a tree bin a new key enters the iteration chain immediately
-            // after its search parent, then the balanced root moves to front.
-            let parent = tree.insert(node, compare);
-            let at = self
-                .order
-                .iter()
-                .position(|&n| n == parent)
-                .map_or(self.order.len(), |i| i + 1);
-            self.order.insert(at, node);
-            self.promote_root();
-        }
+    tree
+}
+fn compare_blocks(a: &SharedBlock, b: &SharedBlock) -> i32 {
+    a.borrow()
+        .compareTo(Some(&b.borrow()))
+        .expect("block validated before insertion")
+}
+/// Starts are subtracted. If two of them lie 2^31 or more apart, the order contradicts itself, and
+/// what `get` finds depends on the steps of the tree.
+fn compare_calls(a: &Call, b: &Call) -> i32 {
+    compare_blocks(&a.block, &b.block)
+}
+/// An element of the `HashSet<HaplotypeBlock>` of `merge`. In a crowded bucket the set looks for an
+/// equal element by the order too. If the order contradicts itself, the set can hold a block twice.
+struct Merged {
+    block: SharedBlock,
+    hash: i32,
+}
+impl Merged {
+    fn new(block: &SharedBlock) -> Self {
+        let block = block.clone();
+        let hash = block.borrow().hashCode();
+        let hash = hash.expect("block validated before insertion");
+        Self { block, hash }
+    }
+}
+impl JavaKey for Merged {
+    fn hash_code(&self) -> i32 {
+        self.hash
+    }
+    fn equals(&self, other: &Self) -> bool {
+        compare_blocks(&self.block, &other.block) == 0
+    }
+    fn compare_to(&self, other: &Self) -> Option<Ordering> {
+        Some(compare_blocks(&self.block, &other.block).cmp(&0))
     }
 }
 
-// Branch indices are local to this bucket. Only BlockLink::node indexes the block slots.
-struct BlockTree {
-    root: usize,
-    links: Vec<BlockLink>,
-}
-
-struct BlockLink {
-    node: usize,
-    parent: Option<usize>,
-    children: [Option<usize>; 2],
-    red: bool,
-}
-
-impl BlockTree {
-    fn insert(
-        &mut self,
-        node: usize,
-        compare: &impl Fn(usize, usize) -> std::cmp::Ordering,
-    ) -> usize {
-        let mut parent = self.root;
-        loop {
-            let side = usize::from(compare(node, self.links[parent].node).is_gt());
-            if let Some(child) = self.links[parent].children[side] {
-                parent = child;
-            } else {
-                let child = self.links.len();
-                self.links.push(BlockLink {
-                    node,
-                    parent: Some(parent),
-                    children: [None; 2],
-                    red: true,
-                });
-                self.links[parent].children[side] = Some(child);
-                self.rebalance(child);
-                return self.links[parent].node;
-            }
-        }
-    }
-
-    /// Rotate so the child on the specified side takes its parent's place.
-    fn raise(&mut self, parent: usize, child: usize, side: usize) {
-        let inner = self.links[child].children[1 - side];
-        self.links[parent].children[side] = inner;
-        if let Some(i) = inner {
-            self.links[i].parent = Some(parent);
-        }
-        let above = self.links[parent].parent;
-        self.links[child].parent = above;
-        if let Some(g) = above {
-            let branch = usize::from(self.links[g].children[1] == Some(parent));
-            self.links[g].children[branch] = Some(child);
-        } else {
-            self.root = child;
-        }
-        self.links[child].children[1 - side] = Some(parent);
-        self.links[parent].parent = Some(child);
-    }
-
-    fn rebalance(&mut self, mut child: usize) {
-        while let Some(parent) = self.links[child].parent
-            && self.links[parent].red
-        {
-            let Some(grand) = self.links[parent].parent else {
-                break;
-            };
-            let side = usize::from(self.links[grand].children[1] == Some(parent));
-            if let Some(uncle) = self.links[grand].children[1 - side]
-                && self.links[uncle].red
-            {
-                self.links[parent].red = false;
-                self.links[uncle].red = false;
-                self.links[grand].red = true;
-                child = grand;
-                continue;
-            }
-            let middle = if self.links[parent].children[side] == Some(child) {
-                parent
-            } else {
-                self.raise(parent, child, 1 - side);
-                child
-            };
-            self.links[middle].red = false;
-            self.links[grand].red = true;
-            self.raise(grand, middle, side);
-            break;
-        }
-        self.links[self.root].red = false;
-    }
-}
+/// The value in this fingerprint, the one in the other, and their haplotype.
+type Pair = (
+    Option<SharedProbabilities>,
+    Option<SharedProbabilities>,
+    SharedBlock,
+);
 
 pub struct NativeFingerprint {
     sample: Option<Text>,
     source: Option<Rc<ResolvedPath>>,
     info: Option<Text>,
-    calls: RefCell<TreeMap<Key, SharedProbabilities, Key>>,
+    calls: RefCell<Calls>,
 }
 
 fn printed(value: &Option<Text>) -> JStr {
@@ -315,7 +191,7 @@ impl NativeFingerprint {
             sample,
             source,
             info,
-            calls: RefCell::new(TreeMap::new()),
+            calls: RefCell::new(Calls::Sorted(TreeMap::new())),
         }
     }
     pub fn getSample(&self) -> Option<Text> {
@@ -332,10 +208,8 @@ impl NativeFingerprint {
         id.push_str("@");
         if let Some(p) = self.source.as_deref() {
             let uri = match p {
-                ResolvedPath::Local(path) => path_uri(path).map_err(|e| JavaException {
-                    class: "java.io.IOException",
-                    message: Some(e.to_string().into()),
-                })?,
+                ResolvedPath::Local(path) => path_uri(path)
+                    .map_err(|e| exceptions::error("java.io.IOException", e.to_string()))?,
                 ResolvedPath::Gcs { bucket, path } => rupicard_gcs_nio::path::uri(bucket, path),
             };
             id.push_str(&uri);
@@ -347,55 +221,121 @@ impl NativeFingerprint {
         Ok(id)
     }
     pub fn add(&self, h: Option<SharedProbabilities>) -> JResult<()> {
-        let h=h.ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "h" is null"#))?;
+        let h=h.ok_or_else(||null(r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.getHaplotype()" because "h" is null"#))?;
         let block = h.getHaplotype().ok_or_else(|| {
-            null_arg(
-                r#"Cannot invoke "java.lang.Comparable.compareTo(Object)" because "k1" is null"#,
-            )
+            null(r#"Cannot invoke "java.lang.Comparable.compareTo(Object)" because "k1" is null"#)
         })?;
         // TreeMap validates even its first key by comparing it to itself.
         block.borrow().compareTo(Some(&block.borrow()))?;
-        self.calls.borrow_mut().put(Key(block), h);
+        self.put(block, h);
         Ok(())
     }
+    /// The entry of a copy. Its block is another one than that of the model if the model has
+    /// replaced that of an equal block.
+    pub(super) fn put(&self, block: SharedBlock, model: SharedProbabilities) {
+        let mut calls = self.calls.borrow_mut();
+        let before = calls.len();
+        if let Calls::Sorted(map) = &mut *calls
+            && !block.borrow().is_below_zero()
+        {
+            let mut model = Some(model);
+            let add = |_: &Key| model.take().map(|value| Added { value, before });
+            let present = map.computeIfAbsent(Key(block), add);
+            if let Some((present, model)) = present.zip(model) {
+                present.value = model;
+            }
+            return;
+        }
+        let call = Call {
+            block,
+            value: RefCell::new(Some(model)),
+            before,
+        };
+        let tree = calls.tree();
+        match tree.get(&call, compare_calls) {
+            Some(present) => present.value.swap(&call.value),
+            None => _ = tree.insert(call, compare_calls),
+        }
+    }
     pub(super) fn lookup(&self, block: &SharedBlock) -> Option<SharedProbabilities> {
-        self.calls.borrow().get(&Key(block.clone())).cloned()
+        let mut calls = self.calls.borrow_mut();
+        let tree = match &mut *calls {
+            Calls::Sorted(map) => {
+                let found = map.get(&Key(block.clone()));
+                return found.map(|added| added.value.clone());
+            }
+            Calls::Tree(tree) => tree,
+        };
+        let key = Call {
+            block: block.clone(),
+            value: RefCell::new(None),
+            before: 0,
+        };
+        tree.get(&key, compare_calls)?.value.borrow().clone()
+    }
+    // Equivalence: EQP-FINGERPRINT-PAIRS
+    pub(super) fn len(&self) -> usize {
+        self.calls.borrow().len()
+    }
+    pub(super) fn is_empty(&self) -> bool {
+        self.calls.borrow().len() == 0
     }
     pub fn entries(&self) -> Vec<(SharedBlock, SharedProbabilities)> {
-        self.calls
-            .borrow()
-            .entrySet()
-            .map(|(key, p)| (key.0.clone(), p.clone()))
-            .collect()
+        let list = self.calls.borrow().list();
+        list.into_iter().map(|(_, block, p)| (block, p)).collect()
     }
-    pub fn merge(&self, other: Option<&Self>) -> Result<&Self, MergeError> {
-        let mut haps: Vec<_> = self.calls.borrow().keySet().cloned().collect();
-        let other=other.ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.Fingerprint.keySet()" because "other" is null"#))?;
-        {
-            let existing = self.calls.borrow();
-            haps.extend(
-                other
-                    .calls
-                    .borrow()
-                    .keySet()
-                    .filter(|k| !existing.containsKey(k))
-                    .cloned(),
-            );
-        }
-        for i in block_order(&haps)? {
-            let key = &haps[i];
-            let current = self.calls.borrow().get(key).cloned();
-            let rhs = other.calls.borrow().get(key).cloned();
-            match (current, rhs) {
-                (None, Some(p)) => {
-                    self.calls
-                        .borrow_mut()
-                        .put(key.clone(), Rc::from(p.deepCopy()?));
+    pub(super) fn numbered(&self) -> Vec<Numbered> {
+        self.calls.borrow().list()
+    }
+    /// The entries of `numbered`, which make the same tree again.
+    pub(super) fn set_numbered(&self, list: Vec<Numbered>) {
+        self.calls.replace(Calls::of(list));
+    }
+    // Equivalence: EQP-FINGERPRINT-ORDER
+    /// The haplotypes of `merge` in the order of its set, each with its value in both fingerprints.
+    /// `None` if a fingerprint has Java's tree.
+    fn sorted_pairs(&self, other: &Self) -> Option<Vec<Pair>> {
+        let (own, others) = (self.calls.borrow(), other.calls.borrow());
+        let (Calls::Sorted(own), Calls::Sorted(others)) = (&*own, &*others) else {
+            return None;
+        };
+        let value = |added: &Added| added.value.clone();
+        let mut pairs: Vec<_> = own
+            .entrySet()
+            .map(|(k, v)| (Some(value(v)), others.get(k).map(value), k.0.clone()))
+            .collect();
+        let new = others.entrySet().filter(|(k, _)| !own.containsKey(k));
+        pairs.extend(new.map(|(k, v)| (None, Some(value(v)), k.0.clone())));
+        let hash = |pair: &Pair| Merged::new(&pair.2).hash;
+        let hashes: Vec<_> = pairs.iter().map(hash).collect();
+        let order = objects_order(&hashes, |i, j| {
+            compare_blocks(&pairs[i].2, &pairs[j].2).cmp(&0)
+        });
+        Some(order.into_iter().map(|i| pairs[i].clone()).collect())
+    }
+    pub fn merge(&self, other: Option<&Self>) -> JResult<&Self> {
+        let other=other.ok_or_else(||null(r#"Cannot invoke "picard.fingerprint.Fingerprint.keySet()" because "other" is null"#))?;
+        let steps: Box<dyn Iterator<Item = Pair>> = match self.sorted_pairs(other) {
+            Some(pairs) => Box::new(pairs.into_iter()),
+            None => {
+                let mut haps = JavaHashSet::new();
+                haps.add_all(self.entries().iter().map(|entry| Merged::new(&entry.0)));
+                haps.add_all(other.entries().iter().map(|entry| Merged::new(&entry.0)));
+                let blocks: Vec<_> = haps.iter().map(|merged| merged.block.clone()).collect();
+                let values = |block| (self.lookup(&block), other.lookup(&block), block);
+                Box::new(blocks.into_iter().map(values))
+            }
+        };
+        for step in steps {
+            match step {
+                (None, Some(p), block) => self.put(block, Rc::from(p.deepCopy()?)),
+                (Some(p), Some(q), _) => _ = p.merge(Some(q.as_ref()))?,
+                (Some(_), None, _) => {}
+                (None, None, _) => {
+                    return Err(null(
+                        r#"Cannot invoke "picard.fingerprint.HaplotypeProbabilities.deepCopy()" because "otherProbabilities" is null"#,
+                    ));
                 }
-                (Some(p), Some(q)) => {
-                    p.merge(Some(q.as_ref()))?;
-                }
-                _ => {}
             }
         }
         Ok(self)
@@ -404,10 +344,10 @@ impl NativeFingerprint {
     pub fn getFingerprintIdDetailsStringFunction(
         by: Option<DataType>,
     ) -> JResult<Box<GroupBy<'static>>> {
-        let by=by.ok_or_else(||null_arg(r#"Cannot invoke "picard.fingerprint.CrosscheckMetric$DataType.ordinal()" because "CROSSCHECK_BY" is null"#))?;
+        let by=by.ok_or_else(||null(r#"Cannot invoke "picard.fingerprint.CrosscheckMetric$DataType.ordinal()" because "CROSSCHECK_BY" is null"#))?;
         Ok(Box::new(move |detail| {
             let detail = detail.ok_or_else(|| {
-                null_arg(match by {
+                null(match by {
                     DataType::FILE => r#"Cannot read field "file" because "details" is null"#,
                     DataType::READGROUP => {
                         r#"Cannot read field "platformUnit" because "details" is null"#
@@ -435,15 +375,16 @@ impl NativeFingerprint {
 
     /// The slice represents the input map's entrySet in encounter order.
     /// The result contains the output map's entries, retaining key identity.
+    // Equivalence: EQP-FINGERPRINT-PAIRS
     pub fn mergeFingerprintsBy(
         fingerprints: Option<&[FingerprintEntry]>,
         by: Option<&GroupBy<'_>>,
-    ) -> Result<Vec<FingerprintEntry>, MergeError> {
+    ) -> JResult<Vec<FingerprintEntry>> {
         let entries = fingerprints.ok_or_else(|| {
-            null_arg(r#"Cannot invoke "java.util.Map.entrySet()" because "fingerprints" is null"#)
+            null(r#"Cannot invoke "java.util.Map.entrySet()" because "fingerprints" is null"#)
         })?;
         let apply = |key: &FingerprintIdDetails| {
-            let function=by.ok_or_else(||null_arg(r#"Cannot invoke "java.util.function.Function.apply(Object)" because "by" is null"#))?;
+            let function=by.ok_or_else(||null(r#"Cannot invoke "java.util.function.Function.apply(Object)" because "by" is null"#))?;
             function(Some(key))
         };
         // Standard collections are used only for lookup, never for traversal.
@@ -452,7 +393,7 @@ impl NativeFingerprint {
         let mut events = Vec::with_capacity(entries.len());
         for entry in entries {
             let group = apply(&entry.0.borrow())?
-                .ok_or_else(|| null_arg("element cannot be mapped to a null key"))?;
+                .ok_or_else(|| null("element cannot be mapped to a null key"))?;
             let i = *lookup.entry(group.clone()).or_insert_with(|| {
                 let i = groups.len();
                 groups.push((group, Vec::new()));
@@ -461,8 +402,8 @@ impl NativeFingerprint {
             events.push(groups[i].1.is_empty().then_some(i));
             groups[i].1.push(entry);
         }
-        let hashes: Vec<_> = groups.iter().map(|(k, _)| spread(k.hashCode())).collect();
-        let order = ordered_slots(&hashes, events, true, |i, j| groups[i].0.cmp(&groups[j].0));
+        let hashes: Vec<_> = groups.iter().map(|(k, _)| k.hashCode()).collect();
+        let order = groups_order(&hashes, events, |i, j| groups[i].0.cmp(&groups[j].0));
         let mut output = Vec::with_capacity(groups.len());
         let mut ids = HashSet::with_capacity(groups.len());
         let mut output_hashes = Vec::with_capacity(groups.len());
@@ -486,15 +427,18 @@ impl NativeFingerprint {
             // JVM identity hashes. A different merge order can affect rounding.
             let mut seen = BTreeSet::new();
             let mut distinct = Vec::new();
-            for (_, fp) in list {
-                let key: Vec<_> = fp
-                    .calls
-                    .borrow()
-                    .values()
-                    .map(|p| Rc::as_ptr(p).cast::<()>())
-                    .collect();
-                if seen.insert(key) {
-                    distinct.push(fp);
+            if let [(_, fp)] = list.as_slice() {
+                distinct.push(fp);
+            } else {
+                for (_, fp) in list {
+                    let entries = fp.entries();
+                    let key: Vec<_> = entries
+                        .iter()
+                        .map(|(_, value)| Rc::as_ptr(value).cast::<()>())
+                        .collect();
+                    if seen.insert(key) {
+                        distinct.push(fp);
+                    }
                 }
             }
             let fp = if distinct.len() == 1 {
@@ -509,25 +453,17 @@ impl NativeFingerprint {
                 merged
             };
             let key = id.borrow().clone();
-            let hash = spread(key.hashCode());
+            let hash = key.hashCode();
             if !ids.insert(key) {
-                return Err(JavaException {
-                    class: "java.lang.IllegalStateException",
-                    message: Some("Duplicate key".into()),
-                }
-                .into());
+                return Err(exceptions::error(
+                    "java.lang.IllegalStateException",
+                    "Duplicate key",
+                ));
             }
             output_hashes.push(hash);
             output.push((id, fp));
         }
-        // FingerprintIdDetails is not Comparable. Equal-hash tree entries
-        // use encounter indices as a stable tie-break, never JVM identities.
-        let positions = ordered_slots(
-            &output_hashes,
-            (0..output.len()).map(Some),
-            false,
-            |i, j| i.cmp(&j),
-        );
+        let positions = super::fingerprint_checker::id_order(&output_hashes);
         Ok(positions.into_iter().map(|i| output[i].clone()).collect())
     }
 }
@@ -570,6 +506,7 @@ mod tests {
         haplotype_probabilities_from_genotype::HaplotypeProbabilitiesFromGenotype as Genotype,
         snp::NativeSnp,
     };
+    use rupicard_jdk::java::util::random::Random;
 
     fn fp() -> Rc<NativeFingerprint> {
         Rc::new(NativeFingerprint::new(None, None, None))
@@ -617,8 +554,125 @@ mod tests {
         assert_eq!(a.getPrintableId().unwrap(), JStr::from("null@"));
     }
 
+    /// CheckFingerprint of Picard 3.5.0 reports each of these four sites.
     #[test]
-    fn dense_blocks_treeify_and_split_without_losing_keys() {
+    fn contradictory_order_follows_the_tree() {
+        const HALF: i32 = 1 << 30;
+        let positions = [HALF, HALF - 2, -HALF, HALF - 1];
+        let order = |fp: &NativeFingerprint| {
+            let start = |p: &SharedProbabilities| {
+                let snp = p.getRepresentativeSnp().unwrap();
+                snp.unwrap().getPos()
+            };
+            let sorted: Vec<_> = fp.entries().iter().map(|(_, p)| start(p)).collect();
+            let mut added = fp.numbered();
+            added.sort_by_key(|entry| entry.0);
+            let added: Vec<_> = added.iter().map(|(_, _, p)| start(p)).collect();
+            (sorted, added)
+        };
+        let print = fp();
+        for position in positions {
+            print.add(Some(probability(position))).unwrap();
+        }
+        let sorted = vec![-HALF, HALF - 2, HALF - 1, HALF];
+        assert_eq!(order(&print), (sorted, positions.to_vec()));
+        for (block, _) in print.entries() {
+            assert!(print.lookup(&block).is_some());
+        }
+        let again = fp();
+        again.set_numbered(print.numbered());
+        assert_eq!(order(&again), order(&print));
+    }
+
+    fn wide_block(chromosome: &str, start: i32, end: i32) -> SharedBlock {
+        let mut block = HaplotypeBlock::new(0.3);
+        for (name, at) in [("p", start), ("q", end)] {
+            let name = Some(Rc::new(name.into()));
+            let chromosome = Some(Rc::new(chromosome.into()));
+            let snp = NativeSnp::new(name, chromosome, at, b'A', b'C', 0.3, None);
+            block.addSnp(Some(Rc::new(snp.unwrap()))).unwrap();
+        }
+        Rc::new(RefCell::new(block))
+    }
+
+    /// Each step runs with fingerprints that have Java's tree from the beginning, and with others
+    /// that take it only when they need it.
+    #[test]
+    fn a_sorted_map_and_the_tree_give_the_same() {
+        let mut random = Random::new(11);
+        let mut below = |n: i32| random.nextIntBounded(n).unwrap();
+        let (mut sorted, mut changed, mut failed) = (0, 0, 0);
+        for round in 0..600 {
+            let blocks: Vec<_> = (0..80)
+                .map(|i| {
+                    // Many of them have one hash code, and some are equal.
+                    let step = below(40);
+                    let (start, end) = (5000 - step, 5000 + 31 * step);
+                    let shift = match round % 3 {
+                        0 => 0,
+                        1 if i < 60 => 0,
+                        1 => [0, -5000, i32::MIN + 1][below(3) as usize],
+                        _ => [0, i32::MIN + 1, i32::MAX - 7000, -(1 << 30)][below(4) as usize],
+                    };
+                    let chromosome = ["chr1", "chr2"][usize::from(below(9) == 0)];
+                    wide_block(chromosome, start + shift, end + shift)
+                })
+                .collect();
+            let prints: [[_; 2]; 2] = std::array::from_fn(|_| [fp(), fp()]);
+            for tree in &prints[1] {
+                tree.calls.borrow_mut().tree();
+            }
+            let state = |fp: &NativeFingerprint| {
+                let shown = |(number, block, p): Numbered| {
+                    let own = p.getHaplotype().unwrap();
+                    let values = p.getLikelihoods().unwrap().borrow().map(f64::to_bits);
+                    (number, Rc::as_ptr(&block), Rc::as_ptr(&own), values)
+                };
+                fp.numbered().into_iter().map(shown).collect::<Vec<_>>()
+            };
+            for _ in 0..below(120) + 1 {
+                let (block, sought) = (&blocks[below(80) as usize], &blocks[below(80) as usize]);
+                let k = below(2) as usize;
+                let value = 1.0 / f64::from(below(50) + 1);
+                let step = below(40);
+                if step == 1 {
+                    let copy = prints[0][k].numbered();
+                    prints[0][k].set_numbered(copy);
+                }
+                let results = prints.each_ref().map(|pair| {
+                    if step == 0 {
+                        let result = pair[k].merge(Some(&pair[1 - k]));
+                        return result.err().map(|error| error.to_string());
+                    }
+                    let found = pair[k].lookup(sought).map(|p| p.getHaplotype());
+                    let block = Some(block.clone());
+                    let snp = block.as_ref().unwrap().borrow().getFirstSnp();
+                    let p = Genotype::new(snp, block, 0.5, value, 1.0);
+                    pair[k].add(Some(Rc::new(p))).unwrap();
+                    found.map(|own| format!("{:?}", own.map(|own| Rc::as_ptr(&own))))
+                });
+                assert_eq!(results[0], results[1], "round {round}");
+                failed += usize::from(step == 0 && results[0].is_some());
+                for (one, other) in prints[0].iter().zip(&prints[1]) {
+                    assert_eq!(state(one), state(other), "round {round}");
+                }
+            }
+            for print in &prints[0] {
+                match &*print.calls.borrow() {
+                    Calls::Sorted(_) => sorted += 1,
+                    Calls::Tree(_) => changed += 1,
+                }
+            }
+            assert!(round % 3 != 0 || matches!(&*prints[0][0].calls.borrow(), Calls::Sorted(_)));
+        }
+        assert!(
+            sorted > 400 && changed > 400 && failed > 20,
+            "{sorted} {changed} {failed}"
+        );
+    }
+
+    #[test]
+    fn many_colliding_blocks_are_all_merged() {
         let a = fp();
         let b = fp();
         for pos in 1..=1024 {
@@ -706,17 +760,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn repeated_compute_can_split_a_bin() {
-        let hashes = [16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-        let events = (0..hashes.len()).map(Some);
-        let tie = |i: usize, j: usize| i.cmp(&j);
-        assert_eq!(ordered_slots(&hashes, events.clone(), true, tie)[0], 0);
-        let after = ordered_slots(&hashes, events.chain([None]), true, tie);
-        assert_eq!(after[0], 1);
-        assert_eq!(after[12], 0);
     }
 
     #[test]

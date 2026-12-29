@@ -1,4 +1,8 @@
 //! Port of `picard/annotation/RefFlatReader.java` (owner: T29).
+use crate::helpers::{
+    exceptions::{self, Outcome, error, null},
+    lifecycle,
+};
 use crate::picard::util::tabbed_text_file_with_header_parser::TabbedTextFileWithHeaderParser;
 use ruhtsjdk::htsjdk::samtools::util::{Interval, OverlapDetector};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,10 +22,7 @@ const LABELS: [&str; 11] = [
 ];
 use super::annotation_exception::AnnotationException;
 use super::gene::{GeneTranscript, PicardGene};
-use crate::picard::util::{
-    abstract_input_parser::ParseError, graph_utils::map_order,
-    tabbed_text_file_with_header_parser::HeaderError,
-};
+use crate::picard::util::graph_utils::map_order;
 use rupicard_jdk::java::lang::{
     integer,
     j_str::JStr,
@@ -39,44 +40,8 @@ pub struct RefFlatReader {
     pub names: Option<Vec<JStr>>,
     recognized: BTreeSet<JStr>,
 }
-fn error(class: &'static str, message: impl Into<JStr>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
-fn npe(message: &str) -> JavaException {
-    error("java.lang.NullPointerException", message)
-}
 fn annotation_error(message: JStr) -> JavaException {
     AnnotationException::new(Some(Arc::new(message))).as_exception()
-}
-fn read_error(e: HeaderError) -> JavaException {
-    let class = match &e {
-        HeaderError::Parser(ParseError::Open(file, _)) => {
-            return error(
-                "htsjdk.samtools.SAMException",
-                format!("Error opening file: {file}"),
-            );
-        }
-        HeaderError::Parser(ParseError::NegativeWidth(_)) => "java.lang.NegativeArraySizeException",
-        HeaderError::Parser(ParseError::AlreadyIterating) => "java.lang.IllegalStateException",
-        HeaderError::Parser(ParseError::EmptyInputs) => "java.lang.IllegalArgumentException",
-        HeaderError::Parser(ParseError::Exhausted) | HeaderError::NoSuchElementException(_) => {
-            "java.util.NoSuchElementException"
-        }
-        HeaderError::Parser(ParseError::Remove) | HeaderError::UnsupportedOperationException => {
-            "java.lang.UnsupportedOperationException"
-        }
-        HeaderError::Parser(_) | HeaderError::PicardException(_) => "picard.PicardException",
-        HeaderError::NullPointerException => "java.lang.NullPointerException",
-        HeaderError::ArrayIndexOutOfBoundsException { .. } => {
-            "java.lang.ArrayIndexOutOfBoundsException"
-        }
-        HeaderError::NumberFormatException(_) => "java.lang.NumberFormatException",
-        HeaderError::ConcurrentModificationException => "java.util.ConcurrentModificationException",
-    };
-    error(class, e.to_string())
 }
 fn cell(row: &RefFlatRow, i: usize) -> JResult<Option<&JStr>> {
     row.get(i).map(Option::as_ref).ok_or_else(|| {
@@ -87,14 +52,11 @@ fn cell(row: &RefFlatRow, i: usize) -> JResult<Option<&JStr>> {
     })
 }
 fn ref_flat_number(row: &RefFlatRow, i: usize) -> JResult<i32> {
-    let v=cell(row,i)?.ok_or_else(||npe("Cannot invoke \"java.lang.Integer.intValue()\" because the return value of \"picard.util.TabbedTextFileWithHeaderParser$Row.getIntegerField(String)\" is null"))?;
+    let v=cell(row,i)?.ok_or_else(||null("Cannot invoke \"java.lang.Integer.intValue()\" because the return value of \"picard.util.TabbedTextFileWithHeaderParser$Row.getIntegerField(String)\" is null"))?;
     integer::parseInt(v)
 }
-fn display_cell(v: Option<&JStr>) -> JStr {
-    v.cloned().unwrap_or_else(|| "null".into())
-}
 fn split_list(row: &RefFlatRow, i: usize) -> JResult<Vec<JStr>> {
-    let s=cell(row,i)?.ok_or_else(||npe("Cannot invoke \"String.split(String)\" because the return value of \"picard.util.TabbedTextFileWithHeaderParser$Row.getField(String)\" is null"))?;
+    let s=cell(row,i)?.ok_or_else(||null("Cannot invoke \"String.split(String)\" because the return value of \"picard.util.TabbedTextFileWithHeaderParser$Row.getField(String)\" is null"))?;
     let mut a: Vec<_> = s
         .as_units()
         .split(|&c| c == 44)
@@ -117,31 +79,38 @@ impl RefFlatReader {
             recognized: dictionary.unwrap_or_default().iter().cloned().collect(),
         }
     }
-    pub fn load(file: Option<&Path>, dictionary: Option<&[JStr]>) -> JResult<GeneDetector> {
+    pub fn load(file: Option<&Path>, dictionary: Option<&[JStr]>) -> Outcome<GeneDetector> {
         Self::new(file, dictionary).load_instance()
     }
-    pub fn load_instance(&self) -> JResult<GeneDetector> {
+    pub fn load_instance(&self) -> Outcome<GeneDetector> {
         let path = self.file.as_ref().ok_or_else(|| {
-            npe("Cannot invoke \"java.nio.file.Path.getFileName()\" because \"path\" is null")
+            null("Cannot invoke \"java.nio.file.Path.getFileName()\" because \"path\" is null")
         })?;
         let file = path.to_string_lossy();
         let headers = REF_FLAT_COLUMNS
             .iter()
             .map(|x| Some((*x).to_owned()))
             .collect();
-        let parser = TabbedTextFileWithHeaderParser::file_with_headers(&file, headers)
-            .map_err(read_error)?;
-        let it = parser.iterator().map_err(read_error)?;
+        let parser = TabbedTextFileWithHeaderParser::file_with_headers(&file, headers)?;
+        let it = parser.iterator()?;
+        let log = lifecycle::log("RefFlatReader");
         let mut groups: Vec<Vec<RefFlatRow>> = Vec::new();
         let mut keys = Vec::new();
         let mut index = BTreeMap::new();
-        while it.hasNext().map_err(read_error)? {
-            let row = it.next().map_err(read_error)?.into_fields();
+        while it.hasNext()? {
+            let row = it.next()?.into_fields();
             if row.len() != REF_FLAT_COLUMNS.len() {
-                return Err(annotation_error(format!("Wrong number of fields in refFlat file  {file} at line {}. Found '{}' but expected '{}'.",parser.getCurrentLineNumber(),row.len(),REF_FLAT_COLUMNS.len()).into()));
+                return Err(annotation_error(format!("Wrong number of fields in refFlat file  {file} at line {}. Found '{}' but expected '{}'.",parser.getCurrentLineNumber(),row.len(),REF_FLAT_COLUMNS.len()).into()).into());
             }
             let row: RefFlatRow = row.into_iter().map(|v| v.map(JStr::from)).collect();
             if !self.isSequenceRecognized(row[2].as_ref())? {
+                log.debugLazy(|| {
+                    let [gene, transcript, chromosome] =
+                        [0, 1, 2].map(|i| JStr::default().plus(&row[i].as_ref()));
+                    format!(
+                        "Skipping {gene}:{transcript} due to unrecognized sequence {chromosome}"
+                    )
+                });
                 continue;
             }
             let slot = *index.entry(row[0].clone()).or_insert_with(|| {
@@ -152,19 +121,37 @@ impl RefFlatReader {
             groups[slot].push(row);
         }
         let mut detector = GeneDetector::new();
+        let (mut longest, mut over_1mb) = (0, 0);
         for i in map_order(&keys) {
             match self.makeGeneFromRefFlatLines(&groups[i]) {
-                Ok(g) => detector.insert(g)?,
-                Err(e) if e.class == "picard.annotation.AnnotationException" => continue,
-                Err(e) => return Err(e),
+                Ok(g) => {
+                    let length = g.getEnd().wrapping_sub(g.getStart()).wrapping_add(1);
+                    detector.insert(g)?;
+                    longest = length.max(longest);
+                    over_1mb += i32::from(length > 1_000_000);
+                }
+                Err(e)
+                    if exceptions::is_subclass(
+                        e.class,
+                        "picard.annotation.AnnotationException",
+                    ) =>
+                {
+                    log.debugLazy(|| {
+                        JStr::default()
+                            .plus(&e.message.as_ref())
+                            .plus(" -- skipping")
+                    });
+                }
+                Err(e) => return Err(e.into()),
             }
         }
+        log.debugLazy(|| format!("Longest gene: {longest}; number of genes > 1MB: {over_1mb}"));
         detector.finish();
         Ok(detector)
     }
     pub fn isSequenceRecognized(&self, sequence: Option<&JStr>) -> JResult<bool> {
         if self.names.is_none() {
-            return Err(npe(
+            return Err(null(
                 "Cannot invoke \"htsjdk.samtools.SAMSequenceDictionary.getSequence(String)\" because \"this.sequenceDictionary\" is null",
             ));
         }
@@ -179,7 +166,7 @@ impl RefFlatReader {
         })?;
         let name = cell(first, 0)?;
         let strand = cell(first, 3)?.ok_or_else(|| {
-            npe("Cannot invoke \"String.equals(Object)\" because \"strandStr\" is null")
+            null("Cannot invoke \"String.equals(Object)\" because \"strandStr\" is null")
         })?;
         let chr = cell(first, 2)?;
         let (mut start, mut end) = (i32::MAX, i32::MIN);
@@ -191,22 +178,21 @@ impl RefFlatReader {
         for row in lines {
             if !strand.equals(cell(row, 3)?) {
                 return Err(annotation_error(
-                    JStr::from("Strand disagreement in refFlat file for gene ")
-                        .plus(&display_cell(name)),
+                    JStr::from("Strand disagreement in refFlat file for gene ").plus(&name),
                 ));
             }
             let seq = cell(row, 2)?;
             let seq0 = chr.ok_or_else(|| {
-                npe("Cannot invoke \"String.equals(Object)\" because \"chromosome\" is null")
+                null("Cannot invoke \"String.equals(Object)\" because \"chromosome\" is null")
             })?;
             if !seq0.equals(seq) {
                 return Err(annotation_error(
                     JStr::from("Chromosome disagreement(")
                         .plus(seq0)
                         .plus(" != ")
-                        .plus(&display_cell(seq))
+                        .plus(&seq)
                         .plus(") in refFlat file for gene ")
-                        .plus(&display_cell(name)),
+                        .plus(&name),
                 ));
             }
             self.makeTranscriptFromRefFlatLine(&gene, row)?;
@@ -220,7 +206,7 @@ impl RefFlatReader {
     ) -> JResult<GeneTranscript> {
         let name = cell(row, 0)?;
         let tx = cell(row, 1)?;
-        let description = display_cell(name).plus(":").plus(&display_cell(tx));
+        let description = JStr::default().plus(&name).plus(":").plus(&tx);
         let count = integer::parseInt(cell(row, 8)?)?;
         let starts = split_list(row, 9)?;
         let ends = split_list(row, 10)?;
@@ -332,6 +318,10 @@ impl GeneDetector {
             .map(|k| self.genes[ids[k]].clone())
             .collect()
     }
+    /// `getAll().size()`
+    pub fn size(&self) -> usize {
+        self.genes.len()
+    }
     pub fn getAll(&self) -> Vec<PicardGene> {
         self.collect(self.index.getAll())
     }
@@ -376,6 +366,25 @@ mod tests {
         );
         assert!(r.isSequenceRecognized(g.getContig()).unwrap());
         assert!(!r.isSequenceRecognized(None).unwrap());
+    }
+    #[test]
+    fn a_line_with_too_many_columns_has_the_index_as_its_cause() {
+        let name = format!("rupicard-long-line-{}.refFlat", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        // The first line sets the number of columns.
+        let row = "a\tt\tchr1\t+\t0\t12\t3\t7\t2\t0,8,\t5,12,";
+        std::fs::write(&path, format!("{row}\n{row}\tx\ty\n")).unwrap();
+        let error = RefFlatReader::load(Some(&path), None).err().unwrap();
+        std::fs::remove_file(path).unwrap();
+        let text = crate::helpers::uncaught::describe(&error);
+        let (message, cause) = text.split_once('\n').unwrap();
+        let start =
+            "picard.PicardException: Unexpected number of elements found when parsing file ";
+        assert!(message.starts_with(start), "{message}");
+        let class = "java.lang.ArrayIndexOutOfBoundsException";
+        // The message names index 12, because the parser has counted on.
+        let expected = format!("Caused by: {class}: Index 11 out of bounds for length 11");
+        assert_eq!(cause, expected);
     }
     #[test]
     fn overlap_failure_keeps_both_exons_in_the_enclosing_gene() {

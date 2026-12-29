@@ -7,7 +7,6 @@ publish.workspace = true
 description = "HTSJDK numerical and table output behavior used by Picard metrics"
 
 [dependencies]
-commons-math = { path = "../Commons Math" }
 rupicard-jdk = { path = "../JDK" }
 
 [lints]

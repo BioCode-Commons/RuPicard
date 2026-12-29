@@ -1,45 +1,32 @@
 use crate::helpers::{
-    hts_fastq::{flag, number, text},
-    hts_intervals::unmapped,
-    hts_records::{common, field},
+    arguments::Late,
+    exceptions::{self, caused, error, picard_error},
+    lifecycle::log,
 };
 use crate::picard::{
-    cmdline::command_line_program::{Clp, NativeResult, Program, check_files},
-    nio::picard_hts_path::PicardHtsPath,
+    cmdline::command_line_program::NativeResult,
     util::sequence_dictionary_utils::SamSequenceRecordsIterator,
 };
 use ruhtsjdk::htsjdk::{
     io::{HtsPath, IOPath},
     samtools::{
-        SAMException, SAMSequenceDictionary, SAMSequenceDictionaryCodec, SAMSequenceRecord,
+        SAMSequenceDictionary, SAMSequenceDictionaryCodec, SAMSequenceRecord,
         reference::ReferenceSequenceFileFactory,
         util::{IOUtil, Md5CalculatingOutputStream, StringUtil},
     },
 };
-use rupicard_boundary::{
-    channel::{Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_jdk::java::util::hash_set::HashSet;
-use rupicard_spi::{
-    arguments::{self, Handle, Target},
-    runtime,
-};
+use rupicard_jdk::java::{io::file::absolute, util::hash_set::JavaHashSet};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{BufWriter, Write},
     path::Path,
 };
-const CLASS: &str = "picard.sam.CreateSequenceDictionary";
-const COLLECTION: &str =
-    "picard.sam.CreateSequenceDictionary$CreateSeqDictReferenceArgumentCollection";
 
 #[derive(Default)]
 pub struct CreateSequenceDictionary {
-    reference: Option<PicardHtsPath>,
-    pub input: String,
+    /// Without a value for null. Picard uses it in three places, the last one behind the header line.
+    pub input: Option<Late<String>>,
     pub output: Option<String>,
     pub uri: Option<String>,
     pub assembly: Option<String>,
@@ -50,16 +37,22 @@ pub struct CreateSequenceDictionary {
     pub md5: bool,
 }
 
-struct CreateSeqDictReferenceArgumentCollection {
-    reference: HtsPath,
+struct CreateSeqDictReferenceArgumentCollection<'a> {
+    reference: Option<&'a Late<String>>,
 }
 #[allow(non_snake_case)]
-impl CreateSeqDictReferenceArgumentCollection {
-    fn getHtsPath(&self) -> &HtsPath {
-        &self.reference
+impl<'a> CreateSeqDictReferenceArgumentCollection<'a> {
+    fn getHtsPath(&self) -> Option<&'a Late<String>> {
+        self.reference
     }
-    fn getReferenceFile(&self) -> NativeResult<&Path> {
-        Ok(self.reference.toPath()?)
+    /// The path for a method of `java.nio.file.Path` that is called without a check for null.
+    fn getReferenceFile(&self, method: &str) -> NativeResult<&'a Path> {
+        let Some(reference) = self.reference else {
+            let message =
+                format!(r#"Cannot invoke "java.nio.file.Path.{method}()" because "path" is null"#);
+            return Err(error("java.lang.NullPointerException", message).into());
+        };
+        Ok(Path::new(reference.as_ref().map_err(Clone::clone)?))
     }
 }
 
@@ -72,31 +65,43 @@ impl CreateSequenceDictionary {
             ..Self::default()
         }
     }
-    fn makeReferenceArgumentCollection(
-        &self,
-    ) -> NativeResult<CreateSeqDictReferenceArgumentCollection> {
-        Ok(CreateSeqDictReferenceArgumentCollection {
-            reference: HtsPath::new(&self.input)?,
-        })
+    fn makeReferenceArgumentCollection(&self) -> CreateSeqDictReferenceArgumentCollection<'_> {
+        CreateSeqDictReferenceArgumentCollection {
+            reference: self.input.as_ref(),
+        }
     }
-    fn customCommandLineValidation(&mut self) -> NativeResult<()> {
-        let reference = self.makeReferenceArgumentCollection()?;
+    pub fn customCommandLineValidation(&mut self) -> NativeResult<Option<Vec<String>>> {
         if self.uri.is_none() {
-            self.uri = Some(reference.getHtsPath().getURIString().to_owned());
+            let Some(reference) = self.makeReferenceArgumentCollection().getHtsPath() else {
+                let message = r#"Cannot invoke "picard.nio.PicardHtsPath.getURIString()" because the return value of "picard.cmdline.argumentcollections.ReferenceArgumentCollection.getHtsPath()" is null"#;
+                return Err(error("java.lang.NullPointerException", message).into());
+            };
+            // A reference without a local path fails later, and its URI is not written.
+            if let Ok(reference) = reference {
+                self.uri = Some(HtsPath::new(reference)?.getURIString().to_owned());
+            }
         }
         if self.output.is_none() {
-            self.output = Some(
-                ReferenceSequenceFileFactory::getDefaultDictionaryForReferenceSequence(
-                    reference.getReferenceFile()?,
-                )?
-                .to_string_lossy()
-                .into_owned(),
-            );
+            // The path of a PicardHtsPath is absolute.
+            self.output = Some(absolute(
+                &ReferenceSequenceFileFactory::getDefaultDictionaryForReferenceSequence(
+                    self.makeReferenceArgumentCollection()
+                        .getReferenceFile("getFileName")?,
+                )?,
+            )?);
+            log("CreateSequenceDictionary").infoLazy(|| {
+                format!(
+                    "Output dictionary will be written in {}",
+                    self.output.as_deref().unwrap_or_default()
+                )
+            });
         }
-        Ok(())
+        Ok(None)
     }
     fn getSamSequenceRecordsIterable(&self) -> NativeResult<SamSequenceRecordsIterator> {
-        let mut it = SamSequenceRecordsIterator::new(Path::new(&self.input), self.truncate)?;
+        let reference = self.makeReferenceArgumentCollection();
+        let mut it =
+            SamSequenceRecordsIterator::new(reference.getReferenceFile("toUri")?, self.truncate)?;
         it.setGenomeAssembly(self.assembly.as_deref());
         it.setSpecies(self.species.as_deref());
         it.setUri(self.uri.as_deref());
@@ -111,9 +116,10 @@ impl CreateSequenceDictionary {
             let rec = it.next()?;
             let name = rec.getSequenceName().ok_or("Missing sequence name")?;
             if !names.insert(name.to_owned()) {
-                return Err(
-                    format!("Sequence name appears more than once in reference: {name}").into(),
-                );
+                return Err(picard_error(format!(
+                    "Sequence name appears more than once in reference: {name}"
+                ))
+                .into());
             }
             records.push(rec);
         }
@@ -123,106 +129,98 @@ impl CreateSequenceDictionary {
         let Some(path) = self.alt_names.as_deref() else {
             return Ok(BTreeMap::new());
         };
-        let mut raw = BTreeMap::<String, HashSet<String>>::new();
+        let mut raw = BTreeMap::<String, JavaHashSet<String>>::new();
         let mut used = BTreeSet::new();
-        let invalid = || format!("Can't read alias file {path}");
-        let lines =
-            IOUtil::slurpLines(File::open(path).map_err(|_| invalid())?).map_err(|_| invalid())?;
+        let unread = |cause: Box<dyn std::error::Error>| {
+            caused(picard_error(format!("Can't read alias file {path}")), cause)
+        };
+        let invalid = |text: String| unread(error("java.io.IOException", text).into());
+        let file = exceptions::file_input_stream(path).map_err(|e| unread(e.into()))?;
+        let lines = IOUtil::slurpLines(file).map_err(|e| unread(e.into()))?;
         for line in lines {
             if StringUtil::isBlank(Some(&line)) {
                 continue;
             }
-            let (name, alt) = line.split_once('\t').ok_or_else(invalid)?;
-            if StringUtil::isBlank(Some(name)) || StringUtil::isBlank(Some(alt)) {
-                return Err(invalid().into());
+            let (name, alt) = line
+                .split_once('\t')
+                .ok_or_else(|| invalid(format!("tabulation missing in {line}")))?;
+            if StringUtil::isBlank(Some(name)) {
+                return Err(invalid(format!("empty contig in {line}")).into());
+            }
+            if StringUtil::isBlank(Some(alt)) {
+                return Err(invalid(format!("empty alternative name in {line}")).into());
             }
             if name == alt {
                 continue;
             }
-            SAMSequenceRecord::validateSequenceName(alt).map_err(|_| invalid())?;
-            if raw.contains_key(alt) || used.contains(name) {
-                return Err(invalid().into());
+            SAMSequenceRecord::validateSequenceName(alt).map_err(|e| {
+                let text = format!("Illegal alternative reference sequence name in {line}");
+                unread(caused(error("java.io.IOException", text), e).into())
+            })?;
+            if raw.contains_key(alt) {
+                let text = format!("alternate name {alt} previously defined as a contig in {line}");
+                return Err(invalid(text).into());
             }
-            raw.entry(name.to_owned())
-                .or_default()
-                .add(alt.to_owned())
-                .map_err(|e| format!("{e:?}"))?;
+            if used.contains(name) {
+                let text =
+                    format!("contig  {name} previously defined as an alternate name in {line}");
+                return Err(invalid(text).into());
+            }
+            raw.entry(name.to_owned()).or_default().add(alt.to_owned());
             used.insert(alt.to_owned());
         }
         let mut aliases = BTreeMap::new();
         for (key, set) in raw {
-            let vals = set
-                .iter()
-                .map_err(|e| format!("{e:?}"))?
-                .map(String::as_str)
-                .collect::<Vec<_>>();
+            let vals: Vec<_> = set.iter().map(String::as_str).collect();
             aliases.insert(key, vals.join(","));
         }
         Ok(aliases)
     }
+    /// Java's try-with-resources: whatever `body` returns, the writer is flushed and closed, and
+    /// the .md5 file is written.
     fn makeWriter(
         &self,
         output: &str,
         body: impl FnOnce(&mut dyn Write) -> NativeResult<()>,
     ) -> NativeResult<()> {
-        let file = File::create_new(output)?;
-        let mut out = BufWriter::new(file);
-        let result = if self.md5 {
-            let sidecar = format!("{output}.md5");
+        let mut out = BufWriter::new(File::create_new(output)?);
+        if self.md5 {
+            // The path of a PicardHtsPath is absolute.
+            let sidecar = format!("{}.md5", absolute(Path::new(output))?);
             let mut digest = Md5CalculatingOutputStream::new(&mut out, Some(Path::new(&sidecar)));
             let result = body(&mut digest);
             let closed = digest.close();
-            result.and_then(|()| Ok(closed?))
+            result?;
+            // The library reports a file that cannot be opened as the cause of an unchecked
+            // exception. Here the `IOException` itself arrives.
+            closed.map_err(|e| match exceptions::of(&e).getCause() {
+                Some(cause) => Box::new(cause) as Box<dyn std::error::Error>,
+                None => e.into(),
+            })?;
         } else {
-            body(&mut out)
-        };
-        let flushed = out.flush();
-        if let Err(e) = result {
-            // Picard only removes the partial dictionary in its
-            // IllegalArgumentException handler. A bad sequence name, a
-            // malformed index and other read failures leave the flushed
-            // prefix in place, including any completed checksum sidecar.
-            if !e
-                .downcast_ref::<SAMException>()
-                .is_some_and(|cause| cause.getClassName() == "java.lang.IllegalArgumentException")
-            {
-                return Err(e);
-            }
-            // Only remove our own incomplete output. A failed create_new never reaches this branch.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if let (Ok(a), Ok(b)) =
-                    (out.get_ref().metadata(), std::fs::symlink_metadata(output))
-                    && (a.dev(), a.ino()) == (b.dev(), b.ino())
-                {
-                    std::fs::remove_file(output)?;
-                }
-            }
-            return Err("Unknown problem. Partial dictionary file was deleted.".into());
+            body(&mut out)?;
         }
-        Ok(flushed?)
+        Ok(out.flush()?)
     }
     pub fn doWork(&mut self) -> NativeResult<()> {
-        self.customCommandLineValidation()?;
         let output = self.output.as_deref().ok_or("Missing OUTPUT")?;
+        let path = HtsPath::new(output)?;
+        let uri = path.getURIString();
         if Path::new(output).try_exists()? {
-            return Err(format!("{output} already exists.  Delete this file and try again, or specify a different output file.").into());
+            return Err(picard_error(format!(
+                "{uri} already exists.  Delete this file and try again, or specify a different output file."
+            ))
+            .into());
         }
-        let mut inputs = vec![self.input.as_str()];
-        inputs.extend(self.alt_names.as_deref());
-        check_files(&inputs, Some(output))?;
-        if self.md5 {
-            check_files(&inputs, Some(&format!("{output}.md5")))?;
-        }
+        // Nothing looks at the reference before the header line is in the output.
+        IOUtil::assertFileIsWritable(output)?;
         let aliases = self.loadContigAliasesMap()?;
-        self.makeWriter(output, |out| {
+        let written = self.makeWriter(output, |out| {
             let mut line = Vec::new();
             SAMSequenceDictionaryCodec::new(&mut line).encodeHeaderLine(false)?;
             out.write_all(&line)?;
-            // The Java iterable is lazy. It opens the reference and reads
-            // the first sequence only after the header has been written.
             let mut it = self.getSamSequenceRecordsIterable()?;
+            it.setLimit(usize::try_from(self.limit).unwrap_or_default());
             let mut count = 0;
             while it.hasNext() {
                 let mut rec = it.next()?;
@@ -242,80 +240,62 @@ impl CreateSequenceDictionary {
                 }
             }
             Ok(())
-        })
+        });
+        let Err(error) = written else {
+            return Ok(());
+        };
+        if exceptions::is_instance(&*error, "java.io.IOException") {
+            let message = format!("Can't write to or close output file {uri}");
+            return Err(caused(picard_error(message), error).into());
+        }
+        // Any other exception leaves the incomplete dictionary behind.
+        if !exceptions::is_instance(&*error, "java.lang.IllegalArgumentException") {
+            return Err(error);
+        }
+        if let Err(e) = std::fs::remove_file(output) {
+            let message = format!(
+                "Unknown problem encountered, and failed to delete the incomplete output. {e}"
+            );
+            return Err(caused(picard_error(message), error).into());
+        }
+        let deleted = picard_error("Unknown problem. Partial dictionary file was deleted.");
+        Err(caused(deleted, error).into())
     }
 }
-impl<T: Transport> Program<T> for CreateSequenceDictionary {
-    fn reference_hts_path(&mut self, clp: &mut Clp<'_, T>) -> Result<Option<PicardHtsPath>, Fault> {
-        let Value::Object { handle, class } = clp.field("referenceSequence")? else {
-            return Err(unmapped("referenceSequence"));
-        };
-        if !class.eq_str(COLLECTION) {
-            return Err(unmapped(class));
-        }
-        let v = arguments::field_get(
-            clp.ch,
-            Target::Object(Handle(handle)),
-            COLLECTION,
-            "REFERENCE",
-        )?;
-        runtime::release(clp.ch, handle)?;
-        let Value::HtsPath { raw, .. } = v else {
-            return Err(unmapped("REFERENCE"));
-        };
-        self.reference = Some(PicardHtsPath::new(raw));
-        Ok(self.reference.clone())
-    }
 
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        if matches!(field(clp, CLASS, "URI")?, Value::Null) {
-            let uri = self
-                .reference
-                .as_ref()
-                .ok_or_else(|| unmapped("REFERENCE"))?
-                .uri_string(clp.ch)?;
-            arguments::field_set(
-                clp.ch,
-                Target::Object(clp.carrier),
-                CLASS,
-                "URI",
-                &Value::Str(uri),
-            )?;
-        }
-        Ok(None)
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
 
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let mut job = Self::new();
-        job.output = match field(clp, CLASS, "OUTPUT")? {
-            Value::Null => None,
-            Value::HtsPath { raw, .. } => {
-                Some(PicardHtsPath::new(raw).to_file(clp.ch)?.to_string_lossy())
-            }
-            _ => return Err(unmapped("OUTPUT")),
+    #[test]
+    fn a_checksum_file_that_cannot_be_opened_is_an_io_exception() {
+        let root = std::env::temp_dir().join(format!("dictionary-md5-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        fs::write(path("r.fa"), ">a\nACGT\n").unwrap();
+        fs::create_dir(path("o.dict.md5")).unwrap();
+        let mut job = CreateSequenceDictionary {
+            input: Some(Ok(path("r.fa"))),
+            output: Some(path("o.dict")),
+            uri: Some("r.fa".into()),
+            md5: true,
+            ..CreateSequenceDictionary::new()
         };
-        job.input = clp
-            .reference_sequence
-            .as_ref()
-            .ok_or_else(|| unmapped("REFERENCE"))?
-            .to_string_lossy();
-        job.md5 = common(clp)?.create_md5_file;
-        job.assembly = text(clp, CLASS, "GENOME_ASSEMBLY")?;
-        job.species = text(clp, CLASS, "SPECIES")?;
-        job.uri = text(clp, CLASS, "URI")?;
-        job.alt_names = match field(clp, CLASS, "ALT_NAMES")? {
-            Value::File(path) => Some(path.to_string_lossy()),
-            Value::Null => None,
-            _ => return Err(unmapped("ALT_NAMES")),
-        };
-        job.limit =
-            number(clp, CLASS, "NUM_SEQUENCES")?.ok_or_else(|| unmapped("NUM_SEQUENCES"))?;
-        job.truncate = flag(clp, CLASS, "TRUNCATE_NAMES_AT_WHITESPACE")?;
-        job.doWork()
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
+        let error = job.doWork().unwrap_err();
+        let error = exceptions::of(&*error);
+        let output = path("o.dict");
+        assert_eq!(
+            error.toString().to_string(),
+            format!("picard.PicardException: Can't write to or close output file file://{output}")
+        );
+        assert_eq!(
+            error.getCause().unwrap().toString().to_string(),
+            format!("java.nio.file.FileSystemException: {output}.md5: Is a directory")
+        );
+        // The dictionary itself is complete.
+        let text = fs::read_to_string(&output).unwrap();
+        assert!(text.contains("\tSN:a\tLN:4\t"), "{text}");
+        fs::remove_dir_all(&root).unwrap();
     }
 }

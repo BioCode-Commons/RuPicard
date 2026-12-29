@@ -1,16 +1,16 @@
 //! Port of picard/sam/markduplicates/UmiAwareDuplicateSetIterator.java (owner: T17).
 #![allow(non_snake_case)]
 use super::{
-    umi_graph::{Checked, UmiGraph, error, record_error},
+    umi_graph::{Checked, UmiGraph, record_error},
     umi_metrics::UmiMetrics,
     umi_util::UmiUtil,
 };
+use crate::helpers::exceptions::{self, raised};
 use ruhtsjdk::htsjdk::samtools::{DuplicateSet, DuplicateSetIterator, util::StringUtil};
 use rupicard_jdk::java::{
     lang::{j_str::JStr, throwable::ThrowableRef},
     util::hash_map::StringValueMap,
 };
-use std::sync::Arc;
 
 pub type UmiMetricsMap = StringValueMap<UmiMetrics>;
 
@@ -72,42 +72,43 @@ impl<'reader, 'metrics> UmiAwareDuplicateSetIterator<'reader, 'metrics> {
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Checked<DuplicateSet> {
         if self.nextSetsIterator.len() == 0 {
-            let set = self.wrappedIterator.nextSet().map_err(|e| {
-                ThrowableRef::message(
-                    e.className(),
-                    e.getMessage().map(|s| Arc::new(JStr::from(s))),
-                )
-            })?;
+            let set = self
+                .wrappedIterator
+                .nextSet()
+                .map_err(|e| exceptions::of(&e))?;
             self.process(set)?;
         }
-        self.nextSetsIterator
-            .next()
-            .ok_or_else(|| ThrowableRef::message("java.util.NoSuchElementException", None))
+        self.nextSetsIterator.next().ok_or_else(|| {
+            ThrowableRef::from(exceptions::without_message(
+                "java.util.NoSuchElementException",
+            ))
+        })
     }
 
+    // Equivalence: EQP-UMI-SINGLE
     fn process(&mut self, mut set: DuplicateSet) -> Checked<()> {
         if self.nextSetsIterator.len() != 0 {
-            return Err(error(
+            return Err(raised(
                 "picard.PicardException",
                 "nextSetsIterator is expected to be empty, but already contains data.",
             ));
         }
-        let mut graph = UmiGraph::new(
+        let graph = UmiGraph::new(
             &mut set,
             &self.umiTag,
             self.molecularIdentifierTag.as_deref(),
             self.allowMissingUmis,
             self.duplexUmi,
         )?;
-        let rep=graph.set.getRepresentative().ok_or_else(||error("java.lang.NullPointerException",
+        let rep=graph.set.getRepresentative().ok_or_else(||raised("java.lang.NullPointerException",
             r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadGroup()" because the return value of "htsjdk.samtools.DuplicateSet.getRepresentative()" is null"#))?;
-        let group=rep.getReadGroup().map_err(record_error)?.ok_or_else(||error("java.lang.NullPointerException",
+        let group=rep.getReadGroup().map_err(record_error)?.ok_or_else(||raised("java.lang.NullPointerException",
             r#"Cannot invoke "htsjdk.samtools.SAMReadGroupRecord.getLibrary()" because the return value of "htsjdk.samtools.SAMRecord.getReadGroup()" is null"#))?;
         let library = group.getLibrary().map(JStr::from);
         let metrics = self
             .umiMetricsMap
             .compute_if_absent(library, |key| UmiMetrics::with_library(key.clone()));
-        let mut subsets = graph.joinUmisIntoDuplicateSets(self.maxEditDistanceToJoin)?;
+        let mut subsets = graph.into_subsets(self.maxEditDistanceToJoin)?;
         for subset in &mut subsets {
             for rec in subset.getRecords().map_err(record_error)? {
                 let Some(current) = UmiUtil::getTopStrandNormalizedUmi(
@@ -130,7 +131,7 @@ impl<'reader, 'metrics> UmiAwareDuplicateSetIterator<'reader, 'metrics> {
                     metrics.MEAN_UMI_LENGTH = f64::from(length);
                     self.haveWeSeenFirstRead = true;
                 } else if metrics.MEAN_UMI_LENGTH != f64::from(length) {
-                    return Err(error(
+                    return Err(raised(
                         "picard.PicardException",
                         "UMIs of differing lengths were found.",
                     ));
@@ -138,9 +139,13 @@ impl<'reader, 'metrics> UmiAwareDuplicateSetIterator<'reader, 'metrics> {
                 let inferred = rec
                     .getTransientAttribute(UmiUtil::INFERRED_UMI_TRANSIENT_TAG)
                     .and_then(|v| v.downcast::<String>().ok())
-                    .ok_or_else(|| ThrowableRef::message("java.lang.NullPointerException", None))?;
+                    .ok_or_else(|| {
+                        ThrowableRef::from(exceptions::without_message(
+                            "java.lang.NullPointerException",
+                        ))
+                    })?;
                 let distance = StringUtil::hammingDistance(&current, &inferred)
-                    .map_err(|s| error("java.lang.IllegalArgumentException", s))?;
+                    .map_err(|s| raised("java.lang.IllegalArgumentException", s))?;
                 metrics.OBSERVED_BASE_ERRORS = metrics
                     .OBSERVED_BASE_ERRORS
                     .wrapping_add(i64::from(distance));

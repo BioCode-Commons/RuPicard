@@ -1,13 +1,13 @@
 //! Port of `picard/illumina/parser/readers/EmpiricalPhasingMetricsOutReader.java` (owner: T33A).
 
 use super::{
-    locs_file_reader::exception,
     m_map_backed_iterator_factory::{
         BinaryFileIterator, ByteBuffer, MMapBackedIteratorFactory as Factory, SharedByteBuffer,
         require_file,
     },
     tile_metrics_out_reader::IlluminaLaneTileCode,
 };
+use crate::helpers::exceptions::error;
 use crate::picard::util::unsigned_type_util::u_short_to_int;
 use rupicard_jdk::java::lang::throwable::JResult;
 use std::path::Path;
@@ -36,13 +36,6 @@ impl EmpiricalPhasingMetricsOutReader {
         let block = self.bb_iterator.next()?;
         IlluminaPhasingMetrics::new(Some(&mut block.borrow_mut()))
     }
-    /// Inherited java.util.Iterator.remove.
-    pub fn remove(&self) -> JResult<()> {
-        Err(exception(
-            "java.lang.UnsupportedOperationException",
-            "remove",
-        ))
-    }
 }
 
 #[allow(non_snake_case)]
@@ -57,7 +50,7 @@ pub struct IlluminaPhasingMetrics {
 impl IlluminaPhasingMetrics {
     pub fn new(bb: Option<&mut ByteBuffer>) -> JResult<Self> {
         let bb = bb.ok_or_else(|| {
-            exception(
+            error(
                 "java.lang.NullPointerException",
                 r#"Cannot invoke "java.nio.ByteBuffer.getShort()" because "bb" is null"#,
             )

@@ -3,10 +3,14 @@
 //! A failure in the middle of a pair leaves all previously emitted blocks
 //! visible. Finishing a stream is therefore an explicit operation. Ordinary
 //! drop never writes a block, a checksum or a length.
+//!
+//! Java compresses with zlib. This file follows zlib 1.3.1 for the blocks of level 0 (deflate.c).
+//! It is an altered version, written in Rust, and not the original software. Its notice is in
+//! ../LICENSE. The format is that of RFC 1952.
 use super::{huffman::Bits, matcher::Matcher};
 use std::io::{self, Write};
 
-pub(crate) const CRC_TABLE: [u32; 256] = {
+const CRC_TABLE: [u32; 256] = {
     let mut table = [0; 256];
     let mut i = 0;
     while i < 256 {
@@ -191,6 +195,10 @@ impl<W: Write> GzipWriter<W> {
     #[allow(dead_code)]
     pub fn get_ref(&self) -> &W {
         &self.out
+    }
+    /// The output, for a caller that takes the bytes from it.
+    pub fn get_mut(&mut self) -> &mut W {
+        &mut self.out
     }
     pub fn finish(&mut self) -> io::Result<()> {
         if !self.closed {

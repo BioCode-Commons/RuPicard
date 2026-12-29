@@ -1,6 +1,8 @@
 //! Preserve the order in which each partition is constructed and written.
 #![allow(non_snake_case)]
 use super::interval_list_scatterer::IntervalListScatterer;
+use crate::helpers::exceptions;
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::util::{Interval, IntervalList};
 pub struct IntervalListScatter<'a> {
     scatterer: &'a dyn IntervalListScatterer,
@@ -12,9 +14,13 @@ impl<'a> IntervalListScatter<'a> {
         scatterer: &'a dyn IntervalListScatterer,
         intervals: &IntervalList,
         count: i32,
-    ) -> Result<Self, String> {
+    ) -> NativeResult<Self> {
         if count < 1 {
-            return Err("scatterCount < 1".into());
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                "scatterCount < 1",
+            )
+            .into());
         }
         Ok(Self {
             scatterer,
@@ -22,7 +28,7 @@ impl<'a> IntervalListScatter<'a> {
             count,
         })
     }
-    pub fn iterator(&self) -> Result<ScatterState<'a>, String> {
+    pub fn iterator(&self) -> NativeResult<ScatterState<'a>> {
         ScatterState::new(self.scatterer, &self.intervals, self.count)
     }
 }
@@ -42,7 +48,7 @@ impl<'a> ScatterState<'a> {
         scatterer: &'a dyn IntervalListScatterer,
         input: &IntervalList,
         count: i32,
-    ) -> Result<Self, String> {
+    ) -> NativeResult<Self> {
         // Picard preprocesses once in the iterable and again in the iterator.
         let input = scatterer.preprocessIntervalList(input)?;
         let ideal = i64::from(scatterer.deduceIdealSplitWeight(&input, count)?);
@@ -62,9 +68,9 @@ impl<'a> ScatterState<'a> {
         self.suffix.is_some() || self.cursor < self.input.getIntervals().len()
     }
     #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Result<IntervalList, String> {
+    pub fn next(&mut self) -> NativeResult<IntervalList> {
         if !self.hasNext() {
-            return Err("No more intervals".into());
+            return Err(exceptions::without_message("java.util.NoSuchElementException").into());
         }
         self.returned += 1;
         let mut part = IntervalList::new(

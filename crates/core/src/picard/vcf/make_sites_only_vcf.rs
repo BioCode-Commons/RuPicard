@@ -1,107 +1,25 @@
 //! Port of `picard/vcf/MakeSitesOnlyVcf.java` (owner: T05).
 
-use super::vcf_format_converter::{VariantOutput, check_compressed_header, open_variant_reader};
+use super::vcf_format_converter::open_variant_reader;
+use crate::helpers::exceptions;
+use crate::helpers::progress::{PositionLogger, position_logger};
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
+use ruhtsjdk::htsjdk::samtools::util::Locatable;
 use ruhtsjdk::htsjdk::variant::{
     variantcontext::{
-        GenotypesContext, VariantContext, VariantContextBuilder,
-        writer::{Options, VariantContextWriterBuilder},
+        VariantContext, VariantContextBuilder,
+        writer::{Options, VariantContextWriter, VariantContextWriterBuilder},
     },
-    vcf::{
-        VCFCodec, VCFFileReader, VCFHeader, VCFProjectedInfo, VCFReader, VCFSelectedSamples,
-        VCFSiteRecord,
-    },
+    vcf::{VCFFileReader, VCFHeader, VCFReader, VCFSiteRecord},
 };
-use ruhtsjdk::htsjdk::{
-    io::{HtsPath, IOPath},
-    tribble::{
-        AbstractFeatureReader, AsciiFeatureCodec, FeatureCodec, TribbleException,
-        index::tabix::TabixFormat, readers::LineIterator,
-    },
-};
-use std::{
-    io::{self, Read},
-    path::Path,
-    sync::Arc,
-};
+use rupicard_jdk::java::lang::throwable::JavaException;
+use std::path::Path;
 
-pub(super) const MISSING_DICTIONARY: &str = "picard.PicardException: A sequence dictionary must be available (either through the input file or by setting it explicitly) when creating indexed output.";
-
-// A sorted sample header allows lazy genotypes. If the user requests
-// none, decodeLoc performs the same column and site checks without
-// retaining the genotype string or its deferred decoder.
-struct SitesCodec(VCFCodec, Option<VCFProjectedInfo>);
-
-#[allow(non_snake_case)]
-impl FeatureCodec for SitesCodec {
-    type Record = VCFSiteRecord;
-    type Header = Arc<VCFHeader>;
-    type Source<R: Read> = <VCFCodec as FeatureCodec>::Source<R>;
-    type IndexableSource<R: Read> = <VCFCodec as FeatureCodec>::IndexableSource<R>;
-
-    fn getFeatureType(&self) -> &'static str {
-        self.0.getFeatureType()
-    }
-    fn canDecode(&self, path: &str) -> bool {
-        self.0.canDecode(path)
-    }
-    fn getTabixFormat(&self) -> Result<TabixFormat, TribbleException> {
-        FeatureCodec::getTabixFormat(&self.0)
-    }
-}
-
-#[allow(non_snake_case)]
-impl AsciiFeatureCodec for SitesCodec {
-    fn readActualHeader(
-        &mut self,
-        source: &mut dyn LineIterator,
-    ) -> io::Result<Option<Self::Header>> {
-        let header = AsciiFeatureCodec::readActualHeader(&mut self.0, source)?;
-        self.1 = header.clone().and_then(VCFProjectedInfo::new);
-        Ok(header)
-    }
-
-    fn decodeIterator(
-        &mut self,
-        source: &mut dyn LineIterator,
-    ) -> io::Result<Option<Self::Record>> {
-        self.decodeLineBuffer(&mut source.nextLine()?)
-    }
-
-    fn decodeLineBuffer(&mut self, line: &mut String) -> io::Result<Option<Self::Record>> {
-        if let Some(plan) = &mut self.1
-            && let Some(site) = plan.takeProjectedBuffer(&mut self.0, line)
-        {
-            return Ok(Some(site));
-        }
-        self.decodeLine(line)
-    }
-
-    fn decodeLine(&mut self, line: &str) -> io::Result<Option<Self::Record>> {
-        if !self
-            .0
-            .getHeader()
-            .is_some_and(VCFHeader::samplesWereAlreadySorted)
-        {
-            // Unsorted samples require eager validation, including failures.
-            return Ok(self.0.decodeLine(line)?.map(VCFSiteRecord::parsed));
-        }
-        self.0
-            .decodeLoc(line)
-            .map(|record| record.map(VCFSiteRecord::parsed))
-            .map_err(|error| {
-                // Keep Tribble diagnostics eligible for source URI annotation.
-                match error.className() {
-                    "htsjdk.tribble.TribbleException" => {
-                        io::Error::other(TribbleException::new(error.to_string()))
-                    }
-                    "htsjdk.tribble.TribbleException$InternalCodecException" => io::Error::other(
-                        TribbleException::internalCodecException(error.to_string()),
-                    ),
-                    _ => io::Error::other(error),
-                }
-            })
-    }
+pub(super) fn missing_dictionary() -> JavaException {
+    exceptions::error(
+        "picard.PicardException",
+        "A sequence dictionary must be available (either through the input file or by setting it explicitly) when creating indexed output.",
+    )
 }
 
 pub struct MakeSitesOnlyVcf {
@@ -122,103 +40,24 @@ impl MakeSitesOnlyVcf {
 
     pub fn doWork(&self, input: &str, output: &str, mut samples: Vec<&str>) -> NativeResult<i32> {
         check_files(&[input], Some(output))?;
-        let text_vcf = !VCFFileReader::isBCF(input);
-        if samples.is_empty()
-            && text_vcf
-            && let Some(path) = std::path::absolute(input)?.to_str()
-        {
-            let path = HtsPath::new(path)?;
-            let mut reader = AbstractFeatureReader::getFeatureReaderWithRequirement(
-                path.getURIString(),
-                SitesCodec(VCFCodec::new(), None),
-                false,
-            )?;
-            let header = reader
-                .getHeader()
-                .ok_or_else(|| TribbleException::invalidHeader("No VCF header found"))?;
-            check_compressed_header(Path::new(input))?;
-            let sorted = header.samplesWereAlreadySorted();
-            let mut writer = self.openWriter(header, output, &mut samples)?;
-            {
-                let mut iterator = reader.iterator()?;
-                for record in iterator.by_ref() {
-                    match record? {
-                        VCFSiteRecord::Parsed(site) if !sorted => {
-                            writer.add(Self::subsetToSamplesWithOriginalAnnotations(
-                                *site, &samples, true,
-                            )?)?;
-                        }
-                        site => writer.add_site_record(site)?,
-                    }
-                }
-                iterator.close();
-            }
-            reader.close()?;
-            writer.close()?;
-            return Ok(0);
-        }
-        if text_vcf
-            && !samples.is_empty()
-            && (output.ends_with(".vcf") || output.ends_with(".vcf.gz"))
-        {
-            let path = Path::new(input);
-            let mut reader = VCFFileReader::openSites(path)?;
-            check_compressed_header(path)?;
-            let header = Arc::clone(reader.getHeader().expect("checked input header"));
-            let mut writer = self.openWriter(&header, output, &mut samples)?;
-            let selection = VCFSelectedSamples::new(header, &samples);
-            {
-                let mut rows = reader.iterator()?;
-                for row in rows.by_ref() {
-                    let context = match row? {
-                        VCFSiteRecord::Parsed(vc) => *vc,
-                        VCFSiteRecord::Plain(mut site) => {
-                            if selection
-                                .as_ref()
-                                .is_some_and(|plan| plan.retain(&mut site))
-                            {
-                                writer.add_site_record(VCFSiteRecord::Plain(site))?;
-                                continue;
-                            }
-                            site.materialize()?
-                        }
-                    };
-                    writer.add(Self::subsetToSamplesWithOriginalAnnotations(
-                        context, &samples, true,
-                    )?)?;
-                }
-                rows.close();
-            }
-            reader.close()?;
-            writer.close()?;
-            return Ok(0);
-        }
-        let mut reader = open_variant_reader(input, false)?;
-        let mut writer = self.openWriter(reader.getFileHeader(), output, &mut samples)?;
-        {
-            let mut iterator = reader.iterator()?;
-            for record in iterator.by_ref() {
-                let site =
-                    Self::subsetToSamplesWithOriginalAnnotations(record?, &samples, text_vcf)?;
-                writer.add(site)?;
-            }
-            iterator.close();
-        }
-        reader.close()?;
-        writer.close()?;
-        Ok(0)
-    }
-
-    fn openWriter(
-        &self,
-        input_header: &VCFHeader,
-        output: &str,
-        samples: &mut Vec<&str>,
-    ) -> NativeResult<VariantOutput> {
-        let metadata = VCFHeader::fromMetaData(input_header.getMetaDataInInputOrder());
+        // Without samples most records can stay text (EQH-VCF-COPY). One thread makes them.
+        let as_text = samples.is_empty()
+            && !VCFFileReader::isBCF(input)
+            && !VCFFileReader::decodesTextAhead(input);
+        let mut text = None;
+        let mut records = None;
+        let header = if as_text {
+            let sites = text.insert(VCFFileReader::openProjectedSites(Path::new(input), false)?);
+            sites.getHeader().expect("checked by the reader").as_ref()
+        } else {
+            records
+                .insert(open_variant_reader(input, false)?)
+                .getFileHeader()
+        };
+        let metadata = VCFHeader::fromMetaData(header.getMetaDataInInputOrder());
         let dictionary = metadata.getSequenceDictionary()?;
         if self.create_index && dictionary.is_none() {
-            return Err(MISSING_DICTIONARY.into());
+            return Err(missing_dictionary().into());
         }
 
         let mut builder = VariantContextWriterBuilder::new();
@@ -226,7 +65,7 @@ impl MakeSitesOnlyVcf {
             .setOutputFile(output)?
             .setReferenceDictionary(dictionary)
             .modifyOption(Options::INDEX_ON_THE_FLY, self.create_index);
-        let mut writer = VariantOutput::build(&mut builder, output)?;
+        let mut writer = builder.build()?;
 
         // Picard receives a TreeSet, including requested samples absent from the input.
         samples.sort_unstable_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
@@ -236,37 +75,224 @@ impl MakeSitesOnlyVcf {
             samples.iter().map(|s| (*s).to_owned()).collect(),
         )?;
         writer.writeHeader(&header)?;
-        Ok(writer)
-    }
-
-    fn subsetToSamplesWithOriginalAnnotations(
-        context: VariantContext,
-        samples: &[&str],
-        text_vcf: bool,
-    ) -> NativeResult<VariantContext> {
-        // Preserve all INFO annotations even when removing or subsetting calls.
-        // Keep the binary codec's explicit allele validation.
-        let alleles = (!text_vcf).then(|| context.getAlleles().to_vec());
-        let calls = if samples.is_empty() {
-            None
-        } else {
-            let mut kept = Vec::with_capacity(samples.len().min(context.getNSamples() as usize));
-            for &sample in samples {
-                if let Some(call) = context.getGenotypes().getBySample(sample)? {
-                    kept.push(call.clone());
+        let mut progress = position_logger("MakeSitesOnlyVcf", 10_000, "Processed", "records");
+        let add = |record: &VariantContext,
+                   writer: &mut dyn VariantContextWriter,
+                   progress: &mut PositionLogger| {
+            let site = Self::subsetToSamplesWithOriginalAnnotations(record, &samples)?;
+            let place = progress.place(&site);
+            writer.add(site)?;
+            place.record();
+            NativeResult::Ok(())
+        };
+        if let Some(mut reader) = records {
+            let mut iterator = reader.streamingIterator()?;
+            for record in iterator.by_ref() {
+                add(&record?, &mut *writer, &mut progress)?;
+            }
+            iterator.close();
+            drop(iterator);
+            reader.close()?;
+        }
+        if let Some(mut reader) = text {
+            let mut iterator = reader.iterator()?;
+            for site in iterator.by_ref() {
+                match site? {
+                    VCFSiteRecord::Plain(site) if writer.tryWritePlainSite(&site)? => {
+                        progress.recordPosition(site.getContig(), site.getStart());
+                    }
+                    VCFSiteRecord::Plain(site) => {
+                        add(&site.materialize()?, &mut *writer, &mut progress)?
+                    }
+                    VCFSiteRecord::Parsed(record) => add(&record, &mut *writer, &mut progress)?,
                 }
             }
-            let calls = GenotypesContext::fromGenotypes(kept);
-            if text_vcf {
-                return Ok(context.withGenotypesOwned(calls)?);
-            }
-            Some(calls)
-        };
-        let mut builder = VariantContextBuilder::fromOwnedVariant(context);
-        if let Some(alleles) = alleles {
-            builder.alleles(alleles);
+            iterator.close();
+            drop(iterator);
+            reader.close()?;
         }
-        builder.genotypes(calls);
+        writer.close()?;
+        Ok(0)
+    }
+
+    // Equivalence: EQP-VCF-SITE-ALLELES
+    fn subsetToSamplesWithOriginalAnnotations(
+        context: &VariantContext,
+        samples: &[&str],
+    ) -> NativeResult<VariantContext> {
+        // Preserve every original allele and INFO annotation, including AN, AC and AF.
+        let mut builder = VariantContextBuilder::fromVariant(context);
+        let kept = context
+            .getGenotypes()
+            .subsetToSamples(samples.iter().copied())?;
+        // fromVariant already retained every allele. Resetting the same
+        // list only adds the builder's no-call check. Keep that check on
+        // malformed sites (see EQP-VCF-SITE-ALLELES).
+        if context.getAlleles().iter().any(|a| a.isNoCall()) {
+            builder.alleles(context.getAlleles().to_vec());
+        }
+        builder.genotypes(kept);
         Ok(builder.makeOwned()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruhtsjdk::htsjdk::variant::{
+        variantcontext::VariantAttribute,
+        vcf::{VCFEncoder, VCFFileReader},
+    };
+    use std::sync::Arc;
+
+    /// SplitMix64
+    struct Random(u64);
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) % n as u64) as usize
+        }
+        fn pick<T: Copy>(&mut self, values: &[T]) -> T {
+            values[self.below(values.len())]
+        }
+
+        /// A record whose END often is not the end of its reference allele
+        fn line(&mut self, samples: usize) -> String {
+            let reference = self.pick(&["A", "A", "AC", "ACG"]);
+            let alternate = self.pick(&["C", "T,G", "<DEL>", ".", "*", "AT", "T,.", "<DEL>,C"]);
+            let end = 5 + self.pick(&[0, 1, 2, reference.len() - 1, reference.len() - 1]);
+            let info = match self.below(40) {
+                0..15 => ".".to_owned(),
+                15..20 => format!("END={end}"),
+                20..25 => format!("ZZ=1;END={end};AN=9;AC=1,2"),
+                25 => "END=x;DB".to_owned(),
+                26..32 => "AF=0.5,.;DB;AN=2".to_owned(),
+                _ => "b=;a=%3B,1;DP=7".to_owned(),
+            };
+            let filter = self.pick(&[".", "PASS", "q1", "q1;q2"]);
+            let id = self.pick(&[".", "rs1;rs2"]);
+            let quality = self.pick(&[".", "0", "12.345"]);
+            let mut line =
+                format!("c\t5\t{id}\t{reference}\t{alternate}\t{quality}\t{filter}\t{info}");
+            if samples > 0 {
+                // With the second one the genotypes cannot be decoded.
+                line += if self.below(20) > 0 {
+                    "\tGT:DP"
+                } else {
+                    "\tDP"
+                };
+            }
+            let alleles = alternate.split(',').filter(|&name| name != ".").count() + 1;
+            for _ in 0..samples {
+                let allele = |i: usize| {
+                    if i < alleles {
+                        i.to_string()
+                    } else {
+                        ".".into()
+                    }
+                };
+                let [a, b] = [0; 2].map(|_| allele(self.below(alleles + 1)));
+                let calls = [format!("{a}/{b}"), format!("{b}|{a}"), a];
+                let call = &calls[self.below(3)];
+                line += &format!("\t{call}:{}", self.pick(&[".", "3", "44"]));
+            }
+            line + "\n"
+        }
+    }
+
+    /// `MakeSitesOnlyVcf.subsetToSamplesWithOriginalAnnotations` of Picard
+    fn plain(context: &VariantContext, samples: &[&str]) -> NativeResult<VariantContext> {
+        let mut builder = VariantContextBuilder::fromVariant(context);
+        let kept = context.getGenotypes().subsetToSamples(samples)?;
+        builder.alleles(context.getAlleles().to_vec());
+        Ok(builder.genotypes(kept).make()?)
+    }
+
+    /// A record whose end is not the one that END or the reference allele states. The readers
+    /// check that, so none of them returns such a record. A copy without filters is not checked.
+    fn with_wrong_end(record: &VariantContext) -> VariantContext {
+        let length = record.getEnd() - record.getStart() + 1;
+        let mut builder = VariantContextBuilder::fromVariant(record);
+        if length == record.getReference().length() {
+            let end = (record.getEnd() + 1).to_string();
+            builder.attribute("END", VariantAttribute::String(end));
+        } else {
+            builder.rmAttribute("END");
+        }
+        builder.make().unwrap()
+    }
+
+    #[test]
+    fn a_site_is_the_same_if_its_alleles_are_set_again() {
+        let file = std::env::temp_dir().join(format!("sites-only-{}.vcf", std::process::id()));
+        let mut header = "##fileformat=VCFv4.2\n##contig=<ID=c>\n".to_owned();
+        for (kind, key, number) in [
+            ("INFO", "END", "1"),
+            ("INFO", "AN", "1"),
+            ("INFO", "AC", "A"),
+            ("INFO", "DP", "1"),
+            ("FORMAT", "DP", "1"),
+        ] {
+            header +=
+                &format!("##{kind}=<ID={key},Number={number},Type=Integer,Description=\"d\">\n");
+        }
+        header += "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"d\">\n";
+        header += "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO";
+        let mut random = Random(1);
+        let (mut records, mut wrong_end, mut kept_genotypes, mut damaged) = (0, 0, 0, 0);
+        for round in 0..150 {
+            let names = &["s0", "s1", "s2"][..random.below(4)];
+            let columns: String = names.iter().map(|name| format!("\t{name}")).collect();
+            let format = if names.is_empty() { "" } else { "\tFORMAT" };
+            let mut text = format!("{header}{format}{columns}\n");
+            text.extend((0..20).map(|_| random.line(names.len())));
+            std::fs::write(&file, text).unwrap();
+            let samples: Vec<_> = (0..random.below(4))
+                .map(|_| random.pick(&["s0", "s1", "s2", "none"]))
+                .collect();
+            let mut reader = VCFFileReader::withRequirement(&file, false).unwrap();
+            let header = Arc::new(reader.getFileHeader().clone());
+            let encoder = VCFEncoder::new(header, true, false);
+            // A record that cannot be read ends the command before.
+            let Ok(rows) = reader.iterator() else {
+                continue;
+            };
+            for mut record in rows.map_while(Result::ok) {
+                let moved = !record.filtersWereApplied() && random.below(3) == 0;
+                if moved {
+                    record = with_wrong_end(&record);
+                }
+                let show = |result: NativeResult<VariantContext>| {
+                    let site = result.map_err(|e| e.to_string())?;
+                    let names: Vec<_> = site
+                        .getAttributes()
+                        .keys()
+                        .map(ToString::to_string)
+                        .collect();
+                    let line = encoder.encode(&site).map_err(|e| e.to_string())?;
+                    Ok::<_, String>((line, names, site.getEnd(), site.getNSamples()))
+                };
+                let found =
+                    MakeSitesOnlyVcf::subsetToSamplesWithOriginalAnnotations(&record, &samples);
+                let [found, expected] = [found, plain(&record, &samples)].map(show);
+                assert_eq!(found, expected, "round {round}, {samples:?}");
+                records += 1;
+                match found {
+                    Ok((.., count)) => kept_genotypes += usize::from(count > 0),
+                    Err(text) if text.contains("too many keys") => damaged += 1,
+                    Err(text) => {
+                        assert!(moved, "{text}");
+                        wrong_end += 1;
+                    }
+                }
+            }
+        }
+        std::fs::remove_file(file).unwrap();
+        let plain_sites = records - wrong_end - kept_genotypes - damaged;
+        let counts = [plain_sites, wrong_end, kept_genotypes, damaged];
+        assert!(counts.iter().all(|&n| n > 50), "{counts:?}");
     }
 }

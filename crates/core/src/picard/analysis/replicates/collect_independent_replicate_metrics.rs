@@ -2,61 +2,45 @@
 // Copyright (c) 2016 The Broad Institute. See licenses/picard-LICENSE.txt.
 #![allow(non_snake_case)]
 use super::independent_replicate_metric::Counts;
+use crate::helpers::exceptions;
+use crate::helpers::paths::absolute_path;
+use crate::picard::util::sequence_dictionary_utils::SequenceDictionaryUtils;
 use crate::{
-    helpers::hts_records::AlignmentIo,
+    helpers::{
+        arguments::Late,
+        hts_records::AlignmentIo,
+        lifecycle,
+        progress::{RecordForms, progress_logger, progress_logger_from_option},
+    },
     picard::{
         cmdline::command_line_program::NativeResult, metrics::multilevel_metrics::MetricBean,
     },
 };
 use ruhtsjdk::htsjdk::samtools::{
-    BAMFileReaderError, BAMFileSpan, BAMIndexError, BAMIteratorFilter,
-    BAMQueryMultipleIntervalsIteratorFilter, BAMRecordCodec, DuplicateSet, DuplicateSetIterator,
-    FactorySamReader, FilteringIteratorState, QueryInterval, SAMFileHeader, SAMRecord,
-    SAMRecordComparator, SAMRecordDuplicateComparator, SAMRecordError, SAMUtils, SamReadIterator,
-    SamReader, SamReaderError, SamReaderFactory, SamReaderFactoryOption, SamReaderIndexing,
+    BAMFileReaderError, BAMFileSpan, BAMIteratorFilter, BAMQueryMultipleIntervalsIteratorFilter,
+    BAMRecordCodec, DuplicateSet, DuplicateSetIterator, FactorySamReader, FilteringIteratorState,
+    QueryInterval, SAMFileHeader, SAMRecord, SAMRecordComparator, SAMRecordDuplicateComparator,
+    SAMRecordError, SAMUtils, SamReadIterator, SamReader, SamReaderError, SamReaderFactory,
+    SamReaderFactoryOption, SamReaderIndexing,
     metrics::{MetricHistogramKey, MetricsFile},
     util::PeekableIterator,
-    util::SequenceUtil,
-    util::{ComparableTuple, FormatUtil, Histogram, HistogramKey, IOUtil, SortingCollection},
+    util::{
+        ComparableTuple, FormatUtil, Histogram, HistogramKey, IOUtil, Log, ProgressLogger,
+        SortingCollection,
+    },
 };
 use ruhtsjdk::htsjdk::variant::{
     variantcontext::Allele,
     vcf::{VCFFileReader, VCFReader},
 };
-use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
+use rupicard_jdk::java::lang::throwable::JavaException;
+use rupicard_jdk::java::util::comparator_tree::ComparatorTree;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
-// Keep the exception chain for codecs that wrap lower-level VCF errors.
-fn vcf_error(err: std::io::Error) -> String {
-    use ruhtsjdk::htsjdk::{tribble::TribbleException, variant::vcf::VCFCodecError};
-    let mut result = String::new();
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&err);
-    while let Some(e) = cause {
-        let class = if let Some(t) = e.downcast_ref::<TribbleException>() {
-            Some(t.getClassName())
-        } else {
-            e.downcast_ref::<VCFCodecError>()
-                .map(VCFCodecError::className)
-        };
-        if let Some(class) = class {
-            if !result.is_empty() {
-                result.push_str("\nCaused by: ");
-            }
-            result.push_str(&format!("{class}: {e}"));
-        }
-        cause = if let Some(inner) = e.downcast_ref::<std::io::Error>() {
-            inner
-                .get_ref()
-                .map(|x| x as &(dyn std::error::Error + 'static))
-        } else {
-            e.source()
-        };
-    }
-    if result.is_empty() {
-        err.to_string()
-    } else {
-        result
-    }
-}
+const CLASS: &str = "CollectIndependentReplicateMetrics";
 
 pub struct CollectIndependentReplicateMetrics<'a> {
     pub input: &'a str,
@@ -64,13 +48,13 @@ pub struct CollectIndependentReplicateMetrics<'a> {
     pub output: &'a str,
     pub matrix: Option<&'a str>,
     pub sample: Option<String>,
-    pub mq: i32,
-    pub gq: i32,
-    pub bq: i32,
-    pub barcode_bq: i32,
-    pub tag: &'a str,
-    pub quality: &'a str,
-    pub stop: i32,
+    pub mq: Late<i32>,
+    pub gq: Late<i32>,
+    pub bq: Late<i32>,
+    pub barcode_bq: Late<i32>,
+    pub tag: Late<&'a str>,
+    pub quality: Late<&'a str>,
+    pub stop: Late<i32>,
     pub paired: bool,
     pub step: i32,
     pub io: AlignmentIo,
@@ -156,7 +140,8 @@ impl Metrics {
             }
             out.addHistogram(hist);
         }
-        out.writeFile(job.output)?;
+        out.writeFile(job.output)
+            .map_err(|e| exceptions::metrics_file(job.output, e))?;
         if let Some(path) = job.matrix {
             let mut matrix = MetricsFile::<BarcodePair>::new();
             for h in job.headers.getHeaders() {
@@ -171,7 +156,9 @@ impl Metrics {
             }
             matrix.addHistogram(counts);
             matrix.addHistogram(edits);
-            matrix.writeFile(path)?;
+            matrix
+                .writeFile(path)
+                .map_err(|e| exceptions::metrics_file(path, e))?;
         }
         Ok(())
     }
@@ -202,14 +189,12 @@ fn with_query<R>(
     let mut spans = Vec::with_capacity(intervals.len());
     for q in intervals {
         let chunks = match bai.query(q.referenceIndex, q.start, q.end)? {
-            Some(content) => content
-                .getChunksOverlapping(q.start, q.end)
-                .map_err(BAMIndexError::Index)?,
+            Some(content) => content.getChunksOverlapping(q.start, q.end)?,
             None => None,
         };
         spans.push(chunks.map(BAMFileSpan::fromChunks));
     }
-    let mut rows = reader.iteratorForSpan(&BAMFileSpan::merge(&mut spans))?;
+    let mut rows = reader.iteratorForSpan(&BAMFileSpan::merge(&mut spans)?)?;
     let mut filter = BAMQueryMultipleIntervalsIteratorFilter::new(intervals, false);
     let matches = std::iter::from_fn(move || {
         loop {
@@ -235,7 +220,49 @@ fn with_query<R>(
 
 struct Site {
     interval: QueryInterval,
-    alleles: Vec<Allele>,
+    /// What Picard's map returns for the interval.
+    alleles: Option<Vec<Allele>>,
+}
+
+impl Site {
+    /// The entries of Picard's `TreeMap`, where a later site replaces the alleles of an equal one.
+    fn in_order(mut sites: Vec<Self>) -> Vec<Self> {
+        if sites
+            .iter()
+            .all(|s| s.interval.start.min(s.interval.end) >= 0)
+        {
+            sites.sort_by(|a, b| a.interval.compareTo(&b.interval).cmp(&0));
+            sites.dedup_by(|later, kept| {
+                let equal = later.interval == kept.interval;
+                if equal {
+                    std::mem::swap(later, kept);
+                }
+                equal
+            });
+            return sites;
+        }
+        // The differences of positions can overflow, so the order depends on the steps of the tree.
+        let compare = |a: &(QueryInterval, usize), b: &(QueryInterval, usize)| a.0.compareTo(&b.0);
+        let mut tree = ComparatorTree::new();
+        for i in 0..sites.len() {
+            let key = (sites[i].interval, i);
+            if let Some(&(_, first)) = tree.get(&key, compare) {
+                sites.swap(first, i);
+            } else {
+                tree.insert(key, compare);
+            }
+        }
+        // A look-up can miss a site of the tree, or find its other entry if it is there twice.
+        let found: Vec<_> = (0..sites.len())
+            .map(|i| tree.get(&(sites[i].interval, i), compare).map(|&(_, i)| i))
+            .collect();
+        std::iter::from_fn(|| tree.poll_first())
+            .map(|(interval, i)| Self {
+                interval,
+                alleles: found[i].and_then(|i| sites[i].alleles.clone()),
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +271,27 @@ enum SetClassification {
     Different,
     Alt,
     Ref,
+}
+impl SetClassification {
+    /// `name()` of the constant in Java.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Other => "MISMATCHING_ALLELE",
+            Self::Different => "DIFFERENT_ALLELES",
+            Self::Alt => "ALTERNATE_ALLELE",
+            Self::Ref => "REFERENCE_ALLELE",
+        }
+    }
+}
+
+/// `toString()` of a list in Java.
+/// The text of a Java list, or `null`.
+fn list(items: Option<&[impl ToString]>) -> String {
+    let Some(items) = items else {
+        return "null".to_owned();
+    };
+    let items: Vec<_> = items.iter().map(ToString::to_string).collect();
+    format!("[{}]", items.join(", "))
 }
 
 impl CollectIndependentReplicateMetrics<'_> {
@@ -260,7 +308,9 @@ impl CollectIndependentReplicateMetrics<'_> {
         } else if n_alt == 0 {
             SetClassification::Ref
         } else {
-            return Err("java.lang.IllegalAccessError: shouldn't be here!".into());
+            return Err(
+                exceptions::error("java.lang.IllegalAccessError", "shouldn't be here!").into(),
+            );
         })
     }
     fn queryIntervalFromSamRecord(record: &SAMRecord) -> NativeResult<QueryInterval> {
@@ -274,82 +324,98 @@ impl CollectIndependentReplicateMetrics<'_> {
         let a = lhs.encode_utf16();
         let b = rhs.encode_utf16();
         if a.clone().count() != b.clone().count() {
-            return Err(format!("java.lang.IllegalArgumentException: lengths of strings must equal, found '{lhs}' and '{rhs}'.").into());
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!("lengths of strings must equal, found '{lhs}' and '{rhs}'."),
+            )
+            .into());
         }
         Ok(a.zip(b).filter(|(x, y)| x != y).count() as i8)
     }
     fn getQueryIntervalsMap(&self, vcf: &str) -> NativeResult<Vec<Site>> {
         let sample = self.sample.as_deref().ok_or("Missing sample")?;
-        let mut reader = VCFFileReader::withRequirement(vcf, false).map_err(vcf_error)?;
+        let mut reader = VCFFileReader::withRequirement(vcf, false)?;
         let mut indices = BTreeMap::new();
         for contig in reader.getFileHeader().getContigLines() {
             indices.insert(contig.getID().to_owned(), contig.getContigIndex());
         }
-        let mut sites = BTreeMap::new();
-        for row in reader.iterator().map_err(vcf_error)? {
-            let vc = row.map_err(vcf_error)?;
+        let minimum = self.gq.clone()?;
+        let mut sites = Vec::new();
+        for row in reader.iterator()? {
+            let vc = row?;
             if !vc.isSNP() || vc.isFiltered() {
                 continue;
             }
             let gt = vc
                 .getGenotype(sample)?
                 .ok_or_else(|| format!("Cannot find sample requested: {sample}"))?;
-            if gt.getGQ() < self.gq || !gt.isHet() {
+            if gt.getGQ() < minimum || !gt.isHet() {
                 continue;
             }
-            let &idx=indices.get(vc.getContig()).ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because the return value of "java.util.Map.get(Object)" is null"#)?;
+            let &idx=indices.get(vc.getContig()).ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "java.lang.Integer.intValue()" because the return value of "java.util.Map.get(Object)" is null"#))?;
             let interval = QueryInterval::new(idx, vc.getStart(), vc.getEnd())?;
-            sites.insert(
-                (idx, interval.start, interval.end),
-                Site {
-                    interval,
-                    alleles: gt.getAlleles().to_vec(),
-                },
-            );
+            sites.push(Site {
+                interval,
+                alleles: Some(gt.getAlleles().to_vec()),
+            });
         }
-        reader.close().map_err(vcf_error)?;
-        Ok(sites.into_values().collect())
+        reader.close()?;
+        Ok(Site::in_order(sites))
     }
     pub fn doWork(&mut self) -> NativeResult<i32> {
-        IOUtil::assertFileIsReadable(self.vcf).map_err(|e| format!("{}: {e}", e.className()))?;
-        IOUtil::assertFileIsReadable(self.input).map_err(|e| format!("{}: {e}", e.className()))?;
+        let log = lifecycle::log(CLASS);
+        IOUtil::assertFileIsReadable(self.vcf)?;
+        IOUtil::assertFileIsReadable(self.input)?;
         let mut reader = self.io.reader(self.input)?;
         SamReaderFactory::makeDefault()
             .enable([SamReaderFactoryOption::CACHE_FILE_BASED_INDEXES])
             .reapplyOptions(&mut reader)?;
         if !reader.hasIndex() {
-            return Err("picard.PicardException: INPUT file must have an index.".into());
+            return Err(exceptions::error(
+                "picard.PicardException",
+                "INPUT file must have an index.",
+            )
+            .into());
         }
-        IOUtil::assertFileIsWritable(self.output).map_err(|e| format!("{}: {e}", e.className()))?;
+        IOUtil::assertFileIsWritable(self.output)?;
         if let Some(p) = self.matrix {
-            IOUtil::assertFileIsWritable(p).map_err(|e| format!("{}: {e}", e.className()))?;
+            IOUtil::assertFileIsWritable(p)?;
         }
-        let v = VCFFileReader::withRequirement(self.vcf, false).map_err(vcf_error)?;
+        let v = VCFFileReader::withRequirement(self.vcf, false)?;
         let header = reader.getSharedFileHeader().ok_or("missing SAM header")?;
         let vh = v.getFileHeader();
         let dict = vh.getSequenceDictionary()?;
-        if let Err(e) = SequenceUtil::assertSequenceDictionariesEqual(
-            header.getSequenceDictionary(),
+        SequenceDictionaryUtils::assertSequenceDictionariesEqual(
+            Some(header.getSequenceDictionary()),
+            &absolute_path(self.input.as_ref()).to_string_lossy(),
             dict.as_ref(),
-        ) {
-            let a = std::path::absolute(self.input)?;
-            let b = std::path::absolute(self.vcf)?;
-            return Err(format!("picard.PicardException: Sequence dictionary for ({}) does not match sequence dictionary for ({})\nCaused by: {}: {}",a.display(),b.display(),e.className(),e.getMessage()).into());
-        }
+            &absolute_path(self.vcf.as_ref()).to_string_lossy(),
+        )?;
         let samples = vh.getSampleNamesInOrder().unwrap_or_default();
         if let Some(sample) = &self.sample {
             if !samples.contains(sample) {
-                return Err(format!("java.lang.IllegalArgumentException: When sample is not null, VCF must contain supplied sample. Cannot find sample {sample} in vcf.").into());
+                return Err(exceptions::error("java.lang.IllegalArgumentException", format!("When sample is not null, VCF must contain supplied sample. Cannot find sample {sample} in vcf.")).into());
             }
         } else {
             let [only] = samples else {
-                return Err(format!("java.lang.IllegalArgumentException: When sample is null, VCF must have exactly 1 sample. found {}",samples.len()).into());
+                return Err(exceptions::error(
+                    "java.lang.IllegalArgumentException",
+                    format!(
+                        "When sample is null, VCF must have exactly 1 sample. found {}",
+                        samples.len()
+                    ),
+                )
+                .into());
             };
             self.sample = Some(only.clone());
+            log.info(["No SAMPLE given, using sample from VCF: ", only]);
         }
         let sites = self.getQueryIntervalsMap(self.vcf)?;
+        log.info([format!("Found {} heterozygous sites in VCF.", sites.len())]);
+        log.info(["Querying BAM for sites."]);
         let mut intervals: Vec<_> = sites.iter().map(|s| s.interval).collect();
-        let intervals = QueryInterval::optimizeIntervals(&mut intervals);
+        let intervals = QueryInterval::optimizeIntervals(&mut intervals)
+            .map_err(exceptions::illegal_argument)?;
         let mut collector = Collector {
             options: self,
             report: Metrics::default(),
@@ -358,15 +424,25 @@ impl CollectIndependentReplicateMetrics<'_> {
             locus: Counts::default(),
             usable: true,
             new_locus: false,
-            count: 0,
+            log,
+            third_alleles: 0,
+            offender: None,
         };
-        with_query(&mut reader, &intervals, |it| collector.collect(header, it))
-            .map_err(|e| format!("{}: {e}", e.className()))??;
+        with_query(&mut reader, &intervals, |it| collector.collect(header, it))??;
         if collector.usable && collector.new_locus {
             collector.report.counts.merge(&collector.locus);
+            let sites = collector.report.counts.sites;
+            collector
+                .log
+                .debugLazy(|| format!("Merged final metric. nSites:{sites}"));
         } else {
-            collector.report.counts.third = collector.report.counts.third.wrapping_add(1);
+            let third = collector.report.counts.third.wrapping_add(1);
+            collector.report.counts.third = third;
+            collector.log.debugLazy(|| {
+                format!("didn't merge last metric, due to 3rd allele: nThreeAllelesSites ={third}")
+            });
         }
+        collector.log.info(["Iteration done. Emitting metrics."]);
         collector.report.write(self)?;
         Ok(0)
     }
@@ -380,9 +456,14 @@ struct Collector<'a, 'b> {
     locus: Counts,
     usable: bool,
     new_locus: bool,
-    count: i64,
+    log: Log,
+    /// How many loci had a third allele.
+    third_alleles: i32,
+    /// The last third allele, and the name of its read.
+    offender: Option<(Allele, Option<String>)>,
 }
 impl Collector<'_, '_> {
+    // Equivalence: EQP-SORT-USERS
     // Keep the configured spill limit and temporary directory local to the command.
     fn collect(
         &mut self,
@@ -390,49 +471,24 @@ impl Collector<'_, '_> {
         mut it: SamReadIterator<'_>,
     ) -> NativeResult<()> {
         let cmp = Arc::new(SAMRecordDuplicateComparator::withHeader(&header));
-        let failed = OnceCell::<SAMRecordError>::new();
-        let compare = |a: &SAMRecord, b: &SAMRecord| {
-            if failed.get().is_some() {
-                return 0;
-            }
-            cmp.compare(a, b).unwrap_or_else(|e| {
-                let _ = failed.set(e);
-                0
-            })
-        };
+        let failed = Arc::new(OnceLock::<SAMRecordError>::new());
         let check = || -> NativeResult<()> {
             if let Some(err) = failed.get() {
-                return Err(format!(
-                    "{}: {}",
-                    err.className(),
-                    err.getMessageOrNull().unwrap_or_default()
-                )
-                .into());
+                return Err(exceptions::record_error(err.clone()).into());
             }
             Ok(())
         };
         let io = &self.options.io;
         let dir = io.tmp.clone().unwrap_or_else(std::env::temp_dir);
-        let mut sort = SortingCollection::newInstanceFromPaths(
-            BAMRecordCodec::new(header.clone()),
-            compare,
-            io.max_records.unwrap_or(500_000),
-            [dir],
-        )?;
+        let minimum = self.options.mq.clone()?;
         // PeekableIterator and FilteringSamIterator each read one record ahead.
-        let mut lookahead = it
-            .next()
-            .transpose()
-            .map_err(|e| format!("{}: {e}", e.className()))?;
+        let mut lookahead = it.next().transpose()?;
         let mut accepted = || -> NativeResult<Option<SAMRecord>> {
             while let Some(r) = lookahead.take() {
-                lookahead = it
-                    .next()
-                    .transpose()
-                    .map_err(|e| format!("{}: {e}", e.className()))?;
+                lookahead = it.next().transpose()?;
                 if !r.getReadUnmappedFlag()
                     && !r.isSecondaryOrSupplementary()
-                    && r.getMappingQuality() >= self.options.mq
+                    && r.getMappingQuality() >= minimum
                     && (!self.options.paired
                         || (r.getReadPairedFlag() && !r.getMateUnmappedFlag()?))
                 {
@@ -442,20 +498,39 @@ impl Collector<'_, '_> {
             Ok(None)
         };
         let mut next = accepted()?;
+        self.log.info(["Queried BAM, getting duplicate sets."]);
+        // These messages and the sorting are those of `DuplicateSetIterator`.
+        let mut progress = progress_logger(CLASS, 100_000, "Processed", "records");
+        self.log.info(["Duplicate set iterator initializing."]);
+        let comparator = cmp.clone();
+        let mut sort = SortingCollection::newFallible(
+            BAMRecordCodec::new(header.clone()),
+            move |a: &SAMRecord, b: &SAMRecord| comparator.compare(a, b),
+            failed.clone(),
+            io.max_records.unwrap_or(500_000),
+            [dir],
+        )?;
         while let Some(r) = next {
             next = accepted()?;
-            let result = sort.add(r);
-            check()?;
-            result?;
+            progress.addAndRecord(r, |r| -> NativeResult<()> {
+                let result = sort.add(r);
+                check()?;
+                Ok(result?)
+            })?;
         }
         it.close();
         let sorted = sort.iterator();
         check()?;
-        let sets = DuplicateSetIterator::withComparator(sorted?, header, true, Some(cmp.clone()))?;
+        let sorted = sorted?;
+        self.log.info(["Duplicate set iterator initialized."]);
+        let sets = DuplicateSetIterator::withComparator(sorted, header, true, Some(cmp.clone()))?;
         check()?;
+        self.log.info(["Starting iteration on reads"]);
+        let step = self.options.step;
+        let mut progress = progress_logger_from_option(CLASS, step, "examined", "duplicate sets");
         for set in sets {
             check()?;
-            if !self.accept(set?)? {
+            if !self.accept(set?, &mut progress)? {
                 break;
             }
         }
@@ -471,6 +546,19 @@ impl Collector<'_, '_> {
         {
             if !self.usable {
                 self.report.counts.third = self.report.counts.third.wrapping_add(1);
+                self.third_alleles = self.third_alleles.wrapping_add(1);
+                if self.third_alleles < 100
+                    && let (Some(site), Some((allele, read))) = (&self.current, &self.offender)
+                {
+                    self.log.debugLazy(|| {
+                        format!(
+                            "Skipping a locus due to third allele: {allele} but expected {} queryInterval {} offending read name is : {}",
+                            list(site.alleles.as_deref()),
+                            site.interval,
+                            read.as_deref().unwrap_or("null")
+                        )
+                    });
+                }
             }
             self.current = None;
         }
@@ -481,9 +569,14 @@ impl Collector<'_, '_> {
         {
             if self.locus.reference == 0 || self.locus.alternate == 0 {
                 self.usable = false;
+                self.log
+                    .debug(["will not use this locus due to lack of evidence of het site."]);
             }
             if self.usable && self.new_locus {
                 self.report.counts.merge(&self.locus);
+                let sites = self.report.counts.sites;
+                self.log
+                    .debugLazy(|| format!("merging metric. total nSites so far: {sites}"));
                 let alt = self.locus.alternate;
                 let balance = (100. * (alt as f64 + 0.5)
                     / alt.wrapping_add(self.locus.reference).wrapping_add(1) as f64)
@@ -501,13 +594,15 @@ impl Collector<'_, '_> {
         self.new_locus = true;
     }
 
-    fn accept(&mut self, mut set: DuplicateSet) -> NativeResult<bool> {
+    fn accept(
+        &mut self,
+        mut set: DuplicateSet,
+        progress: &mut Result<ProgressLogger, JavaException>,
+    ) -> NativeResult<bool> {
         let rep = set.getRepresentative().ok_or("empty duplicate set")?;
         let span = CollectIndependentReplicateMetrics::queryIntervalFromSamRecord(rep)?;
-        self.count = self.count.wrapping_add(1);
-        if self.options.step == 0 {
-            return Err("java.lang.ArithmeticException: / by zero".into());
-        }
+        let progress = progress.as_mut().map_err(|e| e.clone())?;
+        progress.record(rep)?;
         self.advance(&span);
         let Some(site) = &self.current else {
             return Ok(false);
@@ -524,24 +619,40 @@ impl Collector<'_, '_> {
             4.. => m.big = m.big.wrapping_add(size),
             _ => {}
         }
+        self.log.debugLazy(|| format!("set size is: {size}"));
+        self.log
+            .debugLazy(|| format!("alleles in VC: {}", list(site.alleles.as_deref())));
         let reads = set.getRecords()?;
         let (mut reference, mut alt, mut other) = (0i32, 0i32, 0i32);
         for r in reads {
             let pos = r.getReadPositionAtReferencePosition(site.interval.start)?;
             if pos == 0 {
+                self.log.debug(["got offset -1, getting new set"]);
                 return Ok(true);
             }
             let offset = (pos - 1) as usize;
-            let qual = r.getBaseQualities().unwrap_or_default();
-            let bases = r.getReadBases().unwrap_or_default();
+            let qual = r.tryGetBaseQualities()?.unwrap_or_default();
+            let bases = r.tryGetReadBases()?.unwrap_or_default();
             let at = |values: &[u8]| {
-                values.get(offset).copied().ok_or_else(||format!("java.lang.ArrayIndexOutOfBoundsException: Index {offset} out of bounds for length {}",values.len()))
+                values.get(offset).copied().ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.ArrayIndexOutOfBoundsException",
+                        format!("Index {offset} out of bounds for length {}", values.len()),
+                    )
+                })
             };
-            if i32::from(at(qual)? as i8) <= self.options.bq {
+            if i32::from(at(qual)? as i8) <= self.options.bq.clone()? {
+                self.log.debug(["got low read quality, getting new set"]);
                 return Ok(true);
             }
             let allele = Allele::createAlternateByte(at(bases)?)?;
-            let [a, b, ..] = site.alleles.as_slice() else {
+            let alleles = site.alleles.as_deref().ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    r#"Cannot invoke "java.util.List.get(int)" because "allelesInVc" is null"#,
+                )
+            })?;
+            let [a, b, ..] = alleles else {
                 return Err("heterozygote without two alleles".into());
             };
             if a.basesMatchAllele(&allele) {
@@ -551,6 +662,7 @@ impl Collector<'_, '_> {
             } else {
                 other = other.wrapping_add(1);
                 self.usable = false;
+                self.offender = Some((allele, r.tryGetReadName()?.map(str::to_owned)));
             }
         }
         m.reference = m.reference.wrapping_add(reference);
@@ -559,6 +671,8 @@ impl Collector<'_, '_> {
             return Ok(true);
         }
         let class = CollectIndependentReplicateMetrics::classifySet(reference, alt, other)?;
+        self.log
+            .debugLazy(|| format!("Classification of set is: {}", class.name()));
         match size {
             2 => self.double(reads, class)?,
             3 => match class {
@@ -569,7 +683,8 @@ impl Collector<'_, '_> {
             },
             _ => return Ok(true),
         }
-        Ok(self.options.stop <= 0 || self.count <= i64::from(self.options.stop))
+        let stop = self.options.stop.clone()?;
+        Ok(stop <= 0 || progress.getCount() <= i64::from(stop))
     }
 
     fn double(&mut self, reads: &[SAMRecord], class: SetClassification) -> NativeResult<()> {
@@ -577,21 +692,19 @@ impl Collector<'_, '_> {
         let mut good = true;
         for r in reads {
             let q = r
-                .getStringAttribute(self.options.quality)
-                .map_err(|e| format!("{}: {e}", e.className()))?
+                .getStringAttribute(self.options.quality.clone()?)?
                 .unwrap_or_default();
-            if SAMUtils::fastqToPhred(q)
-                .map_err(|e| format!("{}: {e}", e.className()))?
-                .is_some_and(|scores| {
-                    scores
-                        .iter()
-                        .any(|&s| i32::from(s) < self.options.barcode_bq)
-                })
-            {
+            let scores = SAMUtils::fastqToPhred(q)?.unwrap_or_default();
+            if scores.is_empty() {
+                continue;
+            }
+            let minimum = self.options.barcode_bq.clone()?;
+            if scores.iter().any(|&s| i32::from(s) < minimum) {
                 good = false;
                 break;
             }
         }
+        self.log.debugLazy(|| format!("using barcodes?{good}"));
         if good {
             m.good = m.good.wrapping_add(1);
         } else {
@@ -600,22 +713,28 @@ impl Collector<'_, '_> {
         let mut tags = Vec::new();
         for r in reads {
             tags.push(
-                r.getStringAttribute(self.options.tag)
-                    .map_err(|e| format!("{}: {e}", e.className()))?
+                r.getStringAttribute(self.options.tag.clone()?)?
                     .unwrap_or_default(),
             );
         }
+        self.log
+            .debugLazy(|| format!("found UMIs:{}", list(Some(&tags))));
         let (a, b) = (tags[0], tags[1]);
         let mut orientation = [false; 2];
         for (i, r) in reads.iter().enumerate() {
             orientation[i] = !r.getReadPairedFlag() || r.getFirstOfPairFlag()?;
         }
+        let contra = orientation[0] != orientation[1];
+        self.log
+            .debugLazy(|| format!("reads have multiple orientation?{contra}"));
         let distance = CollectIndependentReplicateMetrics::calculateEditDistance(a, b)?;
+        self.log
+            .debugLazy(|| format!("Edit distance between umi: {distance}"));
         if good && distance != 0 {
-            if orientation[0] == orientation[1] {
-                m.co = m.co.wrapping_add(1);
-            } else {
+            if contra {
                 m.contra = m.contra.wrapping_add(1);
+            } else {
+                m.co = m.co.wrapping_add(1);
             }
         }
         match class {

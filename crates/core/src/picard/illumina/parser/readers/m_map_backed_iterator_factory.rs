@@ -1,10 +1,13 @@
 //! Port of `picard/illumina/parser/readers/MMapBackedIteratorFactory.java` (owner: T33A).
 // Copyright (c) 2012 The Broad Institute. See licenses/picard-LICENSE.txt.
 
-use super::locs_file_reader::exception;
+use crate::helpers::exceptions::{error, picard_error, without_message};
+use crate::helpers::hts_fingerprint::path_uri;
+use crate::helpers::paths::absolute_path;
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::cell::RefCell;
-use std::fmt::{Debug, Write};
+use std::fmt::Debug;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::ops::{Deref, DerefMut};
@@ -47,13 +50,13 @@ impl DerefMut for ByteBuffer {
 
 fn check_position(position: i32, limit: i32) -> JResult<()> {
     if position > limit {
-        return Err(exception(
+        return Err(error(
             "java.lang.IllegalArgumentException",
             format!("newPosition > limit: ({position} > {limit})"),
         ));
     }
     if position < 0 {
-        return Err(exception(
+        return Err(error(
             "java.lang.IllegalArgumentException",
             format!("newPosition < 0: ({position} < 0)"),
         ));
@@ -81,24 +84,12 @@ impl ByteBuffer {
         &mut self.bytes
     }
 
-    pub fn capacity(&self) -> i32 {
-        self.bytes.len() as i32
-    }
-
     pub fn remaining(&self) -> i32 {
         self.limit - self.position
     }
 
-    pub fn has_remaining(&self) -> bool {
-        self.position < self.limit
-    }
-
     pub fn order(&self) -> ByteOrder {
         self.order
-    }
-
-    pub fn set_order(&mut self, order: ByteOrder) {
-        self.order = order;
     }
 
     pub fn position(&self) -> i32 {
@@ -118,37 +109,6 @@ impl ByteBuffer {
         self.limit
     }
 
-    pub fn set_limit(&mut self, limit: i32) -> JResult<()> {
-        if limit > self.capacity() {
-            return Err(exception(
-                "java.lang.IllegalArgumentException",
-                format!("newLimit > capacity: ({limit} > {})", self.capacity()),
-            ));
-        }
-        if limit < 0 {
-            return Err(exception(
-                "java.lang.IllegalArgumentException",
-                format!("newLimit < 0: ({limit} < 0)"),
-            ));
-        }
-        self.limit = limit;
-        if self.position > limit {
-            self.set_position(limit)?;
-        }
-        Ok(())
-    }
-
-    pub fn mark(&mut self) {
-        self.mark = Some(self.position);
-    }
-
-    pub fn reset(&mut self) -> JResult<()> {
-        self.position = self
-            .mark
-            .ok_or_else(|| no_message("java.nio.InvalidMarkException"))?;
-        Ok(())
-    }
-
     pub fn rewind(&mut self) {
         self.position = 0;
         self.mark = None;
@@ -159,14 +119,9 @@ impl ByteBuffer {
         self.rewind();
     }
 
-    pub fn clear(&mut self) {
-        self.limit = self.capacity();
-        self.rewind();
-    }
-
     fn checked_index(&self, index: i32, width: i32) -> JResult<usize> {
         if index < 0 || index > self.limit - width {
-            return Err(no_message("java.lang.IndexOutOfBoundsException"));
+            return Err(without_message("java.lang.IndexOutOfBoundsException"));
         }
         Ok(index as usize)
     }
@@ -184,7 +139,7 @@ impl ByteBuffer {
     }
     fn read_next<const N: usize>(&mut self) -> JResult<[u8; N]> {
         if self.remaining() < N as i32 {
-            return Err(no_message("java.nio.BufferUnderflowException"));
+            return Err(without_message("java.nio.BufferUnderflowException"));
         }
         let value = self.read_at(self.position)?;
         self.position += N as i32;
@@ -200,7 +155,7 @@ impl ByteBuffer {
     }
     fn write_next<const N: usize>(&mut self, bytes: [u8; N]) -> JResult<()> {
         if self.remaining() < N as i32 {
-            return Err(no_message("java.nio.BufferOverflowException"));
+            return Err(without_message("java.nio.BufferOverflowException"));
         }
         self.write_at(self.position, bytes)?;
         self.position += N as i32;
@@ -210,166 +165,70 @@ impl ByteBuffer {
     pub fn get(&mut self) -> JResult<i8> {
         Ok(i8::from_le_bytes(self.read_next()?))
     }
-    pub fn get_at(&self, index: i32) -> JResult<i8> {
-        Ok(i8::from_le_bytes(self.read_at(index)?))
-    }
     pub fn put(&mut self, value: i8) -> JResult<()> {
         self.write_next(value.to_le_bytes())
-    }
-    pub fn put_at(&mut self, index: i32, value: i8) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
     }
 
     pub fn get_short(&mut self) -> JResult<i16> {
         Ok(i16::from_le_bytes(self.read_next()?))
     }
-    pub fn get_short_at(&self, index: i32) -> JResult<i16> {
-        Ok(i16::from_le_bytes(self.read_at(index)?))
-    }
     pub fn put_short(&mut self, value: i16) -> JResult<()> {
         self.write_next(value.to_le_bytes())
-    }
-    pub fn put_short_at(&mut self, index: i32, value: i16) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
-    }
-
-    pub fn get_char(&mut self) -> JResult<u16> {
-        Ok(u16::from_le_bytes(self.read_next()?))
-    }
-    pub fn get_char_at(&self, index: i32) -> JResult<u16> {
-        Ok(u16::from_le_bytes(self.read_at(index)?))
-    }
-    pub fn put_char(&mut self, value: u16) -> JResult<()> {
-        self.write_next(value.to_le_bytes())
-    }
-    pub fn put_char_at(&mut self, index: i32, value: u16) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
     }
 
     pub fn get_int(&mut self) -> JResult<i32> {
         Ok(i32::from_le_bytes(self.read_next()?))
     }
-    pub fn get_int_at(&self, index: i32) -> JResult<i32> {
-        Ok(i32::from_le_bytes(self.read_at(index)?))
-    }
     pub fn put_int(&mut self, value: i32) -> JResult<()> {
         self.write_next(value.to_le_bytes())
-    }
-    pub fn put_int_at(&mut self, index: i32, value: i32) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
     }
 
     pub fn get_long(&mut self) -> JResult<i64> {
         Ok(i64::from_le_bytes(self.read_next()?))
     }
-    pub fn get_long_at(&self, index: i32) -> JResult<i64> {
-        Ok(i64::from_le_bytes(self.read_at(index)?))
-    }
     pub fn put_long(&mut self, value: i64) -> JResult<()> {
         self.write_next(value.to_le_bytes())
-    }
-    pub fn put_long_at(&mut self, index: i32, value: i64) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
     }
 
     pub fn get_float(&mut self) -> JResult<f32> {
         Ok(f32::from_le_bytes(self.read_next()?))
     }
-    pub fn get_float_at(&self, index: i32) -> JResult<f32> {
-        Ok(f32::from_le_bytes(self.read_at(index)?))
-    }
     pub fn put_float(&mut self, value: f32) -> JResult<()> {
         self.write_next(value.to_le_bytes())
     }
-    pub fn put_float_at(&mut self, index: i32, value: f32) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
-    }
-
-    pub fn get_double(&mut self) -> JResult<f64> {
-        Ok(f64::from_le_bytes(self.read_next()?))
-    }
-    pub fn get_double_at(&self, index: i32) -> JResult<f64> {
-        Ok(f64::from_le_bytes(self.read_at(index)?))
-    }
-    pub fn put_double(&mut self, value: f64) -> JResult<()> {
-        self.write_next(value.to_le_bytes())
-    }
-    pub fn put_double_at(&mut self, index: i32, value: f64) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
-    }
-}
-
-pub(crate) fn absolute_path(file: &Path) -> PathBuf {
-    super::locs_file_reader::absolute_path(file)
 }
 
 pub(crate) fn require_file(file: Option<&Path>) -> JResult<&Path> {
     file.ok_or_else(|| {
-        exception(
+        error(
             "java.lang.IllegalArgumentException",
             "Cannot check readability of null file.",
         )
     })
 }
 
-/// Match java.io.File's Unix separator handling without resolving symlinks or dot segments.
-pub(crate) fn file_path(file: &Path) -> PathBuf {
-    let Some(name) = file.to_str() else {
-        return file.to_owned();
-    };
-    if !name.ends_with('/') && !name.contains("//") {
-        return file.to_owned();
-    }
-    let mut path = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch != '/' || !path.ends_with('/') {
-            path.push(ch);
-        }
-    }
-    if path.len() > 1 && path.ends_with('/') {
-        path.pop();
-    }
-    PathBuf::from(path)
-}
-
-fn readability_error(file: &Path, reason: &str, directory: bool) -> JavaException {
-    let mut uri = String::from("file://");
-    for &byte in absolute_path(file).as_os_str().as_encoded_bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'();/:@&=+$,".contains(&byte) {
-            uri.push(char::from(byte));
-        } else {
-            write!(uri, "%{byte:02X}").unwrap();
-        }
-    }
-    if directory && !uri.ends_with('/') {
-        uri.push('/');
-    }
-    exception("htsjdk.samtools.SAMException", format!("{reason}: {uri}"))
+/// The error of `IOUtil.assertFileIsReadable`, which names the URI of the file.
+pub(super) fn readability_error(file: &Path, reason: &str) -> JavaException {
+    let uri = path_uri(file).unwrap_or_else(|_| file.display().to_string());
+    error("htsjdk.samtools.SAMException", format!("{reason}: {uri}"))
 }
 
 fn io_error(file: &Path) -> JavaException {
-    exception(
+    error(
         "picard.PicardException",
         format!("IOException opening cluster binary file {}", file.display()),
     )
 }
 
-fn no_message(class: &'static str) -> JavaException {
-    JavaException {
-        class,
-        message: None,
-    }
-}
-
 fn array_length(size: i32) -> JResult<usize> {
     if size >= i32::MAX - 1 {
-        return Err(exception(
+        return Err(error(
             "java.lang.OutOfMemoryError",
             "Requested array size exceeds VM limit",
         ));
     }
     usize::try_from(size)
-        .map_err(|_| exception("java.lang.NegativeArraySizeException", size.to_string()))
+        .map_err(|_| error("java.lang.NegativeArraySizeException", size.to_string()))
 }
 
 /// Java maps the whole file, exposing a fixed int-sized limit. Use bounded
@@ -388,11 +247,11 @@ impl FileBuffer {
 
     fn read_exact(&mut self, bytes: &mut [u8]) -> JResult<()> {
         if bytes.len() > self.remaining() as usize {
-            return Err(no_message("java.nio.BufferUnderflowException"));
+            return Err(without_message("java.nio.BufferUnderflowException"));
         }
         self.input
             .read_exact(bytes)
-            .map_err(|_| no_message("java.nio.BufferUnderflowException"))?;
+            .map_err(|_| without_message("java.nio.BufferUnderflowException"))?;
         self.position += bytes.len() as i32;
         Ok(())
     }
@@ -407,12 +266,12 @@ impl FileBuffer {
         // Check the available bytes before materializing a caller-specified
         // width. A short final record leaves both position and data unchanged.
         if length > self.remaining() as usize {
-            return Err(no_message("java.nio.BufferUnderflowException"));
+            return Err(without_message("java.nio.BufferUnderflowException"));
         }
         if output.len() != length {
             output
                 .try_reserve_exact(length.saturating_sub(output.len()))
-                .map_err(|_| exception("java.lang.OutOfMemoryError", "Java heap space"))?;
+                .map_err(|_| error("java.lang.OutOfMemoryError", "Java heap space"))?;
             output.resize(length, 0);
         }
         self.read_exact(output)
@@ -464,7 +323,7 @@ impl MMapBackedIteratorFactory {
     }
 
     fn open(header_size: i32, file: &Path) -> JResult<(Vec<u8>, PathBuf, FileBuffer)> {
-        let file = file_path(file);
+        let file = IOUtil::filePath(file);
         let input = Self::check_factory_vars(header_size, Some(&file))?;
         let mut buffer = Self::get_buffer(&file, input)?;
         let header = Self::get_header(&mut buffer, header_size)?;
@@ -480,18 +339,17 @@ impl MMapBackedIteratorFactory {
         };
         let metadata = path
             .metadata()
-            .map_err(|_| readability_error(file, "Cannot read non-existent file", false))?;
+            .map_err(|_| readability_error(file, "Cannot read non-existent file"))?;
         if metadata.is_dir() {
             return Err(readability_error(
                 file,
                 "Cannot read file because it is a directory",
-                true,
             ));
         }
         let open_file = || {
             File::open(file).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::PermissionDenied {
-                    readability_error(file, "File exists but is not readable", false)
+                    readability_error(file, "File exists but is not readable")
                 } else {
                     io_error(file)
                 }
@@ -501,7 +359,7 @@ impl MMapBackedIteratorFactory {
         // pass the length check before opening it could block waiting for data.
         let input = metadata.is_file().then(open_file).transpose()?;
         if header_size < 0 {
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!(
                     "Header size cannot be negative.  HeaderSize({header_size}) for file {}",
@@ -510,7 +368,7 @@ impl MMapBackedIteratorFactory {
             ));
         }
         if header_size as u64 > metadata.len() {
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!(
                     "Header size({header_size}) is greater than file size({}) for file {}",
@@ -528,7 +386,7 @@ impl MMapBackedIteratorFactory {
     fn get_buffer(file: &Path, input: File) -> JResult<FileBuffer> {
         let length = input.metadata().map_err(|_| io_error(file))?.len();
         let limit = i32::try_from(length).map_err(|_| {
-            exception(
+            error(
                 "java.lang.IllegalArgumentException",
                 "Size exceeds Integer.MAX_VALUE",
             )
@@ -587,7 +445,7 @@ impl<T> MMapBackedIterator<T> {
         self.buffer
             .input
             .seek_relative(i64::from(position) - i64::from(self.buffer.position))
-            .map_err(|error| exception("picard.PicardException", error.to_string()))?;
+            .map_err(|e| picard_error(e.to_string()))?;
         self.buffer.position = position;
         Ok(())
     }
@@ -748,7 +606,7 @@ impl<T> BinaryFileIterator<T> {
     pub fn assert_total_elements_equal(&self, expected: i64) -> JResult<()> {
         let count = self.get_elements_in_file()?;
         if count != expected {
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!(
                     "Expected {expected} elements in file but found {count} elements! File({})",
@@ -758,7 +616,7 @@ impl<T> BinaryFileIterator<T> {
         }
         if self.get_extra_bytes()? != 0 {
             let bytes = self.header.len() as i64 + expected * i64::from(self.element_size);
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!(
                     "Malformed file, expected {bytes} bytes in file, found {} bytes for file({})",
@@ -782,7 +640,7 @@ impl<T> BinaryFileIterator<T> {
 
     pub fn get_elements_in_file(&self) -> JResult<i64> {
         if self.element_size == 0 {
-            return Err(exception("java.lang.ArithmeticException", "/ by zero"));
+            return Err(error("java.lang.ArithmeticException", "/ by zero"));
         }
         Ok((self.file_size - self.header.len() as i64) / i64::from(self.element_size))
     }
@@ -795,13 +653,13 @@ impl<T> BinaryFileIterator<T> {
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> JResult<T> {
         if !self.has_next() {
-            return Err(no_message("java.util.NoSuchElementException"));
+            return Err(without_message("java.util.NoSuchElementException"));
         }
         self.get_element()
     }
 
     pub fn remove(&self) -> JResult<()> {
-        Err(no_message("java.lang.UnsupportedOperationException"))
+        Err(without_message("java.lang.UnsupportedOperationException"))
     }
 
     pub fn iterator(&mut self) -> &mut Self {

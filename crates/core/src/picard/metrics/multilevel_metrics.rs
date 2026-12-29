@@ -1,5 +1,6 @@
 //! Port of `picard/metrics/MultilevelMetrics.java` (owner: U-COLLECT).
 
+use crate::helpers::exceptions;
 use ruhtsjdk::htsjdk::samtools::{
     metrics::{MetricBase, MetricColumn, MetricSchema},
     util::{FormatType, FormatValue},
@@ -17,15 +18,13 @@ pub trait MetricBean: Default {
     fn set_field(&mut self, name: &str, value: &FormatValue) -> io::Result<()>;
 
     fn from_metric_base(row: &MetricBase) -> io::Result<Self> {
-        if row.getClassName() != Self::CLASS {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "Expected metric class {}, found {}",
-                    Self::CLASS,
-                    row.getClassName()
-                ),
-            ));
+        let (class, target) = (row.getClassName(), Self::CLASS);
+        if class != target {
+            let message = format!(
+                "class {class} cannot be cast to class {target} ({class} and {target} are in unnamed module of loader 'app')"
+            );
+            let error = exceptions::error("java.lang.ClassCastException", message);
+            return Err(io::Error::new(io::ErrorKind::InvalidData, error));
         }
         let mut result = Self::default();
         for field in row.fields() {
@@ -183,48 +182,25 @@ impl MetricBean for MultilevelMetrics {
     metric_fields!(SAMPLE, LIBRARY, READ_GROUP,);
 }
 
-/// Java uses the formatted fields for hashCode, equals and toString.
-/// Keep original bits for reflection, calculations and typed reads.
-pub fn metric_view(row: &MetricBase) -> std::borrow::Cow<'_, MetricBase> {
-    let mut view = std::borrow::Cow::Borrowed(row);
-    for (index, field) in row.fields().iter().enumerate() {
-        let value = match field.value {
-            FormatValue::Double(v) => v,
-            FormatValue::Float(v) => f64::from(v),
-            _ => continue,
-        };
-        if let Some(text) = rupicard_htsjdk::format_util::override_double(value) {
-            view.to_mut().fieldsMut()[index].value = FormatValue::String(text);
-        }
-    }
-    view
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::picard::{
+        analysis::insert_size_metrics::InsertSizeMetrics,
+        fingerprint::crosscheck_metric::CrosscheckMetric,
+    };
 
-/// Serialize a table into a UTF-8 memory sink using Picard's six-place
-/// number format and the Java Writer's partial-output behavior.
-pub fn write_metrics(
-    file: &ruhtsjdk::htsjdk::samtools::metrics::MetricsFile<i32>,
-    bytes: &mut Vec<u8>,
-) -> io::Result<()> {
-    use ruhtsjdk::htsjdk::samtools::metrics::MetricsFile;
-    let mut adjusted = None;
-    for (i, row) in file.getMetrics().iter().enumerate() {
-        let view = metric_view(row);
-        if matches!(view, std::borrow::Cow::Owned(_)) && adjusted.is_none() {
-            let mut copy = MetricsFile::<i32>::new();
-            for h in file.getHeaders() {
-                copy.addHeader(h.clone());
-            }
-            for h in file.getAllHistograms() {
-                copy.addHistogram(h.clone());
-            }
-            copy.addAllMetrics(file.getMetrics()[..i].iter().cloned());
-            adjusted = Some(copy);
-        }
-        if let Some(copy) = &mut adjusted {
-            copy.addMetric(view.into_owned());
-        }
+    #[test]
+    fn a_metric_of_another_class_cannot_be_cast() {
+        let row = InsertSizeMetrics::default().to_metric_base();
+        assert!(InsertSizeMetrics::from_metric_base(&row).is_ok());
+        let error = CrosscheckMetric::from_metric_base(&row).err().unwrap();
+        let (own, other) = (InsertSizeMetrics::CLASS, CrosscheckMetric::CLASS);
+        assert_eq!(
+            exceptions::of(&error).toString().to_string(),
+            format!(
+                "java.lang.ClassCastException: class {own} cannot be cast to class {other} ({own} and {other} are in unnamed module of loader 'app')"
+            )
+        );
     }
-    let writer = adjusted.as_ref().unwrap_or(file);
-    rupicard_htsjdk::metrics_file::write_table(bytes, |output| writer.write(output))
 }

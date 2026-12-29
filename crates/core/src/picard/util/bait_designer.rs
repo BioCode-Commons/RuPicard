@@ -1,533 +1,967 @@
 //! Port of `picard/util/BaitDesigner.java` (owner: T06).
-use crate::helpers::{
-    hts_intervals::{io_exception, log, unmapped, write_intervals},
-    hts_records::{self as hts, field, file},
-    hts_records2::{flag, sam_error},
-};
-use crate::picard::{
-    cmdline::command_line_program::{Clp, Program},
-    picard_exception::picard_exception_from,
-};
+use super::sequence_dictionary_utils::SequenceDictionaryUtils;
+use crate::helpers::{exceptions, strings::encoded};
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
-    reference::ReferenceSequenceFileWalker,
-    util::{Interval, IntervalList, OverlapDetector, SequenceUtil},
+    reference::{ReferenceSequence, ReferenceSequenceFileWalker},
+    util::{
+        CoordMath, IOUtil, IOUtilOutput, Interval, IntervalList, OverlapDetector, SequenceUtil,
+        StringUtil,
+    },
 };
-use rupicard_boundary::{
-    channel::{Channel, Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
-use rupicard_spi::{
-    arguments::{self, Target},
-    bytes,
-    functions::integer_text,
-    runtime::{self, Level},
+use rupicard_jdk::java::lang::throwable::JavaException;
+use rupicard_jdk::java::{
+    io::file::{absolute, file_name},
+    lang::{double, j_str::JStr, math::round_f64},
 };
 use std::{
-    fs::File,
+    fmt,
     io::{BufWriter, Write},
+    path::Path,
 };
 
 const CLASS: &str = "picard.util.BaitDesigner";
-#[derive(Default)]
-pub struct BaitDesigner;
-struct Design {
-    size: i32,
-    offset: i32,
-    min: i32,
-    repeat: i32,
-    pool: i32,
-    merge: bool,
-    strand: bool,
-    simple: bool,
-    fill: bool,
-    agilent: bool,
-    name: String,
-    base: String,
-    left: String,
-    right: String,
+fn out_of_memory() -> JavaException {
+    exceptions::error("java.lang.OutOfMemoryError", "Java heap space")
 }
+fn null_strategy() -> JavaException {
+    exceptions::error(
+        "java.lang.NullPointerException",
+        r#"Cannot invoke "picard.util.BaitDesigner$DesignStrategy.design(picard.util.BaitDesigner, htsjdk.samtools.util.Interval, htsjdk.samtools.reference.ReferenceSequence)" because "this.DESIGN_STRATEGY" is null"#,
+    )
+}
+
+/// `new File(parent, child)`. The child stays below its parent even when it starts with a separator.
+fn child_file(parent: &str, child: &str) -> String {
+    file_name(&format!("{parent}/{child}"))
+}
+
+/// `NumberFormat.getIntegerInstance().format(int)` for the US and root locales.
+fn format_integer(value: i32) -> String {
+    let digits = value.unsigned_abs().to_string();
+    let mut text = String::from(if value < 0 { "-" } else { "" });
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// Subclass of Interval for representing baits, that caches the bait sequence.
 struct Bait {
     interval: Interval,
-    sequence: String,
+    bases: Vec<u8>,
 }
-struct Position {
-    start: i32,
-    index: i32,
-    count: i32,
-}
-fn masked(seq: &[u8]) -> i32 {
-    seq.iter()
-        .filter(|&&b| !matches!(b, b'A' | b'C' | b'G' | b'T'))
-        .count() as i32
-}
-fn output<T: Transport>(ch: &mut Channel<T>, file: &str) -> Result<BufWriter<File>, Fault> {
-    File::create(file)
-        .map(BufWriter::new)
-        .map_err(|_| bytes::failed_io_util_open(ch, &JavaString::of(file), true))
-}
-fn wrap<T: Transport>(ch: &mut Channel<T>, err: Fault, message: &str) -> Fault {
-    match err {
-        Fault::Thrown(t) => picard_exception_from(ch, &JavaString::of(message), &t),
-        other => other,
+#[allow(non_snake_case)]
+impl Bait {
+    fn new(sequence: Option<&str>, start: i32, end: i32, negative: bool, name: &str) -> Self {
+        Self {
+            interval: Interval::withStrandAndName(sequence, start, end, negative, Some(name)),
+            bases: Vec::new(),
+        }
     }
-}
-fn string<T: Transport>(clp: &mut Clp<'_, T>, key: &str) -> Result<String, Fault> {
-    match field(clp, CLASS, key)? {
-        Value::Str(s) => Ok(s.to_string_lossy()),
-        _ => Err(Fault::Internal(format!("missing {key}"))),
+
+    /// Cache the bases of this bait from the sequence it is on.
+    fn addBases(
+        &mut self,
+        reference: &ReferenceSequence,
+        use_strand_info: bool,
+    ) -> NativeResult<()> {
+        let length = self.interval.length();
+        let bases = reference.getBases();
+        let from = self.interval.getStart().wrapping_sub(1);
+        let until = i64::from(from) + i64::from(length);
+        if length < 0 {
+            return Err(exceptions::error(
+                "java.lang.NegativeArraySizeException",
+                length.to_string(),
+            )
+            .into());
+        }
+        if from < 0 {
+            return Err(exceptions::error(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                format!(
+                    "arraycopy: source index {from} out of bounds for byte[{}]",
+                    bases.len()
+                ),
+            )
+            .into());
+        }
+        if until > bases.len() as i64 {
+            return Err(exceptions::error(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                format!(
+                    "arraycopy: last source index {until} out of bounds for byte[{}]",
+                    bases.len()
+                ),
+            )
+            .into());
+        }
+        let mut tmp = bases[from as usize..until as usize].to_vec();
+        if use_strand_info && self.interval.isNegativeStrand() {
+            SequenceUtil::reverseComplementInPlace(&mut tmp);
+        }
+        self.setBases(tmp);
+        Ok(())
     }
-}
-fn number<T: Transport>(clp: &mut Clp<'_, T>, key: &str) -> Result<i32, Fault> {
-    match field(clp, CLASS, key)? {
-        Value::Int(i) => Ok(i),
-        _ => Err(Fault::Internal(format!("missing {key}"))),
+
+    fn getMaskedBaseCount(&self) -> NativeResult<i32> {
+        BaitDesigner::getMaskedBaseCount(&self.bases, 0, self.bases.len() as i32)
+    }
+
+    fn toString(&self) -> String {
+        format!(
+            "Bait{{name={}, bases={}}}",
+            self.interval.getName().unwrap_or("null"),
+            StringUtil::bytesToString(&self.bases)
+        )
+    }
+
+    fn setBases(&mut self, bases: Vec<u8>) {
+        self.bases = bases;
+    }
+
+    fn getBases(&self) -> &[u8] {
+        &self.bases
     }
 }
 
-impl Design {
-    fn targets(&self, padded: &IntervalList) -> Result<Vec<Interval>, Fault> {
-        // Picard discards the return value of uniqued(). Keep input order here.
-        let estimate = |start: i32, end: i32| {
-            self.min
-                .max((end - start + 1 - self.size) / self.offset + 1)
-        };
-        let mut targets: Vec<Interval> = Vec::new();
-        for next in padded.iterator() {
-            if self.merge
-                && let Some(prev) = targets.last_mut()
-                && prev.getContig() == next.getContig()
-                && estimate(prev.getStart(), prev.getEnd())
-                    + estimate(next.getStart(), next.getEnd())
-                    >= estimate(prev.getStart(), next.getEnd())
-            {
-                *prev = Interval::withStrandAndName(
-                    prev.getContig(),
-                    prev.getStart(),
-                    prev.getEnd().max(next.getEnd()),
-                    prev.isNegativeStrand(),
-                    prev.getName(),
-                );
-            } else {
-                targets.push(next.clone());
+/// Implementation that "constrains" baits to be within the target region when possible.
+struct CenteredConstrained;
+impl CenteredConstrained {
+    fn design(
+        designer: &BaitDesigner,
+        target: &Interval,
+        reference: &ReferenceSequence,
+    ) -> NativeResult<Vec<Bait>> {
+        let mut baits = Vec::new();
+        let bait_size = designer.BAIT_SIZE;
+        let bait_offset = designer.BAIT_OFFSET;
+
+        // Treat targets less than a bait length differently
+        if target.length() <= bait_size {
+            let midpoint = target.getStart().wrapping_add(target.length() / 2);
+            let bait_start = midpoint.wrapping_sub(bait_size / 2);
+            let mut bait = Bait::new(
+                target.getContig(),
+                bait_start,
+                CoordMath::getEnd(bait_start, bait_size),
+                target.isNegativeStrand(),
+                &designer.makeBaitName(target.getName(), 1, 1),
+            );
+            bait.addBases(reference, designer.DESIGN_ON_TARGET_STRAND)?;
+            baits.push(bait);
+            return Ok(baits);
+        }
+
+        // Work out how many baits we need and how to space them
+        let bait_count = 1i32.wrapping_add(
+            (f64::from(target.length().wrapping_sub(bait_size)) / f64::from(bait_offset)).ceil()
+                as i32,
+        );
+        let first_bait_start = target.getStart();
+        let last_bait_start = CoordMath::getStart(target.getEnd(), bait_size);
+        let actual_shift = f64::from(last_bait_start.wrapping_sub(first_bait_start))
+            / f64::from(bait_count.wrapping_sub(1));
+
+        // And then design them
+        let mut bait_index = 1i32;
+        let mut start = first_bait_start;
+        while start <= last_bait_start {
+            let mut bait = Bait::new(
+                target.getContig(),
+                start,
+                CoordMath::getEnd(start, bait_size),
+                target.isNegativeStrand(),
+                &designer.makeBaitName(target.getName(), bait_index, bait_count),
+            );
+            bait.addBases(reference, designer.DESIGN_ON_TARGET_STRAND)?;
+            baits.push(bait);
+
+            // Recalculate from actual_shift to avoid compounding rounding errors
+            start = first_bait_start
+                .wrapping_add(round_f64(actual_shift * f64::from(bait_index)) as i32);
+            // An offset of zero, or a negative one beyond the target, repeats the same start.
+            // Java then collects baits until the heap is exhausted.
+            if bait_offset == 0 || (bait_count == 1 && start >= 1) {
+                return Err(out_of_memory().into());
             }
+            bait_index += 1;
         }
-        Ok(targets)
+        Ok(baits)
     }
-    fn positions(&self, t: &Interval, seq: &[u8]) -> Vec<Position> {
-        let length = seq.len() as i32;
-        if self.simple {
-            let last = t.getEnd().min(length - self.size);
-            let count = 1 + (last - t.getStart()).div_euclid(self.offset);
-            return (t.getStart()..last)
-                .step_by(self.offset as usize)
-                .enumerate()
-                .map(|(i, start)| Position {
-                    start,
-                    index: i as i32 + 1,
-                    count,
-                })
-                .collect();
-        }
-        let extra = (self.size + self.offset * (self.min - 1) - t.length()).max(0);
-        let left = (t.getStart() - extra / 2).max(1);
-        let right = (t.getEnd() + extra - extra / 2).min(length);
-        let span = right - left + 1;
-        let count = 1 + ((span - self.size) as f64 / self.offset as f64).ceil() as i32;
-        let first = (left - (self.size + self.offset * (count - 1) - span) / 2).max(1);
-        let mut result = Vec::new();
-        let fits = |s: i32| {
-            s >= 1
-                && s <= length - self.size + 1
-                && masked(&seq[(s - 1) as usize..(s - 1 + self.size) as usize]) <= self.repeat
+}
+
+/// Design that places baits at fixed offsets over targets, allowing them to hang off the ends
+/// as dictated by the target size and offset.
+struct FixedOffset;
+impl FixedOffset {
+    fn design(
+        designer: &BaitDesigner,
+        target: &Interval,
+        reference: &ReferenceSequence,
+    ) -> NativeResult<Vec<Bait>> {
+        let mut baits = Vec::new();
+        let bait_size = designer.BAIT_SIZE;
+        let bait_offset = designer.BAIT_OFFSET;
+        let min_target_size = bait_size.wrapping_add(
+            bait_offset.wrapping_mul(designer.MINIMUM_BAITS_PER_TARGET.wrapping_sub(1)),
+        );
+
+        // Redefine the target to be the size of a bait, or the size that a number of baits
+        // tiled across the target at the fixed offset
+        let t2 = if target.length() < min_target_size {
+            let addon = min_target_size.wrapping_sub(target.length());
+            let left = addon / 2;
+            let right = addon.wrapping_sub(left);
+            Interval::withStrandAndName(
+                target.getContig(),
+                target.getStart().wrapping_sub(left).max(1),
+                target.getEnd().wrapping_add(right).min(reference.length()),
+                target.isNegativeStrand(),
+                target.getName(),
+            )
+        } else {
+            target.clone()
         };
-        for index in 1..=count {
-            let mut start = first + (index - 1) * self.offset;
-            if start > length - self.size + 1 {
+
+        // Work out how many baits we need and how to space them
+        let bait_count = 1i32.wrapping_add(
+            (f64::from(t2.length().wrapping_sub(bait_size)) / f64::from(bait_offset)).ceil() as i32,
+        );
+        let baited_bases =
+            bait_size.wrapping_add(bait_offset.wrapping_mul(bait_count.wrapping_sub(1)));
+        let first_bait_start = t2
+            .getStart()
+            .wrapping_sub(baited_bases.wrapping_sub(t2.length()) / 2)
+            .max(1);
+
+        // And then design them
+        let bases = reference.getBases();
+        let max_masked = designer.REPEAT_TOLERANCE;
+        let masked = BaitDesigner::getMaskedBaseCount;
+        for i in 1..=bait_count {
+            let mut start = first_bait_start.wrapping_add(bait_offset.wrapping_mul(i - 1));
+            let mut end = CoordMath::getEnd(start, bait_size);
+            if end > reference.length() {
                 break;
             }
-            if !fits(start) {
-                for delta in 1..=self.offset * 3 / 4 {
-                    if fits(start - delta) {
-                        start -= delta;
+
+            // If there are too many soft masked bases try shifting it around
+            if masked(bases, start.wrapping_sub(1), end)? > max_masked {
+                let max_move = bait_offset.wrapping_mul(3) / 4;
+                for shift in 1..=max_move {
+                    // Move it "backwards?"
+                    if start - shift >= 1
+                        && masked(bases, start - shift - 1, end - shift)? <= max_masked
+                    {
+                        start -= shift;
+                        end -= shift;
                         break;
                     }
-                    if fits(start + delta) {
-                        start += delta;
+                    // Move it "forwards"?
+                    if end.wrapping_add(shift) <= reference.length()
+                        && masked(bases, start + shift - 1, end + shift)? <= max_masked
+                    {
+                        start += shift;
+                        end += shift;
                         break;
                     }
                 }
             }
-            result.push(Position {
+
+            let mut bait = Bait::new(
+                t2.getContig(),
                 start,
-                index,
-                count,
-            });
+                end,
+                t2.isNegativeStrand(),
+                &designer.makeBaitName(t2.getName(), i, bait_count),
+            );
+            bait.addBases(reference, designer.DESIGN_ON_TARGET_STRAND)?;
+            baits.push(bait);
         }
-        result
+        Ok(baits)
     }
-    fn design<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-        walker: &mut ReferenceSequenceFileWalker<'_>,
-        targets: &IntervalList,
-    ) -> Result<(Vec<Bait>, i32), Fault> {
+}
+
+/// Ultra simple bait design algorithm that just lays down baits starting at the target start position
+/// until either the bait start runs off the end of the target or the bait would run off the sequence
+struct Simple;
+impl Simple {
+    fn design(
+        designer: &BaitDesigner,
+        target: &Interval,
+        reference: &ReferenceSequence,
+    ) -> NativeResult<Vec<Bait>> {
         let mut baits = Vec::new();
-        let mut discarded = 0;
-        let caps = hts::order_caps(ch)?;
-        // Indices restart at each target. Cache the formatted integer column.
-        let mut labels = vec![String::new()];
-        for t in targets.iterator() {
-            let seq = walker
-                .get(targets.getHeader().getSequenceIndex(t.getContig()))
-                .map_err(|e| sam_error(ch, &e))?
-                .getBases();
-            let positions = self.positions(t, seq);
-            if let Some(p) = positions.first()
-                && p.count >= labels.len() as i32
-            {
-                let indices = (labels.len() as i32..=p.count).collect::<Vec<_>>();
-                labels.extend(integer_text(ch, &caps, None, &indices)?);
-            }
-            for Position {
+        let bait_size = designer.BAIT_SIZE;
+        let bait_offset = designer.BAIT_OFFSET;
+        let last_possible_bait_start = target
+            .getEnd()
+            .min(reference.length().wrapping_sub(bait_size));
+        let bait_count = 1i32.wrapping_add(
+            (f64::from(last_possible_bait_start.wrapping_sub(target.getStart()))
+                / f64::from(bait_offset))
+            .floor() as i32,
+        );
+
+        let mut i = 0;
+        let mut start = target.getStart();
+        while start < last_possible_bait_start {
+            i += 1;
+            let mut bait = Bait::new(
+                target.getContig(),
                 start,
-                index,
-                count,
-            } in positions
-            {
-                let end = start + self.size - 1;
-                let mut bases = seq[(start - 1) as usize..end as usize].to_vec();
-                if self.strand && t.isNegativeStrand() {
-                    SequenceUtil::reverseComplementInPlace(&mut bases);
-                }
-                if masked(&bases) > self.repeat {
-                    discarded += 1;
-                    continue;
-                }
-                let id = &labels[index as usize];
-                let zeros = "0".repeat(labels[count as usize].len().saturating_sub(id.len()));
-                let name = format!("{}_bait#{zeros}{id}", t.getName().unwrap_or("null"));
-                let interval = Interval::withStrandAndName(
-                    t.getContig(),
-                    start,
-                    end,
-                    t.isNegativeStrand(),
-                    Some(&name),
-                );
-                let sequence = String::from_utf8(bases).map_err(unmapped)?;
-                for _ in sequence
-                    .bytes()
-                    .filter(|b| !matches!(b.to_ascii_uppercase(), b'A' | b'C' | b'G' | b'T'))
+                CoordMath::getEnd(start, bait_size),
+                target.isNegativeStrand(),
+                &designer.makeBaitName(target.getName(), i, bait_count),
+            );
+            bait.addBases(reference, designer.DESIGN_ON_TARGET_STRAND)?;
+            baits.push(bait);
+            // Java repeats this start until the heap is exhausted.
+            if bait_offset == 0 {
+                return Err(out_of_memory().into());
+            }
+            start = start.wrapping_add(bait_offset);
+        }
+        Ok(baits)
+    }
+}
+
+/// Set of possible design strategies for bait design.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesignStrategy {
+    CenteredConstrained,
+    FixedOffset,
+    Simple,
+}
+impl DesignStrategy {
+    pub const VALUES: [Self; 3] = [Self::CenteredConstrained, Self::FixedOffset, Self::Simple];
+
+    /// The enum constant with this name.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::VALUES.into_iter().find(|s| s.to_string() == name)
+    }
+
+    fn design(
+        self,
+        designer: &BaitDesigner,
+        target: &Interval,
+        reference: &ReferenceSequence,
+    ) -> NativeResult<Vec<Bait>> {
+        match self {
+            Self::CenteredConstrained => CenteredConstrained::design(designer, target, reference),
+            Self::FixedOffset => FixedOffset::design(designer, target, reference),
+            Self::Simple => Simple::design(designer, target, reference),
+        }
+    }
+}
+impl fmt::Display for DesignStrategy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
+/// Designs baits for hybrid selection. The arguments and the output members carry their Java
+/// names, which `writeParametersFile` prints. `None` stands for a Java null.
+#[allow(non_snake_case)]
+pub struct BaitDesigner {
+    pub REFERENCE_SEQUENCE: Option<String>,
+    pub TARGETS: Option<String>,
+    pub DESIGN_NAME: Option<String>,
+    pub LEFT_PRIMER: Option<String>,
+    pub RIGHT_PRIMER: Option<String>,
+    pub DESIGN_STRATEGY: Option<DesignStrategy>,
+    pub BAIT_SIZE: i32,
+    pub MINIMUM_BAITS_PER_TARGET: i32,
+    pub BAIT_OFFSET: i32,
+    pub PADDING: i32,
+    pub REPEAT_TOLERANCE: i32,
+    pub POOL_SIZE: i32,
+    pub FILL_POOLS: bool,
+    pub DESIGN_ON_TARGET_STRAND: bool,
+    pub MERGE_NEARBY_TARGETS: bool,
+    pub OUTPUT_AGILENT_FILES: bool,
+    pub OUTPUT_DIRECTORY: Option<String>,
+
+    // "Output" members that are also picked up by writeParametersFile
+    TARGET_TERRITORY: i32,
+    TARGET_COUNT: i32,
+    BAIT_TERRITORY: i32,
+    BAIT_COUNT: i32,
+    BAIT_TARGET_TERRITORY_INTERSECTION: i32,
+    ZERO_BAIT_TARGETS: i32,
+    DESIGN_EFFICIENCY: f64,
+}
+impl Default for BaitDesigner {
+    fn default() -> Self {
+        Self {
+            REFERENCE_SEQUENCE: None,
+            TARGETS: None,
+            DESIGN_NAME: None,
+            LEFT_PRIMER: Some("ATCGCACCAGCGTGT".into()),
+            RIGHT_PRIMER: Some("CACTGCGGCTCCTCA".into()),
+            DESIGN_STRATEGY: Some(DesignStrategy::FixedOffset),
+            BAIT_SIZE: 120,
+            MINIMUM_BAITS_PER_TARGET: 2,
+            BAIT_OFFSET: 80,
+            PADDING: 0,
+            REPEAT_TOLERANCE: 50,
+            POOL_SIZE: 55000,
+            FILL_POOLS: true,
+            DESIGN_ON_TARGET_STRAND: false,
+            MERGE_NEARBY_TARGETS: true,
+            OUTPUT_AGILENT_FILES: true,
+            OUTPUT_DIRECTORY: None,
+            TARGET_TERRITORY: 0,
+            TARGET_COUNT: 0,
+            BAIT_TERRITORY: 0,
+            BAIT_COUNT: 0,
+            BAIT_TARGET_TERRITORY_INTERSECTION: 0,
+            ZERO_BAIT_TARGETS: 0,
+            DESIGN_EFFICIENCY: 0.0,
+        }
+    }
+}
+#[allow(non_snake_case)]
+impl BaitDesigner {
+    pub const USAGE_SUMMARY: &str = "Designs oligonucleotide baits for hybrid selection reactions.";
+    pub const USAGE_DETAILS: &str = concat!(
+        "<p>This tool is used to design custom bait sets for hybrid selection experiments. The following ",
+        "files are input into BaitDesigner: a (TARGET) interval list indicating the sequences of interest, e.g. exons with their ",
+        "respective coordinates, a reference sequence, and a unique identifier string (DESIGN_NAME). </p>",
+        "<p>The tool will output interval_list files of both bait and target sequences as well as the actual bait sequences in ",
+        "FastA format. At least two baits are output for each target sequence, with greater numbers for larger intervals. Although ",
+        "the default values for both bait size  (120 bases) nd offsets (80 bases) are suitable for most applications, these values can ",
+        "be customized. Offsets represent the distance between sequential baits on a contiguous stretch of target DNA sequence. </p>",
+        "<p>The tool will also output a pooled set of 55,000 (default) oligonucleotides representing all of the baits redundantly. ",
+        "This redundancy achieves a uniform concentration of oligonucleotides for synthesis by a vendor as well as equal numbers",
+        "of each bait to prevent bias during the hybrid selection reaction. </p>",
+        "<h4>Usage example:</h4>",
+        "<pre>",
+        "java -jar picard.jar BaitDesigner \\<br /> ",
+        "     TARGET=targets.interval_list \\<br /> ",
+        "     DESIGN_NAME=new_baits \\<br /> ",
+        "     R=reference_sequence.fasta ",
+        "</pre> ",
+        "<hr />",
+    );
+
+    pub fn requiresReference() -> bool {
+        true
+    }
+
+    /// Takes a target name and a bait index and creates a uniform bait name.
+    fn makeBaitName(&self, target_name: Option<&str>, bait_index: i32, total_baits: i32) -> String {
+        let total = format_integer(total_baits);
+        let bait = format_integer(bait_index);
+        // Pad out the bait number to match the longest one for this target
+        let padding = "0".repeat(total.len().saturating_sub(bait.len()));
+        format!("{}_bait#{padding}{bait}", target_name.unwrap_or("null"))
+    }
+
+    /// Returns the total of soft or hard masked bases in the interval of bases.
+    pub fn getMaskedBaseCount(bases: &[u8], from: i32, until: i32) -> NativeResult<i32> {
+        if from >= until {
+            return Ok(0);
+        }
+        if from < 0 || until as usize > bases.len() {
+            let index = if from < 0 {
+                from
+            } else {
+                from.max(bases.len() as i32)
+            };
+            return Err(exceptions::error(
+                "java.lang.ArrayIndexOutOfBoundsException",
+                format!("Index {index} out of bounds for length {}", bases.len()),
+            )
+            .into());
+        }
+        let count = bases[from as usize..until as usize]
+            .iter()
+            .filter(|b| !matches!(b, b'A' | b'C' | b'G' | b'T'))
+            .count();
+        Ok(count as i32)
+    }
+
+    pub fn customCommandLineValidation(&self) -> Option<Vec<String>> {
+        let valid = |primer: &str| primer.bytes().all(SequenceUtil::isValidBase);
+        let mut errors = Vec::new();
+        if let Some(primer) = self.LEFT_PRIMER.as_deref().filter(|p| !valid(p)) {
+            errors.push(format!(
+                "Left primer {primer} is not a valid primer sequence."
+            ));
+        }
+        if let Some(primer) = self.RIGHT_PRIMER.as_deref().filter(|p| !valid(p)) {
+            errors.push(format!(
+                "Right primer {primer} is not a valid primer sequence."
+            ));
+        }
+        (!errors.is_empty()).then_some(errors)
+    }
+
+    fn estimateBaits(&self, start: i32, end: i32) -> i32 {
+        let length = end.wrapping_sub(start).wrapping_add(1);
+        // The original rounds up before the division, which has no effect on whole numbers.
+        // The cast then truncates the quotient towards zero.
+        let quotient = f64::from(length.wrapping_sub(self.BAIT_SIZE)) / f64::from(self.BAIT_OFFSET);
+        self.MINIMUM_BAITS_PER_TARGET
+            .max((quotient as i32).wrapping_add(1))
+    }
+
+    pub fn doWork(&mut self) -> NativeResult<i32> {
+        let log = crate::helpers::lifecycle::log(CLASS);
+
+        // Input parameter munging and checking
+        let output_directory = match &self.OUTPUT_DIRECTORY {
+            Some(directory) => file_name(directory),
+            None => file_name(
+                self.DESIGN_NAME
+                    .as_deref()
+                    .ok_or("java.lang.NullPointerException")?,
+            ),
+        };
+        self.OUTPUT_DIRECTORY = Some(output_directory.clone());
+        IOUtil::assertFileIsReadableNullable(self.TARGETS.as_deref().map(Path::new))?;
+        IOUtil::assertFileIsReadableNullable(self.REFERENCE_SEQUENCE.as_deref().map(Path::new))?;
+        let targets_file = Path::new(self.TARGETS.as_deref().unwrap_or_default());
+        let reference_file = Path::new(self.REFERENCE_SEQUENCE.as_deref().unwrap_or_default());
+
+        // The empty path names the working directory.
+        let directory = Path::new(if output_directory.is_empty() {
+            "."
+        } else {
+            &output_directory
+        });
+        if !directory.exists() {
+            // As with File.mkdirs, the next check reports any failure.
+            let _ = std::fs::create_dir_all(directory);
+        }
+        IOUtil::assertDirectoryIsWritable(directory)?;
+
+        // Load up the targets and the reference
+        let original_targets = IntervalList::fromFile(targets_file)?;
+        let mut padded = IntervalList::new(original_targets.getHeader().tryClone()?);
+        // Apply padding
+        for i in original_targets.getIntervals() {
+            let length = padded
+                .getHeader()
+                .getSequence(i.getContig())
+                .ok_or_else(|| format!("Cannot add interval {i}, contig not in header"))?
+                .getSequenceLength();
+            padded.add(Interval::withStrandAndName(
+                i.getContig(),
+                i.getStart().wrapping_sub(self.PADDING).max(1),
+                i.getEnd().wrapping_add(self.PADDING).min(length),
+                i.isNegativeStrand(),
+                i.getName(),
+            ))?;
+        }
+        log.infoLazy(|| format!("Starting with {} targets.", padded.size()));
+        // Picard calls uniqued() and discards its result, so the targets stay as they are.
+        log.infoLazy(|| format!("After uniquing {} targets remain.", padded.size()));
+
+        let targets = if self.MERGE_NEARBY_TARGETS {
+            let mut iterator = padded.iterator();
+            let mut previous = iterator
+                .next()
+                .ok_or("java.util.NoSuchElementException")?
+                .clone();
+            let mut targets = IntervalList::new(padded.getHeader().tryClone()?);
+            for next in iterator {
+                if previous.getContig() == next.getContig()
+                    && self
+                        .estimateBaits(previous.getStart(), previous.getEnd())
+                        .wrapping_add(self.estimateBaits(next.getStart(), next.getEnd()))
+                        >= self.estimateBaits(previous.getStart(), next.getEnd())
                 {
-                    log(
-                        ch,
-                        CLASS,
-                        Level::Warning,
-                        &format!(
-                            "Bait contains non-synthesizable bases: Bait{{name={name}, bases={sequence}}}"
-                        ),
-                    )?;
+                    previous = Interval::withStrandAndName(
+                        previous.getContig(),
+                        previous.getStart(),
+                        previous.getEnd().max(next.getEnd()),
+                        previous.isNegativeStrand(),
+                        previous.getName(),
+                    );
+                } else {
+                    targets.add(std::mem::replace(&mut previous, next.clone()))?;
                 }
-                baits.push(Bait {
-                    interval,
-                    sequence: format!("{}{sequence}{}", self.left, self.right),
-                });
+            }
+            targets.add(previous)?;
+            log.infoLazy(|| {
+                format!(
+                    "After collapsing nearby targets {} targets remain.",
+                    targets.size()
+                )
+            });
+            targets
+        } else {
+            padded
+        };
+
+        let mut reference_walker = ReferenceSequenceFileWalker::fromFile(reference_file)?;
+        // Check that the reference and the target list have matching headers
+        SequenceDictionaryUtils::assertSequenceDictionariesEqual(
+            reference_walker.getSequenceDictionary()?,
+            &absolute(reference_file)?,
+            Some(targets.getHeader().getSequenceDictionary()),
+            &absolute(targets_file)?,
+        )?;
+
+        // Design the baits!
+        let mut discarded_baits = 0;
+        let mut baits = Vec::new();
+        for target in targets.iterator() {
+            let sequence_index = targets.getHeader().getSequenceIndex(target.getContig());
+            let reference = reference_walker.get(sequence_index)?;
+            let strategy = self.DESIGN_STRATEGY.ok_or_else(null_strategy)?;
+            for bait in strategy.design(self, target, reference)? {
+                if bait.interval.length() != self.BAIT_SIZE {
+                    return Err(exceptions::picard_error(format!(
+                        "Bait designed at wrong length: {}",
+                        bait.toString()
+                    ))
+                    .into());
+                }
+                if bait.getMaskedBaseCount()? <= self.REPEAT_TOLERANCE {
+                    for _ in bait
+                        .getBases()
+                        .iter()
+                        .filter(|&&b| !SequenceUtil::isValidBase(b))
+                    {
+                        log.warnLazy(|| {
+                            format!("Bait contains non-synthesizable bases: {}", bait.toString())
+                        });
+                    }
+                    baits.push(bait);
+                } else {
+                    log.debugLazy(|| format!("Discarding bait: {}", bait.toString()));
+                    discarded_baits += 1;
+                }
             }
         }
-        Ok((baits, discarded))
-    }
-    fn pools<T: Transport>(&self, ch: &mut Channel<T>, baits: &[Bait]) -> Result<(), Fault> {
-        if self.pool == 0 || baits.is_empty() {
-            return Ok(());
+        // The Java list holds the baits themselves. Here it holds their coordinates and names.
+        let mut bait_list = IntervalList::new(targets.getHeader().tryClone()?);
+        bait_list.addall(baits.iter().map(|bait| bait.interval.clone()))?;
+
+        self.calculateStatistics(&targets, &bait_list)?;
+        log.infoLazy(|| {
+            format!(
+                "Designed and kept {} baits, discarded {discarded_baits}",
+                baits.len()
+            )
+        });
+
+        // Write out some files!
+        let design_name = self.DESIGN_NAME.as_deref().unwrap_or("null");
+        let output =
+            |suffix: &str| child_file(&output_directory, &format!("{design_name}{suffix}"));
+        original_targets.write(output(".targets.interval_list"))?;
+        bait_list.write(output(".baits.interval_list"))?;
+        self.writeParametersFile(&output(".design_parameters.txt"))?;
+        self.writeDesignFastaFile(&output(".design.fasta"), &baits)?;
+        if self.POOL_SIZE > 0 {
+            self.writePoolFiles(&output_directory, design_name, &baits)?;
         }
-        let copies = if self.fill {
-            (self.pool as usize / baits.len()).max(1)
+        Ok(0)
+    }
+
+    /// Calculates a few statistics about the bait design that can then be output.
+    fn calculateStatistics(
+        &mut self,
+        targets: &IntervalList,
+        baits: &IntervalList,
+    ) -> NativeResult<()> {
+        self.TARGET_TERRITORY = targets.getUniqueBaseCount()? as i32;
+        self.TARGET_COUNT = targets.size();
+        self.BAIT_TERRITORY = baits.getUniqueBaseCount()? as i32;
+        self.BAIT_COUNT = baits.size();
+        self.DESIGN_EFFICIENCY = f64::from(self.TARGET_TERRITORY) / f64::from(self.BAIT_TERRITORY);
+
+        // Figure out the intersection between all targets and all baits. Picard collects the
+        // intersections in a list and discards the result of uniqued(), so that bases below
+        // several baits count several times.
+        let detector = OverlapDetector::create(baits.getIntervals())?;
+        let mut intersection = 0i64;
+        for target in targets {
+            let overlaps = detector.getOverlaps(target);
+            if overlaps.is_empty() {
+                self.ZERO_BAIT_TARGETS += 1;
+            }
+            for i in &overlaps {
+                intersection += i64::from(target.getIntersectionLength(i)?);
+            }
+        }
+        self.BAIT_TARGET_TERRITORY_INTERSECTION = intersection as i32;
+        Ok(())
+    }
+
+    /// Writes out all the parameter values that were used in the design. The original finds them
+    /// by reflection: every field that is not private and has an upper case name, in declaration order.
+    fn writeParametersFile(&self, file: &str) -> NativeResult<()> {
+        let text = |value: &dyn fmt::Display| Some(value.to_string());
+        let fields = [
+            ("USAGE_SUMMARY", text(&Self::USAGE_SUMMARY)),
+            ("USAGE_DETAILS", text(&Self::USAGE_DETAILS)),
+            ("TARGETS", self.TARGETS.as_deref().map(file_name)),
+            ("DESIGN_NAME", self.DESIGN_NAME.clone()),
+            ("LEFT_PRIMER", self.LEFT_PRIMER.clone()),
+            ("RIGHT_PRIMER", self.RIGHT_PRIMER.clone()),
+            (
+                "DESIGN_STRATEGY",
+                self.DESIGN_STRATEGY.map(|s| s.to_string()),
+            ),
+            ("BAIT_SIZE", text(&self.BAIT_SIZE)),
+            (
+                "MINIMUM_BAITS_PER_TARGET",
+                text(&self.MINIMUM_BAITS_PER_TARGET),
+            ),
+            ("BAIT_OFFSET", text(&self.BAIT_OFFSET)),
+            ("PADDING", text(&self.PADDING)),
+            ("REPEAT_TOLERANCE", text(&self.REPEAT_TOLERANCE)),
+            ("POOL_SIZE", text(&self.POOL_SIZE)),
+            ("FILL_POOLS", text(&self.FILL_POOLS)),
+            (
+                "DESIGN_ON_TARGET_STRAND",
+                text(&self.DESIGN_ON_TARGET_STRAND),
+            ),
+            ("MERGE_NEARBY_TARGETS", text(&self.MERGE_NEARBY_TARGETS)),
+            ("OUTPUT_AGILENT_FILES", text(&self.OUTPUT_AGILENT_FILES)),
+            ("OUTPUT_DIRECTORY", self.OUTPUT_DIRECTORY.clone()),
+            ("TARGET_TERRITORY", text(&self.TARGET_TERRITORY)),
+            ("TARGET_COUNT", text(&self.TARGET_COUNT)),
+            ("BAIT_TERRITORY", text(&self.BAIT_TERRITORY)),
+            ("BAIT_COUNT", text(&self.BAIT_COUNT)),
+            (
+                "BAIT_TARGET_TERRITORY_INTERSECTION",
+                text(&self.BAIT_TARGET_TERRITORY_INTERSECTION),
+            ),
+            ("ZERO_BAIT_TARGETS", text(&self.ZERO_BAIT_TARGETS)),
+            (
+                "DESIGN_EFFICIENCY",
+                Some(double::toString(self.DESIGN_EFFICIENCY)),
+            ),
+        ];
+        let write = || -> NativeResult<()> {
+            let mut out = IOUtil::openFileForBufferedWriting(file)?;
+            for (name, value) in &fields {
+                if let Some(value) = value {
+                    writeln!(out, "{name}={value}")?;
+                }
+            }
+            out.flush()?;
+            Ok(())
+        };
+        write().map_err(|e| format!("Error writing out parameters file.: {e}").into())
+    }
+
+    fn writeDesignFastaFile(&self, file: &str, baits: &[Bait]) -> NativeResult<()> {
+        let mut out = IOUtil::openFileForBufferedWriting(file)?;
+        for i in baits {
+            self.writeBaitFasta(&mut out, i, false)?;
+        }
+        // CloserUtil.close ignores a failure of this last write.
+        let _ = out.flush();
+        Ok(())
+    }
+
+    /// Writes a Bait out in fasta format to an output writer.
+    fn writeBaitFasta(
+        &self,
+        out: &mut BufWriter<IOUtilOutput>,
+        bait: &Bait,
+        rc: bool,
+    ) -> NativeResult<()> {
+        let name = bait.interval.getName().unwrap_or("null");
+        let sequence = self.getBaitSequence(bait, rc);
+        writeln!(out, ">{name}\n{sequence}")
+            .map_err(|e| format!("Error writing out bait information.: {e}").into())
+    }
+
+    /// Gets the bait sequence, with primers, as a String, RC'd as appropriate.
+    fn getBaitSequence(&self, bait: &Bait, rc: bool) -> String {
+        let sequence = format!(
+            "{}{}{}",
+            self.LEFT_PRIMER.as_deref().unwrap_or(""),
+            StringUtil::bytesToString(bait.getBases()),
+            self.RIGHT_PRIMER.as_deref().unwrap_or("")
+        );
+        if rc {
+            SequenceUtil::reverseComplement(&sequence)
+        } else {
+            sequence
+        }
+    }
+
+    /// Writes out fasta files for each pool and also agilent format files if requested.
+    fn writePoolFiles(&self, dir: &str, basename: &str, baits: &[Bait]) -> NativeResult<()> {
+        let copies = if self.FILL_POOLS && (baits.len() as i32) < self.POOL_SIZE {
+            (f64::from(self.POOL_SIZE) / baits.len() as f64).floor() as i32
         } else {
             1
         };
-        let prefix = self.name.chars().take(8).collect::<String>();
-        let caps = hts::order_caps(ch)?;
-        let ids = if self.agilent {
-            integer_text(
-                ch,
-                &caps,
-                Some("000000"),
-                &(1..=baits.len() as i32).collect::<Vec<_>>(),
-            )?
-        } else {
-            Vec::new()
-        };
-        let mut written = 0;
-        let mut files: Option<(BufWriter<File>, Option<BufWriter<File>>)> = None;
-        for copy in 0..copies {
-            for (j, bait) in baits.iter().enumerate() {
-                if written % self.pool == 0 {
-                    if let Some((mut fa, txt)) = files.take() {
-                        fa.flush().map_err(|e| io_exception(ch, e))?;
-                        if let Some(mut txt) = txt {
-                            txt.flush().map_err(|e| io_exception(ch, e))?;
+        let design_name = self.DESIGN_NAME.as_deref().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "String.length()" because "this.DESIGN_NAME" is null"#,
+            )
+        })?;
+        // prefix for 15 digit bait id
+        let prefix = encoded(&JStr::from_units(
+            design_name.encode_utf16().take(8).collect(),
+        ));
+        // Java makes 2^31 - 1 passes over an empty list of baits. None of them opens a file.
+        if baits.is_empty() {
+            return Ok(());
+        }
+
+        let write = || -> NativeResult<()> {
+            let mut written = 0i32;
+            let mut next_pool = 0;
+            let mut files: Option<(BufWriter<IOUtilOutput>, Option<BufWriter<IOUtilOutput>>)> =
+                None;
+            for i in 0..copies {
+                let rc = i % 2 == 1;
+                for (bait_id, bait) in (1..).zip(baits) {
+                    if written % self.POOL_SIZE == 0 {
+                        if let Some((mut out, agilent_out)) = files.take() {
+                            out.flush()?;
+                            if let Some(mut agilent_out) = agilent_out {
+                                agilent_out.flush()?;
+                            }
+                        }
+                        let filename = format!("{basename}.pool{next_pool}.design.");
+                        next_pool += 1;
+                        let open = |extension: &str| {
+                            IOUtil::openFileForBufferedWriting(child_file(
+                                dir,
+                                &format!("{filename}{extension}"),
+                            ))
+                        };
+                        let out = open("fasta")?;
+                        let agilent_out =
+                            self.OUTPUT_AGILENT_FILES.then(|| open("txt")).transpose()?;
+                        files = Some((out, agilent_out));
+                    }
+                    written = written.wrapping_add(1);
+
+                    if let Some((out, agilent_out)) = &mut files {
+                        self.writeBaitFasta(out, bait, rc)?;
+                        if let Some(agilent_out) = agilent_out {
+                            let sequence = self.getBaitSequence(bait, rc).to_uppercase();
+                            writeln!(agilent_out, "{prefix}_{bait_id:06}\t{sequence}")?;
                         }
                     }
-                    let path = format!("{}.pool{}.design", self.base, written / self.pool);
-                    let fa = output(ch, &format!("{path}.fasta"))?;
-                    let txt = if self.agilent {
-                        Some(output(ch, &format!("{path}.txt"))?)
-                    } else {
-                        None
-                    };
-                    files = Some((fa, txt));
-                }
-                written += 1;
-                let (fa, txt) = files
-                    .as_mut()
-                    .ok_or_else(|| Fault::Internal("missing pool".into()))?;
-                let rc;
-                let seq = if copy % 2 == 1 {
-                    rc = SequenceUtil::reverseComplement(&bait.sequence);
-                    &rc
-                } else {
-                    &bait.sequence
-                };
-                write_bait(ch, fa, bait, seq)?;
-                if let Some(txt) = txt {
-                    writeln!(txt, "{prefix}_{}\t{}", ids[j], seq.to_ascii_uppercase())
-                        .map_err(|e| io_exception(ch, e))?;
                 }
             }
-        }
-        // The final CloserUtil.close ignores IOException.
-        drop(files);
-        Ok(())
+            // Dropping the last files writes the rest and, as CloserUtil.close, ignores a failure.
+            Ok(())
+        };
+        write().map_err(|e| format!("Error while writing pool files.: {e}").into())
     }
 }
 
-fn write_bait<T: Transport>(
-    ch: &mut Channel<T>,
-    out: &mut BufWriter<File>,
-    bait: &Bait,
-    seq: &str,
-) -> Result<(), Fault> {
-    writeln!(out, ">{}\n{seq}", bait.interval.getName().unwrap_or("null")).map_err(|e| {
-        let cause = io_exception(ch, e);
-        wrap(ch, cause, "Error writing out bait information.")
-    })
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-struct Statistics {
-    target: i32,
-    territory: i32,
-    intersection: i32,
-    zero: i32,
-}
-fn statistics(targets: &IntervalList, baits: &IntervalList) -> Result<Statistics, Fault> {
-    let target = targets.getUniqueBaseCount().map_err(unmapped)? as i32;
-    let territory = baits.getUniqueBaseCount().map_err(unmapped)? as i32;
-    let detector = OverlapDetector::create(baits.getIntervals()).map_err(unmapped)?;
-    let mut intersection = 0i32;
-    let mut zero = 0;
-    for t in targets.iterator() {
-        let hits = detector.getOverlaps(t);
-        if hits.is_empty() {
-            zero += 1;
-        }
-        // Only the sum is used, so the order of the overlaps is immaterial.
-        for b in hits {
-            intersection =
-                intersection.wrapping_add(t.getIntersectionLength(&b).map_err(unmapped)?);
+    const CONTIG: Option<&str> = Some("chr1");
+
+    fn starts(designer: &BaitDesigner, start: i32, end: i32, reference: &str) -> Vec<i32> {
+        let target = Interval::withStrandAndName(CONTIG, start, end, false, Some("t"));
+        let reference = ReferenceSequence::new("chr1", 0, reference);
+        let strategy = designer.DESIGN_STRATEGY.unwrap();
+        let baits = strategy.design(designer, &target, &reference).unwrap();
+        baits.iter().map(|b| b.interval.getStart()).collect()
+    }
+
+    fn designer(strategy: DesignStrategy) -> BaitDesigner {
+        BaitDesigner {
+            DESIGN_STRATEGY: Some(strategy),
+            BAIT_SIZE: 10,
+            BAIT_OFFSET: 8,
+            REPEAT_TOLERANCE: 2,
+            ..Default::default()
         }
     }
-    Ok(Statistics {
-        target,
-        territory,
-        intersection,
-        zero,
-    })
-}
 
-fn parameters<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    path: &str,
-    stats: Statistics,
-    targets: &IntervalList,
-    baits: &IntervalList,
-) -> Result<(), Fault> {
-    let Statistics {
-        target,
-        territory,
-        intersection,
-        zero,
-    } = stats;
-    let mut out = output(clp.ch, path)?;
-    for key in [
-        "USAGE_SUMMARY",
-        "USAGE_DETAILS",
-        "TARGETS",
-        "DESIGN_NAME",
-        "LEFT_PRIMER",
-        "RIGHT_PRIMER",
-        "DESIGN_STRATEGY",
-        "BAIT_SIZE",
-        "MINIMUM_BAITS_PER_TARGET",
-        "BAIT_OFFSET",
-        "PADDING",
-        "REPEAT_TOLERANCE",
-        "POOL_SIZE",
-        "FILL_POOLS",
-        "DESIGN_ON_TARGET_STRAND",
-        "MERGE_NEARBY_TARGETS",
-        "OUTPUT_AGILENT_FILES",
-        "OUTPUT_DIRECTORY",
-    ] {
-        let target = if key.starts_with("USAGE_") {
-            Target::Static
-        } else {
-            Target::Object(clp.carrier)
-        };
-        let v = arguments::field_get(clp.ch, target, CLASS, key)?;
-        let s = match v {
-            Value::File(s) | Value::Str(s) | Value::Enum { name: s, .. } => s,
-            Value::Null => continue,
-            _ => runtime::to_string(clp.ch, &v)?,
-        };
-        writeln!(out, "{key}={s}").map_err(|e| io_exception(clp.ch, e))?;
+    #[test]
+    fn bait_numbers_are_grouped_and_padded_to_the_width_of_the_total() {
+        for (value, text) in [
+            (0, "0"),
+            (999, "999"),
+            (1000, "1,000"),
+            (1234567, "1,234,567"),
+            (i32::MIN, "-2,147,483,648"),
+        ] {
+            assert_eq!(format_integer(value), text);
+        }
+        let d = BaitDesigner::default();
+        assert_eq!(d.makeBaitName(Some("t"), 7, 12), "t_bait#07");
+        assert_eq!(d.makeBaitName(None, 1, 1539), "null_bait#00001");
     }
-    for (key, n) in [
-        ("TARGET_TERRITORY", target),
-        ("TARGET_COUNT", targets.size()),
-        ("BAIT_TERRITORY", territory),
-        ("BAIT_COUNT", baits.size()),
-        ("BAIT_TARGET_TERRITORY_INTERSECTION", intersection),
-        ("ZERO_BAIT_TARGETS", zero),
-    ] {
-        writeln!(out, "{key}={n}").map_err(|e| io_exception(clp.ch, e))?;
-    }
-    let efficiency = runtime::to_string(
-        clp.ch,
-        &Value::Double((target as f64 / territory as f64).to_bits()),
-    )?;
-    writeln!(out, "DESIGN_EFFICIENCY={efficiency}")
-        .and_then(|_| out.flush())
-        .map_err(|e| io_exception(clp.ch, e))
-}
 
-impl<T: Transport> Program<T> for BaitDesigner {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = file(clp, CLASS, "TARGETS")?;
-        let dir = file(clp, CLASS, "OUTPUT_DIRECTORY")?;
-        let reference = clp
-            .reference_sequence
-            .clone()
-            .ok_or_else(|| Fault::Internal("missing reference".into()))?;
-        let name = string(clp, "DESIGN_NAME")?;
-        let padding = number(clp, "PADDING")?;
-        let Value::Enum { name: strategy, .. } = field(clp, CLASS, "DESIGN_STRATEGY")? else {
-            return Err(Fault::Internal("missing design strategy".into()));
+    // The expected starts in this test and the next are those of Picard 3.5.0.
+    #[test]
+    fn strategies_place_baits_as_described() {
+        let reference = "ACGT".repeat(25);
+        let centered = designer(DesignStrategy::CenteredConstrained);
+        // 11 / 8 rounds up to two steps of 5.5 bases. Math.round rounds halves up.
+        assert_eq!(starts(&centered, 21, 41, &reference), [21, 27, 32]);
+        assert_eq!(starts(&centered, 21, 24, &reference), [18]);
+        let fixed = designer(DesignStrategy::FixedOffset);
+        assert_eq!(starts(&fixed, 21, 24, &reference), [14, 22]);
+        // The widened target is cut at the end of the contig and the second bait does not fit.
+        assert_eq!(starts(&fixed, 96, 100, &reference), [87]);
+        let simple = designer(DesignStrategy::Simple);
+        assert_eq!(starts(&simple, 21, 41, &reference), [21, 29, 37]);
+        assert_eq!(starts(&simple, 85, 100, &reference), [85]);
+    }
+
+    #[test]
+    fn masked_baits_move_to_the_nearest_start_within_the_tolerance() {
+        let mut reference = "ACGT".repeat(25).into_bytes();
+        reference[25..29].make_ascii_lowercase();
+        let reference = String::from_utf8(reference).unwrap();
+        let fixed = designer(DesignStrategy::FixedOffset);
+        assert_eq!(starts(&fixed, 16, 33, &reference), [16, 28]);
+        // Both baits exceed the tolerance. One moves backwards and the other forwards.
+        assert_eq!(starts(&fixed, 19, 36, &reference), [18, 28]);
+    }
+
+    #[test]
+    fn baits_beyond_the_contig_fail_like_java_arrays() {
+        let reference = ReferenceSequence::new("chr1", 0, "ACGTACGTAC");
+        let bait = |start, end| {
+            let mut bait = Bait::new(CONTIG, start, end, false, "b");
+            bait.addBases(&reference, false).map(|()| bait.bases)
         };
-        let opts = Design {
-            base: format!("{dir}/{name}"),
-            name,
-            left: string(clp, "LEFT_PRIMER")?,
-            right: string(clp, "RIGHT_PRIMER")?,
-            size: number(clp, "BAIT_SIZE")?,
-            min: number(clp, "MINIMUM_BAITS_PER_TARGET")?,
-            offset: number(clp, "BAIT_OFFSET")?,
-            pool: number(clp, "POOL_SIZE")?,
-            repeat: number(clp, "REPEAT_TOLERANCE")?,
-            merge: flag(clp, CLASS, "MERGE_NEARBY_TARGETS")?,
-            strand: flag(clp, CLASS, "DESIGN_ON_TARGET_STRAND")?,
-            fill: flag(clp, CLASS, "FILL_POOLS")?,
-            agilent: flag(clp, CLASS, "OUTPUT_AGILENT_FILES")?,
-            simple: strategy.eq_str("Simple"),
-        };
-        let ch = &mut *clp.ch;
-        bytes::assert_file_is_readable(ch, &JavaString::of(&input))?;
-        bytes::assert_file_is_readable(ch, &reference)?;
-        bytes::assert_directory_is_writable(ch, &JavaString::of(&dir))?;
-        let original = IntervalList::fromFile(&input)
-            .map_err(|e| crate::helpers::hts_intervals::input_error(ch, e))?;
-        let padded = original.padded(padding).map_err(unmapped)?;
-        log(
-            ch,
-            CLASS,
-            Level::Info,
-            &format!("Starting with {} targets.", padded.size()),
-        )?;
-        padded.uniqued().map_err(unmapped)?;
-        log(
-            ch,
-            CLASS,
-            Level::Info,
-            &format!("After uniquing {} targets remain.", padded.size()),
-        )?;
-        let rows = opts.targets(&padded)?;
-        if opts.merge {
-            if rows.is_empty() {
-                return Err(hts::exception(ch, "java.util.NoSuchElementException", None));
-            }
-            log(
-                ch,
-                CLASS,
-                Level::Info,
-                &format!(
-                    "After collapsing nearby targets {} targets remain.",
-                    rows.len()
-                ),
-            )?;
-        }
-        let mut targets = IntervalList::new(original.getHeader().tryClone().map_err(unmapped)?);
-        for row in rows {
-            targets.add(row).map_err(unmapped)?;
-        }
-        let mut walker = ReferenceSequenceFileWalker::fromFile(reference.to_string_lossy())
-            .map_err(|e| sam_error(ch, &e))?;
-        if let Err(e) = SequenceUtil::assertSequenceDictionariesEqual(
-            walker.getSequenceDictionary(),
-            targets.getHeader().getSequenceDictionary(),
-        ) {
-            let cause = hts::exception(ch, e.className(), Some(e.getMessage()));
-            let a = runtime::file_absolute_path(ch, &reference)?;
-            let b = runtime::file_absolute_path(ch, &JavaString::of(&input))?;
-            return Err(wrap(
-                ch,
-                cause,
-                &format!(
-                    "Sequence dictionary for ({a}) does not match sequence dictionary for ({b})"
-                ),
-            ));
-        }
-        let (baits, discarded) = opts.design(ch, &mut walker, &targets)?;
-        let mut list = IntervalList::new(targets.getHeader().tryClone().map_err(unmapped)?);
-        for bait in &baits {
-            list.add(bait.interval.clone()).map_err(unmapped)?;
-        }
-        let stats = statistics(&targets, &list)?;
-        log(
-            ch,
-            CLASS,
-            Level::Info,
-            &format!(
-                "Designed and kept {} baits, discarded {discarded}",
-                baits.len()
+        assert_eq!(bait(2, 4).unwrap(), b"CGT");
+        for (start, end, message) in [
+            (
+                -1,
+                3,
+                "arraycopy: source index -2 out of bounds for byte[10]",
             ),
-        )?;
-        let base = &opts.base;
-        write_intervals(ch, &original, &format!("{base}.targets.interval_list"))?;
-        write_intervals(ch, &list, &format!("{base}.baits.interval_list"))?;
-        parameters(
-            clp,
-            &format!("{base}.design_parameters.txt"),
-            stats,
-            &targets,
-            &list,
-        )
-        .map_err(|e| wrap(clp.ch, e, "Error writing out parameters file."))?;
-        let mut fa = output(clp.ch, &format!("{base}.design.fasta"))?;
-        for bait in &baits {
-            write_bait(clp.ch, &mut fa, bait, &bait.sequence)?;
+            (
+                8,
+                12,
+                "arraycopy: last source index 12 out of bounds for byte[10]",
+            ),
+            (8, 5, "NegativeArraySizeException: -2"),
+        ] {
+            let error = bait(start, end).unwrap_err().to_string();
+            assert!(error.ends_with(message), "{error}");
         }
-        drop(fa);
-        opts.pools(clp.ch, &baits)
-            .map_err(|e| wrap(clp.ch, e, "Error while writing pool files."))?;
-        Ok(0)
+    }
+
+    #[test]
+    fn child_files_stay_below_the_directory() {
+        assert_eq!(child_file("a", "b/c"), "a/b/c");
+        assert_eq!(child_file("a", "/b"), "a/b");
+        assert_eq!(child_file("/", "b"), "/b");
+        assert_eq!(child_file("", "b"), "/b");
     }
 }

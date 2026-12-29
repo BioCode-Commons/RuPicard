@@ -1,9 +1,10 @@
 //! Port of `picard/analysis/artifacts/SequencingArtifactMetrics.java` (owner: T13).
 
+use crate::helpers::exceptions::null;
 use crate::picard::metrics::multilevel_metrics::{MetricBean, MetricCell, metric_fields};
 use ruhtsjdk::htsjdk::samtools::util::{FormatType, FormatValue};
 use rupicard_htsjdk::quality_util::QualityUtil;
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{cell::RefCell, rc::Rc};
 
 pub struct SequencingArtifactMetrics;
@@ -133,13 +134,6 @@ impl BaitBiasSummaryMetrics {
             _ => "NA",
         };
         self.ARTIFACT_NAME = Some(name.into());
-    }
-}
-
-fn null(message: &'static str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
     }
 }
 

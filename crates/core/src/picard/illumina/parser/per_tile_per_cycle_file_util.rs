@@ -3,38 +3,22 @@
 use super::{
     cycle_illumina_file_map::CycleIlluminaFileMap,
     illumina_file_map::{IntegerRef, Tiles, integer},
-    parameterized_file_util::{ParameterizedFileUtil as Base, Pattern, SharedFaker, SharedTiles},
-    per_tile_parser::null,
+    parameterized_file_util::{BoxedFaker, ParameterizedFileUtil as Base, Pattern, TileList},
     pos_parser::SupportedIlluminaFormat,
     readers::bcl_reader::BclReader,
 };
+use crate::helpers::exceptions::{self, Outcome, null};
+use crate::helpers::paths::absolute_path;
 use crate::picard::util::graph_utils::map_order;
-use rupicard_jdk::java::lang::{
-    integer::parseInt,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{integer::parseInt, throwable::JResult};
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashSet},
     ops::{Deref, DerefMut},
-    path::{Path, PathBuf},
-    rc::Rc,
+    path::Path,
 };
 
-type SharedMap = Rc<RefCell<CycleIlluminaFileMap>>;
-type Cycles = Rc<RefCell<BTreeSet<i32>>>;
 const CYCLE: &str = r"^C(\d+)\.1$";
 
-fn abs(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_owned();
-    }
-    let mut dir = std::env::current_dir().unwrap_or_default();
-    if !path.as_os_str().is_empty() {
-        dir.push(path);
-    }
-    dir
-}
 fn boxed(values: &[Option<i32>]) -> Vec<Option<IntegerRef>> {
     values.iter().map(|v| v.map(integer)).collect()
 }
@@ -43,8 +27,8 @@ fn set_keys(cycles: &BTreeSet<i32>) -> Vec<Option<IntegerRef>> {
 }
 pub struct PerTilePerCycleFileUtil {
     inner: Base,
-    cycleFileMap: SharedMap,
-    detectedCycles: Cycles,
+    cycleFileMap: CycleIlluminaFileMap,
+    detectedCycles: BTreeSet<i32>,
 }
 impl Deref for PerTilePerCycleFileUtil {
     type Target = Base;
@@ -62,16 +46,15 @@ impl PerTilePerCycleFileUtil {
     pub fn new(
         extension: Option<&str>,
         base: Option<&Path>,
-        faker: Option<SharedFaker>,
+        faker: Option<BoxedFaker>,
         lane: i32,
     ) -> JResult<Self> {
         let mut result = Self {
             inner: Base::new(true, extension, base, faker, lane)?,
-            cycleFileMap: SharedMap::default(),
-            detectedCycles: Cycles::default(),
+            cycleFileMap: CycleIlluminaFileMap::new(),
+            detectedCycles: BTreeSet::new(),
         };
-        let discovered = result.getPerTilePerCycleFiles()?;
-        result.cycleFileMap.replace(discovered);
+        result.cycleFileMap = result.getPerTilePerCycleFiles()?;
         Ok(result)
     }
 
@@ -88,7 +71,7 @@ impl PerTilePerCycleFileUtil {
         let mut ids = Vec::with_capacity(dirs.len());
         for path in &dirs {
             let cycle = Self::getCycleFromDir(Some(path))?;
-            self.detectedCycles.borrow_mut().insert(cycle);
+            self.detectedCycles.insert(cycle);
             ids.push(cycle);
         }
         let mut distinct = HashSet::new();
@@ -100,30 +83,27 @@ impl PerTilePerCycleFileUtil {
                     ordered.push(**key);
                 }
             }
-            map.insert(integer(id), Some(Rc::new(RefCell::new(files))));
+            map.insert(integer(id), files);
         }
-        // Java enumerates unique integers in HashSet order, including
-        // collisions and tree bins. Only the discovery order enters here.
+        // Java enumerates the unique integers in HashSet order.
         let tiles = map_order(&ordered)
             .into_iter()
             .map(|i| Some(ordered[i]))
             .collect();
-        self.inner.tiles = Some(Rc::new(RefCell::new(tiles)));
+        self.inner.tiles = Some(tiles);
         Ok(map)
     }
-    pub fn getFiles(&self) -> SharedMap {
-        self.cycleFileMap.clone()
+    pub fn getFiles(&self) -> &CycleIlluminaFileMap {
+        &self.cycleFileMap
     }
     pub fn getFilesForTiles(&self, tiles: Tiles<'_>) -> JResult<CycleIlluminaFileMap> {
         self.cycleFileMap
-            .borrow()
-            .keep(tiles, Some(&set_keys(&self.detectedCycles.borrow())))
+            .keep(tiles, Some(&set_keys(&self.detectedCycles)))
     }
     pub fn getFilesForCycles(&self, cycles: Option<&[i32]>) -> JResult<CycleIlluminaFileMap> {
         let filter = self.removeNonExistentCycles(cycles)?;
-        let tiles = self.tiles.as_ref().map(|list| boxed(&list.borrow()));
+        let tiles = self.tiles.as_ref().map(|list| boxed(list));
         self.cycleFileMap
-            .borrow()
             .keep(tiles.as_deref(), Some(&set_keys(&filter)))
     }
     pub fn getFilesForTilesAndCycles(
@@ -132,34 +112,22 @@ impl PerTilePerCycleFileUtil {
         cycles: Option<&[i32]>,
     ) -> JResult<CycleIlluminaFileMap> {
         let filter = self.removeNonExistentCycles(cycles)?;
-        self.cycleFileMap
-            .borrow()
-            .keep(tiles, Some(&set_keys(&filter)))
+        self.cycleFileMap.keep(tiles, Some(&set_keys(&filter)))
     }
     fn removeNonExistentCycles(&self, cycles: Option<&[i32]>) -> JResult<BTreeSet<i32>> {
         let values = cycles
             .ok_or_else(|| null(r#"Cannot read the array length because "<local3>" is null"#))?;
-        let known = self.detectedCycles.borrow();
-        Ok(values
-            .iter()
-            .copied()
-            .filter(|c| known.contains(c))
-            .collect())
+        let known = |cycle: &i32| self.detectedCycles.contains(cycle);
+        Ok(values.iter().copied().filter(known).collect())
     }
-    pub fn getDetectedCycles(&self) -> Cycles {
-        self.detectedCycles.clone()
+    pub fn getDetectedCycles(&self) -> &BTreeSet<i32> {
+        &self.detectedCycles
     }
-    pub fn getTiles(&self) -> Option<SharedTiles> {
+    pub fn getTiles(&self) -> Option<TileList> {
         self.inner.tiles.clone()
     }
-    pub fn filesAvailable(&self) -> JResult<bool> {
-        for inner in self.cycleFileMap.borrow().values() {
-            let map=inner.as_ref().ok_or_else(||null(r#"Cannot invoke "picard.illumina.parser.IlluminaFileMap.isEmpty()" because "fileMap" is null"#))?;
-            if !map.borrow().is_empty() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    pub fn filesAvailable(&self) -> bool {
+        self.cycleFileMap.values().any(|map| !map.is_empty())
     }
 
     pub fn verify(
@@ -168,7 +136,7 @@ impl PerTilePerCycleFileUtil {
         cycles: Option<&[i32]>,
     ) -> JResult<Vec<String>> {
         let dir = self.base.as_deref().expect("discovery checked base");
-        let base = abs(dir);
+        let base = absolute_path(dir);
         if !dir.exists() {
             return Ok(vec![format!(
                 "Base directory({}) does not exist!",
@@ -183,7 +151,7 @@ impl PerTilePerCycleFileUtil {
         // The filtered map is sorted and deduplicated, but diagnostics
         // follow the original request, including repeated cycles and tiles.
         for &cycle in cycles.unwrap_or_default() {
-            let Some(Some(files)) = map.get(&cycle) else {
+            let Some(files) = map.get(&cycle) else {
                 failures.push(format!(
                     "Missing file for cycle {cycle} in directory {} for file type {ext}",
                     base.display()
@@ -192,7 +160,6 @@ impl PerTilePerCycleFileUtil {
             };
             for &tile in expected.unwrap_or_default() {
                 let tile = tile.expect("keep checked tile");
-                let files = files.borrow();
                 let Some(Some(file)) = files.get(&tile) else {
                     failures.push(format!(
                         "File type {ext} is missing a file for cycle {cycle} and tile {tile}"
@@ -202,7 +169,7 @@ impl PerTilePerCycleFileUtil {
                 let size = file.metadata().map_or(0, |m| m.len());
                 let first = sizes.entry(tile).or_insert(size);
                 if ext != ".bcl.gz" && *first != size {
-                    failures.push(format!("File type {ext} has cycles files of different length.  Current cycle ({cycle}) Length of first non-empty file ({first}) length of current cycle ({size}) File({})",abs(file).display()));
+                    failures.push(format!("File type {ext} has cycles files of different length.  Current cycle ({cycle}) Length of first non-empty file ({first}) length of current cycle ({size}) File({})",absolute_path(file).display()));
                 }
             }
         }
@@ -214,7 +181,7 @@ impl PerTilePerCycleFileUtil {
         expected: Option<&[Option<i32>]>,
         cycles: Option<&[i32]>,
         _format: Option<SupportedIlluminaFormat>,
-    ) -> JResult<Vec<String>> {
+    ) -> Outcome<Vec<String>> {
         let base = self.base.clone().expect("discovery checked base");
         if !base.exists() {
             let _ = std::fs::create_dir_all(&base);
@@ -224,7 +191,7 @@ impl PerTilePerCycleFileUtil {
         let missing: BTreeSet<_> = cycles
             .iter()
             .copied()
-            .filter(|c| !self.detectedCycles.borrow().contains(c))
+            .filter(|c| !self.detectedCycles.contains(c))
             .collect();
         for &id in &missing {
             let child = if base.as_os_str().is_empty() {
@@ -234,7 +201,7 @@ impl PerTilePerCycleFileUtil {
             }
             .join(format!("C{id}.1"));
             if !child.exists() && std::fs::create_dir_all(child).is_ok() {
-                self.detectedCycles.borrow_mut().insert(id);
+                self.detectedCycles.insert(id);
             }
         }
         // Re-discovery mutates the tile list and detected cycle set, while
@@ -243,7 +210,7 @@ impl PerTilePerCycleFileUtil {
         let mut sizes = BTreeMap::new();
         let mut failures = Vec::new();
         for &cycle in cycles {
-            let files = map.get(&cycle).and_then(Option::as_ref);
+            let files = map.get(&cycle);
             let tiles = expected.ok_or_else(|| {
                 null(r#"Cannot invoke "java.util.List.iterator()" because "expectedTiles" is null"#)
             })?;
@@ -254,7 +221,7 @@ impl PerTilePerCycleFileUtil {
                     r#"Cannot invoke "java.lang.Integer.intValue()" because the return value of "java.util.Iterator.next()" is null"#
                 }))?;
                 if let Some(files) = files
-                    && let Some(Some(file)) = files.borrow().get(&tile)
+                    && let Some(Some(file)) = files.get(&tile)
                 {
                     if let std::collections::btree_map::Entry::Vacant(slot) = sizes.entry(tile) {
                         slot.insert(BclReader::getNumberOfClusters(Some(file))? as i32);
@@ -268,8 +235,8 @@ impl PerTilePerCycleFileUtil {
                 }
                 .join(self.getFileForCycle(cycle, tile));
                 let size = sizes.get(&tile).copied().unwrap_or(1);
-                let faker=self.faker.as_ref().ok_or_else(||null(r#"Cannot invoke "picard.illumina.parser.fakers.FileFaker.fakeFile(java.io.File, java.lang.Integer)" because "this.faker" is null"#))?;
-                if let Err(error) = faker.borrow_mut().fakeCycleFile(Some(&path), Some(size)) {
+                let faker=self.inner.faker.as_mut().ok_or_else(||null(r#"Cannot invoke "picard.illumina.parser.fakers.FileFaker.fakeFile(java.io.File, java.lang.Integer)" because "this.faker" is null"#))?;
+                if let Err(error) = faker.fakeCycleFile(Some(&path), Some(size)) {
                     if !matches!(
                         error.class,
                         "java.io.IOException"
@@ -278,7 +245,7 @@ impl PerTilePerCycleFileUtil {
                             | "java.io.InterruptedIOException"
                             | "java.util.zip.ZipException"
                     ) {
-                        return Err(error);
+                        return Err(error.into());
                     }
                     let text = error
                         .message
@@ -292,7 +259,7 @@ impl PerTilePerCycleFileUtil {
         for cycle in missing {
             failures.push(format!(
                 "Missing cycle directory {cycle} in directory {} for file type {}",
-                abs(&base).display(),
+                absolute_path(&base).display(),
                 self.extension.as_deref().unwrap_or("null")
             ));
         }
@@ -314,10 +281,10 @@ impl PerTilePerCycleFileUtil {
         let raw = dir.to_string_lossy();
         let name = raw.trim_end_matches('/').rsplit('/').next().unwrap_or("");
         let Some(groups) = Pattern::compile(CYCLE)?.matches(name)? else {
-            return Err(JavaException {
-                class: "picard.PicardException",
-                message: Some(format!("Invalid cycle directory name {name}").into()),
-            });
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!("Invalid cycle directory name {name}"),
+            ));
         };
         parseInt(groups[1].as_ref())
     }
@@ -368,35 +335,20 @@ mod tests {
         );
     }
     #[test]
-    fn detected_cycle_alias_controls_subsets_only() {
+    fn detected_cycles_control_subsets_only() {
         let mut x = utility();
-        let cycles = x.getDetectedCycles();
-        let map = x.getFiles();
         let mut entries = IlluminaFileMap::new();
-        entries.insert(integer(8), Some(std::sync::Arc::new(PathBuf::from("x"))));
-        map.borrow_mut()
-            .insert(integer(2), Some(Rc::new(RefCell::new(entries))));
-        assert!(x.filesAvailable().unwrap());
+        entries.insert(
+            integer(8),
+            Some(std::sync::Arc::new(std::path::PathBuf::from("x"))),
+        );
+        x.cycleFileMap.insert(integer(2), entries);
+        assert!(x.filesAvailable());
         assert!(x.getFilesForTiles(None).unwrap().is_empty());
-        cycles.borrow_mut().insert(2);
-        x.setTiles(Some(Rc::new(RefCell::new(vec![Some(8)]))));
+        x.detectedCycles.insert(2);
+        x.setTiles(Some(vec![Some(8)]));
         let subset = x.getFilesForCycles(Some(&[2, 1, 2])).unwrap();
         assert_eq!(subset.len(), 1);
-        assert!(
-            subset
-                .get(&2)
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .borrow()
-                .contains_key(&8)
-        );
-        map.borrow_mut().insert(integer(3), None);
-        assert!(x.filesAvailable().unwrap());
-        map.borrow_mut().insert(integer(0), None);
-        assert_eq!(
-            x.filesAvailable().unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
+        assert!(subset[&2].contains_key(&8));
     }
 }

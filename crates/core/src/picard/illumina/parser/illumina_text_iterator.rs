@@ -1,54 +1,23 @@
 //! Port of `picard/illumina/parser/IlluminaTextIterator.java` (owner: T33A).
 #![allow(non_snake_case)]
 
-use super::{
-    cycle_illumina_file_map::FileMapRef,
-    per_tile_parser::{JResult, JavaException, null},
-};
+use super::illumina_file_map::IlluminaFileMap;
+use crate::helpers::exceptions::{Outcome, raised};
+use crate::helpers::paths::absolute_path;
 use crate::picard::util::{
     abstract_input_parser::{Fields, InputParser, ParseError},
     basic_input_parser::BasicInputParser,
 };
+use rupicard_jdk::java::lang::throwable::ThrowableRef;
 use std::path::{Path, PathBuf};
 
-fn exception(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
+fn parser_error(error: ParseError) -> ThrowableRef {
+    error.exception()
 }
 
-fn parser_error(error: ParseError) -> JavaException {
-    match error {
-        ParseError::Open(path, _) => exception(
-            "htsjdk.samtools.SAMException",
-            format!("Error opening file: {path}"),
-        ),
-        ParseError::Exhausted => JavaException {
-            class: "java.util.NoSuchElementException",
-            message: None,
-        },
-        ParseError::Wide { .. } | ParseError::Read(..) => {
-            exception("picard.PicardException", error.to_string())
-        }
-        ParseError::AlreadyIterating => {
-            exception("java.lang.IllegalStateException", error.to_string())
-        }
-        ParseError::NegativeWidth(_) => {
-            exception("java.lang.NegativeArraySizeException", error.to_string())
-        }
-        ParseError::EmptyInputs => {
-            exception("java.lang.IllegalArgumentException", error.to_string())
-        }
-        ParseError::Remove => {
-            exception("java.lang.UnsupportedOperationException", error.to_string())
-        }
-    }
-}
-
-fn input_path(file: Option<&Path>) -> JResult<String> {
+fn input_path(file: Option<&Path>) -> Outcome<String> {
     let path = file.ok_or_else(|| {
-        exception(
+        raised(
             "java.lang.NullPointerException",
             r#"Cannot invoke "java.nio.file.Path.getFileName()" because "path" is null"#,
         )
@@ -62,28 +31,24 @@ fn input_path(file: Option<&Path>) -> JResult<String> {
             .iter()
             .all(|&b| b == b'/')
     {
-        return Err(exception(
+        return Err(raised(
             "java.lang.NullPointerException",
             r#"Cannot invoke "java.nio.file.Path.toString()" because the return value of "java.nio.file.Path.getFileName()" is null"#,
         ));
     }
     let path = if path.as_os_str().is_empty() {
-        std::env::current_dir()
-            .map_err(|_| exception("htsjdk.samtools.SAMException", "Error opening file: "))?
-            .to_string_lossy()
-            .into_owned()
+        &absolute_path(path)
     } else {
-        path.to_string_lossy().into_owned()
+        path
     };
-
-    Ok(path)
+    Ok(path.to_string_lossy().into_owned())
 }
 
 /// BasicInputParser with the Java exceptions and gzip retry behavior shared
 /// by the two Illumina text readers.
 pub(super) struct TextRows {
     text_iterator: BasicInputParser,
-    gzip_error: Option<JavaException>,
+    gzip_error: Option<ThrowableRef>,
 }
 
 impl TextRows {
@@ -97,7 +62,7 @@ impl TextRows {
     pub(super) fn files<'a>(
         grouped: bool,
         files: impl IntoIterator<Item = Option<&'a Path>>,
-    ) -> JResult<Self> {
+    ) -> Outcome<Self> {
         let mut paths = Vec::new();
         for file in files {
             match input_path(file) {
@@ -120,7 +85,7 @@ impl TextRows {
     // A corrupt trailer leaves the JDK gzip stream in a failed state. The
     // pinned Rust decoder reports InvalidInput once and then signals EOF.
     // Keep the failure on reads, without losing the parser's pending row.
-    fn read_error(&mut self, error: ParseError) -> JavaException {
+    fn read_error(&mut self, error: ParseError) -> ThrowableRef {
         let bad_gzip = matches!(&error, ParseError::Read(path, cause)
             if cause.kind() == std::io::ErrorKind::InvalidInput
             && ruhtsjdk::htsjdk::samtools::util::IOUtil::hasGzipFileExtension(path));
@@ -131,7 +96,7 @@ impl TextRows {
         thrown
     }
 
-    pub(super) fn has_next(&mut self) -> JResult<bool> {
+    pub(super) fn has_next(&mut self) -> Outcome<bool> {
         if let Some(error) = &self.gzip_error {
             // Java's hasNext() can still observe a previously prefetched row.
             if self.text_iterator.peek().is_some() {
@@ -144,7 +109,7 @@ impl TextRows {
             .map_err(|e| self.read_error(e))
     }
 
-    pub(super) fn next_fields(&mut self) -> JResult<Fields> {
+    pub(super) fn next_fields(&mut self) -> Outcome<Fields> {
         if let Some(error) = &self.gzip_error {
             return Err(error.clone());
         }
@@ -161,14 +126,13 @@ impl TextRows {
 pub struct IlluminaTextIterator {
     lane: i32,
     current_tile: i32,
-    files: FileMapRef,
+    files: IlluminaFileMap,
     grouped: bool,
     parser: Option<TextRows>,
 }
 
-fn first_tile(files: &FileMapRef) -> JResult<i32> {
+fn first_tile(files: &IlluminaFileMap) -> Outcome<i32> {
     files
-        .borrow()
         .keys()
         .next()
         .map(|key| **key)
@@ -176,8 +140,7 @@ fn first_tile(files: &FileMapRef) -> JResult<i32> {
 }
 
 impl IlluminaTextIterator {
-    pub fn new(lane: i32, files: Option<FileMapRef>) -> JResult<Self> {
-        let files = files.ok_or_else(|| null(r#"Cannot invoke "picard.illumina.parser.IlluminaFileMap.firstKey()" because "files" is null"#))?;
+    pub fn new(lane: i32, files: IlluminaFileMap) -> Outcome<Self> {
         let current_tile = first_tile(&files)?;
         Ok(Self {
             lane,
@@ -188,14 +151,14 @@ impl IlluminaTextIterator {
         })
     }
 
-    pub fn with_grouping(lane: i32, files: Option<FileMapRef>, grouped: bool) -> JResult<Self> {
+    pub fn with_grouping(lane: i32, files: IlluminaFileMap, grouped: bool) -> Outcome<Self> {
         let mut it = Self::new(lane, files)?;
         it.grouped = grouped;
         it.current_tile = first_tile(&it.files)?;
         Ok(it)
     }
 
-    pub fn seekToTile(&mut self, tile: i32) -> JResult<()> {
+    pub fn seekToTile(&mut self, tile: i32) -> Outcome {
         if let Some(p) = &mut self.parser {
             p.close();
         }
@@ -204,8 +167,8 @@ impl IlluminaTextIterator {
     }
 
     #[doc(hidden)]
-    pub fn initializeParser(&mut self) -> JResult<()> {
-        let subset = self.files.borrow().getFilesStartingAt(self.current_tile);
+    pub fn initializeParser(&mut self) -> Outcome {
+        let subset = self.files.getFilesStartingAt(self.current_tile);
         let paths = subset
             .iter()
             .map(|file| file.as_deref().map(PathBuf::as_path));
@@ -214,7 +177,7 @@ impl IlluminaTextIterator {
         Ok(())
     }
 
-    fn parser(&mut self) -> JResult<&mut TextRows> {
+    fn parser(&mut self) -> Outcome<&mut TextRows> {
         if self.parser.is_none() {
             self.initializeParser()?;
         }
@@ -222,21 +185,21 @@ impl IlluminaTextIterator {
     }
 
     #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> JResult<Fields> {
+    pub fn next(&mut self) -> Outcome<Fields> {
         if !self.hasNext()? {
             return Err(parser_error(ParseError::Exhausted));
         }
         self.parser()?.next_fields()
     }
 
-    pub fn remove(&self) -> JResult<()> {
-        Err(exception(
+    pub fn remove(&self) -> Outcome {
+        Err(raised(
             "java.lang.UnsupportedOperationException",
             "Remove is not supported by IlluminaTextIterator",
         ))
     }
 
-    pub fn hasNext(&mut self) -> JResult<bool> {
+    pub fn hasNext(&mut self) -> Outcome<bool> {
         self.parser()?.has_next()
     }
 
@@ -244,13 +207,13 @@ impl IlluminaTextIterator {
         self.lane
     }
 
-    pub fn getCurrentFilename(&mut self) -> JResult<&str> {
+    pub fn getCurrentFilename(&mut self) -> Outcome<&str> {
         Ok(self.parser()?.text_iterator.getFileName())
     }
 
-    pub fn validateLane(&self, lane: i32) -> JResult<()> {
+    pub fn validateLane(&self, lane: i32) -> Outcome {
         if lane != self.getLane() {
-            return Err(exception(
+            return Err(raised(
                 "picard.PicardException",
                 format!("Lane number mismatch: {lane} != {}", self.getLane()),
             ));
@@ -262,45 +225,40 @@ impl IlluminaTextIterator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::picard::illumina::parser::illumina_file_map::{IlluminaFileMap, integer};
-    use std::{cell::RefCell, io::Cursor, rc::Rc};
+    use crate::picard::illumina::parser::illumina_file_map::integer;
+    use std::io::Cursor;
 
     #[test]
-    fn map_is_shared_and_open_is_deferred() {
-        let files = Rc::new(RefCell::new(IlluminaFileMap::new()));
-        files.borrow_mut().insert(integer(7), None);
-        let mut it = IlluminaTextIterator::new(i32::MIN, Some(files.clone())).unwrap();
+    fn open_is_deferred() {
+        let mut files = IlluminaFileMap::new();
+        files.insert(integer(7), None);
+        let mut it = IlluminaTextIterator::new(i32::MIN, files).unwrap();
         assert_eq!(it.getLane(), i32::MIN);
         assert_eq!(
-            it.validateLane(1).unwrap_err().class,
+            it.validateLane(1).unwrap_err().class(),
             "picard.PicardException"
         );
         assert_eq!(
-            it.hasNext().unwrap_err().class,
+            it.hasNext().unwrap_err().class(),
             "java.lang.NullPointerException"
-        );
-        files.borrow_mut().clear();
-        assert_eq!(
-            it.getCurrentFilename().unwrap_err().class,
-            "java.lang.IllegalArgumentException"
         );
     }
 
     #[test]
     fn failed_seek_preserves_the_closed_parser_and_its_pending_row() {
-        let files = Rc::new(RefCell::new(IlluminaFileMap::new()));
-        files.borrow_mut().insert(integer(1), None);
-        let mut it = IlluminaTextIterator::with_grouping(1, Some(files), false).unwrap();
+        let mut files = IlluminaFileMap::new();
+        files.insert(integer(1), None);
+        let mut it = IlluminaTextIterator::with_grouping(1, files, false).unwrap();
         it.parser = Some(TextRows::from_parser(
             BasicInputParser::streams(false, vec![Box::new(Cursor::new(b"Q\tY\tX\n"))]).unwrap(),
         ));
         assert!(it.hasNext().unwrap());
         assert_eq!(
-            it.seekToTile(2).unwrap_err().class,
+            it.seekToTile(2).unwrap_err().class(),
             "java.lang.IllegalArgumentException"
         );
         assert!(it.hasNext().unwrap());
-        assert_eq!(it.next().unwrap_err().class, "picard.PicardException");
+        assert_eq!(it.next().unwrap_err().class(), "picard.PicardException");
     }
 
     #[test]
@@ -317,12 +275,14 @@ mod tests {
                 "input.txt.gz".to_owned(),
                 std::io::ErrorKind::InvalidInput.into(),
             ));
+            let cause = err.getCause().unwrap();
+            assert_eq!(cause.class(), "htsjdk.samtools.util.RuntimeIOException");
             for _ in 0..2 {
-                assert_eq!(
-                    rows.has_next(),
-                    if pending { Ok(true) } else { Err(err.clone()) }
-                );
-                assert_eq!(rows.next_fields().unwrap_err(), err);
+                match rows.has_next() {
+                    Ok(more) => assert!(more && pending),
+                    Err(again) => assert!(again.ptr_eq(&err) && !pending),
+                }
+                assert!(rows.next_fields().unwrap_err().ptr_eq(&err));
             }
         }
     }

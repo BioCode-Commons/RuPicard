@@ -28,6 +28,7 @@ use super::{
     rrbs_cpg_detail_metrics::RrbsCpgDetailMetrics, rrbs_metrics::RrbsMetrics,
     rrbs_summary_metrics::RrbsSummaryMetrics,
 };
+use crate::helpers::exceptions::{Outcome, error, library_error, record_error};
 use crate::picard::metrics::{
     multi_level_collector::{ChildRef, CollectorFactory, MultiLevelCollector},
     multilevel_metrics::MultilevelMetrics,
@@ -36,27 +37,11 @@ use crate::picard::metrics::{
     sam_record_and_reference_multi_level_collector::SAMRecordAndReferenceMultiLevelCollector,
 };
 use ruhtsjdk::htsjdk::samtools::{
-    SAMReadGroupRecord, SAMRecordError,
+    SAMReadGroupRecord,
     util::{Histogram, HistogramKey, SequenceUtil as Seq},
 };
-use rupicard_jdk::java::lang::{
-    math::round_f64,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::math::round_f64;
 use std::{borrow::Cow, cell::RefCell, rc::Rc};
-
-fn error(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
-}
-fn rec_error(e: SAMRecordError) -> JavaException {
-    JavaException {
-        class: e.className(),
-        message: e.getMessageOrNull().map(Into::into),
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct CpgLocation {
@@ -133,7 +118,7 @@ impl RrbsMetricsCollector {
         nextBaseQualityThreshold: i32,
         minReadLength: i32,
         maxMismatchRate: f64,
-    ) -> JResult<Self> {
+    ) -> Outcome<Self> {
         let mut levels = MultiLevelCollector::new(RrbsOptions {
             cQualityThreshold,
             nextBaseQualityThreshold,
@@ -153,13 +138,14 @@ impl RrbsMetricsCollector {
         PerUnitRrbsMetricsCollector::new(options, sample, library, readGroup)
     }
     // Preserve Arrays.copyOfRange padding. Forward blocks within bounds need no copies.
-    fn getFragment(fullArray: &[u8], fragmentStart: i32, length: i32) -> JResult<Cow<'_, [u8]>> {
+    fn getFragment(fullArray: &[u8], fragmentStart: i32, length: i32) -> Outcome<Cow<'_, [u8]>> {
         let end = fragmentStart.wrapping_add(length);
         if length < 0 {
             return Err(error(
                 "java.lang.IllegalArgumentException",
                 format!("{fragmentStart} > {end}"),
-            ));
+            )
+            .into());
         }
         if fragmentStart < 0 {
             return Err(error(
@@ -168,7 +154,8 @@ impl RrbsMetricsCollector {
                     "arraycopy: source index {fragmentStart} out of bounds for byte[{}]",
                     fullArray.len()
                 ),
-            ));
+            )
+            .into());
         }
         let start = fragmentStart as usize;
         let tail = fullArray.get(start..).ok_or_else(|| {
@@ -224,7 +211,7 @@ impl CollectorFactory for RrbsOptions {
         &mut self,
         record: Option<RecordRef>,
         reference: Option<ReferenceRef>,
-    ) -> JResult<Self::Arg> {
+    ) -> Outcome<Self::Arg> {
         Ok(SAMRecordAndReferenceMultiLevelCollector::makeArg(
             record, reference,
         ))
@@ -234,7 +221,7 @@ impl CollectorFactory for RrbsOptions {
         sample: Option<&str>,
         library: Option<&str>,
         readGroup: Option<&str>,
-    ) -> JResult<Option<ChildRef<Self::Child>>> {
+    ) -> Outcome<Option<ChildRef<Self::Child>>> {
         Ok(Some(Rc::new(RefCell::new(
             RrbsMetricsCollector::makeChildCollector(*self, sample, library, readGroup),
         ))))
@@ -336,12 +323,18 @@ impl PerUnitRrbsMetricsCollector {
 }
 impl PerUnitMetricCollector<SAMRecordAndReference> for PerUnitRrbsMetricsCollector {
     type File = Vec<RrbsMetrics>;
-    fn acceptRecord(&mut self, args: &SAMRecordAndReference) -> JResult<()> {
+    fn acceptRecord(&mut self, args: &SAMRecordAndReference) -> Outcome<()> {
         self.mappedRecordCount = self.mappedRecordCount.wrapping_add(1);
         let rec=args.getSamRecord().ok_or_else(||error("java.lang.NullPointerException",r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadBases()" because "samRecord" is null"#))?;
         let record = rec.borrow();
-        let readBases = record.getReadBases().unwrap_or_default();
-        let readQualities = record.getBaseQualities().unwrap_or_default();
+        let readBases = record
+            .tryGetReadBases()
+            .map_err(record_error)?
+            .unwrap_or_default();
+        let readQualities = record
+            .tryGetBaseQualities()
+            .map_err(record_error)?
+            .unwrap_or_default();
         let seq=args.getReferenceSequence().ok_or_else(||error("java.lang.NullPointerException",r#"Cannot invoke "htsjdk.samtools.reference.ReferenceSequence.getBases()" because "referenceSequence" is null"#))?;
         let reference = seq.borrow();
         let refBases = reference.getBases();
@@ -350,8 +343,8 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for PerUnitRrbsMetricsCollect
             self.smallReadCount = self.smallReadCount.wrapping_add(1);
             return Ok(());
         }
-        let mismatches = Seq::countMismatchesWithBisulfite(&record, refBases, true)
-            .map_err(|e| error(e.className(), e.getMessage()))?;
+        let mismatches =
+            Seq::countMismatchesWithBisulfite(&record, refBases, true).map_err(library_error)?;
         if i64::from(mismatches)
             > round_f64(f64::from(record.getReadLength()) * options.maxMismatchRate)
         {
@@ -360,7 +353,7 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for PerUnitRrbsMetricsCollect
         }
         let reverse = record.getReadNegativeStrandFlag();
         let mut recordCpgs = 0i32;
-        for block in record.getAlignmentBlocks().map_err(rec_error)? {
+        for block in record.getAlignmentBlocks().map_err(record_error)? {
             let n = block.getLength();
             let start = block.getReferenceStart().wrapping_sub(1);
             let readStart = block.getReadStart().wrapping_sub(1);
@@ -407,7 +400,7 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for PerUnitRrbsMetricsCollect
         }
         Ok(())
     }
-    fn finish(&mut self) -> JResult<()> {
+    fn finish(&mut self) -> Outcome<()> {
         self.cytoConversionRate = if self.nCytoTotal == 0 {
             0.0
         } else {
@@ -424,7 +417,7 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for PerUnitRrbsMetricsCollect
         self.coverageMedian = self.cpgTotal.getMedianBinSize() as i32;
         Ok(())
     }
-    fn addMetricsToFile(&mut self, file: Option<&mut Self::File>) -> JResult<()> {
+    fn addMetricsToFile(&mut self, file: Option<&mut Self::File>) -> Outcome<()> {
         let summary = Rc::new(RefCell::new(self.buildSummaryMetrics()));
         let details = self
             .buildDetailMetrics()
@@ -434,5 +427,46 @@ impl PerUnitMetricCollector<SAMRecordAndReference> for PerUnitRrbsMetricsCollect
         let rrbs = RrbsMetrics::new(Some(summary), Some(Rc::new(RefCell::new(details))));
         file.ok_or_else(||error("java.lang.NullPointerException",r#"Cannot invoke "htsjdk.samtools.metrics.MetricsFile.addMetric(htsjdk.samtools.metrics.MetricBase)" because "metricsFile" is null"#))?.push(rrbs);
         Ok(())
+    }
+}
+
+/// Observed with Picard: the exception for the read has a second one as its cause.
+#[test]
+fn a_read_past_the_end_of_its_contig_fails_with_a_cause() {
+    use crate::picard::analysis::gc_bias_metrics_collector::GcBiasMetricsCollector;
+    use ruhtsjdk::htsjdk::samtools::{
+        SAMFileHeader, SAMRecord, SAMSequenceRecord, reference::ReferenceSequence,
+    };
+    use std::{cell::RefCell, sync::Arc};
+    let mut header = SAMFileHeader::new();
+    header
+        .addSequence(SAMSequenceRecord::new("c", 120).unwrap())
+        .unwrap();
+    let mut record = SAMRecord::new(Some(Arc::new(header)));
+    record.setReadName("r");
+    record.setReferenceIndex(0).unwrap();
+    record.setAlignmentStart(1);
+    record.setCigarString("130M");
+    record.setReadBases(b"ACGTACGTAC".repeat(13));
+    record.setBaseQualities(vec![30; 130]);
+    let record = Rc::new(RefCell::new(record));
+    let contig = ReferenceSequence::new("c", 0, b"ACGT".repeat(30));
+    let contig = Rc::new(RefCell::new(contig));
+    let levels = [MetricAccumulationLevel::ALL_READS];
+    let mut rrbs = RrbsMetricsCollector::new(&levels, &[], 20, 10, 5, 0.1).unwrap();
+    let mut gc = GcBiasMetricsCollector::new(&levels, vec![0; 101], &[], 100, false).unwrap();
+    for error in [
+        rrbs.levels
+            .acceptRecord(Some(record.clone()), Some(contig.clone())),
+        gc.levels.acceptRecord(Some(record), Some(contig)),
+    ] {
+        let error = error.unwrap_err();
+        let text =
+            "htsjdk.samtools.SAMException: Exception counting mismatches for read r\t0\tc\t1\t";
+        assert!(error.toString().to_string().starts_with(text));
+        assert_eq!(
+            error.getCause().unwrap().toString().to_string(),
+            "java.lang.ArrayIndexOutOfBoundsException: Index 120 out of bounds for length 120"
+        );
     }
 }

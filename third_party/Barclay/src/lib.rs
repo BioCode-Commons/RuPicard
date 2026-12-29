@@ -3,4 +3,5 @@
 #![forbid(unsafe_code)]
 
 pub mod argparser;
+pub mod command_line_parsers;
 pub mod help;

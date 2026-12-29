@@ -1,6 +1,7 @@
 //! Port of picard/fingerprint/CrosscheckReadGroupFingerprints.java.
 #![allow(non_snake_case)]
 use super::{crosscheck_fingerprints::CrosscheckFingerprints, crosscheck_metric::DataType};
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 #[derive(Default)]
 pub struct CrosscheckReadGroupFingerprints {
@@ -29,7 +30,12 @@ impl CrosscheckReadGroupFingerprints {
         if let Some(v) = &self.base.MATRIX_OUTPUT {
             push("MATRIX_OUTPUT", "\n", v.clone());
         }
-        let second=self.base.SECOND_INPUT.as_ref().ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.util.List.isEmpty()" because "this.SECOND_INPUT" is null"#)?;
+        let second = self.base.SECOND_INPUT.as_ref().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "java.util.List.isEmpty()" because "this.SECOND_INPUT" is null"#,
+            )
+        })?;
         if !second.is_empty() {
             push("SECOND_INPUT", "\n", format!("[{}]", second.join(", ")));
         }

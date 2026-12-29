@@ -1,14 +1,15 @@
 //! Port of picard/vcf/VcfToIntervalList.java (owner: T05).
 
-use super::vcf_format_converter::{CopyInput, check_compressed_header};
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMFileHeader, SAMTextHeaderCodec,
-        util::{IOUtil, Interval, IntervalMergerIterator, Locatable},
+        util::{IOUtil, Interval, IntervalMergerIterator},
     },
-    variant::vcf::{VCFFileReader, VCFSiteReader, VCFSiteRecord},
+    variant::vcf::{VCFFileReader, VCFReader},
 };
+use rupicard_jdk::java::io::streams::GZIP_HEADER;
 use std::{
     cell::Cell,
     fs,
@@ -28,20 +29,9 @@ impl VcfToIntervalList {
         include_filtered: bool,
         variant_id_method: &str,
     ) -> NativeResult<i32> {
-        let concatenate_ids = match variant_id_method {
-            "CONCAT_ALL" => true,
-            "USE_FIRST" => false,
-            other => return Err(format!("Invalid VARIANT_ID_METHOD: {other}").into()),
-        };
+        let concatenate_ids = variant_id_method == "CONCAT_ALL";
         check_files(&[input], Some(output))?;
-        let path = std::path::Path::new(input);
-        let mut reader = if VCFFileReader::isBCF(path) {
-            CopyInput::open(path, false, false)?
-        } else {
-            let reader = VCFFileReader::openProjectedSites(path, false)?;
-            check_compressed_header(path)?;
-            CopyInput::Text(reader)
-        };
+        let mut reader = super::vcf_format_converter::open_variant_reader(input, false)?;
         let result = convert(
             &mut reader,
             input,
@@ -56,91 +46,37 @@ impl VcfToIntervalList {
     }
 }
 
-// CopyInput only provides a text projection after the codec validates the
-// locus and a supported set of annotations. Let the original typed path
-// interpret END, noncanonical alleles and records requiring eager validation.
-fn site_intervals(
-    reader: &mut VCFSiteReader,
-    include_filtered: bool,
-) -> io::Result<impl Iterator<Item = io::Result<Interval>> + '_> {
-    let mut count = 0_i32;
-    let mut make = move |contig: &str, start, end, id: &str| {
-        let generated;
-        let name = if id == "." {
-            count = count.wrapping_add(1);
-            generated = format!("interval-{count}");
-            &generated
-        } else {
-            id
-        };
-        Interval::withStrandAndName(contig, start, end, false, Some(name))
-    };
-    Ok(reader.iterator()?.filter_map(move |item| {
-        let vc = match item {
-            Err(e) => return Some(Err(e)),
-            Ok(VCFSiteRecord::Parsed(vc)) => vc,
-            Ok(VCFSiteRecord::Plain(site)) => {
-                let mut columns = site.text().splitn(9, '\t');
-                let id = columns.nth(2);
-                let filter = columns.nth(3);
-                if let (Some(contig), Some(id), Some(filter), Some(info)) =
-                    (site.getContig(), id, filter, columns.next())
-                {
-                    if !include_filtered && !matches!(filter, "." | "PASS") {
-                        return None;
-                    }
-                    if !info
-                        .split(';')
-                        .any(|entry| entry == "END" || entry.starts_with("END="))
-                    {
-                        return Some(Ok(make(contig, site.getStart(), site.getEnd(), id)));
-                    }
-                }
-                match site.materialize() {
-                    Ok(vc) => Box::new(vc),
-                    Err(e) => return Some(Err(e)),
-                }
-            }
-        };
-        if !include_filtered && vc.isFiltered() {
-            return None;
-        }
-        let end = match vc.getAttributeAsInt("END", vc.getEnd()) {
-            Ok(end) => end,
-            Err(error) => return Some(Err(io::Error::other(error))),
-        };
-        Some(Ok(make(vc.getContig(), vc.getStart(), end, vc.getID())))
-    }))
-}
-
 fn convert(
-    reader: &mut CopyInput,
+    reader: &mut VCFFileReader,
     input: &str,
     output: &str,
     include_filtered: bool,
     concatenate_ids: bool,
 ) -> NativeResult<()> {
     // Creating the cursor reads the first record before the output opens.
-    let header = reader.header().clone();
-    let intervals: Box<dyn Iterator<Item = io::Result<Interval>> + '_> = match reader {
-        CopyInput::Parsed(source) => Box::new(source.toIntervals(include_filtered)?),
-        CopyInput::Text(source) => Box::new(site_intervals(source, include_filtered)?),
-    };
+    let header = reader.getFileHeader().clone();
+    let intervals = reader.toIntervals(include_filtered)?;
     let Some(dictionary) = header.getSequenceDictionary()? else {
         // SAMTextHeaderCodec dereferences the null dictionary after opening
         // the file, before flushing @HD. A failed constructor never closes
         // the gzip stream, leaving just the header written by GZIPOutputStream.
         let mut file = fs::File::create(output)?;
         if IOUtil::hasGzipFileExtension(output) {
-            file.write_all(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff])?;
+            file.write_all(&GZIP_HEADER)?;
         }
-        return Err("java.lang.NullPointerException: Missing sequence dictionary".into());
+        return Err(exceptions::error(
+            "java.lang.NullPointerException",
+            r#"Cannot invoke "htsjdk.samtools.SAMSequenceDictionary.getSequences()" because the return value of "htsjdk.samtools.SAMFileHeader.getSequenceDictionary()" is null"#,
+        )
+        .into());
     };
     // IntervalListWriter in the pinned library fixes gzip at level 5. Use
     // its header codec and IOUtil so Picard's configured level is honored.
     let header = SAMFileHeader::withSequenceDictionary(dictionary);
     let mut writer = IOUtil::openFileForBufferedWriting(output)?;
-    SAMTextHeaderCodec::new().encode(&mut writer, &header)?;
+    SAMTextHeaderCodec::new()
+        .encode(&mut writer, &header)
+        .map_err(exceptions::runtime_io)?;
 
     let result = write_merged(intervals, concatenate_ids, &mut writer);
     let closed = writer.flush().and_then(|()| writer.get_mut().close());
@@ -152,9 +88,8 @@ fn convert(
         Err(Failure::Read(error)) => Err(error),
         Err(Failure::Write(error)) => {
             quarantine_output(input, output);
-            Err(format!(
-                "picard.PicardException: Trouble writing IntervalList. Renamed <OUTPUT> to <OUTPUT>.incomplete to avoid misuse. {error}"
-            ).into())
+            let text = "Trouble writing IntervalList. Renamed <OUTPUT> to <OUTPUT>.incomplete to avoid misuse.";
+            Err(exceptions::caused(exceptions::picard_error(text), error).into())
         }
     }
 }
@@ -188,7 +123,9 @@ fn write_merged(
         let Some(interval) = next else { return Ok(()) };
         let interval = interval.map_err(|e| Failure::Read(e.into()))?;
         let contig = interval.getContig().ok_or_else(|| {
-            Failure::Read("java.lang.NullPointerException: Missing contig".into())
+            Failure::Read(
+                exceptions::error("java.lang.NullPointerException", "Missing contig").into(),
+            )
         })?;
         writeln!(
             writer,
@@ -212,5 +149,30 @@ fn quarantine_output(input: &str, output: &str) {
     if check_files(&[input], Some(&incomplete)).is_err() || fs::rename(output, &incomplete).is_err()
     {
         let _ = fs::remove_file(output);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::helpers::uncaught::describe;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_failed_write_has_its_cause() {
+        let input = std::env::temp_dir().join(format!("full-{}.vcf", std::process::id()));
+        let head = "##fileformat=VCFv4.2\n##contig=<ID=1,length=9999999>\n\
+                    #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n";
+        let rows = (1..20_000).map(|i| format!("1\t{}\tid{i}\tA\tC\t.\t.\t.\n", i * 10));
+        std::fs::write(&input, head.to_owned() + &String::from_iter(rows)).unwrap();
+        let done =
+            VcfToIntervalList::doWork(input.to_str().unwrap(), "/dev/full", true, "CONCAT_ALL");
+        // The header goes out first.
+        assert_eq!(
+            describe(&*done.unwrap_err()),
+            "htsjdk.samtools.util.RuntimeIOException: java.io.IOException: No space left on device\n\
+             Caused by: java.io.IOException: No space left on device"
+        );
+        std::fs::remove_file(&input).unwrap();
     }
 }

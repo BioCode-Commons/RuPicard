@@ -1,4 +1,6 @@
 //! One producer and one consumer. Each transfer stops at the end of the backing array.
+use crate::helpers::{exceptions, jvm_heap};
+use rupicard_jdk::java::lang::throwable::JavaException;
 use std::sync::{Condvar, Mutex};
 
 struct State {
@@ -15,19 +17,19 @@ pub struct CircularByteBuffer {
     changed: Condvar,
 }
 
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, JavaException>;
 fn range(start: i32, size: i32, available: usize, len: usize) -> Result<std::ops::Range<usize>> {
-    let bad = "ArrayIndexOutOfBoundsException";
-    let pos = usize::try_from(start).map_err(|_| bad)?;
-    let n = usize::try_from(size).map_err(|_| bad)?.min(available);
-    let end = pos.checked_add(n).filter(|&x| x <= len).ok_or(bad)?;
+    // System.arraycopy names the array and the range in its message.
+    let bad = || exceptions::without_message("java.lang.ArrayIndexOutOfBoundsException");
+    let pos = usize::try_from(start).map_err(|_| bad())?;
+    let n = usize::try_from(size).map_err(|_| bad())?.min(available);
+    let end = pos.checked_add(n).filter(|&x| x <= len).ok_or_else(bad)?;
     Ok(pos..end)
 }
 #[allow(non_snake_case)]
 impl CircularByteBuffer {
     pub fn new(size: i32) -> Result<Self> {
-        let capacity =
-            usize::try_from(size).map_err(|_| format!("NegativeArraySizeException: {size}"))?;
+        let capacity = jvm_heap::array_length(size, 1)?;
         Ok(Self {
             capacity,
             state: Mutex::new(State {
@@ -43,7 +45,10 @@ impl CircularByteBuffer {
     pub fn write(&self, bytes: &[u8], start: i32, size: i32) -> Result<i32> {
         let mut s = self.state.lock().unwrap();
         if s.closed {
-            return Err("IllegalStateException: Cannot write to closed buffer.".into());
+            return Err(exceptions::error(
+                "java.lang.IllegalStateException",
+                "Cannot write to closed buffer.",
+            ));
         }
         // Match the reference's single wait, including the close-while-waiting case.
         if s.readable == self.capacity {
@@ -61,7 +66,7 @@ impl CircularByteBuffer {
         s.readable += n;
         s.next_write = (pos + n)
             .checked_rem(self.capacity)
-            .ok_or("ArithmeticException: / by zero")?;
+            .ok_or_else(|| exceptions::error("java.lang.ArithmeticException", "/ by zero"))?;
         self.changed.notify_one();
         Ok(n as i32)
     }
@@ -82,7 +87,7 @@ impl CircularByteBuffer {
         s.readable -= n;
         s.next_read = (pos + n)
             .checked_rem(self.capacity)
-            .ok_or("ArithmeticException: / by zero")?;
+            .ok_or_else(|| exceptions::error("java.lang.ArithmeticException", "/ by zero"))?;
         self.changed.notify_one();
         Ok(n as i32)
     }

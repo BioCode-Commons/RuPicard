@@ -1,17 +1,16 @@
 //! Port of picard/analysis/artifacts/ConvertSequencingArtifactToOxoG.java (owner: T13).
 use super::{
-    error_summary_metrics::ErrorSummaryMetrics,
     sequencing_artifact_metrics::{
-        BaitBiasDetailMetrics as Bait, BaitBiasSummaryMetrics, PreAdapterDetailMetrics as Pre,
-        PreAdapterSummaryMetrics, SequencingArtifactMetrics as Names,
+        BaitBiasDetailMetrics as Bait, PreAdapterDetailMetrics as Pre,
+        SequencingArtifactMetrics as Names,
     },
     transition::Transition,
 };
+use crate::helpers::exceptions::{self, error};
+use crate::helpers::hts_batch::read_beans;
 use crate::picard::{
-    analysis::collect_oxo_g_metrics::CpcgMetrics,
-    cmdline::command_line_program::NativeResult,
-    metrics::multilevel_metrics::{MetricBean, metric_view},
-    util::graph_utils::map_order,
+    analysis::collect_oxo_g_metrics::CpcgMetrics, cmdline::command_line_program::NativeResult,
+    metrics::multilevel_metrics::MetricBean, util::graph_utils::map_order,
 };
 use ruhtsjdk::htsjdk::samtools::{
     metrics::{MetricBase, MetricsFile},
@@ -23,40 +22,12 @@ use std::{
     path::Path,
 };
 
-fn error(class: &'static str, message: &str) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
 fn io_error(e: IOUtilError) -> JavaException {
     error(e.className(), e.getMessage())
 }
-fn read(path: &Path) -> NativeResult<MetricsFile<i32>> {
+fn read(path: &Path) -> NativeResult<Vec<MetricBase>> {
     let stream = IOUtil::openFileForReading(path).map_err(io_error)?;
-    let mut table = MetricsFile::new();
-    for schema in [
-        Pre::schema(),
-        Bait::schema(),
-        PreAdapterSummaryMetrics::schema(),
-        BaitBiasSummaryMetrics::schema(),
-        ErrorSummaryMetrics::schema(),
-        CpcgMetrics::schema(),
-    ] {
-        table.registerSchema(schema);
-    }
-    table
-        .read(stream)
-        .map_err(|e| error("htsjdk.samtools.SAMException", &e.to_string()))?;
-    Ok(table)
-}
-fn cast<T: MetricBean>(row: &MetricBase) -> NativeResult<T> {
-    let actual = row.getClassName();
-    if actual != T::CLASS {
-        let expected = T::CLASS;
-        return Err(error("java.lang.ClassCastException",&format!("class {actual} cannot be cast to class {expected} ({actual} and {expected} are in unnamed module of loader 'app')")).into());
-    }
-    Ok(T::from_metric_base(row)?)
+    Ok(read_beans(stream)?)
 }
 #[derive(Default)]
 pub struct ConvertSequencingArtifactToOxoG {
@@ -127,10 +98,10 @@ impl ConvertSequencingArtifactToOxoG {
         }
         let mut sample = None;
         let mut keys = HashMap::new();
-        let mut rows = Vec::with_capacity(first.getMetrics().len());
+        let mut rows = Vec::with_capacity(first.len());
         let mut pending = None;
-        for row in first.getMetrics() {
-            let v = match cast::<Pre>(row) {
+        for row in &first {
+            let v = match Pre::from_metric_base(row) {
                 Ok(v) => v,
                 Err(err) => {
                     pending = Some(err);
@@ -188,11 +159,11 @@ impl ConvertSequencingArtifactToOxoG {
         }
         drop(names);
         if let Some(err) = pending {
-            return Err(err);
+            return Err(err.into());
         }
         let mut bias_index = HashMap::new();
-        for row in second.getMetrics() {
-            let v = cast::<Bait>(row)?;
+        for row in &second {
+            let v = Bait::from_metric_base(row)?;
             if Self::isOxoG(Transition::transitionOf(v.REF_BASE, v.ALT_BASE)?) {
                 if !library_seen.contains(&v.LIBRARY) {
                     return Err(error("java.lang.NullPointerException",r#"Cannot invoke "java.util.Map.put(Object, Object)" because the return value of "java.util.Map.get(Object)" is null"#).into());
@@ -246,10 +217,11 @@ impl ConvertSequencingArtifactToOxoG {
                     ..Default::default()
                 };
                 out.compute_rates();
-                file.addMetric(metric_view(&out.to_metric_base()).into_owned());
+                file.addMetric(out.to_metric_base());
             }
         }
-        file.writeFile(output.unwrap())?;
+        file.writeFile(output.unwrap())
+            .map_err(|e| exceptions::metrics_file(output.unwrap(), e))?;
         Ok(0)
     }
     fn isOxoG(t: Transition) -> bool {

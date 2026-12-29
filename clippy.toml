@@ -1,0 +1,18 @@
+# A write to the standard error must not end a command: see `helpers::lifecycle`.
+disallowed-methods = [
+  { path = "std::io::stderr", reason = "use `SystemErr` or `err_println!` of RuHTSJDK" },
+  # Picard ends with an exception where these give nothing. A command would go on and end with 0.
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::getReadName", reason = "it hides that a damaged record cannot be decoded: use `tryGetReadName`" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::getPairedReadName", reason = "it hides that a damaged record cannot be decoded: use `tryGetReadName` first" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::getReadBases", reason = "it hides that a damaged record cannot be decoded: use `tryGetReadBases`" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::getReadBasesBuffer", reason = "it hides that a damaged record cannot be decoded: use `tryGetReadBases` first" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::getReadBasesMut", reason = "it hides that a damaged record cannot be decoded: use `tryGetReadBases` first" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::isNullSequenceSentinel", reason = "it hides that a damaged record cannot be decoded: use `tryGetReadBases` first" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::getBaseQualities", reason = "it hides that a damaged record cannot be decoded: use `tryGetBaseQualities`" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::getBaseQualitiesBuffer", reason = "it hides that a damaged record cannot be decoded: use `tryGetBaseQualities` first" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::getBaseQualitiesMut", reason = "it hides that a damaged record cannot be decoded: use `tryGetBaseQualities` first" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::isNullQualitiesSentinel", reason = "it hides that a damaged record cannot be decoded: use `tryGetBaseQualities` first" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::getBinaryAttributes", reason = "it hides that a damaged record cannot be decoded: use `tryGetBinaryAttributes`" },
+  { path = "ruhtsjdk::htsjdk::samtools::SAMRecord::getCigarString", reason = "it hides that a damaged record cannot be decoded: use `tryGetCigarString`" },
+]
+disallowed-macros = [{ path = "std::dbg", reason = "it ends a command whose standard error is gone" }]

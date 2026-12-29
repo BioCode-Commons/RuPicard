@@ -1,8 +1,14 @@
 //! Port of picard/analysis/directed/CollectTargetedMetrics.java (owner: T18).
 #![allow(non_snake_case, clippy::too_many_arguments)]
 use super::target_metrics_collector::TargetMetricsCollector;
+use crate::helpers::exceptions;
+use crate::helpers::paths::absolute_path;
 use crate::{
-    helpers::hts_records::AlignmentIo,
+    helpers::{
+        hts_records::AlignmentIo,
+        lifecycle,
+        progress::{RecordForms, progress_logger},
+    },
     picard::{
         analysis::{
             collect_quality_yield_metrics::metrics_file,
@@ -68,6 +74,8 @@ impl Default for PanelOptions {
     }
 }
 pub trait CollectTargetedMetrics {
+    /// The name of `getClass()`, which is that of the log.
+    fn className(&self) -> &'static str;
     fn options(&self) -> &PanelOptions;
     fn getProbeIntervals(&self) -> NativeResult<IntervalList>;
     fn getProbeSetName(&self) -> String;
@@ -83,6 +91,7 @@ pub trait CollectTargetedMetrics {
         name: Option<String>,
         near: i32,
     ) -> NativeResult<TargetMetricsCollector>;
+    // Equivalence: EQP-METRIC-BATCHES
     fn doWork(&self, command: &str, started: SystemTime) -> NativeResult<i32> {
         let p = self.options();
         for path in &p.TARGET_INTERVALS {
@@ -101,9 +110,7 @@ pub trait CollectTargetedMetrics {
         let mut reader = io.reader(p.INPUT.to_str().ok_or("Invalid input file name")?)?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
         let targets = IntervalList::fromFiles(&p.TARGET_INTERVALS)?;
-        let label = std::path::absolute(&p.INPUT)?
-            .to_string_lossy()
-            .into_owned();
+        let label = absolute_path(&p.INPUT).to_string_lossy().into_owned();
         let dict = Some(header.getSequenceDictionary());
         SequenceDictionaryUtils::assertSequenceDictionariesEqual(
             dict,
@@ -123,12 +130,13 @@ pub trait CollectTargetedMetrics {
         )?;
         let mut reference = if let Some(f) = &p.REFERENCE_SEQUENCE {
             IOUtil::assertFileIsReadable(f)?;
-            let r = ReferenceSequenceFileFactory::getReferenceSequenceFile(f)?;
+            let r =
+                ReferenceSequenceFileFactory::getReferenceSequenceFile(IOUtil::absolutePath(f)?)?;
             SequenceDictionaryUtils::assertSequenceDictionariesEqual(
                 dict,
                 &label,
-                r.getSequenceDictionary(),
-                &std::path::absolute(f)?.to_string_lossy(),
+                r.getSequenceDictionary()?,
+                &absolute_path(f.as_ref()).to_string_lossy(),
             )?;
             Some(r)
         } else {
@@ -148,15 +156,47 @@ pub trait CollectTargetedMetrics {
             Some(self.getProbeSetName()),
             p.NEAR_DISTANCE,
         )?;
-        for rec in reader.iterator()? {
-            collector.acceptRecord(Rc::new(RefCell::new(rec?)))?;
+        let mut progress = progress_logger(self.className(), 1_000_000, "Processed", "records");
+        let mut records = reader.iterator()?;
+        if ruhtsjdk::htsjdk::samtools::util::parallelism::threads() > 1
+            && records.is_bam()
+            && p.policy != "LENIENT"
+            && !p.METRIC_ACCUMULATION_LEVEL.is_empty()
+            && !p.INCLUDE_INDELS
+        {
+            let all_reads_only =
+                p.METRIC_ACCUMULATION_LEVEL == [MetricAccumulationLevel::ALL_READS];
+            collector.batches(
+                &mut crate::helpers::metric_batches::Scan {
+                    records: &mut records,
+                    walker: &mut None,
+                    progress: &mut progress,
+                    stop_after: 0,
+                    all_records: true,
+                },
+                all_reads_only,
+            )?;
+        } else {
+            for rec in records.by_ref() {
+                let rec = Rc::new(RefCell::new(rec?));
+                let late = progress.before(&rec.borrow());
+                collector.acceptRecord(rec)?;
+                progress.after(late)?;
+            }
         }
+        drop(records);
         let mut metrics = metrics_file(command, started)?;
         collector.finish()?;
         collector.addAllLevelsToFile(&mut metrics)?;
-        metrics.writeFile(&p.OUTPUT)?;
+        metrics
+            .writeFile(&p.OUTPUT)
+            .map_err(|e| exceptions::metrics_file(&p.OUTPUT, e))?;
         if let Some(path) = &p.THEORETICAL_SENSITIVITY_OUTPUT {
             let mut file = metrics_file(command, started)?;
+            lifecycle::log(self.className()).info([format!(
+                "Calculating theoretical sentitivity at {} allele fractions.",
+                p.ALLELE_FRACTION.len()
+            )]);
             let values = TheoreticalSensitivity::calculateSensitivities(
                 p.SAMPLE_SIZE,
                 &collector.getDepthHistogram(),
@@ -166,7 +206,8 @@ pub trait CollectTargetedMetrics {
             for v in values {
                 file.addMetric(v.to_metric_base());
             }
-            file.writeFile(path)?;
+            file.writeFile(path)
+                .map_err(|e| exceptions::metrics_file(path, e))?;
         }
         drop(reader);
         Ok(0)

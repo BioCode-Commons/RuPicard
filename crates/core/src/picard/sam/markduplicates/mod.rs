@@ -5,13 +5,7 @@ pub mod elc_duplicates_finder;
 pub mod elc_duplicates_finder_resolver;
 pub mod elc_hash_based_duplicates_finder;
 pub mod elc_identical_bases_duplicates_finder;
-#[path = "estimate_library_complexity.rs"]
-mod estimate_library_complexity_donor;
-#[allow(unused_imports)] // globs are empty until the donor and helper gain items
-pub mod estimate_library_complexity {
-    pub use super::estimate_library_complexity_donor::*;
-    pub use crate::helpers::h_barcode::*;
-}
+pub mod estimate_library_complexity;
 pub mod mark_duplicates;
 pub mod mark_duplicates_for_flow_argument_collection;
 pub mod mark_duplicates_for_flow_helper;

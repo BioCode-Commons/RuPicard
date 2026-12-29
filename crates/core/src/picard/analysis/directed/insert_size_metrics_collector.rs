@@ -1,7 +1,7 @@
 //! Port of `picard/analysis/directed/InsertSizeMetricsCollector.java` (owner: T10).
 
 #![allow(non_snake_case)]
-use crate::picard::analysis::single_pass_sam_program::MetricsRead;
+use crate::helpers::exceptions::{Outcome, library_error, record_error};
 use ruhtsjdk::htsjdk::samtools::{PairOrientation, SAMRecord, SamPairUtil, util::Histogram};
 
 #[derive(Default)]
@@ -14,6 +14,7 @@ struct Stats {
     widths: [i32; 11],
 }
 impl Stats {
+    // Equivalence: EQP-INSERT-WIDTHS
     fn measure(h: &Histogram<i32>, count: f64) -> Result<Self, String> {
         let median = h.getMedian()?;
         let min = h.getMin()?;
@@ -38,6 +39,10 @@ impl Stats {
                     *slot = distance;
                 }
             }
+            // Java goes on to the end of the histogram. In the step that sets the last width the
+            // fraction is at least 0.99, hence at least every limit, so each width that is still 0
+            // gets `distance` in the same step. `distance` is not 0, because `high` is not below
+            // `low`. So all widths are set now, and no later step changes one.
             if widths[10] != 0 {
                 break;
             }
@@ -67,17 +72,11 @@ use crate::picard::{
     },
 };
 use ruhtsjdk::htsjdk::samtools::{
-    SAMReadGroupRecord, SAMRecordError, metrics::MetricsFile, reference::ReferenceSequence,
+    SAMReadGroupRecord, metrics::MetricsFile, reference::ReferenceSequence,
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JavaException;
 use std::{cell::RefCell, rc::Rc};
 
-fn record_error(e: SAMRecordError) -> JavaException {
-    JavaException {
-        class: e.className(),
-        message: e.getMessageOrNull().map(Into::into),
-    }
-}
 pub(crate) fn histogram_error(message: String) -> JavaException {
     JavaException {
         class: if message.starts_with("Cannot ") {
@@ -123,7 +122,7 @@ impl InsertSizeMetricsCollector {
         minHistogramWidth: Option<i32>,
         deviations: f64,
         includeDuplicates: bool,
-    ) -> JResult<Self> {
+    ) -> Outcome<Self> {
         let mut levels = MultiLevelCollector::new(InsertSizeFactory {
             minimumPct,
             histogramWidth,
@@ -140,13 +139,9 @@ impl InsertSizeMetricsCollector {
     pub fn makeArg(
         samRecord: &SAMRecord,
         _refSeq: Option<&ReferenceSequence>,
-    ) -> JResult<InsertSizeCollectorArgs> {
+    ) -> Outcome<InsertSizeCollectorArgs> {
         let insertSize = samRecord.getInferredInsertSize().wrapping_abs();
-        let orientation =
-            SamPairUtil::getPairOrientation(samRecord).map_err(|e| JavaException {
-                class: e.className(),
-                message: Some(e.getMessage().into()),
-            })?;
+        let orientation = SamPairUtil::getPairOrientation(samRecord).map_err(library_error)?;
         Ok(InsertSizeCollectorArgs::new(insertSize, orientation))
     }
     pub fn makeChildCollector(
@@ -161,53 +156,29 @@ impl InsertSizeMetricsCollector {
         &mut self,
         record: &SAMRecord,
         _refSeq: Option<&ReferenceSequence>,
-    ) -> JResult<()> {
-        self.accept_cached(&MetricsRead::new(record))
+    ) -> Outcome<()> {
+        let Some(args) = Self::observation(record, self.includeDuplicates)? else {
+            return Ok(());
+        };
+        self.levels
+            .accept_borrowed(record, |unit| unit.acceptRecord(&args))
     }
-
-    pub(crate) fn accept_projected_pair(
-        &mut self,
-        size: i32,
-        orientation: PairOrientation,
-    ) -> JResult<()> {
-        let all = self
-            .levels
-            .only_all_reads()
-            .ok_or_else(|| histogram_error("Missing all-reads collector".into()))?;
-        all.borrow_mut()
-            .acceptRecord(&InsertSizeCollectorArgs::new(size, orientation))
-    }
-    pub(crate) fn accept_cached(&mut self, read: &MetricsRead<'_>) -> JResult<()> {
-        let record = read.record;
+    pub(crate) fn observation(
+        record: &SAMRecord,
+        include: bool,
+    ) -> Outcome<Option<InsertSizeCollectorArgs>> {
         if !record.getReadPairedFlag()
             || record.getReadUnmappedFlag()
             || record.getMateUnmappedFlag().map_err(record_error)?
             || record.getFirstOfPairFlag().map_err(record_error)?
             || record.isSecondaryOrSupplementary()
-            || (record.getDuplicateReadFlag() && !self.includeDuplicates)
+            || (record.getDuplicateReadFlag() && !include)
             || record.getInferredInsertSize() == 0
             || record.getReferenceName() != record.getMateReferenceName()
         {
-            return Ok(());
+            return Ok(None);
         }
-        // The all-reads child consumes only the insert size and orientation.
-        // Keep makeArg before read-group validation, as in MultiLevelCollector,
-        // without cloning a record and its already decoded alignment tags.
-        if let Some(all) = self.levels.only_all_reads() {
-            let args = if let Some(orientation) = read.tags().and_then(|t| t.orientation(record)) {
-                InsertSizeCollectorArgs::new(
-                    record.getInferredInsertSize().wrapping_abs(),
-                    orientation,
-                )
-            } else {
-                let args = Self::makeArg(record, None)?;
-                record.getReadGroup().map_err(record_error)?;
-                args
-            };
-            return all.borrow_mut().acceptRecord(&args);
-        }
-        self.levels
-            .acceptRecord(Some(Rc::new(RefCell::new(record.clone()))), None)
+        Self::makeArg(record, None).map(Some)
     }
 }
 impl CollectorFactory for InsertSizeFactory {
@@ -217,7 +188,7 @@ impl CollectorFactory for InsertSizeFactory {
         &mut self,
         record: Option<RecordRef>,
         _reference: Option<ReferenceRef>,
-    ) -> JResult<Self::Arg> {
+    ) -> Outcome<Self::Arg> {
         let record=record.ok_or_else(||histogram_error(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getInferredInsertSize()" because "samRecord" is null"#.into()))?;
         InsertSizeMetricsCollector::makeArg(&record.borrow(), None)
     }
@@ -226,7 +197,7 @@ impl CollectorFactory for InsertSizeFactory {
         sample: Option<&str>,
         library: Option<&str>,
         readGroup: Option<&str>,
-    ) -> JResult<Option<ChildRef<Self::Child>>> {
+    ) -> Outcome<Option<ChildRef<Self::Child>>> {
         Ok(Some(Rc::new(RefCell::new(
             InsertSizeMetricsCollector::makeChildCollector(*self, sample, library, readGroup),
         ))))
@@ -276,15 +247,15 @@ impl PerUnitInsertSizeMetricsCollector {
 }
 impl PerUnitMetricCollector<InsertSizeCollectorArgs> for PerUnitInsertSizeMetricsCollector {
     type File = MetricsFile<i32>;
-    fn acceptRecord(&mut self, args: &InsertSizeCollectorArgs) -> JResult<()> {
+    fn acceptRecord(&mut self, args: &InsertSizeCollectorArgs) -> Outcome<()> {
         self.histograms[args.getPairOrientation().ordinal() as usize]
             .increment(args.getInsertSize());
         Ok(())
     }
-    fn finish(&mut self) -> JResult<()> {
+    fn finish(&mut self) -> Outcome<()> {
         Ok(())
     }
-    fn addMetricsToFile(&mut self, mut file: Option<&mut Self::File>) -> JResult<()> {
+    fn addMetricsToFile(&mut self, mut file: Option<&mut Self::File>) -> Outcome<()> {
         for h in &self.histograms {
             self.totalInserts += h.getCount();
         }
@@ -342,4 +313,77 @@ impl PerUnitMetricCollector<InsertSizeCollectorArgs> for PerUnitInsertSizeMetric
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn leaving_the_loop_early_keeps_all_widths() {
+    // The loop of the Java method, which goes on to the end of the histogram.
+    let whole = |h: &Histogram<i32>, count: f64| {
+        let limits = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99];
+        let (min, max) = (h.getMin().unwrap(), h.getMax().unwrap());
+        let mut widths = [0; 11];
+        let mut low = h.getMedian().unwrap();
+        let (mut high, mut covered) = (low, 0.);
+        while low >= min - 1. || high <= max + 1. {
+            covered += h.get(&(low as i32)).map_or(0., |b| b.getValue());
+            if low != high {
+                covered += h.get(&(high as i32)).map_or(0., |b| b.getValue());
+            }
+            for (slot, limit) in widths.iter_mut().zip(limits) {
+                if *slot == 0 && covered / count >= limit {
+                    *slot = ((high - low) as i32).wrapping_add(1);
+                }
+            }
+            low -= 1.;
+            high += 1.;
+        }
+        widths
+    };
+    let mut state = 11u32;
+    let mut random = |n: u32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) % n
+    };
+    for round in 0..400 {
+        let mut h = Histogram::<i32>::new();
+        for _ in 0..=random(40) {
+            let width = [1, 5, 300, 20_000][round % 4];
+            h.incrementBy(random(width) as i32, f64::from(1 + random(1000)));
+        }
+        let count = h.getCount();
+        let stats = Stats::measure(&h, count).unwrap();
+        assert_eq!(stats.widths, whole(&h, count));
+        assert!(stats.widths.iter().all(|&w| w > 0));
+    }
+}
+
+/// Observed with Picard: the exception has no text.
+#[test]
+fn a_cigar_beyond_the_end_of_a_record_fails() {
+    use ruhtsjdk::htsjdk::samtools::{BAMRecordCodec, SAMFileHeader, SAMSequenceRecord};
+    let mut header = SAMFileHeader::new();
+    let sequence = SAMSequenceRecord::new("c", 60).unwrap();
+    header.addSequence(sequence).unwrap();
+    let header = std::sync::Arc::new(header);
+    let mut record = SAMRecord::new(Some(header.clone()));
+    record.setReadName("r");
+    record.setFlags(0x93);
+    record.setReferenceIndex(0).unwrap();
+    record.setMateReferenceIndex(0).unwrap();
+    record.setAlignmentStart(30);
+    record.setMateAlignmentStart(10);
+    record.setInferredInsertSize(-24);
+    let mut bytes = Vec::new();
+    let mut codec = BAMRecordCodec::new(header.clone());
+    codec.encodeTo(&mut record, &mut bytes).unwrap();
+    // The number of operators.
+    bytes[4 + 12] = 40;
+    let record = BAMRecordCodec::decode_spill(&mut &bytes[..], &header).unwrap();
+    let levels = [MetricAccumulationLevel::ALL_READS];
+    let mut collector =
+        InsertSizeMetricsCollector::new(&levels, &[], 0.05, None, None, 10., false).unwrap();
+    let error = collector.acceptRecord(&record.unwrap(), None).unwrap_err();
+    assert_eq!(error.class(), "java.lang.IndexOutOfBoundsException");
+    assert!(error.getMessage().is_none());
 }

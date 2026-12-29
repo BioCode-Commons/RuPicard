@@ -1,9 +1,11 @@
 //! Port of picard.arrays.illumina.InfiniumVcfFields.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::util::Iso8601Date;
 use rupicard_jdk::java::lang::{double::parseDouble, integer::parseInt, j_str::JStr};
+use rupicard_jdk::java::util::date;
 
 use ruhtsjdk::htsjdk::variant::vcf::VCFHeader;
 pub(in crate::picard::arrays) const GENOTYPES: [&str; 3] = ["AA", "AB", "BB"];
@@ -112,7 +114,11 @@ impl InfiniumVcfFields {
 
     pub fn getValueFromVcfOtherHeaderLine(header: &VCFHeader, key: &str) -> NativeResult<String> {
         Self::getOptionalValueFromVcfOtherHeaderLine(header, key).ok_or_else(|| {
-            format!("java.lang.IllegalArgumentException: Input VCF file is missing header line of type '{key}'").into()
+            exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!("Input VCF file is missing header line of type '{key}'"),
+            )
+            .into()
         })
     }
 
@@ -123,7 +129,11 @@ impl InfiniumVcfFields {
     ) -> NativeResult<Iso8601Date> {
         let value = Self::getValueFromVcfOtherHeaderLine(header, key)?;
         parse_array_date(&value, pattern).ok_or_else(|| {
-            format!("java.lang.IllegalArgumentException: Unrecognized date for '{key}' in VCF header ({value})").into()
+            exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!("Unrecognized date for '{key}' in VCF header ({value})"),
+            )
+            .into()
         })
     }
 
@@ -138,7 +148,10 @@ impl InfiniumVcfFields {
 
     pub fn getIntegerFromVcfOtherHeaderLine(header: &VCFHeader, key: &str) -> NativeResult<i32> {
         let line = header.getOtherHeaderLine(key).ok_or_else(|| {
-            format!("java.lang.IllegalArgumentException: Input VCF file is missing header line of type '{key}'")
+            exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!("Input VCF file is missing header line of type '{key}'"),
+            )
         })?;
         Ok(parseInt(line.getValue().map(JStr::from).as_ref())?)
     }
@@ -281,7 +294,8 @@ fn parse_array_date(mut text: &str, pattern: &str) -> Option<Iso8601Date> {
     let utc = if pattern.ends_with(" a") {
         local + new_york_hours_west(local) * 3600
     } else {
-        local
+        // This pattern has the default time zone.
+        date::from_local(local)
     };
     Some(Iso8601Date::fromDate(utc.wrapping_mul(1000)))
 }

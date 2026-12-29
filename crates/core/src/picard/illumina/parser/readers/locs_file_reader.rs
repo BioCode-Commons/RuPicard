@@ -2,48 +2,18 @@
 // Copyright (c) 2012 The Broad Institute. See licenses/picard-LICENSE.txt.
 
 use super::abstract_illumina_position_file_reader::{
-    AbstractIlluminaPositionFileReader, JResult, JavaException, PositionInfo, PositionReader,
+    AbstractIlluminaPositionFileReader, JResult, PositionInfo, PositionReader,
 };
+use super::m_map_backed_iterator_factory::readability_error;
+use crate::helpers::exceptions::{self, Outcome, error, picard_error};
+use crate::helpers::paths::absolute_path;
 use crate::picard::util::unsigned_type_util::u_int_to_long;
-use std::fmt::Write;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const HEADER_SIZE: usize = 12;
 const FLOAT_SIZE: i32 = 4;
-
-pub(super) fn exception(class: &'static str, message: impl Into<String>) -> JavaException {
-    let message: String = message.into();
-    JavaException {
-        class,
-        message: Some(message.into()),
-    }
-}
-
-pub(super) fn absolute_path(file: &Path) -> PathBuf {
-    if file.is_absolute() {
-        file.to_owned()
-    } else {
-        std::env::current_dir().unwrap_or_default().join(file)
-    }
-}
-
-// IOUtil uses Path.toUri() for readability errors, whereas Picard uses the absolute path.
-fn unreadable(file: &Path, reason: &str, directory: bool) -> JavaException {
-    let mut uri = String::from("file://");
-    for &byte in absolute_path(file).as_os_str().as_encoded_bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'();/?:@&=+$,".contains(&byte) && byte != b'?' {
-            uri.push(char::from(byte));
-        } else {
-            write!(uri, "%{byte:02X}").unwrap();
-        }
-    }
-    if directory && !uri.ends_with('/') {
-        uri.push('/');
-    }
-    exception("htsjdk.samtools.SAMException", format!("{reason}: {uri}"))
-}
 
 /// The two position readers need byte and float access to a fixed, signed-int
 /// buffer extent. Keep the cursor relative to byte zero so skipRecords can
@@ -59,17 +29,16 @@ impl BinaryInput {
     pub(super) fn open<const H: usize>(file: &Path) -> JResult<(Self, [u8; H])> {
         let metadata = file
             .metadata()
-            .map_err(|_| unreadable(file, "Cannot read non-existent file", false))?;
+            .map_err(|_| readability_error(file, "Cannot read non-existent file"))?;
         if metadata.is_dir() {
-            return Err(unreadable(
+            return Err(readability_error(
                 file,
                 "Cannot read file because it is a directory",
-                true,
             ));
         }
         let size = metadata.len();
         let short_header = || {
-            exception(
+            error(
                 "picard.PicardException",
                 format!(
                     "Header size({H}) is greater than file size({size}) for file {}",
@@ -81,11 +50,11 @@ impl BinaryInput {
         if !metadata.is_file() && size < H as u64 {
             return Err(short_header());
         }
-        let input = File::open(file).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::PermissionDenied {
-                unreadable(file, "File exists but is not readable", false)
+        let input = File::open(file).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                readability_error(file, "File exists but is not readable")
             } else {
-                exception(
+                error(
                     "picard.PicardException",
                     format!("IOException opening cluster binary file {}", file.display()),
                 )
@@ -95,7 +64,7 @@ impl BinaryInput {
             return Err(short_header());
         }
         let limit = i32::try_from(size).map_err(|_| {
-            exception(
+            error(
                 "java.lang.IllegalArgumentException",
                 "Size exceeds Integer.MAX_VALUE",
             )
@@ -115,10 +84,7 @@ impl BinaryInput {
 
     pub(super) fn read_element<const N: usize>(&mut self) -> JResult<[u8; N]> {
         // BinaryFileIterator.next() throws with no message if an element is incomplete.
-        let exhausted = || JavaException {
-            class: "java.util.NoSuchElementException",
-            message: None,
-        };
+        let exhausted = || exceptions::without_message("java.util.NoSuchElementException");
         if self.remaining() < N as i32 {
             return Err(exhausted());
         }
@@ -133,20 +99,20 @@ impl BinaryInput {
     fn skip_floats(&mut self, count: i32) -> JResult<()> {
         let new_position = self.position.wrapping_add(count.wrapping_mul(FLOAT_SIZE));
         if new_position > self.limit {
-            return Err(exception(
+            return Err(error(
                 "java.lang.IllegalArgumentException",
                 format!("newPosition > limit: ({new_position} > {})", self.limit),
             ));
         }
         if new_position < 0 {
-            return Err(exception(
+            return Err(error(
                 "java.lang.IllegalArgumentException",
                 format!("newPosition < 0: ({new_position} < 0)"),
             ));
         }
         self.reader
             .seek(SeekFrom::Start(new_position as u64))
-            .map_err(|error| exception("picard.PicardException", error.to_string()))?;
+            .map_err(|e| picard_error(e.to_string()))?;
         self.position = new_position;
         Ok(())
     }
@@ -176,7 +142,7 @@ impl LocsFileReader {
         let (input, header) = BinaryInput::open::<HEADER_SIZE>(file)?;
         let first = i32::from_le_bytes(header[..4].try_into().unwrap());
         if first != 1 {
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!("First header byte of locs files should be 1 value found({first})"),
             ));
@@ -184,7 +150,7 @@ impl LocsFileReader {
         let version = f32::from_le_bytes(header[4..8].try_into().unwrap());
         if version != 1.0 {
             // Picard deliberately reports the first integer even on a version failure.
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!("First header byte of locs files should be 1.0 value found({first})"),
             ));
@@ -194,7 +160,7 @@ impl LocsFileReader {
         let actual = i64::from(input.remaining() / FLOAT_SIZE);
         // The count of complete floats is checked before any partial trailing float.
         if actual != expected {
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!(
                     "Expected {expected} elements in file but found {actual} elements! File({})",
@@ -204,7 +170,7 @@ impl LocsFileReader {
         }
         if input.remaining() % FLOAT_SIZE != 0 {
             let bytes = HEADER_SIZE as i64 + expected * i64::from(FLOAT_SIZE);
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!(
                     "Malformed file, expected {bytes} bytes in file, found {} bytes for file({})",
@@ -226,7 +192,7 @@ impl LocsFileReader {
     }
 
     pub fn skip_records(&mut self, num_to_skip: i32) -> JResult<()> {
-        let input = self.bb_iterator.as_mut().ok_or_else(|| exception(
+        let input = self.bb_iterator.as_mut().ok_or_else(|| error(
             "java.lang.NullPointerException",
             r#"Cannot invoke "picard.illumina.parser.readers.BinaryFileIterator.skipElements(int)" because "this.bbIterator" is null"#,
         ))?;
@@ -236,19 +202,20 @@ impl LocsFileReader {
 }
 
 impl PositionReader for LocsFileReader {
-    fn base(&self) -> &AbstractIlluminaPositionFileReader {
-        &self.base
-    }
-
-    fn unsafe_next_info(&mut self) -> JResult<PositionInfo> {
-        let input = self.bb_iterator.as_mut().ok_or_else(|| exception(
+    fn unsafe_next_info(&mut self) -> Outcome<PositionInfo> {
+        let input = self.bb_iterator.as_mut().ok_or_else(|| error(
             "java.lang.NullPointerException",
             r#"Cannot invoke "picard.illumina.parser.readers.BinaryFileIterator.next()" because "this.bbIterator" is null"#,
         ))?;
         let x = f32::from_le_bytes(input.read_element()?);
         let y = f32::from_le_bytes(input.read_element()?);
         self.next_cluster = self.next_cluster.wrapping_add(1);
-        PositionInfo::new(x, y, self.base.get_lane(), self.base.get_tile())
+        Ok(PositionInfo::new(
+            x,
+            y,
+            self.base.get_lane(),
+            self.base.get_tile(),
+        )?)
     }
 
     fn make_exception_msg(&self) -> String {
@@ -259,7 +226,7 @@ impl PositionReader for LocsFileReader {
         )
     }
 
-    fn has_next(&mut self) -> JResult<bool> {
+    fn has_next(&mut self) -> Outcome<bool> {
         Ok(i64::from(self.next_cluster) < self.num_clusters)
     }
 }

@@ -6,13 +6,13 @@ use super::{
     umi_aware_duplicate_set_iterator::{UmiAwareDuplicateSetIterator, UmiMetricsMap},
     umi_metrics::COLUMNS,
 };
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
     DuplicateSetIterator,
     metrics::{MetricBase, MetricField, MetricsFile},
     util::{FormatValue, IOUtil},
 };
-use rupicard_jdk::java::lang::throwable::JavaException;
 
 pub struct UmiAwareMarkDuplicatesWithMateCigar<'a> {
     pub simple: SimpleMarkDuplicatesWithMateCigar<'a>,
@@ -35,10 +35,8 @@ pub(super) struct UmiOptions<'a> {
 
 impl UmiAwareMarkDuplicatesWithMateCigar<'_> {
     pub fn doWork(&mut self) -> NativeResult<i32> {
-        IOUtil::assertFileIsWritable(self.umi_metrics).map_err(|e| JavaException {
-            class: e.className(),
-            message: Some(e.getMessage().into()),
-        })?;
+        IOUtil::assertFileIsWritable(self.umi_metrics)
+            .map_err(|e| exceptions::error(e.className(), e.getMessage()))?;
         let mut metrics = UmiMetricsMap::default();
         let status = self.simple.run(Some(UmiOptions {
             tag: self.tag,
@@ -76,7 +74,8 @@ impl UmiAwareMarkDuplicatesWithMateCigar<'_> {
                     .map(|(k, v)| MetricField::new(k, v)),
             ));
         }
-        file.writeFile(self.umi_metrics)?;
+        file.writeFile(self.umi_metrics)
+            .map_err(|e| exceptions::metrics_file(self.umi_metrics, e))?;
         Ok(status)
     }
 
@@ -90,12 +89,10 @@ impl UmiAwareMarkDuplicatesWithMateCigar<'_> {
             None if !wrapped.hasNext() => "",
             None => {
                 wrapped.nextSet()?.getRecords()?;
-                return Err(Box::new(JavaException {
-                    class: "java.lang.NullPointerException",
-                    message: Some(
-                        "Cannot invoke \"String.length()\" because \"tag\" is null".into(),
-                    ),
-                }));
+                return Err(Box::new(exceptions::error(
+                    "java.lang.NullPointerException",
+                    "Cannot invoke \"String.length()\" because \"tag\" is null",
+                )));
             }
         };
         Ok(UmiAwareDuplicateSetIterator::new(

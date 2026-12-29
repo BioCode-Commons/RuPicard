@@ -1,17 +1,15 @@
 //! Port of picard/sam/SamErrorMetric/ErrorType.java.
 
 use super::{
-    base_calculator::BaseCalculator,
-    base_error_aggregation::{CalculatorSupplier, Covariate},
-    base_error_metric::BaseErrorMetric,
-    indel_error_calculator::IndelErrorCalculator,
-    indel_error_metric::IndelErrorMetric,
-    overlapping_error_metric::OverlappingErrorMetric,
+    base_calculator::BaseCalculator, base_error_aggregation::Covariate,
+    base_error_metric::BaseErrorMetric, indel_error_calculator::IndelErrorCalculator,
+    indel_error_metric::IndelErrorMetric, overlapping_error_metric::OverlappingErrorMetric,
     overlapping_reads_error_calculator::OverlappingReadsErrorCalculator,
     simple_error_calculator::SimpleErrorCalculator,
 };
+use crate::helpers::exceptions;
 use ruhtsjdk::htsjdk::samtools::{reference::SAMLocusAndReference, util::RecordAndOffset};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 
 /// The three concrete return types of Supplier<? extends BaseCalculator>.
 pub enum ErrorCalculator {
@@ -56,16 +54,21 @@ impl BaseCalculator for ErrorCalculator {
             Self::Indel(x) => x.addBase(at, locus),
         }
     }
+    fn addCounts(&mut self, other: &Self) {
+        match (self, other) {
+            (Self::Simple(x), Self::Simple(y)) => x.addCounts(y),
+            (Self::Overlapping(x), Self::Overlapping(y)) => x.addCounts(y),
+            (Self::Indel(x), Self::Indel(y)) => x.addCounts(y),
+            _ => unreachable!("both are of the same class"),
+        }
+    }
 }
 
 #[derive(Debug)]
-pub struct ErrorSupplier(fn() -> ErrorCalculator);
+pub struct ErrorSupplier(pub(super) fn() -> ErrorCalculator);
 impl ErrorSupplier {
     pub fn get(&self) -> ErrorCalculator {
         (self.0)()
-    }
-    pub fn for_aggregation(&'static self) -> CalculatorSupplier<'static, ErrorCalculator> {
-        Box::new(move || Ok(Some(self.get())))
     }
 }
 static SIMPLE: ErrorSupplier =
@@ -150,18 +153,16 @@ impl ErrorType {
         self.name
     }
     pub fn valueOf(name: Option<&str>) -> JResult<Self> {
-        let name = name.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some("Name is null".into()),
-        })?;
+        let name = name
+            .ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Name is null"))?;
         Self::values()
             .into_iter()
             .find(|x| x.name() == name)
-            .ok_or_else(|| JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some(
-                    format!("No enum constant picard.sam.SamErrorMetric.ErrorType.{name}").into(),
-                ),
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.IllegalArgumentException",
+                    format!("No enum constant picard.sam.SamErrorMetric.ErrorType.{name}"),
+                )
             })
     }
     pub fn getErrorSupplier(self) -> &'static ErrorSupplier {

@@ -7,17 +7,17 @@ use crate::picard::{
 use ruhtsjdk::htsjdk::samtools::SAMRecord;
 use rupicard_jdk::java::lang::throwable::JResult;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CountingAdapterFilter {
     counts: FilterCounts,
-    adapter_utility: AdapterUtility,
+    adapter_utility: std::sync::Arc<AdapterUtility>,
 }
 
 impl CountingAdapterFilter {
     pub fn new() -> JResult<Self> {
         Ok(Self {
             counts: FilterCounts::default(),
-            adapter_utility: AdapterUtility::from_defaults()?,
+            adapter_utility: AdapterUtility::from_defaults()?.into(),
         })
     }
 

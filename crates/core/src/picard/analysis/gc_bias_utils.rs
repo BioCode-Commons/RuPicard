@@ -1,6 +1,7 @@
 //! Port of picard/analysis/GcBiasUtils.java.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions::{bounds, error, null};
 use ruhtsjdk::htsjdk::samtools::{
     SAMException,
     reference::ReferenceSequenceFileFactory,
@@ -30,48 +31,11 @@ impl Default for CalculateGcState {
     }
 }
 
-fn error(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
-}
-
-fn null(message: &str) -> JavaException {
-    error("java.lang.NullPointerException", message)
-}
-
-fn bounds(index: i32, length: usize) -> JavaException {
-    error(
-        "java.lang.ArrayIndexOutOfBoundsException",
-        format!("Index {index} out of bounds for length {length}"),
-    )
-}
-
 fn reference_error(e: SAMException) -> JavaException {
     JavaException {
         class: e.getClassName(),
         message: e.getMessage().map(Into::into),
     }
-}
-
-// HTSJDK 5.0.0's File overload reports these open errors differently from
-// RuHTSJDK 8ff85f6. Preserve errors during nextSequence() unchanged.
-fn open_error(e: SAMException, path: &Path) -> JavaException {
-    if e.getClassName() == "htsjdk.samtools.SAMException"
-        && let Some(message) = e.getMessage()
-    {
-        if message.starts_with("File is not a supported reference file type: ") {
-            return error("java.lang.IllegalArgumentException", message);
-        }
-        if message == format!("Cannot open file: {}", path.display()) {
-            return error(
-                e.getClassName(),
-                format!("Error opening file: {}", path.display()),
-            );
-        }
-    }
-    reference_error(e)
 }
 
 // Compute the complete byte comparisons at compile time using the pinned
@@ -88,13 +52,13 @@ const fn build_table(c: u8) -> [bool; 256] {
 }
 
 #[inline]
-fn equal<const C: u8>(b: u8) -> bool {
+const fn equal<const C: u8>(b: u8) -> bool {
     let table = &const { build_table(C) };
     table[b as usize]
 }
 
 #[inline]
-fn gc(base: u8) -> bool {
+const fn gc(base: u8) -> bool {
     equal::<b'G'>(base) || equal::<b'C'>(base)
 }
 
@@ -183,7 +147,7 @@ impl GcBiasUtils {
             null(r#"Cannot invoke "java.nio.file.Path.toUri()" because "path" is null"#)
         })?;
         let mut file = ReferenceSequenceFileFactory::getReferenceSequenceFile(path)
-            .map_err(|e| open_error(e, path))?;
+            .map_err(reference_error)?;
         // Open the reference before allocating the array, as in Java.
         if windows < 0 {
             return Err(error(
@@ -240,12 +204,23 @@ impl GcBiasUtils {
     }
 }
 
+// Equivalence: EQP-GC-WINDOWS
+/// `calculateGc` for the windows `[i, i + width)` with `i` in `1..last`, in this order.
+///
+/// If all these windows lie in the sequence and are at most `MAX_TABLE` bases wide, `slide`
+/// does it with the same rules and without checks in the loop. No access of `calculateGc` can
+/// then fail, and the divisor is not zero. In the other cases it is called for each window.
 fn visit(
     bases: &[u8],
     last: i32,
     width: i32,
     mut emit: impl FnMut(i32, i32) -> JResult<()>,
 ) -> JResult<()> {
+    const MAX_TABLE: i32 = 100_000;
+    let end = i64::from(last) - 1 + i64::from(width);
+    if last > 1 && (1..=MAX_TABLE).contains(&width) && end <= bases.len() as i64 {
+        return slide(&bases[1..end as usize], width as usize, emit);
+    }
     let mut state = CalculateGcState::default();
     for i in 1..last {
         let value = GcBiasUtils::calculateGc(bases, i, i.wrapping_add(width), &mut state)?;
@@ -254,9 +229,94 @@ fn visit(
     Ok(())
 }
 
+// Equivalence: EQP-GC-WINDOWS
+/// The part of `visit` for `bases` that hold exactly the windows, the first at 0. It keeps the
+/// counters of `CalculateGcState`. `gcCount` is the number of G and C in the window, since a base
+/// adds and removes the same amount. `nCount` is not that for N, since a base that enters counts
+/// only if it is the byte `N`, and the first window and a base that leaves use `basesEqual`.
+fn slide(bases: &[u8], width: usize, mut emit: impl FnMut(i32, i32) -> JResult<()>) -> JResult<()> {
+    let percent: Vec<i32> = (0..=width as i32)
+        .map(|gc| gc * 100 / width as i32)
+        .collect();
+    let value = |gc: usize, n: i32| if n > 4 { -1 } else { percent[gc] };
+    // Classify each byte once, preserving the precedence of GC over N.
+    // Only the entering base below compares with a literal upper-case N.
+    const COUNTS: [(bool, bool); 256] = {
+        let mut counts = [(false, false); 256];
+        let mut i = 0;
+        while i < counts.len() {
+            let base = i as u8;
+            counts[i] = (gc(base), !gc(base) && equal::<b'N'>(base));
+            i += 1;
+        }
+        counts
+    };
+    let is_gc = |base: u8| COUNTS[base as usize].0;
+    let is_n = |base: u8| COUNTS[base as usize].1;
+    let first = &bases[..width];
+    let mut gc_count = first.iter().filter(|&&base| is_gc(base)).count();
+    let mut n_count = first.iter().filter(|&&base| is_n(base)).count() as i32;
+    emit(1, value(gc_count, n_count))?;
+    for ((&entering, &leaving), i) in bases[width..].iter().zip(bases).zip(2..) {
+        gc_count = gc_count + usize::from(is_gc(entering)) - usize::from(is_gc(leaving));
+        n_count += i32::from(entering == b'N') - i32::from(is_n(leaving));
+        emit(i, value(gc_count, n_count))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sliding_windows_equal_calculate_gc_for_each_window() {
+        let alphabet = b"ACGTNacgtn.RYSK=\x80";
+        let mut seed = 1_u32;
+        let mut random = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        for round in 0..3000 {
+            let letters = if round % 2 == 0 { 5 } else { alphabet.len() };
+            let bases: Vec<u8> = (0..random(60)).map(|_| alphabet[random(letters)]).collect();
+            let width = random(20) as i32 - 1;
+            let last = bases.len() as i32 - width + random(4) as i32 - 2;
+            let mut expected = Vec::new();
+            let mut state = CalculateGcState::default();
+            let result = (1..last).try_for_each(|i| {
+                expected.push((
+                    i,
+                    GcBiasUtils::calculateGc(&bases, i, i + width, &mut state)?,
+                ));
+                Ok(())
+            });
+            let mut seen = Vec::new();
+            let actual = visit(&bases, last, width, |i, value| {
+                seen.push((i, value));
+                Ok(())
+            });
+            assert_eq!(seen, expected, "{bases:?} {last} {width}");
+            assert_eq!(actual, result);
+        }
+    }
+
+    #[test]
+    fn sliding_counts_match_the_single_window_steps_for_every_byte() {
+        let bases: Vec<_> = (0..=255).chain(0..=255).collect();
+        for width in [1, 5, 100, 256] {
+            let mut state = CalculateGcState::default();
+            slide(&bases, width, |i, bin| {
+                let start = i - 1;
+                assert_eq!(
+                    bin,
+                    GcBiasUtils::calculateGc(&bases, start, start + width as i32, &mut state)?
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
 
     #[test]
     fn cached_base_comparisons_match_every_htsjdk_input_byte() {

@@ -5,6 +5,7 @@ use super::{
     arrays_calling_metric_accumulator::{ArraysCallingMetricAccumulator, ArraysCallingResult},
     illumina::arrays_control_info::ArraysControlInfo,
 };
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::{
     cmdline::command_line_program::NativeResult,
     pedigree::sex::Sex,
@@ -14,6 +15,7 @@ use crate::picard::{
         vcf_utils::open_variant_reader,
     },
 };
+use ruhtsjdk::htsjdk::samtools::util::parallelism::java_processors;
 use ruhtsjdk::htsjdk::{
     samtools::{
         metrics::{MetricBase, MetricField, MetricsFile},
@@ -24,12 +26,13 @@ use ruhtsjdk::htsjdk::{
         vcf::{VCFHeader, VCFReader},
     },
 };
+use rupicard_jdk::java::io::file::absolute;
+use rupicard_jdk::java::lang::throwable::JavaException;
 use rupicard_jdk::java::lang::{integer::parseInt, j_str::JStr};
 use std::{
     ops::{Deref, DerefMut},
     path::Path,
     sync::Arc,
-    thread,
 };
 
 pub struct CollectArraysVariantCallingMetrics<'a> {
@@ -48,7 +51,7 @@ impl CollectArraysVariantCallingMetrics<'_> {
             .into_iter()
             .flatten()
         {
-            IOUtil::assertFileIsReadable(path).map_err(|e| format!("{}: {e}", e.className()))?;
+            IOUtil::assertFileIsReadable(path)?;
         }
         // An index is required even with a single thread.
         let mut reader = open_variant_reader(Path::new(self.input), true)?;
@@ -57,10 +60,13 @@ impl CollectArraysVariantCallingMetrics<'_> {
         let dictionary = SAMSequenceDictionaryExtractor::extractDictionary(Path::new(
             self.sequence_dictionary.unwrap_or(self.input),
         ))?;
+        let log = lifecycle::log("CollectArraysVariantCallingMetrics");
+        log.info(["Loading dbSNP file."]);
         let dbsnp = Arc::new(DbSnpBitSetUtil::createSnpAndIndelBitSets(
             Some(Path::new(self.dbsnp)),
             dictionary.as_ref(),
         )?);
+        log.info(["Starting iteration of variants."]);
         let mut controls = Vec::with_capacity(ArraysControlInfo::CONTROL_INFO.len());
         for entry in &ArraysControlInfo::CONTROL_INFO {
             let value = Self::getValueFromVcfOtherHeaderLine(&header, entry.getControl())?;
@@ -89,8 +95,8 @@ impl CollectArraysVariantCallingMetrics<'_> {
 
         // The original opens files only as it writes them. A later I/O
         // failure must leave earlier metrics intact.
-        let prefix = std::path::absolute(self.output)?;
-        let filename = |extension: &str| format!("{}.{extension}", prefix.display());
+        let prefix = absolute(self.output.as_ref())?;
+        let filename = |extension: &str| format!("{prefix}.{extension}");
         write_metrics(
             &self.headers,
             &filename(ArraysVariantCallingDetailMetrics::getFileExtension()),
@@ -123,8 +129,11 @@ impl CollectArraysVariantCallingMetrics<'_> {
         }
         let token = |index: usize| {
             fields.get(index).copied().ok_or_else(|| {
-            format!("java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}",fields.len())
-        })
+                exceptions::error(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                    format!("Index {index} out of bounds for length {}", fields.len()),
+                )
+            })
         };
         // Integer.valueOf is evaluated before accessing the following field.
         Ok(ArraysControlInfo::new(
@@ -140,16 +149,22 @@ impl CollectArraysVariantCallingMetrics<'_> {
         key: &str,
     ) -> NativeResult<&'a str> {
         let line = header.getOtherHeaderLine(key).ok_or_else(|| {
-            format!("java.lang.IllegalArgumentException: Input VCF file is missing header line of type '{key}'")
+            exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!("Input VCF file is missing header line of type '{key}'"),
+            )
         })?;
-        Ok(line.getValue().ok_or(
-            "java.lang.NullPointerException: Cannot invoke \"String.split(String)\" because \"controlString\" is null"
-        )?)
+        Ok(line.getValue().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"String.split(String)\" because \"controlString\" is null",
+            )
+        })?)
     }
 
     pub fn customCommandLineValidation(&mut self) -> Option<Vec<String>> {
         if self.num_processors <= 0 {
-            let available = thread::available_parallelism().map_or(1, |n| n.get() as i32);
+            let available = java_processors() as i32;
             self.num_processors = available.wrapping_add(self.num_processors).max(1);
         }
         // NaN compares false for both tests.
@@ -429,9 +444,16 @@ impl ArraysVariantCallingDetailMetrics {
     }
 }
 
-fn unequal(name: &str, left: impl std::fmt::Display, right: impl std::fmt::Display) -> String {
-    format!(
-        "java.lang.IllegalStateException: Field {name} is annotated as @MergeByAssertEquals, but found two different values: {left} & {right}"
+fn unequal(
+    name: &str,
+    left: impl std::fmt::Display,
+    right: impl std::fmt::Display,
+) -> JavaException {
+    exceptions::error(
+        "java.lang.IllegalStateException",
+        format!(
+            "Field {name} is annotated as @MergeByAssertEquals, but found two different values: {left} & {right}"
+        ),
     )
 }
 

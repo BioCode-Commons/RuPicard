@@ -1,6 +1,7 @@
 //! Port of picard/fingerprint/LiftOverHaplotypeMap.java.
 use super::{haplotype_block::HaplotypeBlock, haplotype_map::HaplotypeMap, snp::NativeSnp};
-use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
+use crate::helpers::{exceptions, lifecycle};
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files_read_before};
 use ruhtsjdk::htsjdk::{
     samtools::{SAMFileHeader, liftover::LiftOver, util::Interval},
     variant::utils::SAMSequenceDictionaryExtractor,
@@ -18,11 +19,13 @@ impl LiftOverHaplotypeMap {
         dictionary: &str,
         chain: &str,
     ) -> NativeResult<i32> {
-        check_files(&[input, dictionary, chain], Some(output))?;
+        check_files_read_before(&[input, dictionary, chain], output)?;
         let lift = LiftOver::new(chain)?;
         let from = HaplotypeMap::from_file(Some(Path::new(input)))?;
         let dictionary = SAMSequenceDictionaryExtractor::extractDictionary(dictionary)?
-            .ok_or("java.lang.NullPointerException: missing dictionary")?;
+            .ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "missing dictionary")
+            })?;
         lift.validateToSequences(&dictionary)?;
         let header = Rc::new(RefCell::new(SAMFileHeader::withSequenceDictionary(
             dictionary,
@@ -30,13 +33,20 @@ impl LiftOverHaplotypeMap {
         let mut to = HaplotypeMap::new(header)?;
         let mut any_failed = false;
         for item in from.getHaplotypes().values() {
-            let item = item.ok_or("java.lang.NullPointerException: fromHaplotypeBlock is null")?;
+            let item = item.ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    "fromHaplotypeBlock is null",
+                )
+            })?;
             let source = item.borrow();
             let mut dest = HaplotypeBlock::new(source.getMaf());
             for snp in source.getSnps().values() {
                 let chrom = snp
                     .getChrom()
-                    .ok_or("java.lang.NullPointerException: missing chromosome")?
+                    .ok_or_else(|| {
+                        exceptions::error("java.lang.NullPointerException", "missing chromosome")
+                    })?
                     .to_string_lossy();
                 let interval = Interval::new(chrom.as_str(), snp.getPos(), snp.getPos());
                 if let Some(target) = lift.liftOver(&interval)? {
@@ -52,13 +62,15 @@ impl LiftOverHaplotypeMap {
                     dest.addSnp(Some(Rc::new(s)))?;
                 } else {
                     any_failed = true;
-                    eprintln!(
-                        "Liftover failed for {}({}:{})",
-                        snp.getName()
-                            .map_or_else(|| "null".to_owned(), |s| s.to_string_lossy()),
-                        chrom,
-                        snp.getPos()
-                    );
+                    lifecycle::log("LiftOverHaplotypeMap").warnLazy(|| {
+                        format!(
+                            "Liftover failed for {}({}:{})",
+                            snp.getName()
+                                .map_or_else(|| "null".to_owned(), |s| s.to_string_lossy()),
+                            chrom,
+                            snp.getPos()
+                        )
+                    });
                 }
             }
             to.addHaplotype(Some(Rc::new(RefCell::new(dest))))?;

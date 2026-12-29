@@ -1377,7 +1377,7 @@ illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	<init>	byte[][]	null	
 illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	hashCode		int	301	304	true	ByteString::hashCode
 illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	equals	Object	boolean	306	320	true	ByteString::equals
 illumina/BarcodeExtractor.java	BarcodeExtractor$ByteString	toString		String	322	329	true	ByteString::toString
-illumina/BarcodeMetric.java	BarcodeMetric	<init>	String,String,String,String[]	null	89	100	true	BarcodeMetric::new_utf16
+illumina/BarcodeMetric.java	BarcodeMetric	<init>	String,String,String,String[]	null	89	100	true	BarcodeMetric::new
 illumina/BarcodeMetric.java	BarcodeMetric	<init>		null	105	107	true	BarcodeMetric::default
 illumina/BarcodeMetric.java	BarcodeMetric	copy		BarcodeMetric	112	120	true	BarcodeMetric::copy
 illumina/BarcodeMetric.java	BarcodeMetric	merge	BarcodeMetric	void	125	132	true	BarcodeMetric::merge
@@ -1557,7 +1557,7 @@ illumina/parser/BarcodeParser.java	BarcodeParser$BarcodeDataIterator	next		Barco
 illumina/parser/BarcodeParser.java	BarcodeParser$BarcodeDataIterator$next_L72$anonymous1_L73	getBarcode		String	74	76	true	BarcodeRecord::get_barcode
 illumina/parser/BarcodeParser.java	BarcodeParser$BarcodeDataIterator	remove		void	80	82	true	BarcodeDataIterator::remove
 illumina/parser/BaseIlluminaDataProvider.java	BaseIlluminaDataProvider	<init>	int,OutputMapping	null	25	30	true	BaseIlluminaDataProvider::new
-illumina/parser/BaseIlluminaDataProvider.java	BaseIlluminaDataProvider	iterator		Iterator<ClusterData>	32	35	true	ProviderIterator::iterator
+illumina/parser/BaseIlluminaDataProvider.java	BaseIlluminaDataProvider	iterator		Iterator<ClusterData>	32	35	true	Provider::iterator
 illumina/parser/BaseIlluminaDataProvider.java	BaseIlluminaDataProvider	close		void	37	37	false	Provider::close
 illumina/parser/BaseIlluminaDataProvider.java	BaseIlluminaDataProvider	addData	ClusterData,PositionalData	void	42	45	true	BaseIlluminaDataProvider::addPositionalData
 illumina/parser/BaseIlluminaDataProvider.java	BaseIlluminaDataProvider	addData	ClusterData,PfData	void	47	49	true	BaseIlluminaDataProvider::addPfData
@@ -1590,7 +1590,7 @@ illumina/parser/CbclData.java	CbclData	setPositionInfo	AbstractIlluminaPositionF
 illumina/parser/CbclData.java	CbclData	getXCoordinate		int	36	39	true	CbclData::get_x_coordinate
 illumina/parser/CbclData.java	CbclData	getYCoordinate		int	41	44	true	CbclData::get_y_coordinate
 illumina/parser/ClusterData.java	ClusterData	<init>	ReadData[]	null	45	47	true	ClusterData::from_reads
-illumina/parser/ClusterData.java	ClusterData	<init>	ReadType[]	null	50	55	true	ClusterData::try_from_types
+illumina/parser/ClusterData.java	ClusterData	<init>	ReadType[]	null	50	55	true	ClusterData::from_types
 illumina/parser/ClusterData.java	ClusterData	toString		String	57	60	true	ClusterData::to_string_java
 illumina/parser/ClusterData.java	ClusterData	getTile		int	62	64	true	ClusterData::get_tile
 illumina/parser/ClusterData.java	ClusterData	setTile	int	void	66	68	true	ClusterData::set_tile
@@ -2276,7 +2276,7 @@ sam/AbstractAlignmentMerger.java	AbstractAlignmentMerger	setAttributesToReverseC
 sam/AbstractAlignmentMerger.java	AbstractAlignmentMerger	setMaxRecordsInRam	int	void	346	348	true	AbstractAlignmentMerger::setMaxRecordsInRam
 sam/AbstractAlignmentMerger.java	AbstractAlignmentMerger	setAddPGTagToReads	boolean	void	354	356	true	AbstractAlignmentMerger::setAddPGTagToReads
 sam/AbstractAlignmentMerger.java	AbstractAlignmentMerger	maybeSetPgTag	SAMRecord	void	365	369	true	AbstractAlignmentMerger::maybeSetPgTag
-sam/AbstractAlignmentMerger.java	AbstractAlignmentMerger	mergeAlignment	File	void	374	601	true	AbstractAlignmentMerger::mergeAlignment
+sam/AbstractAlignmentMerger.java	AbstractAlignmentMerger	mergeAlignment	File	void	374	601	true	AbstractAlignmentMerger::mergeAlignment+for_each_insert+AbstractAlignmentMerger::merge_pair+AbstractAlignmentMerger::merge_fragment
 sam/AbstractAlignmentMerger.java	AbstractAlignmentMerger	fixNmMdAndUq	SAMRecord,ReferenceSequenceFileWalker,boolean	void	612	620	true	AbstractAlignmentMerger::fixNmMdAndUq
 sam/AbstractAlignmentMerger.java	AbstractAlignmentMerger	fixUq	SAMRecord,ReferenceSequenceFileWalker,boolean	void	630	635	true	AbstractAlignmentMerger::fixUq
 sam/AbstractAlignmentMerger.java	AbstractAlignmentMerger	addIfNotFiltered	Sink,SAMRecord	void	640	647	true	AbstractAlignmentMerger::addIfNotFiltered
@@ -2324,7 +2324,7 @@ sam/CalculateReadGroupChecksum.java	CalculateReadGroupChecksum	getOutputFileName
 sam/CalculateReadGroupChecksum.java	CalculateReadGroupChecksum	doWork		int	50	69	true	CalculateReadGroupChecksum::doWork
 sam/CheckTerminatorBlock.java	CheckTerminatorBlock	doWork		int	31	46	true	CheckTerminatorBlock::doWork
 sam/CleanSam.java	CleanSam	doWork		int	70	103	true	CleanSam::doWork
-sam/CompareSAMs.java	CompareSAMs	doWork		int	109	130	true	CompareSAMs::doWork
+sam/CompareSAMs.java	CompareSAMs	doWork		int	109	130	true	CompareSAMs::with_output
 sam/CreateSequenceDictionary.java	CreateSequenceDictionary	<init>		null	138	144	true	CreateSequenceDictionary::new
 sam/CreateSequenceDictionary.java	CreateSequenceDictionary	makeSequenceDictionary	File	SAMSequenceDictionary	152	166	true	CreateSequenceDictionary::makeSequenceDictionary
 sam/CreateSequenceDictionary.java	CreateSequenceDictionary	getSamSequenceRecordsIterable		Iterable<SAMSequenceRecord>	168	178	true	CreateSequenceDictionary::getSamSequenceRecordsIterable
@@ -2336,7 +2336,7 @@ sam/CreateSequenceDictionary.java	CreateSequenceDictionary	doWork		int	223	274	t
 sam/CreateSequenceDictionary.java	CreateSequenceDictionary	makeWriter		BufferedWriter	276	286	true	CreateSequenceDictionary::makeWriter
 sam/CreateSequenceDictionary.java	CreateSequenceDictionary	loadContigAliasesMap		Map<String, Set<String>>	296	352	true	CreateSequenceDictionary::loadContigAliasesMap
 sam/DownsampleSam.java	DownsampleSam	customCommandLineValidation		String[]	209	215	true	DownsampleSam::customCommandLineValidation
-sam/DownsampleSam.java	DownsampleSam	doWork		int	217	309	true	DownsampleSam::doWork
+sam/DownsampleSam.java	DownsampleSam	doWork		int	217	309	true	DownsampleSam::doWork+next_seed
 sam/DownsampleSam.java	DownsampleSam	makeReferenceArgumentCollection		ReferenceArgumentCollection	311	328	true	DownsampleSam::makeReferenceArgumentCollection
 sam/DownsampleSam.java	DownsampleSam$makeReferenceArgumentCollection_L311$anonymous1_L314	getReferenceFile		File	318	321	true	DownsampleReference::getReferenceFile
 sam/DownsampleSam.java	DownsampleSam$makeReferenceArgumentCollection_L311$anonymous1_L314	getHtsPath		PicardHtsPath	323	326	true	DownsampleReference::getHtsPath
@@ -2373,7 +2373,7 @@ sam/FilterSamReads.java	FilterSamReads	setReferenceSequence	File	void	231	233	tr
 sam/FilterSamReads.java	FilterSamReads	filterReads	FilteringSamIterator	void	240	271	true	FilterSamReads::filterReads
 sam/FilterSamReads.java	FilterSamReads	writeReadsFile	File	void	279	291	true	FilterSamReads::writeReadsFile
 sam/FilterSamReads.java	FilterSamReads	getIntervalList	File	List<Interval>	293	296	true	FilterSamReads::getIntervalList
-sam/FilterSamReads.java	FilterSamReads	doWork		int	298	368	true	FilterSamReads::doWork
+sam/FilterSamReads.java	FilterSamReads	doWork		int	298	368	true	FilterSamReads::doWork+FilterSamReads::run
 sam/FilterSamReads.java	FilterSamReads	customCommandLineValidation		String[]	370	392	true	FilterSamReads::customCommandLineValidation
 sam/FilterSamReads.java	FilterSamReads	checkInputs	List<Filter>,Object,String	Optional<String>	394	402	true	FilterSamReads::checkInputs
 sam/FixMateInformation.java	FixMateInformation	doWork		int	131	282	true	FixMateInformation::doWork
@@ -2561,7 +2561,7 @@ sam/SamErrorMetric/IndelErrorMetric.java	IndelErrorMetric	<init>		null	95	96	tru
 sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	calculateDerivedFields		void	70	76	true	OverlappingErrorMetric::calculateDerivedFields
 sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	<init>	String,long,long,long,long,long	null	78	90	true	OverlappingErrorMetric::with_values
 sam/SamErrorMetric/OverlappingErrorMetric.java	OverlappingErrorMetric	<init>		null	93	93	true	OverlappingErrorMetric::new
-sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	updateReadNameSet	SamLocusIterator.LocusInfo	void	54	61	true	OverlappingReadsErrorCalculator::updateReadNameSet
+sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	updateReadNameSet	SamLocusIterator.LocusInfo	void	54	61	true	OverlappingReadsErrorCalculator::with_read_name_sets
 sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	addBase	SamLocusIterator.RecordAndOffset,SamLocusAndReferenceIterator.SAMLocusAndReference	void	66	105	true	OverlappingReadsErrorCalculator::addBase
 sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	getSuffix		String	110	113	true	OverlappingReadsErrorCalculator::getSuffix
 sam/SamErrorMetric/OverlappingReadsErrorCalculator.java	OverlappingReadsErrorCalculator	getMetric		OverlappingErrorMetric	118	122	true	OverlappingReadsErrorCalculator::getMetric
@@ -2685,7 +2685,7 @@ sam/SplitSamByNumberOfReads.java	SplitSamByNumberOfReads	doWork		int	93	169	true
 sam/SplitSamByNumberOfReads.java	SplitSamByNumberOfReads	customCommandLineValidation		String[]	171	186	true	SplitSamByNumberOfReads::customCommandLineValidation
 sam/ValidateSamFile.java	ValidateSamFile$ReturnTypes	<init>	int	null	191	193	true	ReturnTypes::new
 sam/ValidateSamFile.java	ValidateSamFile$ReturnTypes	value		int	195	197	true	ReturnTypes::value
-sam/ValidateSamFile.java	ValidateSamFile	doWork		int	207	296	true	ValidateSamFile::doWork
+sam/ValidateSamFile.java	ValidateSamFile	doWork		int	207	296	true	ValidateSamFile::doWork+ValidateSamFile::validate
 sam/ValidateSamFile.java	ValidateSamFile	customCommandLineValidation		String[]	298	308	true	ValidateSamFile::customCommandLineValidation
 sam/ViewSam.java	ViewSam	doWork		int	129	132	true	ViewSam::doWork
 sam/ViewSam.java	ViewSam	customCommandLineValidation		String[]	134	140	true	ViewSam::customCommandLineValidation
@@ -2823,7 +2823,7 @@ sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMa
 sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	tryPollingTheToMarkQueue	boolean,ReadEndsForMateCigar	boolean	572	607	true	MarkDuplicatesWithMateCigarIterator::tryPollingTheToMarkQueue
 sam/markduplicates/MarkDuplicatesWithMateCigarIterator.java	MarkDuplicatesWithMateCigarIterator	getMetrics	SAMRecord	DuplicationMetrics	610	619	true	MarkDuplicatesWithMateCigarIterator::getMetrics
 sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	SimpleMarkDuplicatesWithMateCigar	isPairedAndBothMapped	SAMRecord	boolean	80	84	true	SimpleMarkDuplicatesWithMateCigar::isPairedAndBothMapped
-sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	SimpleMarkDuplicatesWithMateCigar	doWork		int	89	228	true	SimpleMarkDuplicatesWithMateCigar::doWork
+sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	SimpleMarkDuplicatesWithMateCigar	doWork		int	89	228	true	SimpleMarkDuplicatesWithMateCigar::run
 sam/markduplicates/SimpleMarkDuplicatesWithMateCigar.java	SimpleMarkDuplicatesWithMateCigar	getDuplicateSetIterator	SamHeaderAndIterator,SAMRecordDuplicateComparator	CloseableIterator<DuplicateSet>	230	235	true	SimpleMarkDuplicatesWithMateCigar::getDuplicateSetIterator
 sam/markduplicates/UmiAwareDuplicateSetIterator.java	UmiAwareDuplicateSetIterator	<init>	DuplicateSetIterator,int,String,String,boolean,boolean,Map<String, UmiMetrics>	null	76	89	true	UmiAwareDuplicateSetIterator::new
 sam/markduplicates/UmiAwareDuplicateSetIterator.java	UmiAwareDuplicateSetIterator	close		void	91	100	true	UmiAwareDuplicateSetIterator::close
@@ -2842,7 +2842,7 @@ sam/markduplicates/UmiMetrics.java	UmiMetrics	calculateDerivedFields		void	115	1
 sam/markduplicates/UmiMetrics.java	UmiMetrics	addUmiObservation	String,String	void	131	136	true	UmiMetrics::addUmiObservation
 sam/markduplicates/UmiMetrics.java	UmiMetrics	addUmiObservationN		void	139	141	true	UmiMetrics::addUmiObservationN
 sam/markduplicates/UmiMetrics.java	UmiMetrics	effectiveNumberOfBases	Histogram<?>	double	143	154	true	UmiMetrics::effectiveNumberOfBases
-sam/markduplicates/UmiUtil.java	UmiUtil	getTopStrandNormalizedUmi	SAMRecord,String,boolean	String	61	91	true	UmiUtil::getTopStrandNormalizedUmi
+sam/markduplicates/UmiUtil.java	UmiUtil	getTopStrandNormalizedUmi	SAMRecord,String,boolean	String	61	91	true	UmiUtil::normalized_umi
 sam/markduplicates/UmiUtil.java	UmiUtil	getStrand	SAMRecord	ReadStrand	104	128	true	UmiUtil::getStrand
 sam/markduplicates/UmiUtil.java	UmiUtil	setMolecularIdentifier	SAMRecord,String,String,boolean	void	137	169	true	UmiUtil::setMolecularIdentifier
 sam/markduplicates/UmiUtil.java	UmiUtil	getUmiLength	String	int	176	178	true	UmiUtil::getUmiLength
@@ -2850,7 +2850,7 @@ sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMa
 sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMarkDuplicatesCommandLineProgram	finalizeAndWriteMetrics	LibraryIdGenerator,MetricsFile<DuplicationMetrics, Double>,File	void	170	205	true	AbstractMarkDuplicatesCommandLineProgram::finalizeAndWriteMetrics
 sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMarkDuplicatesCommandLineProgram	addReadToLibraryMetrics	SAMRecord,SAMFileHeader,LibraryIdGenerator,boolean	DuplicationMetrics	207	218	true	AbstractMarkDuplicatesCommandLineProgram::addReadToLibraryMetrics
 sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMarkDuplicatesCommandLineProgram$SamHeaderAndIterator	<init>	SAMFileHeader,CloseableIterator<SAMRecord>	null	227	230	true	SamHeaderAndIterator::new
-sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMarkDuplicatesCommandLineProgram	openInputs	boolean	SamHeaderAndIterator	237	268	true	AbstractMarkDuplicatesCommandLineProgram::openInputs
+sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMarkDuplicatesCommandLineProgram	openInputs	boolean	SamHeaderAndIterator	237	268	true	AbstractMarkDuplicatesCommandLineProgram::open_inputs
 sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMarkDuplicatesCommandLineProgram	trackOpticalDuplicates	List<? extends ReadEnds>,ReadEnds,OpticalDuplicateFinder,LibraryIdGenerator	void	276	325	true	AbstractMarkDuplicatesCommandLineProgram::trackOpticalDuplicates
 sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMarkDuplicatesCommandLineProgram	addSingletonToCount	LibraryIdGenerator	void	327	330	true	AbstractMarkDuplicatesCommandLineProgram::addSingletonToCount
 sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java	AbstractMarkDuplicatesCommandLineProgram	trackOpticalDuplicates	List<? extends ReadEnds>,ReadEnds,OpticalDuplicateFinder,Histogram<Short>	int	342	360	true	AbstractMarkDuplicatesCommandLineProgram::trackOpticalDuplicatesInList
@@ -2883,7 +2883,7 @@ sam/markduplicates/util/LibraryIdGenerator.java	LibraryIdGenerator	addMetricsByL
 sam/markduplicates/util/LibraryIdGenerator.java	LibraryIdGenerator	getNumberOfOpticalDuplicateClusters		long	145	147	true	LibraryIdGenerator::getNumberOfOpticalDuplicateClusters
 sam/markduplicates/util/MarkQueue.java	MarkQueue$MarkQueueComparator	compare	ReadEndsForMateCigar,ReadEndsForMateCigar	int	55	63	true	MarkQueueComparator::compare
 sam/markduplicates/util/MarkQueue.java	MarkQueue$ReadEndsMCComparator	<init>	ScoringStrategy	null	73	75	true	ReadEndsMCComparator::new
-sam/markduplicates/util/MarkQueue.java	MarkQueue$ReadEndsMCComparator	compare	ReadEndsForMateCigar,ReadEndsForMateCigar	int	77	100	true	ReadEndsMCComparator::compare
+sam/markduplicates/util/MarkQueue.java	MarkQueue$ReadEndsMCComparator	compare	ReadEndsForMateCigar,ReadEndsForMateCigar	int	77	100	true	ReadEndsMCComparator::compare_with_names
 sam/markduplicates/util/MarkQueue.java	MarkQueue	<init>	ScoringStrategy	null	128	130	true	MarkQueue::new
 sam/markduplicates/util/MarkQueue.java	MarkQueue	getNumDuplicates		int	133	133	true	MarkQueue::getNumDuplicates
 sam/markduplicates/util/MarkQueue.java	MarkQueue	size		int	136	138	true	MarkQueue::size
@@ -2958,7 +2958,7 @@ sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodes.java	ReadEndsForMa
 sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	clone		SortingCollection.Codec<ReadEndsForMarkDuplicates>	37	40	true	ReadEndsForMarkDuplicatesWithBarcodesCodec::clone
 sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	encode	ReadEndsForMarkDuplicates	void	42	57	true	ReadEndsForMarkDuplicatesWithBarcodesCodec::encode
 sam/markduplicates/util/ReadEndsForMarkDuplicatesWithBarcodesCodec.java	ReadEndsForMarkDuplicatesWithBarcodesCodec	decode		ReadEndsForMarkDuplicates	59	72	true	ReadEndsForMarkDuplicatesWithBarcodesCodec::decode
-sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	<init>	SAMFileHeader,SamRecordWithOrdinal,OpticalDuplicateFinder,short	null	56	117	true	ReadEndsForMateCigar::new
+sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	<init>	SAMFileHeader,SamRecordWithOrdinal,OpticalDuplicateFinder,short	null	56	117	true	ReadEndsForMateCigar::with_mate_cigar
 sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	<init>	ReadEndsForMateCigar,SamRecordWithOrdinal	null	120	133	true	ReadEndsForMateCigar::copy
 sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getSamRecordIndex		SamRecordWithOrdinal	136	136	true	ReadEndsForMateCigar::getSamRecordIndex
 sam/markduplicates/util/ReadEndsForMateCigar.java	ReadEndsForMateCigar	getRecord		SAMRecord	138	138	true	ReadEndsForMateCigar::getRecord
@@ -3017,14 +3017,14 @@ sam/util/ReadNameParser.java	ReadNameParser	<init>	String	null	59	61	true	ReadNa
 sam/util/ReadNameParser.java	ReadNameParser	<init>	String,Log	null	69	73	true	ReadNameParser::with_log
 sam/util/ReadNameParser.java	ReadNameParser	readLocationInformation	String,PhysicalLocation	boolean	83	133	true	ReadNameParser::readLocationInformation
 sam/util/ReadNameParser.java	ReadNameParser	addLocationInformation	String,PhysicalLocation	boolean	135	152	true	ReadNameParser::addLocationInformation
-sam/util/ReadNameParser.java	ReadNameParser	getLastThreeFields	String,char,int[]	int	160	186	true	ReadNameParser::getLastThreeFields
+sam/util/ReadNameParser.java	ReadNameParser	getLastThreeFields	String,char,int[]	int	160	186	true	ReadNameParser::last_fields
 sam/util/ReadNameParser.java	ReadNameParser	rapidParseInt	String	int	194	219	true	ReadNameParser::rapidParseInt
 sam/util/SamComparison.java	SamComparison	<init>	SamReader,SamReader	null	47	49	true	SamComparison::new
 sam/util/SamComparison.java	SamComparison	<init>	SamReader,SamReader,String,String,SAMComparisonArgumentCollection	null	51	66	true	SamComparison::with_options
 sam/util/SamComparison.java	SamComparison	writeReport	File	void	68	70	true	SamComparison::writeReport
 sam/util/SamComparison.java	SamComparison	writeReport	File,List<Header>	void	72	81	true	SamComparison::writeReportWithHeaders
 sam/util/SamComparison.java	SamComparison	setupLenientDuplicateChecking		void	83	95	true	SamComparison::setupLenientDuplicateChecking
-sam/util/SamComparison.java	SamComparison	countLenientDuplicateMarkingDifferences		void	97	156	true	SamComparison::countLenientDuplicateMarkingDifferences
+sam/util/SamComparison.java	SamComparison	countLenientDuplicateMarkingDifferences		void	97	156	true	SamComparison::countLenientDuplicateMarkingDifferences+count_swaps
 sam/util/SamComparison.java	SamComparison	compareAlignmentsAndCatalogDuplicateMarkingDifferences		boolean	158	184	true	SamComparison::compareAlignmentsAndCatalogDuplicateMarkingDifferences
 sam/util/SamComparison.java	SamComparison	compareCoordinateSortedAlignments		boolean	186	275	true	SamComparison::compareCoordinateSortedAlignments
 sam/util/SamComparison.java	SamComparison	compareAlignmentCoordinates	SAMRecord,SAMRecord	int	277	294	true	SamComparison::compareAlignmentCoordinates
@@ -3143,28 +3143,28 @@ util/AsyncIterator.java	AsyncIterator	checkAndRethrow		void	127	134	true	AsyncIt
 util/AsyncIterator.java	AsyncIterator$ReaderRunnable	isDone		boolean	142	142	true	ReaderRunnable::isDone
 util/AsyncIterator.java	AsyncIterator$ReaderRunnable	run		void	144	168	true	ReaderRunnable::run
 util/AtomicIterator.java	AtomicIterator	next		Optional<T>	11	11	false	AtomicIterator::next
-util/BaitDesigner.java	BaitDesigner$Bait	<init>	String,int,int,boolean,String	null	78	80	true	-
-util/BaitDesigner.java	BaitDesigner$Bait	addBases	ReferenceSequence,boolean	void	83	92	true	-
-util/BaitDesigner.java	BaitDesigner$Bait	getMaskedBaseCount		int	94	96	true	-
-util/BaitDesigner.java	BaitDesigner$Bait	toString		String	98	104	true	-
-util/BaitDesigner.java	BaitDesigner$Bait	setBases	byte[]	void	106	106	true	-
-util/BaitDesigner.java	BaitDesigner$Bait	getBases		byte[]	108	108	true	-
-util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous1_L116	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	117	161	true	-
-util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous2_L168	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	169	237	true	-
-util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous3_L244	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	245	264	true	-
-util/BaitDesigner.java	BaitDesigner$DesignStrategy	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	268	268	false	-
-util/BaitDesigner.java	BaitDesigner	requiresReference		boolean	339	342	true	-
-util/BaitDesigner.java	BaitDesigner	makeBaitName	String,int,int	String	345	353	true	-
-util/BaitDesigner.java	BaitDesigner	getMaskedBaseCount	byte[],int,int	int	356	364	true	-
-util/BaitDesigner.java	BaitDesigner	customCommandLineValidation		String[]	366	381	true	-
-util/BaitDesigner.java	BaitDesigner	estimateBaits	int,int	int	383	386	true	-
-util/BaitDesigner.java	BaitDesigner	doWork		int	388	498	true	-
-util/BaitDesigner.java	BaitDesigner	calculateStatistics	IntervalList,IntervalList	void	501	525	true	-
-util/BaitDesigner.java	BaitDesigner	writeParametersFile	File	void	528	551	true	-
-util/BaitDesigner.java	BaitDesigner	writeDesignFastaFile	File,IntervalList	void	553	559	true	-
-util/BaitDesigner.java	BaitDesigner	writeBaitFasta	BufferedWriter,Interval,boolean	void	562	575	true	-
-util/BaitDesigner.java	BaitDesigner	getBaitSequence	Bait,boolean	String	578	585	true	-
-util/BaitDesigner.java	BaitDesigner	writePoolFiles	File,String,IntervalList	void	594	640	true	-
+util/BaitDesigner.java	BaitDesigner$Bait	<init>	String,int,int,boolean,String	null	78	80	true	Bait::new
+util/BaitDesigner.java	BaitDesigner$Bait	addBases	ReferenceSequence,boolean	void	83	92	true	Bait::addBases
+util/BaitDesigner.java	BaitDesigner$Bait	getMaskedBaseCount		int	94	96	true	Bait::getMaskedBaseCount
+util/BaitDesigner.java	BaitDesigner$Bait	toString		String	98	104	true	Bait::toString
+util/BaitDesigner.java	BaitDesigner$Bait	setBases	byte[]	void	106	106	true	Bait::setBases
+util/BaitDesigner.java	BaitDesigner$Bait	getBases		byte[]	108	108	true	Bait::getBases
+util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous1_L116	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	117	161	true	CenteredConstrained::design
+util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous2_L168	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	169	237	true	FixedOffset::design
+util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous3_L244	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	245	264	true	Simple::design
+util/BaitDesigner.java	BaitDesigner$DesignStrategy	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	268	268	false	DesignStrategy::design
+util/BaitDesigner.java	BaitDesigner	requiresReference		boolean	339	342	true	BaitDesigner::requiresReference
+util/BaitDesigner.java	BaitDesigner	makeBaitName	String,int,int	String	345	353	true	BaitDesigner::makeBaitName
+util/BaitDesigner.java	BaitDesigner	getMaskedBaseCount	byte[],int,int	int	356	364	true	BaitDesigner::getMaskedBaseCount
+util/BaitDesigner.java	BaitDesigner	customCommandLineValidation		String[]	366	381	true	BaitDesigner::customCommandLineValidation
+util/BaitDesigner.java	BaitDesigner	estimateBaits	int,int	int	383	386	true	BaitDesigner::estimateBaits
+util/BaitDesigner.java	BaitDesigner	doWork		int	388	498	true	BaitDesigner::doWork
+util/BaitDesigner.java	BaitDesigner	calculateStatistics	IntervalList,IntervalList	void	501	525	true	BaitDesigner::calculateStatistics
+util/BaitDesigner.java	BaitDesigner	writeParametersFile	File	void	528	551	true	BaitDesigner::writeParametersFile
+util/BaitDesigner.java	BaitDesigner	writeDesignFastaFile	File,IntervalList	void	553	559	true	BaitDesigner::writeDesignFastaFile
+util/BaitDesigner.java	BaitDesigner	writeBaitFasta	BufferedWriter,Interval,boolean	void	562	575	true	BaitDesigner::writeBaitFasta
+util/BaitDesigner.java	BaitDesigner	getBaitSequence	Bait,boolean	String	578	585	true	BaitDesigner::getBaitSequence
+util/BaitDesigner.java	BaitDesigner	writePoolFiles	File,String,IntervalList	void	594	640	true	BaitDesigner::writePoolFiles
 util/BarcodeEditDistanceQuery.java	BarcodeEditDistanceQuery	<init>	byte[][],byte[][],byte[][],int,int	null	46	56	true	BarcodeEditDistanceQuery::new
 util/BarcodeEditDistanceQuery.java	BarcodeEditDistanceQuery	getSingleBarcodeDistanceQuery	int,int	SingleBarcodeDistanceMetric	58	64	true	BarcodeEditDistanceQuery::get_single_barcode_distance_query
 util/BasicInputParser.java	BasicInputParser	<init>	boolean,InputStream[]	null	58	65	true	BasicInputParser::streams
@@ -3409,7 +3409,7 @@ util/SequenceDictionaryUtils.java	SequenceDictionaryUtils$SamSequenceRecordsIter
 util/SequenceDictionaryUtils.java	SequenceDictionaryUtils$SamSequenceRecordsIterator	setUri	String	void	70	72	true	SamSequenceRecordsIterator::setUri
 util/SequenceDictionaryUtils.java	SequenceDictionaryUtils$SamSequenceRecordsIterator	setSpecies	String	void	74	76	true	SamSequenceRecordsIterator::setSpecies
 util/SequenceDictionaryUtils.java	SequenceDictionaryUtils$SamSequenceRecordsIterator	<init>	Path,boolean	null	82	93	true	SamSequenceRecordsIterator::new
-util/SequenceDictionaryUtils.java	SequenceDictionaryUtils$SamSequenceRecordsIterator	md5Hash	byte[]	String	95	104	true	SamSequenceRecordsIterator::md5Hash
+util/SequenceDictionaryUtils.java	SequenceDictionaryUtils$SamSequenceRecordsIterator	md5Hash	byte[]	String	95	104	true	Bases::hash
 util/SequenceDictionaryUtils.java	SequenceDictionaryUtils$SamSequenceRecordsIterator	makeSequenceRecord	ReferenceSequence	SAMSequenceRecord	109	127	true	SamSequenceRecordsIterator::makeSequenceRecord
 util/SequenceDictionaryUtils.java	SequenceDictionaryUtils$SamSequenceRecordsIterator	hasNext		boolean	129	132	true	SamSequenceRecordsIterator::hasNext
 util/SequenceDictionaryUtils.java	SequenceDictionaryUtils$SamSequenceRecordsIterator	next		SAMSequenceRecord	134	142	true	SamSequenceRecordsIterator::next

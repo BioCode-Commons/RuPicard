@@ -28,7 +28,7 @@ use crate::picard::filter::{
     counting_filter::CountingFilter, counting_paired_filter::CountingPairedFilter,
 };
 use ruhtsjdk::htsjdk::samtools::metrics::MetricsFile;
-use rupicard_jdk::java::lang::throwable::JResult;
+use rupicard_jdk::java::lang::throwable::{JResult, ThrowableRef};
 use std::{cell::RefCell, rc::Rc};
 
 /// Preserve shared file and filter identity, including a filter supplied twice.
@@ -38,7 +38,7 @@ pub type WgsPairFilter = Rc<RefCell<CountingPairedFilter>>;
 
 #[allow(non_snake_case)]
 pub trait WgsMetricsProcessor {
-    fn processFile(&mut self) -> JResult<()>;
+    fn processFile(&mut self) -> Result<(), ThrowableRef>;
 
     fn addToMetricsFile(
         &mut self,

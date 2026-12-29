@@ -2,10 +2,10 @@
 #![allow(non_snake_case)]
 
 use super::{infinium_data_file::InfiniumDataFile, infinium_vcf_fields::InfiniumVcfFields};
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use std::{
     collections::HashMap,
-    fs::File,
     ops::{Deref, DerefMut},
     path::Path,
 };
@@ -52,25 +52,7 @@ impl InfiniumEGTFile {
     const INVALID_FILE_VERSION: i32 = 2;
 
     pub fn new(path: impl AsRef<Path>) -> NativeResult<Self> {
-        let path = path.as_ref();
-        let file = File::open(path).map_err(|e| {
-            let description = e.to_string();
-            let reason = description
-                .split(" (os error ")
-                .next()
-                .unwrap_or(&description);
-            format!(
-                "java.io.FileNotFoundException: {} ({reason})",
-                path.display()
-            )
-        })?;
-        if file.metadata()?.is_dir() {
-            return Err(format!(
-                "java.io.FileNotFoundException: {} (Is a directory)",
-                path.display()
-            )
-            .into());
-        }
+        let file = exceptions::file_input_stream(path)?;
         // The uncached FileInputStream performs one read per string payload.
         Self::parse(InfiniumDataFile::new(file, false)?)
     }
@@ -109,9 +91,13 @@ impl InfiniumEGTFile {
     fn readFileData(&mut self) -> NativeResult<()> {
         let version = self.data.parseInt()?;
         if version > Self::VALID_GENTRAIN_DATA_TYPE {
-            return Err(format!(
-                "java.io.IOException: Error. Cannot read file - unknown version {version} for gentrain data type"
-            ).into());
+            return Err(exceptions::error(
+                "java.io.IOException",
+                format!(
+                    "Error. Cannot read file - unknown version {version} for gentrain data type"
+                ),
+            )
+            .into());
         }
         // There are two manifest names. Picard exposes the second one.
         self.manifestName = self.data.parseString()?;
@@ -137,8 +123,9 @@ impl InfiniumEGTFile {
         for i in 0..self.numCodes {
             let name = self.data.parseString()?;
             if self.rsNameToIndex.insert(name.clone(), i).is_some() {
-                return Err(format!(
-                    "picard.PicardException: Non-unique rsName '{name}' found in cluster file"
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!("Non-unique rsName '{name}' found in cluster file"),
                 )
                 .into());
             }
@@ -149,10 +136,18 @@ impl InfiniumEGTFile {
 
     fn initializeArrays(&mut self, count: i32) -> NativeResult<()> {
         if count < 0 {
-            return Err(format!("java.lang.NegativeArraySizeException: {count}").into());
+            return Err(exceptions::error(
+                "java.lang.NegativeArraySizeException",
+                count.to_string(),
+            )
+            .into());
         }
         if count == i32::MAX {
-            return Err("java.lang.OutOfMemoryError: Requested array size exceeds VM limit".into());
+            return Err(exceptions::error(
+                "java.lang.OutOfMemoryError",
+                "Requested array size exceeds VM limit",
+            )
+            .into());
         }
         // Grow as records arrive instead of trusting an unverified file size.
         let n = (count as usize).min(8192);
@@ -193,7 +188,11 @@ impl InfiniumEGTFile {
         self.dateCreated = self.data.parseString()?;
         self.isWGT = self.data.parseByte()? != 0;
         if self.data.getFileVersion() == Self::INVALID_FILE_VERSION {
-            return Err(format!("java.io.IOException: Version '{version}' unsupported").into());
+            return Err(exceptions::error(
+                "java.io.IOException",
+                format!("Version '{version}' unsupported"),
+            )
+            .into());
         }
         self.manifestName = self.data.parseString()?;
         Ok(())

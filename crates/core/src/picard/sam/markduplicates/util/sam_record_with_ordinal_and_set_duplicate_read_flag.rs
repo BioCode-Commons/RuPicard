@@ -1,10 +1,8 @@
 //! Port of `picard/sam/markduplicates/util/SamRecordWithOrdinalAndSetDuplicateReadFlag.java` (owner: T17).
 
+use crate::helpers::exceptions;
 use ruhtsjdk::htsjdk::samtools::SAMRecord;
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::{cell::RefCell, rc::Rc};
 
 /// The caller and the result handler must observe mutations of the same record.
@@ -34,11 +32,8 @@ impl SamRecordWithOrdinalAndSetDuplicateReadFlag {
     pub fn getRecordOrdinal(&self) -> i64 {
         self.ordinal
     }
-    pub fn setRecordOrdinal(&mut self, ordinal: i64) {
-        self.ordinal = ordinal;
-    }
     pub fn setResultState(&self, state: bool) -> JResult<()> {
-        let record=self.getRecord().ok_or_else(||JavaException{class:"java.lang.NullPointerException",message:Some(JStr::from(r#"Cannot invoke "htsjdk.samtools.SAMRecord.setDuplicateReadFlag(boolean)" because the return value of "picard.sam.markduplicates.util.SamRecordWithOrdinalAndSetDuplicateReadFlag.getRecord()" is null"#))})?;
+        let record=self.getRecord().ok_or_else(||exceptions::error("java.lang.NullPointerException", JStr::from(r#"Cannot invoke "htsjdk.samtools.SAMRecord.setDuplicateReadFlag(boolean)" because the return value of "picard.sam.markduplicates.util.SamRecordWithOrdinalAndSetDuplicateReadFlag.getRecord()" is null"#)))?;
         record.borrow_mut().setDuplicateReadFlag(state);
         Ok(())
     }
@@ -48,9 +43,11 @@ mod tests {
     use super::*;
     #[test]
     fn missing_record_retains_the_ordinal() {
-        let mut a = SamRecordWithOrdinalAndSetDuplicateReadFlag::new();
-        assert_eq!(a.getRecordOrdinal(), -1);
-        a.setRecordOrdinal(i64::MIN);
+        assert_eq!(
+            SamRecordWithOrdinalAndSetDuplicateReadFlag::new().getRecordOrdinal(),
+            -1
+        );
+        let a = SamRecordWithOrdinalAndSetDuplicateReadFlag::with_record(None, i64::MIN);
         assert_eq!(
             a.setResultState(true).unwrap_err().class,
             "java.lang.NullPointerException"

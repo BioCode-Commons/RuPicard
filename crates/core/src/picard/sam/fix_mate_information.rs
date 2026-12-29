@@ -1,14 +1,23 @@
 //! Fix mate fields after a query-name merge or a bounded external sort.
 use crate::helpers::{
-    hts_records::{AlignmentIo, OnInputError},
+    exceptions,
+    hts_records::AlignmentIo,
     hts_records3::{QuerySorter, RecordStream, fix_mates_for_output},
+    lifecycle::log,
+    progress::{RecordForms, progress_logger},
 };
-use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
+use crate::picard::cmdline::command_line_program::{
+    NativeResult, check_files, check_files_read_before, replaces_input,
+};
 use ruhtsjdk::htsjdk::samtools::{
     MergingSamRecordIterator, SAMFileHeader, SAMFileWriter, SAMRecord, SamFileHeaderMerger,
     SamReader, SortOrder, util::IOUtil,
 };
+use rupicard_jdk::java::io::file::create_temp_file;
 use std::{fs, path::Path, sync::Arc};
+
+const NO_OUTPUT: &str =
+    "Must specify either an explicit OUTPUT file or a single INPUT file to be overridden.";
 
 pub struct FixMateInformation {
     pub assume_sorted: bool,
@@ -32,7 +41,7 @@ impl FixMateInformation {
         output: Option<&str>,
         sort_order: Option<&str>,
         io: &AlignmentIo,
-    ) -> NativeResult<()> {
+    ) -> NativeResult<i32> {
         let mut readers = Vec::new();
         let mut all_query = true;
         for input in inputs {
@@ -45,19 +54,27 @@ impl FixMateInformation {
                 == SortOrder::queryname;
             readers.push(reader);
         }
-        let first = inputs.first().ok_or("Missing INPUT")?;
+        let first = inputs
+            .first()
+            .ok_or_else(|| exceptions::picard_error(NO_OUTPUT))?;
         let original = readers[0]
             .getSharedFileHeader()
             .ok_or("Missing SAM header")?;
         let path = if let Some(out) = output {
             let names = inputs.iter().map(String::as_str).collect::<Vec<_>>();
-            check_files(&names, Some(out))?;
-            std::path::absolute(out)?
+            if self.assume_sorted || all_query {
+                check_files(&names, Some(out))?;
+                io.refuse_input(&names, out)?;
+            } else {
+                // All input is sorted before the output is opened.
+                check_files_read_before(&names, out)?;
+            }
+            IOUtil::absolutePath(out)?
         } else {
             if inputs.len() != 1 {
-                return Err("Must specify either an explicit OUTPUT file or a single INPUT file to be overridden.".into());
+                return Err(exceptions::picard_error(NO_OUTPUT).into());
             }
-            let input = std::path::absolute(first)?;
+            let input = IOUtil::absolutePath(first)?;
             let parent = input.parent().ok_or("Missing parent directory")?;
             IOUtil::assertFileIsWritable(&input)?;
             IOUtil::assertDirectoryIsWritable(parent)?;
@@ -66,15 +83,17 @@ impl FixMateInformation {
                 .file_name()
                 .and_then(|x| x.to_str())
                 .ok_or("Invalid input name")?;
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos();
-            let tmp = parent.join(format!("{name}.being_fixed.{nonce}{suffix}"));
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
-            tmp
+            create_temp_file(
+                Some(&format!("{name}.being_fixed.")),
+                Some(suffix),
+                Some(parent),
+            )
+            .map_err(|_| {
+                exceptions::error(
+                    "htsjdk.samtools.util.RuntimeIOException",
+                    format!("Could not create tmp file in {}", parent.display()),
+                )
+            })?
         };
         let out = path.to_str().ok_or("Invalid output path")?;
         let order = sort_order
@@ -98,96 +117,114 @@ impl FixMateInformation {
         let source = merger
             .as_ref()
             .map_or(original, SamFileHeaderMerger::sharedHeader);
-        // Restrict read-ahead to a single regular BAM and an explicit fresh output.
-        // In-place updates and merges retain the original synchronous path.
-        let private_bam = inputs.len() == 1
+        // Spill in the private formats only for a single regular BAM and an explicit fresh output.
+        let packed = inputs.len() == 1
             && output.is_some()
-            && matches!(io.policy.as_str(), "STRICT" | "SILENT")
+            && io.policy == "SILENT"
             && first.ends_with(".bam")
             && out.ends_with(".bam")
             && fs::metadata(first).is_ok_and(|m| m.is_file())
             && fs::symlink_metadata(out).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        // The sorted input is private to this command. Keep STRICT validation
-        // and comparator failures synchronous while reusing the packed fields.
-        let packed = private_bam && io.policy == "SILENT";
-        let strict_sort = private_bam && !packed && !self.assume_sorted && !all_query;
-        let cpus = if packed && fs::metadata(first).is_ok_and(|m| m.len() >= 128 * 1024) {
-            std::thread::available_parallelism().map_or(1, usize::from)
-        } else {
-            1
-        };
-        if packed {
-            readers[0].prepare_packed_bam_scan(cpus.saturating_sub(2).min(2));
-        } else if strict_sort {
-            readers[0].prepare_packed_bam_scan(0);
-        }
-        let input = first.as_str();
         let mut records: Box<RecordStream<'_>> = if let Some(m) = &merger {
             Box::new(MergingSamRecordIterator::fromReaders(m, &mut readers, false)?.map(|r| Ok(r?)))
         } else {
             Box::new(readers[0].iterator()?.map(|r| Ok(r?)))
         };
+        let log = log("FixMateInformation");
         let process = |iter: &mut RecordStream<'_>| -> NativeResult<()> {
-            // PeekableIterator observes the first record before creating output.
-            let first = iter.next().transpose()?;
-            let mut primed = first.into_iter().map(Ok).chain(iter);
-            let mut h = source.tryClone()?;
+            // SetMateInfoIterator is a PeekableIterator around another one. So the next two records
+            // are always fetched, also before the output is created and before a pair is written.
+            let mut held = iter.next().transpose()?;
+            let mut ahead = std::iter::from_fn(|| {
+                let record = held.take()?;
+                held = match iter.next().transpose() {
+                    Ok(next) => next,
+                    Err(e) => return Some(Err(e)),
+                };
+                Some(Ok(record))
+            });
+            let first = ahead.next().transpose()?;
+            let mut primed = first.into_iter().map(Ok).chain(ahead);
+            if !self.assume_sorted && !all_query {
+                log.info(["Sorting by queryname complete."]);
+            }
+            log.infoLazy(|| format!("Output will be sorted by {order}"));
+            let mut h = source.duplicate();
             h.setSortOrder(order);
             if io.index && order != SortOrder::coordinate {
-                return Err("Can't CREATE_INDEX unless sort order is coordinate".into());
-            }
-            if packed && order == SortOrder::queryname && cpus >= 2 {
-                return io.stream_output(input, out, Arc::new(h)).write(
-                    OnInputError::PipelineAbandon,
-                    |emit| {
-                        fix_mates_for_output(
-                            &mut primed,
-                            self.add_mate_cigar,
-                            self.ignore_missing_mates,
-                            true,
-                            emit,
-                        )?;
-                        Ok(())
-                    },
-                );
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    "Can't CREATE_INDEX unless sort order is coordinate",
+                )
+                .into());
             }
             let mut writer = if packed && order == SortOrder::coordinate {
-                io.mate_sort_writer(h, out, cpus - 1)?
+                io.mate_sort_writer(h, out)?
             } else {
                 Self::createSamFileWriter(Arc::new(h), out, io)?
             };
+            log.info(["Traversing query name sorted records and fixing up mate pair information."]);
+            let mut progress =
+                progress_logger("FixMateInformation", 1_000_000, "Processed", "records");
             fix_mates_for_output(
                 &mut primed,
                 self.add_mate_cigar,
                 self.ignore_missing_mates,
-                packed || strict_sort,
-                |rec| Self::writeAlignment(&mut *writer, rec),
+                packed,
+                |rec| {
+                    progress.addAndRecord(rec, |rec| Self::writeAlignment(&mut *writer, rec))?;
+                    Ok(())
+                },
             )?;
+            if order == SortOrder::queryname {
+                log.info(["Closing output file."]);
+            } else {
+                log.info(["Finished processing reads; re-sorting output file."]);
+            }
             Self::closeWriter(&mut *writer)
         };
         if self.assume_sorted || all_query {
             process(&mut *records)?;
         } else {
-            let mut sorted = SortedReads(QuerySorter::for_output(
-                source.clone(),
-                io,
-                packed || strict_sort,
-            )?);
+            log.info(["Sorting input into queryname order."]);
+            let mut sorted = SortedReads(QuerySorter::for_output(source.clone(), io, packed)?);
             for item in records.by_ref() {
                 sorted.0.add(item?)?;
             }
-            sorted.0.consume_for_mate_fix(process)?;
+            sorted.0.consume(process)?;
             sorted.close();
         }
         drop(records);
         if output.is_none() {
+            replaces_input();
+            log.info(["Replacing input file with fixed file."]);
+            let absolute = |s: &str| {
+                rupicard_jdk::java::io::file::absolute(std::path::Path::new(s))
+                    .unwrap_or_else(|_| s.to_owned())
+            };
             let old = format!("{first}.old");
             if fs::symlink_metadata(&old).is_ok() || fs::rename(first, &old).is_err() {
-                let _ = fs::remove_file(&path);
-                return Err(format!("Could not move input file out of the way: {first}").into());
+                log.errorLazy(|| {
+                    format!(
+                        "Could not move input file out of the way: {}",
+                        absolute(first)
+                    )
+                });
+                if fs::remove_file(&path).is_err() {
+                    log.errorLazy(|| format!("Could not delete temporary file: {out}"));
+                }
+                return Ok(1);
             }
-            fs::rename(&path,first).map_err(|e|format!("Could not move new file to {first}: {e}. Input preserved as {old}. New file preserved as {out}."))?;
-            fs::remove_file(old)?;
+            if fs::rename(&path, first).is_err() {
+                log.errorLazy(|| format!("Could not move new file to {}", absolute(first)));
+                log.errorLazy(|| format!("Input file preserved as: {}", absolute(&old)));
+                log.errorLazy(|| format!("New file preserved as: {out}"));
+                return Ok(1);
+            }
+            if fs::remove_file(&old).is_err() {
+                log.warnLazy(|| format!("Could not delete old file: {}", absolute(&old)));
+                return Ok(1);
+            }
             if io.index {
                 let bai = |s: &str| {
                     format!(
@@ -197,15 +234,17 @@ impl FixMateInformation {
                             .collect::<String>()
                     )
                 };
-                if let Err(e) = fs::rename(bai(out), bai(first)) {
-                    eprintln!("Could not overwrite index file: {e}");
+                if fs::rename(bai(out), bai(first)).is_err() {
+                    log.warnLazy(|| {
+                        format!("Could not overwrite index file: {}", absolute(&bai(first)))
+                    });
                 }
             }
         }
         for reader in &mut readers {
             let _ = reader.close();
         }
-        Ok(())
+        Ok(0)
     }
     fn parseExtension(input: &Path) -> NativeResult<&str> {
         input

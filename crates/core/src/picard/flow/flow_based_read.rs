@@ -3,13 +3,16 @@ use super::{
     flow_based_argument_collection::FlowBasedArgumentCollection,
     flow_based_key_codec::FlowBasedKeyCodec,
 };
+use crate::helpers::{exceptions, jvm_heap};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{CigarOperator, SAMRecord, SAMUtils};
+use rupicard_jdk::java::lang::throwable::JavaException;
 use std::sync::LazyLock;
 
 // Reuse the same base-10 conversion for each signed Java byte value.
-static PROB: LazyLock<[f64; 256]> =
-    LazyLock::new(|| std::array::from_fn(|q| 10.0f64.powf(-f64::from(q as i8) / 10.0)));
+static PROB: LazyLock<[f64; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|q| rupicard_jdk::java::lang::math::pow(10.0, -f64::from(q as i8) / 10.0))
+});
 fn java_max(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
@@ -17,8 +20,11 @@ fn java_max(a: f64, b: f64) -> f64 {
         a.max(b)
     }
 }
-fn bounds(i: usize, n: usize) -> String {
-    format!("ArrayIndexOutOfBoundsException: Index {i} out of bounds for length {n}")
+fn bounds(i: usize, n: usize) -> JavaException {
+    exceptions::bounds(i as i32, n)
+}
+fn missing_matrix() -> JavaException {
+    exceptions::picard_error("read missing flow matrix attribute: tp")
 }
 
 // Keep the same signed-byte probability table. Each call only needs the
@@ -44,7 +50,8 @@ pub struct FlowBasedRead<'a> {
     key: Vec<i32>,
     max_hmer: i32,
     minimum: f64,
-    // Store each flow contiguously, keeping the exact ascending hmer summation order.
+    // The probabilities of all flows for the length 0, then for 1, and so on, as in Java. So the sum
+    // over the lengths, in their order, can be taken for several flows at a time.
     matrix: Vec<f64>,
     valid_key: bool,
     args: FlowBasedArgumentCollection,
@@ -70,19 +77,21 @@ impl<'a> FlowBasedRead<'a> {
             args,
         };
         if !record.hasAttribute("tp")? {
-            return Err("read missing flow matrix attribute: tp".into());
+            return Err(missing_matrix().into());
         }
         read.readFlowMatrix(order)?;
         let (left, right) = if record.getReadUnmappedFlag() {
             (true, true)
         } else {
             let cigar = record.getCigar()?;
-            let first = cigar
-                .getFirstCigarElement()
-                .ok_or("NullPointerException: first CIGAR element is null")?;
-            let last = cigar
-                .getLastCigarElement()
-                .ok_or("NullPointerException: last CIGAR element is null")?;
+            let (Some(first), Some(last)) =
+                (cigar.getFirstCigarElement(), cigar.getLastCigarElement())
+            else {
+                return Err(exceptions::null(
+                    r#"Cannot invoke "htsjdk.samtools.CigarElement.getOperator()" because the return value of "htsjdk.samtools.Cigar.getFirstCigarElement()" is null"#,
+                )
+                .into());
+            };
             (
                 first.getOperator() == CigarOperator::HARD_CLIP && first.getLength() > 0,
                 last.getOperator() == CigarOperator::HARD_CLIP && last.getLength() > 0,
@@ -97,9 +106,6 @@ impl<'a> FlowBasedRead<'a> {
         read.validateSequence();
         Ok(read)
     }
-    fn width(&self) -> usize {
-        self.max_hmer as usize + 1
-    }
     fn spreadFlowLengthProbsAcrossCountsAtFlow(&mut self, flow: i32) -> NativeResult<()> {
         if flow < 0 {
             return Ok(());
@@ -107,48 +113,53 @@ impl<'a> FlowBasedRead<'a> {
         let i = flow as usize;
         let call = self.key[i] as usize;
         if call == 0 {
-            return Err("Boundary key value should not be zero for the spreading".into());
+            return Err(exceptions::error(
+                "java.lang.IllegalStateException",
+                "Boundary key value should not be zero for the spreading",
+            )
+            .into());
         }
-        let width = self.width();
-        if call >= width {
+        let last = self.max_hmer as usize;
+        if call > last {
             return Ok(());
         }
-        let slice = &mut self.matrix[i * width + call..(i + 1) * width];
+        let flows = self.key.len();
         let mut total = 0.;
-        for &p in slice.iter() {
-            total += p;
+        for length in call..=last {
+            total += self.matrix[length * flows + i];
         }
-        let fill = java_max(total / slice.len() as f64, self.minimum);
-        slice.fill(fill);
+        let fill = java_max(total / (last - call + 1) as f64, self.minimum);
+        for length in call..=last {
+            self.matrix[length * flows + i] = fill;
+        }
         Ok(())
     }
     fn readFlowMatrix(&mut self, order: Option<&str>) -> NativeResult<()> {
         let floor = if self.args.filling_value == 0. {
-            self.estimateFillingValue()
+            self.estimateFillingValue()?
         } else {
             self.args.filling_value
         };
         self.minimum = floor / f64::from(self.getMaxHmer());
         self.key = FlowBasedKeyCodec::baseArrayToKey(
-            self.record.getReadBases().unwrap_or_default(),
-            order.ok_or("NullPointerException: flowOrder is null")?,
+            self.record.tryGetReadBases()?.unwrap_or_default(),
+            order.ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "flowOrder is null")
+            })?,
         )?;
-        let rows = self.max_hmer.wrapping_add(1);
-        if rows < 0 {
-            return Err(format!("NegativeArraySizeException: {rows}").into());
-        }
-        let size = (rows as usize)
-            .checked_mul(self.key.len())
-            .ok_or("OutOfMemoryError: Java heap space")?;
+        // In Java each row is an array of its own. A reference to it takes at least four bytes.
+        let row = 4 + size_of::<f64>() * self.key.len();
+        let rows = jvm_heap::array_length(self.max_hmer.wrapping_add(1), row)?;
+        let size = rows * self.key.len();
         self.matrix
             .try_reserve_exact(size)
-            .map_err(|_| "OutOfMemoryError: Java heap space")?;
+            .map_err(|_| exceptions::error("java.lang.OutOfMemoryError", "Java heap space"))?;
         self.matrix.resize(size, self.minimum);
-        let quals = self.record.getBaseQualities().unwrap_or_default();
+        let quals = self.record.tryGetBaseQualities()?.unwrap_or_default();
         let tp = self
             .record
             .getSignedByteArrayAttribute("tp")?
-            .ok_or("read missing flow matrix attribute: tp")?
+            .ok_or_else(missing_matrix)?
             .toVec();
         // Picard decodes t0 even if the ignore flag is true. Its length check compares to tp.
         let t0 = SAMUtils::fastqToPhred(self.record.getStringAttribute("t0")?)?
@@ -157,9 +168,12 @@ impl<'a> FlowBasedRead<'a> {
         let mut zero = None;
         if let Some(t) = &t0 {
             if t.len() != tp.len() {
-                return Err(format!(
-                    "Illegal read len(t0)!=len(qual): {}",
-                    self.getReadName().unwrap_or("null")
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!(
+                        "Illegal read len(t0)!=len(qual): {}",
+                        self.record.tryGetReadName()?.unwrap_or("null")
+                    ),
                 )
                 .into());
             }
@@ -187,14 +201,15 @@ impl<'a> FlowBasedRead<'a> {
             if rows == 0 {
                 return Err(bounds(0, 0).into());
             }
-            let start = i * rows as usize;
-            let max = self.max_hmer as usize;
-            let mut error = 0.;
-            for &v in &self.matrix[start..start + max] {
-                error += v;
-            }
-            self.matrix[start + run.min(max)] = java_max(Self::MINIMAL_CALL_PROB, 1. - error);
             offset += run;
+        }
+        // The cells of a flow depend on no other flow, so all of them are known here.
+        let mut errors = vec![0.; self.key.len()];
+        self.add_probabilities(self.max_hmer as usize, |p| p, &mut errors);
+        for (i, (&run, error)) in self.key.iter().zip(errors).enumerate() {
+            let length = run.min(self.max_hmer) as usize;
+            self.matrix[length * self.key.len() + i] =
+                java_max(Self::MINIMAL_CALL_PROB, 1. - error);
         }
         // Untouched cells start at the floor. Zero-length flows apply
         // java_max, and clipProbs excludes the called class and last column.
@@ -226,7 +241,7 @@ impl<'a> FlowBasedRead<'a> {
             if self.max_hmer < 0 {
                 return Err(bounds(0, 0).into());
             }
-            let idx = flow * self.width() + loc;
+            let idx = loc * self.key.len() + flow;
             let p = probs.get(i)?;
             needs_clip |= p < self.minimum;
             if self.matrix[idx] == self.minimum {
@@ -251,20 +266,20 @@ impl<'a> FlowBasedRead<'a> {
         if self.max_hmer < 1 {
             return Err(bounds(1, (self.max_hmer + 1) as usize).into());
         }
-        let idx = flow * self.width() + 1;
+        let idx = self.key.len() + flow;
         self.matrix[idx] = java_max(self.matrix[idx], if p <= floor { self.minimum } else { p });
         Ok(())
     }
-    fn estimateFillingValue(&self) -> f64 {
+    fn estimateFillingValue(&self) -> NativeResult<f64> {
         let q = self
             .record
-            .getBaseQualities()
+            .tryGetBaseQualities()?
             .unwrap_or_default()
             .iter()
             .map(|&v| v as i8)
             .max()
             .unwrap_or(0);
-        PROB[if q <= 0 { 40 } else { q as usize }]
+        Ok(PROB[if q <= 0 { 40 } else { q as usize }])
     }
     pub fn getMaxHmer(&self) -> i32 {
         self.max_hmer
@@ -284,23 +299,28 @@ impl<'a> FlowBasedRead<'a> {
     pub fn isValid(&self) -> bool {
         self.valid_key
     }
-    // The collector consumes all classes in order. Borrow one complete row
-    // so the bounds checks stay outside its inner summation loop.
-    pub(crate) fn probability_row(&self, flow: i32) -> NativeResult<&[f64]> {
-        if flow < 0 || flow >= self.getNFlows() || self.max_hmer < 0 {
-            return Err("ArrayIndexOutOfBoundsException: flow matrix".into());
+    // Equivalence: EQP-FLOW-SCORES
+    /// Adds to the sum of each flow its probabilities for the lengths below `end`, in their order.
+    fn add_probabilities(&self, end: usize, value: impl Fn(f64) -> f64, sums: &mut [f64]) {
+        for row in self.matrix.chunks_exact(self.key.len().max(1)).take(end) {
+            for (sum, &p) in sums.iter_mut().zip(row) {
+                *sum += value(p);
+            }
         }
-        let width = self.width();
-        let start = flow as usize * width;
-        Ok(&self.matrix[start..start + width])
     }
-    pub fn getProb(&self, flow: i32, hmer: i32) -> NativeResult<f64> {
-        let hmer = hmer.min(self.max_hmer);
-        if hmer < 0 || flow < 0 || flow >= self.getNFlows() {
-            return Err("ArrayIndexOutOfBoundsException: flow matrix".into());
-        }
-        let p = self.matrix[flow as usize * self.width() + hmer as usize];
-        Ok(if p <= 1. { p } else { 1. })
+    pub fn getProb(&self, flow: usize, hmer: i32) -> f64 {
+        let length = hmer.min(self.max_hmer) as usize;
+        Self::at_most_one(self.matrix[length * self.key.len() + flow])
+    }
+    fn at_most_one(p: f64) -> f64 {
+        if p <= 1. { p } else { 1. }
+    }
+    /// For each flow the sum of `getProb` over all lengths, and that of the length in the key.
+    pub(crate) fn sums_and_called(&self) -> (Vec<f64>, impl Iterator<Item = f64>) {
+        let mut sums = vec![0.; self.key.len()];
+        self.add_probabilities(usize::MAX, Self::at_most_one, &mut sums);
+        let called = self.key.iter().enumerate();
+        (sums, called.map(|(flow, &run)| self.getProb(flow, run)))
     }
     fn findFirstNonZero(key: &[i32]) -> i32 {
         key.iter().position(|&n| n != 0).map_or(-1, |i| i as i32)
@@ -315,26 +335,40 @@ impl<'a> FlowBasedRead<'a> {
         self.clipProbs();
     }
     fn clipProbs(&mut self) {
-        if self.max_hmer < 1 {
-            return;
-        }
-        let width = self.width();
-        for (col, &key) in self.matrix.chunks_exact_mut(width).zip(&self.key) {
-            for (h, p) in col[..width - 1].iter_mut().enumerate() {
-                if *p <= self.minimum && key != h as i32 {
+        let rows = self.matrix.chunks_exact_mut(self.key.len().max(1));
+        for (length, row) in (0..self.max_hmer).zip(rows) {
+            for (p, &key) in row.iter_mut().zip(&self.key) {
+                if *p <= self.minimum && key != length {
                     *p = self.minimum;
                 }
             }
         }
     }
-    pub fn getReadName(&self) -> Option<&str> {
-        self.record.getReadName()
+    pub fn getReadName(&self) -> NativeResult<Option<&str>> {
+        Ok(self.record.tryGetReadName()?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruhtsjdk::htsjdk::samtools::SAMTagValue;
+
+    /// The value of the `mc` attribute of a read group can be any number.
+    #[test]
+    fn the_matrix_can_have_too_many_rows_for_an_array() {
+        let mut record = SAMRecord::new(None);
+        record.setReadString("ACGT");
+        record.setBaseQualityString("IIII").unwrap();
+        let probabilities = SAMTagValue::ByteArray(vec![1; 4].into());
+        record.setAttribute("tp", Some(probabilities)).unwrap();
+        for max_hmer in [i32::MAX - 2, i32::MAX - 1] {
+            let args = FlowBasedArgumentCollection::new();
+            let error = FlowBasedRead::new(&record, Some("TGCA"), max_hmer, args).err();
+            let text = "java.lang.OutOfMemoryError: Requested array size exceeds VM limit";
+            assert_eq!(error.unwrap().to_string(), text);
+        }
+    }
 
     #[test]
     fn lazy_quality_values_and_bounds_match_eager_table() {
@@ -349,7 +383,10 @@ mod tests {
                 assert_eq!(view.get(i).unwrap().to_bits(), p.to_bits());
             }
             for i in [n, n + 1] {
-                assert_eq!(view.get(i).unwrap_err().to_string(), bounds(i, n));
+                assert_eq!(
+                    view.get(i).unwrap_err().to_string(),
+                    bounds(i, n).to_string()
+                );
             }
         }
     }

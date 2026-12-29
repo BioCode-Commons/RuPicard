@@ -1,7 +1,8 @@
 //! Port of picard/analysis/CounterManager.java.
 #![allow(non_snake_case)]
 
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions::error;
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -19,13 +20,6 @@ pub struct CounterManager {
 pub struct Counter {
     offset: Rc<Cell<i32>>,
     array: Rc<RefCell<Vec<i32>>>,
-}
-
-fn error(class: &'static str, msg: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(msg.into().into()),
-    }
 }
 
 impl CounterManager {
@@ -138,6 +132,17 @@ impl Counter {
     pub fn get(&self, index: i32) -> JResult<i32> {
         self.checkIndex(index)?;
         Ok(self.array.borrow()[index.wrapping_sub(self.offset.get()) as usize])
+    }
+    // Equivalence: EQP-WGS-BATCHES
+    /// Publish a completed slice, omitting the prefix dropped by rebase.
+    pub(crate) fn restore(&self, start: i32, values: impl Iterator<Item = i32>) {
+        let offset = self.offset.get();
+        let skip = (offset - start).max(0) as usize;
+        let first = (start - offset).max(0) as usize;
+        let mut array = self.array.borrow_mut();
+        for (slot, value) in array[first..].iter_mut().zip(values.skip(skip)) {
+            *slot = value;
+        }
     }
     fn checkIndex(&self, index: i32) -> JResult<()> {
         let i = index.wrapping_sub(self.offset.get());

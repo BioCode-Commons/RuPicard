@@ -25,11 +25,9 @@
  */
 
 use super::locus_result::LocusResult;
+use crate::helpers::exceptions::null;
 use crate::picard::nio::picard_hts_path::ResolvedPath;
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use rupicard_jdk::java::util::tree_set::{TreeElement, TreeSet};
 use std::rc::Rc;
 
@@ -49,12 +47,6 @@ pub struct MatchResults {
     lod_tn: f64,
     lod_nt: f64,
     locus_results: Option<TreeSet<LocusResult>>,
-}
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
 }
 #[allow(non_snake_case)]
 impl MatchResults {

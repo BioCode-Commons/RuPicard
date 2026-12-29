@@ -2,8 +2,9 @@
 
 use super::physical_location_for_mate_cigar::PhysicalLocationForMateCigar as Location;
 use super::read_ends::ReadEnds;
+use crate::helpers::exceptions;
 use crate::picard::sam::util::physical_location::PhysicalLocation;
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
@@ -141,10 +142,10 @@ impl<T: PhysicalLocation> PhysicalLocationForMateCigarSet<T> {
         let current = current.into().ok_or_else(Location::null_record)?;
         let location = Location::new(&*current.borrow())?;
         if !self.physical_locations.contains(&location) {
-            return Err(JavaException {
-                class: "picard.PicardException",
-                message: Some("Trying to replace something not in the set".into()),
-            });
+            return Err(exceptions::error(
+                "picard.PicardException",
+                "Trying to replace something not in the set",
+            ));
         }
         // Removing first is observable if constructing the second snapshot fails.
         self.remove(current)?;

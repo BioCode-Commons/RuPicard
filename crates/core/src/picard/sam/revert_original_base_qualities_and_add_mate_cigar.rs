@@ -2,16 +2,20 @@
 use super::abstract_alignment_merger::AbstractAlignmentMerger;
 use crate::helpers::{
     hts_records::AlignmentIo,
-    hts_records3::{QuerySorter, fix_mates, fix_mates_for_output},
+    hts_records3::{QuerySorter, fix_mates},
+    lifecycle::log,
+    progress::{RecordForms, progress_logger},
 };
-use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
     FactorySamReader, SAMUtils, SamReader, SamReaderFactory, SamReaderFactoryOption, SortOrder,
-    ValidationStringency,
+    ValidationStringency, util::IOUtil,
 };
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
+const CLASS: &str = "RevertOriginalBaseQualitiesAndAddMateCigar";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CanSkipSamFile {
     message: &'static str,
     skip: bool,
@@ -55,7 +59,6 @@ pub struct RevertOriginalBaseQualitiesAndAddMateCigar {
     pub io: AlignmentIo,
     pub restore: bool,
     pub limit: i32,
-    pub log: bool,
 }
 #[allow(non_snake_case)]
 impl RevertOriginalBaseQualitiesAndAddMateCigar {
@@ -66,32 +69,21 @@ impl RevertOriginalBaseQualitiesAndAddMateCigar {
             io,
             restore: true,
             limit: 10000,
-            log: true,
         }
     }
     pub fn doWork(&self, input: &str, output: &str, sort_order: Option<&str>) -> NativeResult<()> {
-        check_files(&[input], Some(output))?;
+        // OUTPUT is compared below: nothing is written if the file can be skipped.
+        IOUtil::assertFileIsReadable(input)?;
+        IOUtil::assertFileIsWritable(output)?;
         let order = sort_order.map(SortOrder::valueOf).transpose()?;
         let skip = Self::canSkipSAMFile(input, self.limit, self.restore, &self.io)?;
-        if self.log {
-            eprintln!("{}", skip.getMessage(self.limit));
-        }
+        let log = log(CLASS);
+        log.infoLazy(|| skip.getMessage(self.limit));
         if skip.canSkip() {
             return Ok(());
         }
         self.io.check(input, output)?;
-        // Only use the private spill codec for a fresh BAM output. Keep the
-        // original eager validation and leave streams and existing paths alone.
-        let packed = matches!(self.io.policy.as_str(), "STRICT" | "SILENT")
-            && input.ends_with(".bam")
-            && output.ends_with(".bam")
-            && std::fs::metadata(input).is_ok_and(|m| m.is_file())
-            && std::fs::symlink_metadata(output)
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let mut reader = eager(input, &self.io)?;
-        if packed && self.io.policy == "SILENT" {
-            reader.prepare_packed_bam_scan(0);
-        }
         let mut h = reader
             .getFileHeader()
             .ok_or("Missing SAM header")?
@@ -99,9 +91,10 @@ impl RevertOriginalBaseQualitiesAndAddMateCigar {
         h.setSortOrder(order.unwrap_or(h.getSortOrder()));
         let header = Arc::new(h);
         let mut writer = self.io.writer(header.clone(), false, output)?;
-        let mut names = QuerySorter::for_output(header, &self.io, packed)?;
+        let mut names = QuerySorter::new(header, &self.io)?;
         let mut restored = 0i32;
         let mut paired = false;
+        let mut reverting = progress_logger(CLASS, 1_000_000, " reverted OQs", "records");
         for item in reader.iterator()? {
             let mut read = item?;
             AbstractAlignmentMerger::createNewCigarsIfMapsOffEndOfReference(&mut read)?;
@@ -113,28 +106,22 @@ impl RevertOriginalBaseQualitiesAndAddMateCigar {
                 restored = restored.wrapping_add(1);
             }
             paired |= read.getReadPairedFlag() && !read.getReadUnmappedFlag();
+            reverting.record(&read)?;
             names.add(read)?;
         }
         let _ = reader.close();
-        // Java constructs the output before the query-name merge. A first
-        // insertion can fail even when no other record shares that name.
-        let added =
-            names.consume_sorted(true, |items| {
-                if packed {
-                    fix_mates_for_output(items, true, false, true, |rec| {
-                        Ok(writer.addAlignment(rec)?)
-                    })
-                } else {
-                    fix_mates(items, true, false, |rec| Ok(writer.addAlignment(rec)?))
-                }
-            })?;
+        log.infoLazy(|| format!("Reverted the original base qualities for {restored} records"));
+        let mut progress = progress_logger(CLASS, 1_000_000, " mate cigars added", "records");
+        let added = names.consume(|items| {
+            fix_mates(items, true, false, |rec| {
+                progress.addAndRecord(rec, |rec| writer.addAlignment(rec))?;
+                Ok(())
+            })
+        })?;
         writer.close()?;
-        if self.log {
-            eprintln!("Reverted the original base qualities for {restored} records");
-            eprintln!("Updated {added} records with mate cigar");
-            if !paired {
-                eprintln!("Did not find any paired mapped reads.");
-            }
+        log.infoLazy(|| format!("Updated {added} records with mate cigar"));
+        if !paired {
+            log.info(["Did not find any paired mapped reads."]);
         }
         Ok(())
     }
@@ -145,24 +132,32 @@ impl RevertOriginalBaseQualitiesAndAddMateCigar {
         io: &AlignmentIo,
     ) -> NativeResult<CanSkipSamFile> {
         let mut reader = eager(input, io)?;
-        let mut result = CanSkipSamFile::CAN_SKIP;
-        for (examined, item) in reader.iterator()?.enumerate() {
+        let mut result = CanSkipSamFile::FOUND_NO_EVIDENCE;
+        let mut iterator = reader.iterator()?;
+        let mut examined = 0;
+        // Ask first, as in Java: the next container of a CRAM file can be damaged. But take a record
+        // only below the limit. It may be invalid.
+        while iterator.try_has_next()? && examined < limit {
+            let Some(item) = iterator.next() else { break };
             let read = item?;
-            if examined >= limit.max(0) as usize {
-                result = CanSkipSamFile::FOUND_NO_EVIDENCE;
-                break;
-            }
             if restore && read.getOriginalBaseQualities()?.is_some() {
                 result = CanSkipSamFile::CANNOT_SKIP_FOUND_OQ;
                 break;
             }
             if read.getReadPairedFlag() && !read.getMateUnmappedFlag()? {
-                if SAMUtils::getMateCigar(&read)?.is_none() {
-                    result = CanSkipSamFile::CANNOT_SKIP_FOUND_NO_MC;
-                }
+                result = if SAMUtils::getMateCigar(&read)?.is_none() {
+                    CanSkipSamFile::CANNOT_SKIP_FOUND_NO_MC
+                } else {
+                    CanSkipSamFile::CAN_SKIP
+                };
                 break;
             }
+            examined += 1;
         }
+        if !iterator.try_has_next()? && result == CanSkipSamFile::FOUND_NO_EVIDENCE {
+            result = CanSkipSamFile::CAN_SKIP;
+        }
+        drop(iterator);
         let _ = reader.close();
         Ok(result)
     }

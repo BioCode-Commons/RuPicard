@@ -2,8 +2,9 @@
 #![allow(non_snake_case)]
 
 use super::single_pass_sam_program::ReadError;
+use crate::helpers::exceptions::{bounds, error, null, record_error};
 use ruhtsjdk::htsjdk::samtools::{
-    SAMRecord, SAMRecordError,
+    SAMRecord,
     util::{Histogram, QualityUtil},
 };
 pub use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
@@ -56,21 +57,6 @@ impl DerefMut for HistogramGenerator {
         &mut self.0
     }
 }
-fn error(class: &'static str, msg: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(msg.into().into()),
-    }
-}
-fn null(message: &str) -> JavaException {
-    error("java.lang.NullPointerException", message)
-}
-fn bounds(index: i32, len: usize) -> JavaException {
-    error(
-        "java.lang.ArrayIndexOutOfBoundsException",
-        format!("Index {index} out of bounds for length {len}"),
-    )
-}
 fn value<T: Copy>(xs: &[T], index: usize) -> JResult<T> {
     xs.get(index)
         .copied()
@@ -84,16 +70,10 @@ fn probability(score: i32) -> JResult<f64> {
     QualityUtil::getErrorProbabilityFromPhredScore(score)
         .map_err(|s| error("java.lang.ArrayIndexOutOfBoundsException", s))
 }
-fn record_error(e: SAMRecordError) -> JavaException {
-    JavaException {
-        class: e.className(),
-        message: e.getMessageOrNull().map(Into::into),
-    }
-}
 fn copied<T: Clone>(xs: Option<&[T]>, name: &str, kind: char) -> JResult<Vec<T>> {
     Ok(xs
         .ok_or_else(|| {
-            null(&format!(
+            null(format!(
                 r#"Cannot invoke "[{kind}.clone()" because "{name}" is null"#
             ))
         })?
@@ -161,26 +141,26 @@ impl HistogramGenerator {
             } else {
                 "getBaseQualities"
             };
-            null(&format!(
+            null(format!(
                 r#"Cannot invoke "htsjdk.samtools.SAMRecord.{method}()" because "rec" is null"#
             ))
         })?;
-        self.record_qualities::<false>(rec, None)
+        self.record_qualities::<false>(rec)
     }
 
-    // MeanQualityByCycle owns its two generators and never requests error
-    // probabilities. Other clients still get the complete public histogram.
+    /// `addRecord`. With `MEAN_ONLY` the sums of error probabilities are not updated. Only
+    /// MeanQualityByCycle uses this, on two generators of its own, and it reads only
+    /// `getMeanQualityHistogram` and `isEmpty`, which do not depend on these sums.
     pub(super) fn record_qualities<const MEAN_ONLY: bool>(
         &mut self,
         rec: &SAMRecord,
-        borrowed: Option<&[u8]>,
     ) -> JResult<()> {
         let original;
         let quals = if self.useOriginalQualities {
             original = rec.getOriginalBaseQualities().map_err(record_error)?;
             original.as_deref()
         } else {
-            borrowed.or_else(|| rec.getBaseQualities())
+            rec.tryGetBaseQualities().map_err(record_error)?
         };
         let Some(quals) = quals else { return Ok(()) };
         self.add::<MEAN_ONLY>(rec, quals).map_err(|e| match e {
@@ -189,39 +169,19 @@ impl HistogramGenerator {
         })
     }
 
+    // Equivalence: EQP-MEAN-QUALITY
     /// Existing collectors select the quality stream before calling add.
     fn add<const MEAN_ONLY: bool>(
         &mut self,
         rec: &SAMRecord,
         qualities: &[u8],
     ) -> Result<(), ReadError> {
-        self.accumulate::<MEAN_ONLY>(qualities, rec.getReadNegativeStrandFlag(), || {
-            Ok(rec.getReadPairedFlag() && rec.getSecondOfPairFlag()?)
-        })
-    }
-    pub(super) fn projected_mean(
-        &mut self,
-        qualities: &[u8],
-        reverse: bool,
-        second: bool,
-    ) -> JResult<()> {
-        self.accumulate::<true>(qualities, reverse, || Ok(second))
-            .map_err(|e| match e {
-                ReadError::Record(e) => record_error(e),
-                ReadError::Bounds(i, n) => bounds(i, n),
-            })
-    }
-    fn accumulate<const MEAN_ONLY: bool>(
-        &mut self,
-        qualities: &[u8],
-        reverse: bool,
-        second: impl FnOnce() -> Result<bool, ReadError>,
-    ) -> Result<(), ReadError> {
         self.recordsCount = self.recordsCount.wrapping_add(1);
         let len = qualities.len();
+        let reverse = rec.getReadNegativeStrandFlag();
         self.ensureArraysBigEnough((len as i32).wrapping_add(1))
             .map_err(|_| ReadError::Bounds(len as i32, i32::MAX as usize))?;
-        let second = len != 0 && second()?;
+        let second = len != 0 && rec.getReadPairedFlag() && rec.getSecondOfPairFlag()?;
         let a = &mut *self.0;
         let (totals, probs, counts) = if second {
             (
@@ -242,8 +202,9 @@ impl HistogramGenerator {
             && len < counts.len()
             && qualities.iter().copied().max().unwrap_or(0) <= 100
         {
-            // Keep sums in input order per cycle. Invalid signed quality
-            // bytes use the checked loop below, including its partial writes.
+            // Under these conditions no array access of the loop below can fail: 100 is the last
+            // index of the table of error probabilities, and a negative byte is above 127 here.
+            // Each cycle occurs once per read, so its sum gets the same terms in the same order.
             let sums = &mut totals[1..=len];
             let hits = &mut counts[1..=len];
             if reverse {
@@ -449,5 +410,50 @@ impl HistogramGenerator {
             }
         }
         Ok(h)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_sums_of_whole_reads_are_those_of_the_general_loop() {
+    let mut state = 7u32;
+    let mut random = |n: u32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) % n
+    };
+    let (mut fast, mut general) = (
+        HistogramGenerator::new(false),
+        HistogramGenerator::new(false),
+    );
+    for round in 0..3000 {
+        let mut rec = SAMRecord::new(None);
+        rec.setFlags([0, 0x10, 0x41, 0x51, 0x81, 0x91][random(6) as usize]);
+        // Now and then a quality without an error probability, or a negative one.
+        let limit = if round % 50 == 49 { 256 } else { 101 };
+        let len = random(300);
+        rec.setBaseQualities((0..len).map(|_| random(limit) as u8).collect::<Vec<_>>());
+        let a = fast
+            .record_qualities::<true>(&rec)
+            .map_err(|e| e.to_string());
+        let b = general
+            .record_qualities::<false>(&rec)
+            .map_err(|e| e.to_string());
+        assert_eq!(a, b);
+        assert_eq!(fast.recordsCount, general.recordsCount);
+        assert_eq!(fast.firstReadCountsByCycle, general.firstReadCountsByCycle);
+        assert_eq!(
+            fast.secondReadCountsByCycle,
+            general.secondReadCountsByCycle
+        );
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(
+            bits(&fast.firstReadTotalsByCycle),
+            bits(&general.firstReadTotalsByCycle)
+        );
+        assert_eq!(
+            bits(&fast.secondReadTotalsByCycle),
+            bits(&general.secondReadTotalsByCycle)
+        );
+        assert_eq!(fast.isEmpty(), general.isEmpty());
     }
 }

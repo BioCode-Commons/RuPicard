@@ -24,79 +24,54 @@
  */
 
 use super::wgs_metrics_processor::{WgsFilter, WgsMetricFile, WgsMetricsProcessor, WgsPairFilter};
-use ruhtsjdk::htsjdk::samtools::util::{LocusInfo, Log};
+use crate::helpers::exceptions::{self, null};
+use crate::helpers::progress::PositionLogger;
 use ruhtsjdk::htsjdk::samtools::{
     reference::{ReferenceSequence, ReferenceSequenceFileWalker},
     util::{
-        AbstractLocusInfo, EdgeReadIterator, EdgingRecordAndOffset, LocusIteratorError,
-        ProgressLogger, RecordAndOffset, SamLocusIterator,
+        AbstractLocusInfo, CountedLocus, CountingLocusIterator, EdgeReadIterator,
+        EdgingRecordAndOffset, Locatable, Locus, LocusCounter, Log,
     },
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::{JResult, ThrowableRef};
 
-/// SamLocusIterator wraps the common offsets in a locus with extra indel data.
-/// The collector still receives the original type, including that information.
-pub trait ProcessorLocus {
-    type Offset;
-    fn locus(&self) -> &AbstractLocusInfo<Self::Offset>;
-}
-impl<T> ProcessorLocus for AbstractLocusInfo<T> {
-    type Offset = T;
-    fn locus(&self) -> &Self {
-        self
-    }
-}
-impl ProcessorLocus for LocusInfo {
-    type Offset = RecordAndOffset;
-    fn locus(&self) -> &AbstractLocusInfo<Self::Offset> {
-        self
-    }
-}
-
-pub trait WgsLoci<L> {
-    fn has_next(&mut self) -> JResult<bool>;
-    fn next_locus(&mut self) -> JResult<Option<L>>;
-}
-fn locus_error(err: LocusIteratorError) -> JavaException {
-    JavaException {
-        class: err.className(),
-        message: err.getMessage().map(Into::into),
-    }
+pub trait WgsLoci {
+    type Locus: Locus + Locatable;
+    fn has_next(&mut self) -> Result<bool, ThrowableRef>;
+    fn next_locus(&mut self) -> Result<Option<&Self::Locus>, ThrowableRef>;
 }
 macro_rules! locus_source {
-    ($iterator:ty, $locus:ty) => {
-        impl WgsLoci<$locus> for $iterator {
-            fn has_next(&mut self) -> JResult<bool> {
-                self.hasNext().map_err(locus_error)
+    ($iterator:ty, $locus:ty $(, $counter:ident)?) => {
+        impl$(<$counter: LocusCounter>)? WgsLoci for $iterator {
+            type Locus = $locus;
+            fn has_next(&mut self) -> Result<bool, ThrowableRef> {
+                self.hasNext().map_err(|e| exceptions::of(&e))
             }
-            fn next_locus(&mut self) -> JResult<Option<$locus>> {
-                self.nextLocus().map_err(locus_error)
+            fn next_locus(&mut self) -> Result<Option<&$locus>, ThrowableRef> {
+                self.lendLocus().map_err(|e| exceptions::of(&e))
             }
         }
     };
 }
-locus_source!(SamLocusIterator<'_, '_>, LocusInfo);
+locus_source!(CountingLocusIterator<'_, '_, C>, CountedLocus<C>, C);
 locus_source!(
     EdgeReadIterator<'_, '_>,
     AbstractLocusInfo<EdgingRecordAndOffset>
 );
 
 pub trait WgsReferences {
-    fn sequence(&mut self, index: i32) -> JResult<Option<&ReferenceSequence>>;
+    fn sequence(&mut self, index: i32) -> Result<Option<&ReferenceSequence>, ThrowableRef>;
 }
 impl WgsReferences for ReferenceSequenceFileWalker<'_> {
-    fn sequence(&mut self, index: i32) -> JResult<Option<&ReferenceSequence>> {
-        self.get(index).map(Some).map_err(|e| JavaException {
-            class: e.getClassName(),
-            message: e.getMessage().map(Into::into),
-        })
+    fn sequence(&mut self, index: i32) -> Result<Option<&ReferenceSequence>, ThrowableRef> {
+        self.get(index).map(Some).map_err(|e| exceptions::of(&e))
     }
 }
 
 pub trait WgsProgress {
     fn record_locus(&mut self, name: Option<&str>, position: i32) -> JResult<bool>;
 }
-impl WgsProgress for ProgressLogger {
+impl WgsProgress for PositionLogger {
     fn record_locus(&mut self, name: Option<&str>, position: i32) -> JResult<bool> {
         Ok(self.recordPosition(name, position))
     }
@@ -117,19 +92,15 @@ impl WgsHistograms<'_> {
             .fold(0_i64, i64::wrapping_add);
         let mut depth = 0_i64;
         for i in 0..=self.coverage_cap {
-            let count = self
-                .unfiltered_depth
-                .get(i as usize)
-                .ok_or_else(|| JavaException {
-                    class: "java.lang.ArrayIndexOutOfBoundsException",
-                    message: Some(
-                        format!(
-                            "Index {i} out of bounds for length {}",
-                            self.unfiltered_depth.len()
-                        )
-                        .into(),
+            let count = self.unfiltered_depth.get(i as usize).ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                    format!(
+                        "Index {i} out of bounds for length {}",
+                        self.unfiltered_depth.len()
                     ),
-                })?;
+                )
+            })?;
             depth = depth.wrapping_add(i64::from(i).wrapping_mul(*count));
         }
         Ok(quality == depth)
@@ -146,12 +117,13 @@ pub trait WgsCollector<L> {
     ) -> JResult<bool>;
     fn add_info(
         &mut self,
-        info: &mut L,
+        info: &L,
         reference: Option<&ReferenceSequence>,
         reference_base_n: bool,
     ) -> JResult<()>;
     fn time_to_stop(&mut self, processed: i64) -> JResult<bool>;
     fn set_counter(&mut self, counter: i64) -> JResult<()>;
+    fn finish_batches(&mut self) {}
     fn histograms(&self) -> WgsHistograms<'_>;
     fn write_metrics(
         &mut self,
@@ -165,7 +137,7 @@ pub trait WgsCollector<L> {
 }
 
 pub struct WgsMetricsProcessorImpl<'a, L> {
-    iterator: Option<&'a mut dyn WgsLoci<L>>,
+    iterator: Option<&'a mut dyn WgsLoci<Locus = L>>,
     ref_walker: Option<&'a mut dyn WgsReferences>,
     collector: Option<&'a mut dyn WgsCollector<L>>,
     progress: Option<&'a mut dyn WgsProgress>,
@@ -174,7 +146,7 @@ pub struct WgsMetricsProcessorImpl<'a, L> {
 
 impl<'a, L> WgsMetricsProcessorImpl<'a, L> {
     pub fn new(
-        iterator: Option<&'a mut dyn WgsLoci<L>>,
+        iterator: Option<&'a mut dyn WgsLoci<Locus = L>>,
         ref_walker: Option<&'a mut dyn WgsReferences>,
         collector: Option<&'a mut dyn WgsCollector<L>>,
         progress: Option<&'a mut dyn WgsProgress>,
@@ -184,54 +156,49 @@ impl<'a, L> WgsMetricsProcessorImpl<'a, L> {
             ref_walker,
             collector,
             progress,
-            log: Log::getInstance("picard.analysis.WgsMetricsProcessorImpl"),
+            log: crate::helpers::lifecycle::log("picard.analysis.WgsMetricsProcessorImpl"),
         }
     }
 }
 
-fn null(message: &'static str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
-
 #[allow(non_snake_case)]
-impl<L: ProcessorLocus> WgsMetricsProcessor for WgsMetricsProcessorImpl<'_, L> {
-    fn processFile(&mut self) -> JResult<()> {
+impl<L: Locus + Locatable> WgsMetricsProcessor for WgsMetricsProcessorImpl<'_, L> {
+    #[inline(always)]
+    fn processFile(&mut self) -> Result<(), ThrowableRef> {
         let mut counter = 0_i64;
         let iterator=self.iterator.as_deref_mut().ok_or_else(||null(
             "Cannot invoke \"htsjdk.samtools.util.AbstractLocusIterator.hasNext()\" because \"this.iterator\" is null"
         ))?;
         while iterator.has_next()? {
-            let mut info=iterator.next_locus()?.ok_or_else(||null(
+            let info=iterator.next_locus()?.ok_or_else(||null(
                 "Cannot invoke \"htsjdk.samtools.util.AbstractLocusInfo.getSequenceIndex()\" because \"info\" is null"
             ))?;
-            let index = info.locus().getSequenceIndex();
+            let index = info.getSequenceIndex();
             let reference=self.ref_walker.as_deref_mut().ok_or_else(||null(
                 "Cannot invoke \"htsjdk.samtools.reference.ReferenceSequenceFileWalker.get(int)\" because \"this.refWalker\" is null"
             ))?.sequence(index)?;
             let collector=self.collector.as_deref_mut().ok_or_else(||null(
                 "Cannot invoke \"picard.analysis.AbstractWgsMetricsCollector.isReferenceBaseN(int, htsjdk.samtools.reference.ReferenceSequence)\" because \"this.collector\" is null"
             ))?;
-            let no_call = collector.reference_base_n(info.locus().getPosition(), reference)?;
-            collector.add_info(&mut info, reference, no_call)?;
+            let no_call = collector.reference_base_n(info.getPosition(), reference)?;
+            collector.add_info(info, reference, no_call)?;
             if no_call {
                 continue;
             }
-            let locus = info.locus();
             self.progress.as_deref_mut().ok_or_else(||null(
                 "Cannot invoke \"htsjdk.samtools.util.ProgressLogger.record(String, int)\" because \"this.progress\" is null"
-            ))?.record_locus(locus.getSequenceName(),locus.getPosition())?;
+            ))?.record_locus(info.getContig(), info.getPosition())?;
             counter = counter.wrapping_add(1);
             if collector.time_to_stop(counter)? {
                 break;
             }
             collector.set_counter(counter)?;
         }
-        let histograms=self.collector.as_deref().ok_or_else(||null(
+        let collector=self.collector.as_deref_mut().ok_or_else(||null(
             "Cannot read field \"unfilteredBaseQHistogramArray\" because \"this.collector\" is null"
-        ))?.histograms();
+        ))?;
+        collector.finish_batches();
+        let histograms = collector.histograms();
         if !histograms.consistent()? {
             self.log
                 .error(["Coverage and baseQ distributions contain different amount of bases!"]);
@@ -289,13 +256,13 @@ mod processor_tests {
 
     #[test]
     fn constructor_is_lazy_and_each_entry_point_dereferences_its_own_inputs() {
-        let mut p = WgsMetricsProcessorImpl::<LocusInfo>::new(None, None, None, None);
+        let mut p = WgsMetricsProcessorImpl::<AbstractLocusInfo<()>>::new(None, None, None, None);
         let run = p.processFile().unwrap_err();
         let write = p
             .addToMetricsFile(None, false, None, None, None, None)
             .unwrap_err();
-        assert_eq!(run.class, "java.lang.NullPointerException");
-        assert_eq!(write.class, run.class);
-        assert_ne!(run.message, write.message);
+        assert_eq!(run.class(), "java.lang.NullPointerException");
+        assert_eq!(write.class, run.class());
+        assert_ne!(run.getMessage().as_deref(), write.message.as_ref());
     }
 }

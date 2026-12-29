@@ -6,14 +6,18 @@ use super::{
     hits_for_insert::{HitsForInsert, RecordRef, failure, null, record_failure, state},
     primary_alignment_selection_strategy::PrimaryAlignmentSelectionStrategy,
 };
+use crate::helpers::{exceptions, jvm_heap};
 use ruhtsjdk::htsjdk::samtools::{
     Cigar, CigarElement, CigarOperator as Op, SAMRecord as Read, SAMRecordQueryNameComparator,
     SAMUtils,
 };
-use rupicard_jdk::java::lang::throwable::JResult;
+use rupicard_jdk::java::lang::throwable::ThrowableRef;
 
 /// The input supplies a shared record or a null lookahead. A fallible input may
 /// fail while fetching the next item, before the previous one is returned.
+/// An error of the input keeps its class and its causes.
+pub type JResult<T> = Result<T, ThrowableRef>;
+
 pub trait MultiHitSource {
     fn pull(&mut self) -> JResult<Option<RecordRef>>;
     fn close(&mut self) -> JResult<()> {
@@ -30,7 +34,7 @@ impl MultiHitSource for std::vec::IntoIter<RecordRef> {
 pub struct AlignmentFilter;
 
 fn required_record<'a>(r: Option<&'a Read>, name: &str) -> JResult<&'a Read> {
-    r.ok_or_else(||null(&format!(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadUnmappedFlag()" because "{name}" is null"#)))
+    r.ok_or_else(|| null(&format!(r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadUnmappedFlag()" because "{name}" is null"#)).into())
 }
 
 fn unmapped(r: &Read) -> JResult<bool> {
@@ -112,7 +116,7 @@ impl<'a> MultiHitAlignedReadIterator<'a> {
 
     pub fn close(&mut self) -> JResult<()> {
         match self.source.close() {
-            Err(e) if e.class == "java.io.IOException" => Ok(()),
+            Err(e) if exceptions::is_subclass(e.class(), "java.io.IOException") => Ok(()),
             other => other,
         }
     }
@@ -157,7 +161,8 @@ impl<'a> MultiHitAlignedReadIterator<'a> {
             .as_ref()
             .ok_or_else(|| state(None))?
             .borrow()
-            .getReadName()
+            .tryGetReadName()
+            .map_err(record_failure)?
             .map(str::to_owned);
         let mut hits = HitsForInsert::default();
         let mut paired = None;
@@ -168,18 +173,22 @@ impl<'a> MultiHitAlignedReadIterator<'a> {
             let rec = record.borrow();
             if let Some(other) = &self.peek {
                 let next = other.borrow();
-                let a = rec.getReadName().ok_or_else(|| {
+                let a = rec.tryGetReadName().map_err(record_failure)?.ok_or_else(|| {
                     null(r#"Cannot invoke "String.compareTo(String)" because "readName1" is null"#)
                 })?;
-                let b = next.getReadName().ok_or_else(|| {
-                    null(r#"Cannot read field "value" because "<parameter1>" is null"#)
-                })?;
+                let b = next
+                    .tryGetReadName()
+                    .map_err(record_failure)?
+                    .ok_or_else(|| {
+                        null(r#"Cannot read field "value" because "<parameter1>" is null"#)
+                    })?;
                 if SAMRecordQueryNameComparator::compareReadNames(a, b) > 0 {
                     let left = rec.toString().map_err(record_failure)?;
                     let right = next.toString().map_err(record_failure)?;
                     return Err(state(Some(&format!(
                         "Underlying iterator is not queryname sorted: {left} > {right}"
-                    ))));
+                    )))
+                    .into());
                 }
             }
             let name = read_name.as_deref().unwrap_or("null");
@@ -189,7 +198,8 @@ impl<'a> MultiHitAlignedReadIterator<'a> {
                     Some(&format!(
                         "Got a mix of paired and unpaired alignments for read {name}"
                     )),
-                ));
+                )
+                .into());
             }
             let supplemental = rec.getSupplementaryAlignmentFlag();
             if !rec.getReadPairedFlag() || rec.getFirstOfPairFlag().map_err(record_failure)? {
@@ -210,13 +220,12 @@ impl<'a> MultiHitAlignedReadIterator<'a> {
                     Some(&format!(
                         "Read is marked as pair but neither first or second: {name}"
                     )),
-                ));
+                )
+                .into());
             }
-            if self
-                .peek
-                .as_ref()
-                .is_none_or(|r| r.borrow().getReadName() != read_name.as_deref())
-            {
+            let Some(next) = &self.peek else { break };
+            let next = next.borrow();
+            if next.tryGetReadName().map_err(exceptions::record_error)? != read_name.as_deref() {
                 break;
             }
         }
@@ -263,7 +272,7 @@ impl<'a> MultiHitAlignedReadIterator<'a> {
         if added <= 0 {
             return Ok(());
         }
-        let raw=rec.getReadBases().ok_or_else(||null(
+        let raw=rec.tryGetReadBases().map_err(exceptions::record_error)?.ok_or_else(||null(
             r#"Cannot read the array length because the return value of "htsjdk.samtools.SAMRecord.getReadBases()" is null"#))?;
         let len = (raw.len() as i32).wrapping_add(added);
         let size = usize::try_from(len).map_err(|_| {
@@ -272,11 +281,13 @@ impl<'a> MultiHitAlignedReadIterator<'a> {
                 Some(&len.to_string()),
             )
         })?;
+        // One array for the bases and one for the qualities.
+        jvm_heap::reserve(len, 2)?;
         let offset = left as usize;
         let mut bases = vec![b'N'; size];
         bases[offset..offset + raw.len()].copy_from_slice(raw);
         let mut quals = vec![2; size];
-        let scores=rec.getBaseQualities().ok_or_else(||null(
+        let scores=rec.tryGetBaseQualities().map_err(exceptions::record_error)?.ok_or_else(||null(
             r#"Cannot read the array length because the return value of "htsjdk.samtools.SAMRecord.getBaseQualities()" is null"#))?;
         let end = offset + scores.len();
         if end > size {
@@ -285,7 +296,8 @@ impl<'a> MultiHitAlignedReadIterator<'a> {
                 Some(&format!(
                     "arraycopy: last destination index {end} out of bounds for byte[{size}]"
                 )),
-            ));
+            )
+            .into());
         }
         quals[offset..end].copy_from_slice(scores);
         let mut revised = elements.to_vec();
@@ -302,7 +314,7 @@ impl<'a> MultiHitAlignedReadIterator<'a> {
     }
 
     pub fn remove(&self) -> JResult<()> {
-        Err(failure("java.lang.UnsupportedOperationException", None))
+        Err(failure("java.lang.UnsupportedOperationException", None).into())
     }
 }
 #[cfg(test)]
@@ -324,15 +336,18 @@ mod tests {
         let c = rec("c", 0, "3M1H");
         let mut input = vec![a.clone(), c.clone(), rec("b", 0, "3M")].into_iter();
         let mut it = MultiHitAlignedReadIterator::new(Some(&mut input), None).unwrap();
-        assert_eq!(a.borrow().getReadBases(), Some(&b"NACTNN"[..]));
-        assert_eq!(a.borrow().getBaseQualities(), Some(&[2, 7, 8, 9, 2, 2][..]));
-        assert!(!a.borrow().isSecondaryAlignment());
-        assert_eq!(c.borrow().getCigarString(), Some("3M1H"));
+        assert_eq!(a.borrow().tryGetReadBases().unwrap(), Some(&b"NACTNN"[..]));
         assert_eq!(
-            it.next().err().unwrap().class,
+            a.borrow().tryGetBaseQualities().unwrap(),
+            Some(&[2, 7, 8, 9, 2, 2][..])
+        );
+        assert!(!a.borrow().isSecondaryAlignment());
+        assert_eq!(c.borrow().tryGetCigarString().unwrap(), Some("3M1H"));
+        assert_eq!(
+            it.next().err().unwrap().class(),
             "java.lang.IllegalStateException"
         );
-        assert_eq!(c.borrow().getCigarString(), Some("3M1S"));
+        assert_eq!(c.borrow().tryGetCigarString().unwrap(), Some("3M1S"));
         assert!(Rc::ptr_eq(
             &a,
             &it.next().unwrap().getFirstOfPair(0).unwrap().unwrap()
@@ -368,9 +383,9 @@ mod tests {
         r.borrow_mut().setBaseQualities(vec![1; 5]);
         let e = MultiHitAlignedReadIterator::replaceHardWithSoftClips(Some(&mut r.borrow_mut()))
             .unwrap_err();
-        assert_eq!(e.class, "java.lang.ArrayIndexOutOfBoundsException");
-        assert_eq!(r.borrow().getReadBases(), Some(&b"ACT"[..]));
-        assert_eq!(r.borrow().getCigarString(), Some("2H3M"));
+        assert_eq!(e.class(), "java.lang.ArrayIndexOutOfBoundsException");
+        assert_eq!(r.borrow().tryGetReadBases().unwrap(), Some(&b"ACT"[..]));
+        assert_eq!(r.borrow().tryGetCigarString().unwrap(), Some("2H3M"));
     }
     #[test]
     fn skip_unmapped_before_reading_cigar() {

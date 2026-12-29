@@ -1,7 +1,8 @@
 //! Port of `picard/util/QuerySortedReadPairIteratorUtil.java` (owner: U-SAMUTIL).
 
+use crate::helpers::exceptions::{self, null};
 use ruhtsjdk::htsjdk::samtools::{SAMRecord, util::PeekableIterator};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{cell::RefCell, rc::Rc};
 
 pub type SharedRead = Rc<RefCell<SAMRecord>>;
@@ -9,13 +10,6 @@ pub type SharedRead = Rc<RefCell<SAMRecord>>;
 pub struct ReadPair {
     pub read1: Option<SharedRead>,
     pub read2: Option<SharedRead>,
-}
-
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
 }
 
 pub struct QuerySortedReadPairIteratorUtil;
@@ -34,8 +28,12 @@ impl QuerySortedReadPairIteratorUtil {
         let next = Self::getNextUsableRead(iterator.as_deref_mut(), true)?;
         let matches = if let Some(r) = next {
             let record = r.borrow();
-            let name=record.getReadName().ok_or_else(||null("Cannot invoke \"String.equals(Object)\" because the return value of \"htsjdk.samtools.SAMRecord.getReadName()\" is null"))?;
-            Some(name) == first.borrow().getReadName()
+            let name=record.tryGetReadName().map_err(exceptions::record_error)?.ok_or_else(||null("Cannot invoke \"String.equals(Object)\" because the return value of \"htsjdk.samtools.SAMRecord.getReadName()\" is null"))?;
+            Some(name)
+                == first
+                    .borrow()
+                    .tryGetReadName()
+                    .map_err(exceptions::record_error)?
         } else {
             false
         };
@@ -129,7 +127,10 @@ mod tests {
                 .read2
                 .is_none()
         );
-        assert_eq!(it.peek().unwrap().borrow().getReadName(), Some("b"));
+        assert_eq!(
+            it.peek().unwrap().borrow().tryGetReadName().unwrap(),
+            Some("b")
+        );
     }
     #[test]
     fn null_item_stops_without_advancing_the_source() {

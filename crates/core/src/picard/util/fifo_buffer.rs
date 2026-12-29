@@ -1,6 +1,9 @@
 //! A two-thread FIFO for byte streams, with a separate optional reporting thread.
 use super::circular_byte_buffer::CircularByteBuffer;
+use crate::helpers::{exceptions, jvm_heap, lifecycle::log, uncaught::describe};
 use crate::picard::cmdline::command_line_program::NativeResult;
+use rupicard_jdk::java::lang::throwable::ThrowableRef;
+use rupicard_jdk::java::text::decimal_format::{self, DecimalFormat, with_pattern};
 use std::{
     io::{self, Read, Write},
     sync::mpsc,
@@ -10,22 +13,26 @@ use std::{
 
 #[derive(Default)]
 struct LoggingExceptionHandler {
-    throwable: Option<String>,
+    throwable: Option<ThrowableRef>,
 }
 #[allow(non_snake_case)]
 impl LoggingExceptionHandler {
-    fn uncaughtException(&mut self, name: &str, error: String) {
-        eprintln!("Exception caught on thread {name}: {error}");
+    fn uncaughtException(&mut self, name: &str, error: ThrowableRef) {
+        log("FifoBuffer")
+            .errorWithThrowable(&describe(&error), ["Exception caught on thread ", name]);
         self.throwable = Some(error);
     }
 }
-fn new_buffer(size: i32) -> Result<Vec<u8>, String> {
-    let n = usize::try_from(size).map_err(|_| format!("NegativeArraySizeException: {size}"))?;
-    Ok(vec![0; n])
+fn new_buffer(size: i32) -> Result<Vec<u8>, ThrowableRef> {
+    Ok(vec![0; jvm_heap::array_length(size, 1)?])
 }
 struct InputWorker;
 impl InputWorker {
-    fn run(input: &mut impl Read, fifo: &CircularByteBuffer, size: i32) -> Result<(), String> {
+    fn run(
+        input: &mut impl Read,
+        fifo: &CircularByteBuffer,
+        size: i32,
+    ) -> Result<(), ThrowableRef> {
         let mut buf = new_buffer(size)?;
         loop {
             let n = match input.read(&mut buf) {
@@ -37,7 +44,11 @@ impl InputWorker {
                 Ok(0) => break,
                 Ok(n) => n as i32,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(format!("RuntimeIOException: {e}")),
+                Err(e) => {
+                    let class = "htsjdk.samtools.util.RuntimeIOException";
+                    let message = format!("java.io.IOException: {e}");
+                    return Err(exceptions::caused(exceptions::error(class, message), e));
+                }
             };
             let mut pos = 0;
             while pos < n {
@@ -54,7 +65,7 @@ impl OutputWorker {
         fifo: &CircularByteBuffer,
         size: i32,
         auto_flush: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), ThrowableRef> {
         let mut buf = new_buffer(size)?;
         loop {
             let n = fifo.read(&mut buf, 0, size)?;
@@ -73,12 +84,20 @@ impl OutputWorker {
 struct DebugWorker;
 impl DebugWorker {
     fn run(fifo: &CircularByteBuffer, name: Option<&str>, seconds: i32, stop: mpsc::Receiver<()>) {
-        let prefix = name.map_or_else(String::new, |n| format!("{n} "));
+        let log = log("FifoBuffer");
         loop {
             let capacity = fifo.getCapacity();
             let used = fifo.getBytesAvailableToRead();
-            let pct = 100.0 * f64::from(used) / f64::from(capacity);
-            eprintln!("Fifo buffer {prefix}used {used} / {capacity} ({pct:.0}%).");
+            log.infoLazy(|| {
+                let prefix = name.map_or_else(String::new, |n| format!("{n} "));
+                let pct = decimal_format::format(
+                    &DecimalFormat::percent_instance(),
+                    f64::from(used) / f64::from(capacity),
+                );
+                let grouped = |n: i32| decimal_format::format(&with_pattern("#,##0"), f64::from(n));
+                let (used, capacity) = (grouped(used), grouped(capacity));
+                format!("Fifo buffer {prefix}used {used} / {capacity} ({pct}).")
+            });
             let ms = seconds.wrapping_mul(1000);
             if ms < 0
                 || stop.recv_timeout(Duration::from_millis(ms as u64))
@@ -162,7 +181,8 @@ impl<R: Read + Send, W: Write + Send> FifoBuffer<R, W> {
             });
         });
         if let Some(cause) = input_error.throwable {
-            return Err(format!("Exception on input thread. {cause}").into());
+            let error = exceptions::picard_error("Exception on input thread.");
+            return Err(exceptions::caused(error, cause).into());
         }
         Ok(0)
     }

@@ -5,20 +5,28 @@ use super::{
     mendelian_violation_detector::{DetectorResult, MendelianViolationDetector as Detector},
     mendelian_violation_metrics::MendelianViolationMetrics as Metric,
 };
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{
+    exceptions,
+    hts_vcf2::VariantTree,
+    lifecycle,
+    progress::{SharedProgress, progress_logger},
+};
 use crate::picard::{
-    cmdline::command_line_program::{NativeResult, check_files},
+    cmdline::command_line_program::{
+        NativeResult, check_files_read_before, parent_of_files, writable_directory,
+    },
     pedigree::ped_file::PedFile,
     vcf::{
         accumulate_variant_calling_metrics::SampleMap,
-        collect_variant_calling_metrics::write_metrics,
-        processor::variant_processor::Builder,
-        vcf_format_converter::{VariantOutput, open_variant_reader},
+        collect_variant_calling_metrics::write_metrics, processor::variant_processor::Builder,
+        vcf_format_converter::open_variant_reader,
     },
 };
 use ruhtsjdk::htsjdk::{
     samtools::{
         metrics::MetricsFile,
-        util::{IOUtil, Interval, Log, ProgressLogger},
+        util::{IOUtil, Interval},
     },
     variant::{
         variantcontext::writer::{Options, VariantContextWriterBuilder},
@@ -27,13 +35,7 @@ use ruhtsjdk::htsjdk::{
         },
     },
 };
-use std::{
-    cell::OnceCell,
-    collections::{BTreeMap, HashSet},
-    path::Path,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::OnceCell, collections::HashSet, path::Path, rc::Rc, sync::Arc};
 
 const CLASS: &str = "picard.vcf.MendelianViolations.FindMendelianViolations";
 
@@ -61,25 +63,10 @@ struct Inputs {
     pedigree: PedFile,
     header: VCFHeader,
     intervals: Vec<Interval>,
-    logger: Arc<Mutex<ProgressLogger>>,
+    logger: Arc<SharedProgress>,
 }
 
 impl FindMendelianViolations {
-    pub const CHROMOSOMES: [(&'static str, &'static [&'static str]); 4] = [
-        ("SKIP_CHROMS", &["MT", "chrM"]),
-        ("MALE_CHROMS", &["Y", "chrY"]),
-        ("FEMALE_CHROMS", &["X", "chrX"]),
-        (
-            "PSEUDO_AUTOSOMAL_REGIONS",
-            &[
-                "X:60001-2699520",
-                "X:154931044-155260560",
-                "chrX:10001-2781479",
-                "chrX:155701383-156030895",
-            ],
-        ),
-    ];
-
     // CollectionUtil.makeSet creates an empty HashSet then adds each string.
     // The resulting order is visible in both styles of metrics command lines.
     pub fn ordered_values(values: &[String]) -> Vec<String> {
@@ -101,7 +88,13 @@ impl FindMendelianViolations {
             fields
         }
         fn at<'a>(v: &[&'a str], index: usize) -> NativeResult<&'a str> {
-            v.get(index).copied().ok_or_else(||format!("java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}",v.len()).into())
+            v.get(index).copied().ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                    format!("Index {index} out of bounds for length {}", v.len()),
+                )
+                .into()
+            })
         }
         fn number(raw: &str) -> NativeResult<i32> {
             use rupicard_jdk::java::lang::{integer::parseInt, j_str::JStr};
@@ -120,24 +113,26 @@ impl FindMendelianViolations {
         Ok(intervals)
     }
 
-    pub fn customCommandLineValidation(&self) -> Option<Vec<String>> {
-        let overlap = self
-            .female
-            .iter()
-            .filter(|v| self.male.contains(v))
-            .cloned()
-            .collect::<Vec<_>>();
-        (!overlap.is_empty()).then(||vec![format!("The following chromosomes were listed as both male and female sex chromosomes: [{}]",overlap.join(", "))])
+    pub fn customCommandLineValidation(male: &[String], female: &[String]) -> Option<Vec<String>> {
+        let mut overlap = Vec::new();
+        for name in Self::ordered_values(female) {
+            if male.contains(&name) {
+                overlap.push(name);
+            }
+        }
+        (!overlap.is_empty()).then(|| {
+            let overlap = overlap.join(", ");
+            vec![format!(
+                "The following chromosomes were listed as both male and female sex chromosomes: [{overlap}]"
+            )]
+        })
     }
-
     pub fn doWork(self) -> NativeResult<i32> {
-        if let Some(errors) = self.customCommandLineValidation() {
-            return Err(errors.join("\n").into());
-        }
-        check_files(&[&self.input, &self.trios], Some(&self.output))?;
+        check_files_read_before(&[&self.input, &self.trios], &self.output)?;
         if let Some(dir) = &self.vcf_dir {
-            IOUtil::assertDirectoryIsWritable(dir)?;
+            writable_directory(dir)?;
         }
+        lifecycle::log(CLASS).info(["Loading and filtering trios."]);
         let job = Rc::new(self);
         let inputs = Rc::new(OnceCell::new());
         let mut builder = Builder::<Detector, DetectorResult>::generatingAccumulatorsBy({
@@ -164,6 +159,12 @@ impl FindMendelianViolations {
         let Some(dir) = self.vcf_dir.as_deref() else {
             return Ok(());
         };
+        let log = lifecycle::log(CLASS);
+        let shown = absolute_path(dir.as_ref());
+        log.info([format!(
+            "Writing family violation VCFs to {}/",
+            shown.display()
+        )]);
         let _comparator = inputs.header.getVCFRecordComparator()?;
         let contigs = inputs
             .header
@@ -202,26 +203,31 @@ impl FindMendelianViolations {
         // by several children are deliberately reopened on each iteration.
         for trio in inputs.pedigree.values() {
             let family = trio.getFamilyId();
-            let file = Path::new(dir).join(IOUtil::makeFileNameSafe(&format!("{family}.vcf")));
+            let file = Path::new(parent_of_files(dir))
+                .join(IOUtil::makeFileNameSafe(&format!("{family}.vcf")));
+            let shown = absolute_path(&file);
+            log.info([format!(
+                "Writing {family} violation VCF to {}",
+                shown.display()
+            )]);
             let path = file.to_str().ok_or("Non-UTF8 family name")?;
             let mut builder = VariantContextWriterBuilder::new();
             builder
                 .setOutputFile(path)?
                 .unsetOption(Options::INDEX_ON_THE_FLY);
-            let mut writer = VariantOutput::build(&mut builder, path)?;
+            let mut writer = builder.build()?;
             let samples = vec![trio.mother.clone(), trio.father.clone(), trio.child.clone()];
             let header = VCFHeader::fromMetaDataAndSamples(lines.clone(), samples)?;
-            // TreeSet uses the VCF comparator's contig index and start only.
-            // Preserve its first entry for ties instead of replacing it.
-            let mut ordered = BTreeMap::new();
+            // Of two violations at one place the first one stays.
+            let mut ordered = VariantTree::new();
             for vc in result.violations().get(family).iter() {
-                let index = *contigs
-                    .get(vc.getContig())
-                    .ok_or("java.lang.NullPointerException: Missing contig index")?;
-                ordered.entry((index, vc.getStart())).or_insert(vc);
+                let index = *contigs.get(vc.getContig()).ok_or_else(|| {
+                    exceptions::error("java.lang.NullPointerException", "Missing contig index")
+                })?;
+                ordered.add(index, vc.getStart(), vc);
             }
             writer.writeHeader(&header)?;
-            for vc in ordered.into_values() {
+            for vc in ordered {
                 writer.add(vc.clone())?;
             }
             writer.close()?;
@@ -236,11 +242,12 @@ impl FindMendelianViolations {
             let header = reader.getFileHeader().clone();
             reader.close()?;
             let intervals = Self::parseIntervalLists(&self.par)?;
-            let logger = Arc::new(Mutex::new(ProgressLogger::withVerb(
-                Log::getInstance(CLASS),
-                10000,
+            let logger = Arc::new(SharedProgress::new(progress_logger(
+                CLASS,
+                10_000,
                 "variants analyzed",
-            )?));
+                "records",
+            )));
             let _ = lazy.set(Inputs {
                 pedigree,
                 header,
@@ -275,19 +282,16 @@ impl FindMendelianViolations {
             .pedigree
             .values()
             .filter_map(|trio| {
-                let missing = [
-                    trio.getMaternalId(),
-                    trio.getPaternalId(),
-                    trio.getIndividualId(),
-                ]
-                .into_iter()
-                .filter(|id| !samples.contains(id))
-                .collect::<Vec<_>>();
+                let trio_samples = [&trio.mother, &trio.father, &trio.child].map(String::clone);
+                let missing = Self::ordered_values(&trio_samples)
+                    .into_iter()
+                    .filter(|id| !samples.contains(id.as_str()))
+                    .collect::<Vec<_>>();
                 if !missing.is_empty() {
-                    eprintln!(
+                    lifecycle::log(CLASS).warn([format!(
                         "Removing trio due to the following missing samples in VCF: [{}]",
                         missing.join(", ")
-                    );
+                    )]);
                     return None;
                 }
                 Some(Metric {

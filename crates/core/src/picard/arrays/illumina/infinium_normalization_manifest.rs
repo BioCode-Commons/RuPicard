@@ -1,12 +1,13 @@
 //! Port of picard.arrays.illumina.InfiniumNormalizationManifest.
 #![allow(non_snake_case)]
 
+use crate::helpers::{exceptions, strings::decode_utf8};
 use crate::picard::cmdline::command_line_program::NativeResult;
+use rupicard_jdk::java::lang::throwable::JavaException;
+use rupicard_jdk::java::lang::throwable::ThrowableRef;
 use rupicard_jdk::java::lang::{integer::parseInt, j_str::JStr};
 use std::{
-    borrow::Cow,
     collections::BTreeSet,
-    fmt,
     fs::File,
     io::{self, BufRead, BufReader},
     path::Path,
@@ -33,7 +34,11 @@ impl InfiniumNormalizationManifest {
             Ok(())
         })?;
         if count < 0 {
-            return Err(format!("java.lang.NegativeArraySizeException: {count}").into());
+            return Err(exceptions::error(
+                "java.lang.NegativeArraySizeException",
+                count.to_string(),
+            )
+            .into());
         }
         let n = count as usize;
         let mut normIds = Vec::with_capacity(n);
@@ -46,7 +51,7 @@ impl InfiniumNormalizationManifest {
                 header = true;
                 return Ok(());
             }
-            let text = decode(line);
+            let text = decode_utf8(line);
             let mut fields = text.split(',').collect::<Vec<_>>();
             if !text.is_empty() {
                 while fields.last() == Some(&"") {
@@ -70,7 +75,7 @@ impl InfiniumNormalizationManifest {
                 "MT" => 25,
                 value => value.parse::<i8>().ok()
                     .filter(|v| (0..=22).contains(v) && v.to_string() == value)
-                    .ok_or("java.lang.NullPointerException: Cannot invoke \"java.lang.Byte.byteValue()\" because \"chromByte\" is null")?,
+                    .ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Cannot invoke \"java.lang.Byte.byteValue()\" because \"chromByte\" is null"))?,
             };
             chromosomes.push(chrom);
             positions.push(parse_long(trim(fields[3]))?);
@@ -78,9 +83,11 @@ impl InfiniumNormalizationManifest {
         })?;
         // The first read of a data row is unconditional after the header.
         if header && normIds.is_empty() {
-            return Err(
-                "java.lang.NullPointerException: Cannot invoke \"String.split(String)\" because \"line\" is null".into()
-            );
+            return Err(exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"String.split(String)\" because \"line\" is null",
+            )
+            .into());
         }
         normIds.resize(n, 0);
         positions.resize(n, 0);
@@ -120,7 +127,12 @@ fn parse_long(text: &str) -> NativeResult<i64> {
     }
     // Long.parseLong uses Character.digit on Java char values, accepting
     // non-ASCII decimal digits but not surrogate pairs.
-    let bad = || format!("java.lang.NumberFormatException: For input string: \"{text}\"");
+    let bad = || {
+        exceptions::error(
+            "java.lang.NumberFormatException",
+            format!("For input string: \"{text}\""),
+        )
+    };
     if text.is_ascii() {
         return Err(bad().into());
     }
@@ -136,36 +148,20 @@ fn parse_long(text: &str) -> NativeResult<i64> {
     Ok(decimal.parse::<i64>().map_err(|_| bad())?)
 }
 
-fn bounds(index: usize, size: usize) -> String {
-    format!(
-        "java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {size}"
-    )
+fn bounds(index: usize, size: usize) -> JavaException {
+    exceptions::bounds(index as i32, size)
 }
 
-#[derive(Debug)]
-struct ManifestIo(io::Error);
-
-impl fmt::Display for ManifestIo {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("picard.PicardException: Error parsing Infinium normalization manifest")
-    }
-}
-impl std::error::Error for ManifestIo {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
-    }
+fn parse_error(cause: io::Error) -> ThrowableRef {
+    let error = exceptions::picard_error("Error parsing Infinium normalization manifest");
+    exceptions::caused(error, cause)
 }
 
 fn lines(path: &Path, mut accept: impl FnMut(&[u8]) -> NativeResult<()>) -> NativeResult<()> {
     let opening = |e: io::Error| {
-        let description = e.to_string();
-        let reason = description
-            .split(" (os error ")
-            .next()
-            .unwrap_or(&description);
-        ManifestIo(io::Error::other(format!(
-            "java.io.FileNotFoundException: {} ({reason})",
-            path.display()
+        parse_error(io::Error::other(exceptions::error(
+            "java.io.FileNotFoundException",
+            format!("{} ({})", path.display(), exceptions::reason(&e)),
         )))
     };
     let file = File::open(path).map_err(opening)?;
@@ -176,9 +172,12 @@ fn lines(path: &Path, mut accept: impl FnMut(&[u8]) -> NativeResult<()>) -> Nati
     let mut row = Vec::new();
     let mut after_cr = false;
     loop {
-        let block = input
-            .fill_buf()
-            .map_err(|e| ManifestIo(io::Error::other(format!("java.io.IOException: {e}"))))?;
+        let block = input.fill_buf().map_err(|e| {
+            parse_error(io::Error::other(exceptions::error(
+                "java.io.IOException",
+                e.to_string(),
+            )))
+        })?;
         if block.is_empty() {
             if !row.is_empty() {
                 accept(&row)?;
@@ -201,27 +200,4 @@ fn lines(path: &Path, mut accept: impl FnMut(&[u8]) -> NativeResult<()>) -> Nati
         let n = block.len();
         input.consume(n);
     }
-}
-
-fn decode(mut bytes: &[u8]) -> Cow<'_, str> {
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        return Cow::Borrowed(text);
-    }
-    // FileReader replaces a UTF-8 encoded surrogate as one malformed unit.
-    let mut text = String::new();
-    while let Some(p) = bytes
-        .windows(2)
-        .position(|pair| matches!(pair, [0xed, 0xa0..=0xbf]))
-    {
-        text.push_str(&String::from_utf8_lossy(&bytes[..p]));
-        text.push('\u{fffd}');
-        let size = if matches!(bytes.get(p + 2), Some(0x80..=0xbf)) {
-            3
-        } else {
-            2
-        };
-        bytes = &bytes[p + size..];
-    }
-    text.push_str(&String::from_utf8_lossy(bytes));
-    Cow::Owned(text)
 }

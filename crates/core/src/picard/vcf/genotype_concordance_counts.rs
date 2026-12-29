@@ -4,6 +4,7 @@ use super::genotype_concordance_scheme::GenotypeConcordanceScheme;
 use super::genotype_concordance_states::{
     CallState, ContingencyState, TruthAndCallStates, TruthState,
 };
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use std::collections::{BTreeMap, HashSet};
 
@@ -87,10 +88,15 @@ impl GenotypeConcordanceCounts {
                             .ok_or("java.lang.NullPointerException")?,
                     );
                     if na.is_subset(&states) {
-                        return Err(format!(
-                            "picard.PicardException: Found counts for an illegal set of states: [{}, {}]",
-                            truth.name(), call.name()
-                        ).into());
+                        return Err(exceptions::error(
+                            "picard.PicardException",
+                            format!(
+                                "Found counts for an illegal set of states: [{}, {}]",
+                                truth.name(),
+                                call.name()
+                            ),
+                        )
+                        .into());
                     }
                 }
             }

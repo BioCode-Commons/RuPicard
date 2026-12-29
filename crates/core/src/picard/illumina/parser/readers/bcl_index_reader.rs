@@ -1,10 +1,10 @@
 //! Port of `picard/illumina/parser/readers/BclIndexReader.java` (owner: T33A).
 // Copyright (c) 2014 The Broad Institute. See licenses/picard-LICENSE.txt.
 
-use super::m_map_backed_iterator_factory::{
-    BinaryFileIterator, MMapBackedIteratorFactory, absolute_path, file_path,
-};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use super::m_map_backed_iterator_factory::{BinaryFileIterator, MMapBackedIteratorFactory};
+use crate::helpers::exceptions;
+use crate::helpers::paths::absolute_path;
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -20,23 +20,20 @@ impl BclIndexReader {
     const BCI_VERSION: i32 = 0;
 
     pub fn new(bcl_file: impl AsRef<Path>) -> JResult<Self> {
-        let mut bci_file = absolute_path(&file_path(bcl_file.as_ref()));
+        let mut bci_file = absolute_path(bcl_file.as_ref());
         bci_file.as_mut_os_string().push(".bci");
         let bci_iterator =
             MMapBackedIteratorFactory::get_long_iterator(Self::BCI_HEADER_SIZE, &bci_file)?;
         let header = bci_iterator.get_header_bytes();
         let actual_version = i32::from_le_bytes(header[..4].try_into().unwrap());
         if actual_version != Self::BCI_VERSION {
-            return Err(JavaException {
-                class: "picard.PicardException",
-                message: Some(
-                    format!(
-                        "Unexpected version number {actual_version} in {}",
-                        bci_file.display()
-                    )
-                    .into(),
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!(
+                    "Unexpected version number {actual_version} in {}",
+                    bci_file.display()
                 ),
-            });
+            ));
         }
         let num_tiles = i32::from_le_bytes(header[4..8].try_into().unwrap());
         Ok(Self {
@@ -49,13 +46,10 @@ impl BclIndexReader {
 
     pub fn try_new(file: Option<&Path>) -> JResult<Self> {
         Self::new(file.ok_or_else(|| {
-            JavaException {
-                class: "java.lang.NullPointerException",
-                message: Some(
-                    "Cannot invoke \"java.io.File.getAbsolutePath()\" because \"bclFile\" is null"
-                        .into(),
-                ),
-            }
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"java.io.File.getAbsolutePath()\" because \"bclFile\" is null",
+            )
         })?)
     }
 
@@ -65,10 +59,10 @@ impl BclIndexReader {
 
     pub fn get(&mut self, record_number: i32) -> JResult<i64> {
         if record_number < self.next_record_number {
-            return Err(JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some("Can only read forward".into()),
-            });
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                "Can only read forward",
+            ));
         }
         if record_number > self.next_record_number {
             self.bci_iterator

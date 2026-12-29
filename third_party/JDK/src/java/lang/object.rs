@@ -10,9 +10,7 @@
 //!
 //! Picard classes with their own `hashCode` implement [`JavaHash`] directly in their port.
 //!
-//! Only the key classes of the Phase 1a J2 rows are implemented here (`Integer`, `String`); the
-//! RuGATK impls for `Byte`, `Short`, `Character`, `Long`, `Float`, `Double` and `Boolean` were
-//! removed in the B4J fix round (Astra M3/M4).
+//! Only the key classes that Picard's code needs are implemented here (`Integer`, `String`).
 #![allow(non_snake_case)]
 
 /// `Object.hashCode()` of the Java value this Rust value stands for.
@@ -79,7 +77,7 @@ impl<T: JavaHash> JavaHash for Option<T> {
     }
 }
 
-// Written out (B4J fix round 3, lead ruling L24: no macro in the jdk crate emits impl items).
+// Written out: no macro in this crate makes impl items.
 impl JavaEq for i32 {
     fn java_equals(&self, other: &Self) -> bool {
         self == other
@@ -126,7 +124,7 @@ impl<T: JavaEq> JavaEq for Option<T> {
     }
 }
 
-// B4J addition (an integration item of RuGATK's handoff): a J1 string is a J2 key.
+// A string is a key too.
 impl JavaHash for crate::java::lang::j_str::JStr {
     /// `String.hashCode()`.
     fn java_hash(&self) -> i32 {

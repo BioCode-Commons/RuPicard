@@ -26,13 +26,11 @@
 //! synchronously fetch the following item before returning to the caller.
 #![allow(non_snake_case)]
 
-use super::thread_pool_executor_with_exceptions::INTERRUPTED;
-pub use super::thread_pool_executor_with_exceptions::{
-    TaskResult, Throwable, Thrown, WorkerThread,
-};
+use crate::helpers::exceptions::{Outcome, caused, error, null, without_message};
 use ruhtsjdk::htsjdk::samtools::util::CloseableIterator as HtsIterator;
-use rupicard_jdk::java::lang::j_str::JStr;
+use rupicard_jdk::java::lang::throwable::{JResult, ThrowableRef};
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     ops::Deref,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -48,6 +46,7 @@ use std::{
 const RUNTIME: &str = "java.lang.RuntimeException";
 const NPE: &str = "java.lang.NullPointerException";
 const OFFER: Duration = Duration::from_secs(2);
+const INTERRUPTED: &str = "java.lang.InterruptedException";
 const POLL: Duration = Duration::from_secs(5);
 const INTERRUPT_CHECK: Duration = Duration::from_millis(10);
 static THREADS_CREATED: AtomicI32 = AtomicI32::new(0);
@@ -56,18 +55,70 @@ fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+struct ThreadState {
+    name: String,
+    interrupted: Mutex<bool>,
+    wake: Condvar,
+}
+
+#[derive(Clone)]
+pub struct WorkerThread(Arc<ThreadState>);
+
+thread_local! {
+    static CURRENT: RefCell<WorkerThread> = RefCell::new(WorkerThread::named(thread::current().name().unwrap_or("main").into()));
+}
+
+impl WorkerThread {
+    fn named(name: String) -> Self {
+        Self(Arc::new(ThreadState {
+            name,
+            interrupted: Mutex::new(false),
+            wake: Condvar::new(),
+        }))
+    }
+    pub fn current() -> Self {
+        CURRENT.with_borrow(Clone::clone)
+    }
+    pub fn getName(&self) -> &str {
+        &self.0.name
+    }
+    pub fn interrupt(&self) {
+        *lock(&self.0.interrupted) = true;
+        self.0.wake.notify_all();
+    }
+    pub fn isInterrupted(&self) -> bool {
+        *lock(&self.0.interrupted)
+    }
+    pub fn interrupted() -> bool {
+        CURRENT.with_borrow(|t| std::mem::take(&mut *lock(&t.0.interrupted)))
+    }
+    pub fn sleep(duration: Duration) -> JResult<()> {
+        let t = Self::current();
+        let flag = lock(&t.0.interrupted);
+        let (mut flag, _) =
+            t.0.wake
+                .wait_timeout_while(flag, duration, |v| !*v)
+                .unwrap_or_else(|e| e.into_inner());
+        if std::mem::take(&mut *flag) {
+            Err(error(INTERRUPTED, "sleep interrupted"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Preserve the Java exception hierarchy even for user-defined classes.
 #[derive(Clone, Debug)]
 pub enum ReaderError {
-    Error(Throwable),
-    Runtime(Throwable),
-    Checked(Throwable),
-    Interrupted(Throwable),
+    Error(ThrowableRef),
+    Runtime(ThrowableRef),
+    Checked(ThrowableRef),
+    Interrupted(ThrowableRef),
 }
 pub type ReaderResult<T> = Result<T, ReaderError>;
 
 impl ReaderError {
-    fn original(self) -> Throwable {
+    fn original(self) -> ThrowableRef {
         match self {
             Self::Error(t) | Self::Runtime(t) | Self::Checked(t) | Self::Interrupted(t) => t,
         }
@@ -143,13 +194,15 @@ impl<T> Queue<T> {
         if closed.load(Ordering::Acquire) {
             return Ok(());
         }
-        let item = item.ok_or_else(|| ReaderError::Runtime(Thrown::new(NPE, None)))?;
+        let item = item.ok_or_else(|| ReaderError::Runtime(without_message(NPE).into()))?;
         while !closed.load(Ordering::Acquire) {
             let mut items = lock(&self.items);
             let start = Instant::now();
             loop {
                 if WorkerThread::interrupted() {
-                    return Err(ReaderError::Interrupted(Thrown::new(INTERRUPTED, None)));
+                    return Err(ReaderError::Interrupted(
+                        without_message(INTERRUPTED).into(),
+                    ));
                 }
                 if items.len() < self.capacity {
                     items.push_back(item);
@@ -165,7 +218,7 @@ impl<T> Queue<T> {
         }
         Ok(())
     }
-    fn poll(&self) -> TaskResult<Option<T>> {
+    fn poll(&self) -> Outcome<Option<T>> {
         let mut items = lock(&self.items);
         let start = Instant::now();
         loop {
@@ -185,8 +238,8 @@ impl<T> Queue<T> {
     }
 }
 
-fn interrupted(message: &str) -> Throwable {
-    Thrown::with_cause(RUNTIME, Some(message), Some(Thrown::new(INTERRUPTED, None)))
+fn interrupted(message: &str) -> ThrowableRef {
+    caused(error(RUNTIME, message), without_message(INTERRUPTED))
 }
 
 struct ReaderRunnable<T> {
@@ -206,11 +259,11 @@ impl<T: Send + 'static> ReaderRunnable<T> {
             let mut eof = false;
             while !self.closed.load(Ordering::Acquire) && !eof {
                 let step = (|| {
-                    let source=self.underlying.as_ref().ok_or_else(||{
-                        ReaderError::Runtime(Thrown::new(NPE,Some(concat!(
+                    let source = self.underlying.as_ref().ok_or_else(|| {
+                        ReaderError::Runtime(null(concat!(
                             "Cannot invoke \"htsjdk.samtools.util.CloseableIterator.hasNext()\" ",
                             "because \"this.this$0.underlyingIterator\" is null"
-                        ))))
+                        )).into())
                     })?;
                     if !lock(source).hasNext()? {
                         eof = true;
@@ -227,25 +280,27 @@ impl<T: Send + 'static> ReaderRunnable<T> {
             }
             None
         }));
-        let error = match result {
-            Ok(error) => error,
+        let failed = match result {
+            Ok(failed) => failed,
             Err(payload) => {
                 if let Some(e) = payload.downcast_ref::<ReaderError>() {
                     Some(e.clone())
-                } else if let Some(e) = payload.downcast_ref::<Throwable>() {
+                } else if let Some(e) = payload.downcast_ref::<ThrowableRef>() {
                     Some(ReaderError::Runtime(e.clone()))
                 } else {
                     let message = payload
                         .downcast_ref::<&str>()
                         .copied()
                         .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-                    Some(ReaderError::Runtime(Thrown::new(RUNTIME, message)))
+                    let thrown =
+                        message.map_or_else(|| without_message(RUNTIME), |m| error(RUNTIME, m));
+                    Some(ReaderError::Runtime(thrown.into()))
                 }
             }
         };
         let mut failure = lock(&self.failure);
         if failure.is_none() {
-            *failure = error;
+            *failure = failed;
         }
         self.done.store(true, Ordering::Release);
         self.finished.notify_all();
@@ -264,17 +319,15 @@ impl<T: Send + 'static> AsyncIterator<T> {
         underlyingIterator: Option<SharedIterator<T>>,
         queueSize: i32,
         threadNamePrefix: Option<&str>,
-    ) -> TaskResult<Self> {
+    ) -> Outcome<Self> {
         if queueSize <= 0 {
-            return Err(Thrown::new("java.lang.IllegalArgumentException", None));
+            return Err(without_message("java.lang.IllegalArgumentException").into());
         }
         // The fixed 64-bit JVM reserves two header words for Object[].
         // ArrayBlockingQueue rejects impossible lengths before thread naming.
         if queueSize > i32::MAX - 2 {
-            return Err(Thrown::new(
-                "java.lang.OutOfMemoryError",
-                Some("Requested array size exceeds VM limit"),
-            ));
+            let message = "Requested array size exceeds VM limit";
+            return Err(error("java.lang.OutOfMemoryError", message).into());
         }
         let runnable = Arc::new(ReaderRunnable {
             underlying: underlyingIterator,
@@ -302,10 +355,10 @@ impl<T: Send + 'static> AsyncIterator<T> {
                 let _ = started.send(WorkerThread::current());
                 runner.run();
             })
-            .map_err(|e| Thrown::new("java.lang.OutOfMemoryError", Some(&e.to_string())))?;
+            .map_err(|e| ThrowableRef::from(error("java.lang.OutOfMemoryError", e.to_string())))?;
         let worker = worker
             .recv()
-            .map_err(|_| Thrown::new("java.lang.InternalError", None))?;
+            .map_err(|_| ThrowableRef::from(without_message("java.lang.InternalError")))?;
         let mut iterator = Self {
             runnable,
             reader: ReaderThread {
@@ -321,7 +374,7 @@ impl<T: Send + 'static> AsyncIterator<T> {
 
     // Return the displaced reference without requiring T to implement Clone.
     // A previously reported failure leaves the old lookahead intact.
-    fn getNext(&mut self) -> TaskResult<Option<T>> {
+    fn getNext(&mut self) -> Outcome<Option<T>> {
         self.assertOpen()?;
         self.checkAndRethrow()?;
         let old = self.theNext.take();
@@ -335,23 +388,23 @@ impl<T: Send + 'static> AsyncIterator<T> {
         self.checkAndRethrow()?;
         Ok(old)
     }
-    pub fn hasNext(&self) -> TaskResult<bool> {
+    pub fn hasNext(&self) -> Outcome<bool> {
         self.assertOpen()?;
         Ok(self.theNext.is_some())
     }
     #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> TaskResult<T> {
+    pub fn next(&mut self) -> Outcome<T> {
         self.assertOpen()?;
         if !self.hasNext()? {
-            return Err(Thrown::new("java.util.NoSuchElementException", None));
+            return Err(without_message("java.util.NoSuchElementException").into());
         }
         self.getNext()?
-            .ok_or_else(|| Thrown::new("java.util.NoSuchElementException", None))
+            .ok_or_else(|| without_message("java.util.NoSuchElementException").into())
     }
-    pub fn remove(&self) -> TaskResult<()> {
-        Err(Thrown::new("java.lang.UnsupportedOperationException", None))
+    pub fn remove(&self) -> Outcome<()> {
+        Err(without_message("java.lang.UnsupportedOperationException").into())
     }
-    pub fn close(&mut self) -> TaskResult<()> {
+    pub fn close(&mut self) -> Outcome<()> {
         self.checkAndRethrow()?;
         self.assertOpen()?;
         self.runnable.closed.store(true, Ordering::Release);
@@ -380,27 +433,18 @@ impl<T: Send + 'static> AsyncIterator<T> {
         drop(remaining);
         Ok(())
     }
-    fn assertOpen(&self) -> TaskResult<()> {
+    fn assertOpen(&self) -> Outcome<()> {
         if self.isClosed() {
-            return Err(Thrown::new(RUNTIME, Some("AsyncIterator already closed.")));
+            return Err(error(RUNTIME, "AsyncIterator already closed.").into());
         }
         Ok(())
     }
-    fn checkAndRethrow(&self) -> TaskResult<()> {
+    fn checkAndRethrow(&self) -> Outcome<()> {
         match &*lock(&self.runnable.failure) {
             None => Ok(()),
             Some(ReaderError::Runtime(t) | ReaderError::Error(t)) => Err(t.clone()),
             Some(ReaderError::Checked(t) | ReaderError::Interrupted(t)) => {
-                let mut message = JStr::from(t.class);
-                if let Some(text) = &t.message {
-                    message.push_str(": ");
-                    message.push_jstr(text);
-                }
-                Err(Arc::new(Thrown {
-                    class: RUNTIME,
-                    message: Some(message),
-                    cause: Some(t.clone()),
-                }))
+                Err(caused(error(RUNTIME, t.toString()), t.clone()))
             }
         }
     }
@@ -449,18 +493,18 @@ mod tests {
             let e = AsyncIterator::<usize>::new(None, capacity, None)
                 .err()
                 .unwrap();
-            assert_eq!(e.class, "java.lang.OutOfMemoryError");
+            assert_eq!(e.class(), "java.lang.OutOfMemoryError");
             assert_eq!(
-                e.message,
-                Some(JStr::from("Requested array size exceeds VM limit"))
+                e.getMessage().unwrap().to_string(),
+                "Requested array size exceeds VM limit"
             );
         }
         for capacity in [i32::MIN, -1, 0] {
             let e = AsyncIterator::<usize>::new(None, capacity, None)
                 .err()
                 .unwrap();
-            assert_eq!(e.class, "java.lang.IllegalArgumentException");
-            assert_eq!(e.message, None);
+            assert_eq!(e.class(), "java.lang.IllegalArgumentException");
+            assert_eq!(e.getMessage(), None);
         }
         assert_eq!(AsyncIterator::<usize>::DEFAULT_QUEUE_SIZE, 2000);
     }
@@ -503,17 +547,17 @@ mod tests {
         }
         assert!(!it.hasNext().unwrap());
         assert_eq!(
-            it.next().unwrap_err().class,
+            it.next().unwrap_err().class(),
             "java.util.NoSuchElementException"
         );
         assert!(lock(&source).0.closed_by.is_none());
         it.close().unwrap();
         assert_eq!(lock(&source).0.closed_by, Some(thread::current().id()));
-        assert_eq!(it.close().unwrap_err().class, RUNTIME);
-        assert_eq!(it.hasNext().unwrap_err().class, RUNTIME);
-        assert_eq!(it.next().unwrap_err().class, RUNTIME);
+        assert_eq!(it.close().unwrap_err().class(), RUNTIME);
+        assert_eq!(it.hasNext().unwrap_err().class(), RUNTIME);
+        assert_eq!(it.next().unwrap_err().class(), RUNTIME);
         assert_eq!(
-            it.remove().unwrap_err().class,
+            it.remove().unwrap_err().class(),
             "java.lang.UnsupportedOperationException"
         );
     }
@@ -581,7 +625,7 @@ mod tests {
             ("java.lang.IllegalArgumentException", false),
         ] {
             let (mut it, source, release) = gate(false);
-            let original = Thrown::new(class, Some("late"));
+            let original = ThrowableRef::from(error(class, "late"));
             let fault = if wrap {
                 ReaderError::Checked(original.clone())
             } else if class.ends_with("Error") {
@@ -596,13 +640,13 @@ mod tests {
             assert!(it.hasNext().unwrap());
             let again = it.close().unwrap_err();
             if wrap {
-                assert_eq!(first.class, RUNTIME);
-                assert!(!Arc::ptr_eq(&first, &again));
-                assert!(Arc::ptr_eq(first.cause.as_ref().unwrap(), &original));
-                assert!(Arc::ptr_eq(again.cause.as_ref().unwrap(), &original));
+                assert_eq!(first.class(), RUNTIME);
+                assert!(!first.ptr_eq(&again));
+                assert!(first.getCause().unwrap().ptr_eq(&original));
+                assert!(again.getCause().unwrap().ptr_eq(&original));
             } else {
-                assert!(Arc::ptr_eq(&first, &original));
-                assert!(Arc::ptr_eq(&again, &original));
+                assert!(first.ptr_eq(&original));
+                assert!(again.ptr_eq(&original));
             }
             assert!(!it.isClosed());
             assert_eq!(lock(&source).closes, 0);
@@ -616,8 +660,8 @@ mod tests {
         wait_done(&it);
         assert!(it.hasNext().unwrap());
         let error = it.next().unwrap_err();
-        assert_eq!(error.class, NPE);
-        assert!(error.message.is_none());
+        assert_eq!(error.class(), NPE);
+        assert!(error.getMessage().is_none());
         assert!(it.hasNext().unwrap());
     }
 
@@ -626,12 +670,12 @@ mod tests {
         let (mut it, source, release) = gate(false);
         WorkerThread::current().interrupt();
         let e = it.next().unwrap_err();
-        assert_eq!(e.class, RUNTIME);
-        assert_eq!(e.cause.as_ref().unwrap().class, INTERRUPTED);
+        assert_eq!(e.class(), RUNTIME);
+        assert_eq!(e.getCause().unwrap().class(), INTERRUPTED);
         assert!(!WorkerThread::interrupted());
         assert!(!it.hasNext().unwrap());
         assert_eq!(
-            it.next().unwrap_err().class,
+            it.next().unwrap_err().class(),
             "java.util.NoSuchElementException"
         );
         release.send(Ok(false)).unwrap();
@@ -645,7 +689,7 @@ mod tests {
         let (mut it, source, release) = gate(false);
         WorkerThread::current().interrupt();
         let e = it.close().unwrap_err();
-        assert_eq!(e.cause.as_ref().unwrap().class, INTERRUPTED);
+        assert_eq!(e.getCause().unwrap().class(), INTERRUPTED);
         assert!(!WorkerThread::interrupted());
         assert!(it.isClosed());
         release.send(Ok(true)).unwrap();
@@ -653,7 +697,7 @@ mod tests {
         assert_eq!(it.queueSize(), 0);
         assert_eq!(lock(&source).n, 2);
         assert_eq!(lock(&source).closes, 0);
-        assert_eq!(it.close().unwrap_err().class, RUNTIME);
+        assert_eq!(it.close().unwrap_err().class(), RUNTIME);
     }
 
     #[test]
@@ -669,11 +713,11 @@ mod tests {
             assert!(start.elapsed() < LIMIT);
             thread::yield_now();
         }
-        let failure = Thrown::new(RUNTIME, None);
+        let failure = ThrowableRef::from(without_message(RUNTIME));
         release
             .send(Err(ReaderError::Runtime(failure.clone())))
             .unwrap();
-        assert!(Arc::ptr_eq(&handle.join().unwrap().unwrap_err(), &failure));
+        assert!(handle.join().unwrap().unwrap_err().ptr_eq(&failure));
         assert_eq!(lock(&source).closes, 1);
     }
 
@@ -682,9 +726,9 @@ mod tests {
         let (mut it, source, release) = gate(false);
         release.send(Ok(true)).unwrap();
         wait_done(&it);
-        let e = Thrown::new("java.lang.IllegalStateException", None);
+        let e = ThrowableRef::from(without_message("java.lang.IllegalStateException"));
         lock(&source).close_err = Some(ReaderError::Runtime(e.clone()));
-        assert!(Arc::ptr_eq(&it.close().unwrap_err(), &e));
+        assert!(it.close().unwrap_err().ptr_eq(&e));
         assert!(it.isClosed());
         assert_eq!(it.queueSize(), 1);
         assert_eq!(lock(&source).closes, 1);

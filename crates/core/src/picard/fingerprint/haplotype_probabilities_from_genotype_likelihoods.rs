@@ -1,14 +1,13 @@
 //! Port of picard/fingerprint/HaplotypeProbabilitiesFromGenotypeLikelihoods.java.
 #![allow(non_snake_case)]
 use super::{
-    haplotype_probabilities::{
-        HaplotypeProbabilities, NUM_GENOTYPES, SharedBlock, SharedTriple, illegal_arg, null_arg,
-    },
+    haplotype_probabilities::{HaplotypeProbabilities, NUM_GENOTYPES, SharedBlock, SharedTriple},
     haplotype_probabilities_using_log_likelihoods::{
         HaplotypeProbabilitiesUsingLogLikelihoods as Logs, LogModel,
     },
     snp::NativeSnp,
 };
+use crate::helpers::exceptions::{illegal_argument, null};
 use crate::picard::util::math_util;
 use ruhtsjdk::htsjdk::variant::variantcontext::Allele;
 use rupicard_jdk::java::lang::throwable::JResult;
@@ -41,11 +40,11 @@ impl HaplotypeProbabilitiesFromGenotypeLikelihoods {
     ) -> JResult<()> {
         self.assertSnpPartOfHaplotype(snp)?;
         let log = log_genotype_likelihoods.ok_or_else(|| {
-            null_arg(r#"Cannot read the array length because "logGenotypeLikelihoods" is null"#)
+            null(r#"Cannot read the array length because "logGenotypeLikelihoods" is null"#)
         })?;
         let values = match &log {
             LogInput::Values(v) => <[f64; NUM_GENOTYPES]>::try_from(*v).map_err(|_| {
-                illegal_arg(format!(
+                illegal_argument(format!(
                     "LogGenotypueLikelihoods must be length 3, found {}",
                     v.len()
                 ))
@@ -53,19 +52,19 @@ impl HaplotypeProbabilitiesFromGenotypeLikelihoods {
             LogInput::Shared(v) => *v.borrow(),
         };
         let alleles = alleles.ok_or_else(|| {
-            null_arg(r#"Cannot invoke "java.util.List.size()" because "alleles" is null"#)
+            null(r#"Cannot invoke "java.util.List.size()" because "alleles" is null"#)
         })?;
         if alleles.len() != 2 {
-            return Err(illegal_arg(format!(
+            return Err(illegal_argument(format!(
                 "alleles must be length 2, found {}",
                 alleles.len()
             )));
         }
         let mut bases = [0u8; 2];
         for (out, allele) in bases.iter_mut().zip(alleles) {
-            let a=allele.ok_or_else(||null_arg(r#"Cannot invoke "htsjdk.variant.variantcontext.Allele.getBases()" because "a" is null"#))?;
+            let a=allele.ok_or_else(||null(r#"Cannot invoke "htsjdk.variant.variantcontext.Allele.getBases()" because "a" is null"#))?;
             let [b] = a.getBases() else {
-                return Err(illegal_arg(format!(
+                return Err(illegal_argument(format!(
                     "allele is supposed to be a SNP, found {}",
                     a.getBaseString()
                 )));
@@ -91,7 +90,7 @@ impl HaplotypeProbabilitiesFromGenotypeLikelihoods {
             };
             return self.inner.setLogLikelihoods(Some(&current));
         }
-        Err(illegal_arg(
+        Err(illegal_argument(
             "We really should not have reached this point in the code... cannot be null.",
         ))
     }

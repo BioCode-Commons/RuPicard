@@ -1,58 +1,105 @@
 //! Port of `picard/illumina/ExtractIlluminaBarcodes.java` (owner: T33C).
 
-use ruhtsjdk::htsjdk::samtools::util::{IOUtil, IOUtilError};
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::{bytes, runtime};
-use std::{io::Write, path::Path};
-
 use super::{
-    barcode_extractor::Extractor,
-    barcode_metric::{self, Metric},
-};
-use crate::helpers::{
-    hts_fastq,
-    hts_illumina::{EXTRACT, Lane, info, read, text},
-    hts_records::{field, file},
-};
-use crate::picard::cmdline::command_line_program::{Clp, Program};
-
-const CLASS: &str = "picard.illumina.ExtractIlluminaBarcodes";
-
-use super::{
-    barcode_extractor::{BarcodeExtractor, MetricMap, MetricRef},
+    barcode_extractor::{BarcodeExtractor, WorkerMetrics, locked},
+    barcode_metric::BarcodeMetric,
     extract_barcodes_program::{ExtractBarcodesProgram, put, row},
     parser::{
         illumina_data_provider_factory::IlluminaDataProviderFactory,
         illumina_data_type::IlluminaDataType, read_structure::ReadStructure, read_type::ReadType,
-        readers::cbcl_reader::CbclFailure,
     },
 };
-use crate::picard::{
-    cmdline::command_line_program::NativeResult, util::barcode_edit_distance_query::SharedRows,
+use crate::helpers::{
+    exceptions::{self, Outcome},
+    lifecycle, open_files,
+    uncaught::describe,
 };
-use ruhtsjdk::htsjdk::samtools::util::StringUtil;
-use rupicard_jdk::java::lang::{j_str::JStr, throwable::JavaException};
-use std::{cell::RefCell, collections::HashSet, path::PathBuf, rc::Rc};
+use crate::picard::cmdline::command_line_program::{NativeResult, OutputFiles, writable_directory};
+use ruhtsjdk::htsjdk::samtools::util::parallelism::{java_processors, threads};
+use ruhtsjdk::htsjdk::samtools::util::{IOUtil, Log, StringUtil};
+use rupicard_jdk::java::lang::{
+    j_str::JStr,
+    throwable::{JResult, JavaException, ThrowableRef},
+};
+use std::{
+    collections::HashSet,
+    error::Error,
+    io::Write,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
+};
 
-fn output_error(e: IOUtilError) -> JavaException {
-    JavaException {
-        class: e.className(),
-        message: Some(e.getMessage().into()),
-    }
+/// Both basecalls exporters unbox these arguments at different stages.
+pub(super) fn unboxed(argument: &str) -> JavaException {
+    let method = match argument {
+        "SORT" | "MATCH_BARCODES_INLINE" => "java.lang.Boolean.booleanValue()",
+        _ => "java.lang.Integer.intValue()",
+    };
+    exceptions::null(format!(
+        r#"Cannot invoke "{method}" because "this.{argument}" is null"#
+    ))
 }
 
-fn provider_error(e: CbclFailure) -> Box<dyn std::error::Error> {
-    match e {
-        CbclFailure::Java(e) => e.into(),
-        CbclFailure::Unsupported(e) => e.into(),
+pub(super) fn missing_params() -> JavaException {
+    exceptions::null(r#"Cannot invoke "java.nio.file.Path.getFileName()" because "path" is null"#)
+}
+
+/// The number of workers for a NUM_PROCESSORS option: 0 stands for all
+/// processors that this process may use, and -n for all but n of them.
+pub fn processors(option: i32) -> i32 {
+    if option > 0 {
+        return option;
     }
+    (java_processors() as i32).wrapping_add(option)
+}
+
+// Equivalence: EQP-TILE-JOBS
+/// Run each job on the next free one of at most `workers` threads, which include
+/// this one, and on no more than the limit of this program. If the system refuses a thread, the others
+/// do its work. The results are in the order of the jobs. A job that panics has an exception as its
+/// result, and the other jobs still run, as the tasks of a Java executor do.
+pub fn for_each_tile<T: Send>(
+    jobs: &mut [T],
+    workers: usize,
+    run: impl Fn(&mut T) -> Outcome + Sync,
+) -> Vec<Outcome> {
+    let workers = workers.min(jobs.len()).min(threads());
+    let mut results: Vec<_> = jobs.iter().map(|_| Ok(())).collect();
+    let queue = Mutex::new(jobs.iter_mut().zip(&mut results));
+    let next = || queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+    let work = || {
+        while let Some((job, result)) = next() {
+            *result = catch_unwind(AssertUnwindSafe(|| run(job))).unwrap_or_else(|payload| {
+                let text = payload.downcast_ref::<String>().map(String::as_str);
+                let text = text.or_else(|| payload.downcast_ref::<&str>().copied());
+                let class = "java.lang.RuntimeException";
+                let failure = text.map_or_else(
+                    || exceptions::without_message(class),
+                    |text| exceptions::error(class, text),
+                );
+                Err(failure.into())
+            });
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            let thread = std::thread::Builder::new();
+            if thread.spawn_scoped(scope, work).is_err() {
+                break;
+            }
+        }
+        work();
+    });
+    results
+}
+
+fn log() -> Log {
+    lifecycle::log("ExtractIlluminaBarcodes")
 }
 
 #[allow(non_snake_case)]
 pub struct ExtractIlluminaBarcodes {
-    metrics: Vec<Metric>,
     pub base: ExtractBarcodesProgram,
     pub BARCODE_FILE: Option<String>,
     pub BARCODE: Vec<String>,
@@ -69,7 +116,6 @@ impl Default for ExtractIlluminaBarcodes {
 impl ExtractIlluminaBarcodes {
     pub fn new() -> Self {
         Self {
-            metrics: Vec::new(),
             base: ExtractBarcodesProgram::default(),
             BARCODE_FILE: None,
             BARCODE: Vec::new(),
@@ -80,7 +126,7 @@ impl ExtractIlluminaBarcodes {
     pub fn customCommandLineValidation(&mut self) -> NativeResult<Option<Vec<String>>> {
         let mut messages = Vec::new();
         self.base.INPUT_PARAMS_FILE = self.BARCODE_FILE.clone();
-        let text=self.base.READ_STRUCTURE.as_deref().ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.replaceAll(String, String)" because "this.READ_STRUCTURE" is null"#)?;
+        let text=self.base.READ_STRUCTURE.as_deref().ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "String.replaceAll(String, String)" because "this.READ_STRUCTURE" is null"#))?;
         let modified = text.replace(['T', 'M'], "S");
         self.base.inputReadStructure = Some(ReadStructure::parse(Some(&modified))?);
         if self.base.INPUT_PARAMS_FILE.is_none() {
@@ -98,13 +144,13 @@ impl ExtractIlluminaBarcodes {
                         continue;
                     }
                     let end = pos.wrapping_add(d.length);
-                    parts.push(Some(value.substring_range(pos, end)?));
+                    parts.push(value.substring_range(pos, end)?);
                     pos = end;
                 }
                 put(
                     &mut self.base.barcodeToMetrics,
                     value,
-                    row(None, None, &parts)?,
+                    row(None, None, &parts),
                 );
             }
         }
@@ -134,28 +180,24 @@ impl ExtractIlluminaBarcodes {
             .map_or_else(|| PathBuf::from(&name), |d| Path::new(d).join(&name))
     }
 
+    // Equivalence: EQP-TILE-JOBS, EQP-WORKER-COUNTS
     pub fn doWork(&mut self) -> NativeResult<i32> {
-        IOUtil::assertFileIsWritableNullable(self.base.METRICS_FILE.as_deref().map(Path::new))
-            .map_err(output_error)?;
+        IOUtil::assertFileIsWritableNullable(self.base.METRICS_FILE.as_deref().map(Path::new))?;
         if self.OUTPUT_DIR.is_none() {
             self.OUTPUT_DIR = self.base.BASECALLS_DIR.clone();
         }
-        IOUtil::assertDirectoryIsWritableNullable(self.OUTPUT_DIR.as_deref().map(Path::new))
-            .map_err(output_error)?;
-        let processors = if self.NUM_PROCESSORS > 0 {
-            self.NUM_PROCESSORS
-        } else {
-            (std::thread::available_parallelism().map_or(1, usize::from) as i32)
-                .wrapping_add(self.NUM_PROCESSORS)
-        };
-        if processors <= 0 {
-            return Err(JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: None,
-            }
-            .into());
+        match self.OUTPUT_DIR.as_deref() {
+            Some(dir) => self.OUTPUT_DIR = Some(writable_directory(dir)?.into()),
+            None => IOUtil::assertDirectoryIsWritableNullable(None)?,
         }
-        let extractor = Rc::new(self.base.createBarcodeExtractor()?);
+        let workers = processors(self.NUM_PROCESSORS);
+        log().info([format!(
+            "Processing with {workers} PerTileBarcodeExtractor(s)."
+        )]);
+        if workers <= 0 {
+            return Err(exceptions::without_message("java.lang.IllegalArgumentException").into());
+        }
+        let extractor = self.base.createBarcodeExtractor()?;
         let mut types = vec![
             Some(IlluminaDataType::BaseCalls),
             Some(IlluminaDataType::PF),
@@ -163,444 +205,281 @@ impl ExtractIlluminaBarcodes {
         if self.base.MINIMUM_BASE_QUALITY > 0 {
             types.push(Some(IlluminaDataType::QualityScores));
         }
-        let mut jobs = Vec::new();
+        let mut lanes: Vec<Vec<TileResult>> = Vec::new();
+        let qualities = self.base.bclQualityEvaluationStrategy.clone();
+        let mut repeated = Vec::new();
         for &lane in self.base.lanes_for_iteration()? {
-            let factory = Rc::new(IlluminaDataProviderFactory::new(
+            // Picard's thread pool is already running when a later lane is
+            // missing. The exception ends its main thread, but the idle pool
+            // threads keep the JVM alive, so stock Picard never exits. Here the
+            // tiles of the earlier lanes are written as well, and then the
+            // error ends the program.
+            let mut factory = IlluminaDataProviderFactory::new(
                 self.base.BASECALLS_DIR.as_deref().map(Path::new),
                 lane,
                 self.base.inputReadStructure.as_ref(),
                 Some(self.base.bclQualityEvaluationStrategy.clone()),
                 Some(&types),
-            )?);
+            )?;
+            // This structure still has the templates, see customCommandLineValidation.
+            factory.decodeOnly(ReadType::Barcode)?;
+            let mut jobs = Vec::new();
+            let mut files = OutputFiles::default();
             for &tile in factory.getAvailableTiles() {
                 let tile = tile.ok_or("java.lang.NullPointerException")?;
+                let file = self.getBarcodeFile(lane, tile);
+                files.add(&file);
                 jobs.push(PerTileBarcodeExtractor::new(
-                    tile,
-                    self.getBarcodeFile(lane, tile),
-                    factory.clone(),
-                    extractor.clone(),
+                    tile, file, &factory, &extractor,
                 ));
             }
-            // Picard resubmits the cumulative list after every lane. Earlier tile counters survive.
-            for batch in jobs.chunks_mut(processors as usize) {
-                if batch.len() == 1 {
-                    batch[0].run();
-                } else {
-                    PerTileBarcodeExtractor::run_group(batch);
+            // Picard submits all previous extractors again before the new ones.
+            // Their counts are merged below without rereading the files.
+            for prior in lanes.iter().flatten() {
+                log_tile(prior.tile);
+                if let Some(error) = &prior.exception {
+                    log_failure(prior.tile, error);
                 }
             }
-        }
-        let no_match = self.base.noMatchMetric.as_ref().unwrap();
-        for job in &jobs {
-            for (key, value) in &self.base.barcodeToMetrics {
-                let per_tile = job.getMetrics().get(Some(key));
-                let borrowed = per_tile.as_ref().map(|v| v.borrow());
-                value.borrow_mut().merge(borrowed.as_deref())?;
+            repeated.push(qualities.getPoorQualityFrequencies());
+            // One more for the barcodes of the tile.
+            let mut workers = open_files::workers(workers as usize, factory.openFiles()? + 1);
+            if files.is_shared() {
+                // Two tiles can have one file if an earlier one is a link. The last tile remains.
+                workers = 1;
             }
-            no_match
-                .borrow_mut()
-                .merge(Some(&job.getNoMatchMetric().borrow()))?;
-            if let Some(e) = job.getException() {
-                eprintln!("{e}");
+            let results = for_each_tile(&mut jobs, workers, |job| {
+                job.run();
+                Ok(())
+            });
+            for (job, result) in jobs.iter_mut().zip(results) {
+                if let Err(e) = result {
+                    job.fail(&e);
+                }
+            }
+            lanes.push(jobs.into_iter().map(TileResult::from).collect::<Vec<_>>());
+        }
+        // With every lane, Picard also submits the tiles of all earlier lanes
+        // again. That writes the same files and repeats the same counts, so it
+        // is enough to add the counts once more.
+        for (quality, n) in repeated.iter().flatten() {
+            qualities.logQuality(*quality, *n);
+        }
+        // Like the pool, which keeps the last one until every tile is done.
+        if let Some(e) = lanes
+            .iter()
+            .flatten()
+            .rev()
+            .find_map(|tile| tile.uncaught.as_ref())
+        {
+            let mut message = JStr::from(
+                "Exceptions in tile processing. There were 0 tasks that were still running or queued and have been cancelled. Errors: ",
+            );
+            message.push_jstr(&e.toString());
+            return Err(exceptions::picard_error(message).into());
+        }
+        let tiles: usize = lanes.iter().map(Vec::len).sum();
+        log().info([format!("Processed {tiles} tiles.")]);
+        let no_match = self.base.noMatchMetric.as_ref().unwrap();
+        let count = lanes.len();
+        for (i, tile) in lanes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, tiles)| tiles.iter().map(move |tile| (i, tile)))
+        {
+            for _ in i..count {
+                for (key, value) in &self.base.barcodeToMetrics {
+                    let position = extractor.getMetrics().position(key);
+                    let metric = position.map(|i| &tile.metrics.barcodes[i]).ok_or_else(|| {
+                        exceptions::error(
+                            "java.lang.NullPointerException",
+                            r#"Cannot read field "READS" because "metric" is null"#,
+                        )
+                    })?;
+                    locked(value).merge(metric);
+                }
+                locked(no_match).merge(&tile.metrics.no_match);
+            }
+            if tile.exception.is_some() {
+                log().error(["Abandoning metrics calculation because one or more PerTileBarcodeExtractors failed."]);
                 return Ok(4);
             }
         }
         ExtractBarcodesProgram::finalizeMetrics(&self.base.barcodeToMetrics, no_match);
-        self.base
-            .bclQualityEvaluationStrategy
-            .assertMinimumQualities()?;
+        for (quality, count) in qualities.getPoorQualityFrequencies().iter() {
+            log().warn([format!("Observed low quality of {quality} {count} times.")]);
+        }
+        qualities.assertMinimumQualities()?;
         self.base.outputMetrics()?;
         Ok(0)
     }
 }
 
-pub struct PerTileBarcodeExtractor {
+/// What remains of a tile's extractor when its lane is finished.
+struct TileResult {
+    tile: i32,
+    metrics: WorkerMetrics,
+    exception: Option<String>,
+    uncaught: Option<ThrowableRef>,
+}
+impl From<PerTileBarcodeExtractor<'_>> for TileResult {
+    fn from(job: PerTileBarcodeExtractor<'_>) -> Self {
+        Self {
+            tile: job.tile,
+            metrics: job.metrics,
+            exception: job.exception,
+            uncaught: job.uncaught,
+        }
+    }
+}
+
+fn log_tile(tile: i32) {
+    log().info([format!("Extracting barcodes for tile {tile}")]);
+}
+
+fn log_failure(tile: i32, error: &str) {
+    log().errorWithThrowable(&error, [format!("Error processing tile {tile}")]);
+}
+
+pub struct PerTileBarcodeExtractor<'a> {
     tile: i32,
     barcode_file: PathBuf,
-    factory: Rc<IlluminaDataProviderFactory>,
-    extractor: Rc<BarcodeExtractor>,
-    output_read_structure: ReadStructure,
+    factory: &'a IlluminaDataProviderFactory,
+    extractor: &'a BarcodeExtractor,
     using_quality_scores: bool,
-    metrics: MetricMap,
-    no_match: MetricRef,
-    exception: Option<Box<dyn std::error::Error>>,
+    metrics: WorkerMetrics,
+    exception: Option<String>,
+    /// A Java `Error`, which `run` does not catch, as the thread pool wraps it.
+    uncaught: Option<ThrowableRef>,
 }
 
 #[allow(non_snake_case)]
-impl PerTileBarcodeExtractor {
+impl<'a> PerTileBarcodeExtractor<'a> {
     pub fn new(
         tile: i32,
         barcode_file: PathBuf,
-        factory: Rc<IlluminaDataProviderFactory>,
-        extractor: Rc<BarcodeExtractor>,
+        factory: &'a IlluminaDataProviderFactory,
+        extractor: &'a BarcodeExtractor,
     ) -> Self {
-        let using_quality_scores = extractor.getMinimumBaseQuality() > 0;
-        let mut metrics = MetricMap::new();
-        for (key, value) in extractor.getMetrics().borrow().entrySet() {
-            metrics.put(key, value.map(|v| Rc::new(RefCell::new(v.borrow().copy()))));
-        }
-        let no_match = Rc::new(RefCell::new(extractor.getNoMatchMetric().borrow().copy()));
-        let output_read_structure = factory.getOutputReadStructure().clone();
         Self {
             tile,
             barcode_file,
             factory,
             extractor,
-            output_read_structure,
-            using_quality_scores,
-            metrics,
-            no_match,
+            using_quality_scores: extractor.getMinimumBaseQuality() > 0,
+            metrics: extractor.worker_metrics(),
             exception: None,
+            uncaught: None,
         }
     }
-    pub fn getMetrics(&self) -> &MetricMap {
-        &self.metrics
+    pub fn getMetrics(&self) -> &[BarcodeMetric] {
+        &self.metrics.barcodes
     }
-    pub fn getNoMatchMetric(&self) -> MetricRef {
-        self.no_match.clone()
+    pub fn getNoMatchMetric(&self) -> &BarcodeMetric {
+        &self.metrics.no_match
     }
-    pub fn getException(&self) -> Option<&dyn std::error::Error> {
+    pub fn getException(&self) -> Option<&str> {
         self.exception.as_deref()
     }
 
-    pub fn run(&mut self) {
-        let result = self.process(|path| Ok(Box::new(TileWriter::open(path)?)));
-        if let Err(e) = result {
-            self.exception = Some(e);
+    /// The catch clause of `run`, and what the thread pool does with an `Error`.
+    fn fail(&mut self, e: &(dyn Error + 'static)) {
+        if exceptions::is_instance(e, "java.lang.Error") {
+            let e = exceptions::of(e);
+            let wrapped = exceptions::caused(
+                JavaException {
+                    class: "picard.PicardException",
+                    message: e.getMessage().map(|text| (*text).clone()),
+                },
+                e.clone(),
+            );
+            for thrown in [&e, &wrapped] {
+                Log::getInstance("ThreadPoolExecutorWithExceptions")
+                    .errorWithThrowable(&describe(thrown), ["A thread failed:"]);
+            }
+            self.uncaught = Some(wrapped);
+            return;
         }
+        let error = describe(e);
+        log_failure(self.tile, &error);
+        self.exception = Some(error);
     }
 
-    fn process(
-        &self,
-        open: impl FnOnce(&Path) -> NativeResult<Box<dyn Write>>,
-    ) -> NativeResult<()> {
-        let tile = Some(self.tile);
-        let mut provider = self
-            .factory
-            .makeDataProviderForTile(&tile)
-            .map_err(provider_error)?;
+    pub fn run(&mut self) {
+        log_tile(self.tile);
+        let mut provider = None;
+        let mut output = None;
         let result = (|| -> NativeResult<()> {
-            let indices = self.output_read_structure.sample_barcodes.get_indices();
-            let indices = indices.borrow();
-            let mut writer = open(&self.barcode_file)?;
-            let bases: SharedRows = Rc::new(RefCell::new(vec![None; indices.len()]));
-            let scores: Option<SharedRows> = self
-                .using_quality_scores
-                .then(|| Rc::new(RefCell::new(vec![None; indices.len()])));
-            while provider.hasNext().map_err(provider_error)? {
-                let record = provider
-                    .next()
-                    .map_err(provider_error)?
+            let provider = provider.insert(self.factory.makeDataProviderForTile(Some(self.tile))?);
+            let structure = self.factory.getOutputReadStructure();
+            let indices = structure.sample_barcodes.get_indices();
+            let writer = output.insert(IOUtil::openFileForWriting(&self.barcode_file)?);
+            let mut lookup = self.extractor.worker_lookup();
+            // Barcode text is ASCII. Each full character buffer reaches the encoder, which retains
+            // its last 8 KiB until more text or close (stream_buffering.md, O2 and O3).
+            const BLOCK: usize = IOUtil::STANDARD_BUFFER_SIZE as usize;
+            const HELD: usize = 8192;
+            let mut pending = Vec::with_capacity(BLOCK + HELD);
+            let mut ready = BLOCK - HELD;
+            while provider.hasNext()? {
+                let cluster = provider.next()?;
+                let reads = indices
+                    .iter()
+                    .map(|&i| cluster.get_read(i))
+                    .collect::<JResult<Vec<_>>>()?;
+                let bases = reads
+                    .iter()
+                    .map(|read| read.get_bases())
+                    .collect::<Option<Vec<_>>>()
                     .ok_or("java.lang.NullPointerException")?;
-                for (i, &idx) in indices.iter().enumerate() {
-                    let data = record
-                        .get_read(idx)?
-                        .ok_or("java.lang.NullPointerException")?;
-                    bases.borrow_mut()[i] = data.borrow().get_bases();
-                    if let Some(q) = &scores {
-                        q.borrow_mut()[i] = data.borrow().get_qualities();
-                    }
-                }
-                let pf=record.is_pf().ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()" because the return value of "picard.illumina.parser.ClusterData.isPf()" is null"#)?;
-                let hit = self
-                    .extractor
-                    .findBestBarcode(Some(&bases), scores.as_ref(), false)?;
-                BarcodeExtractor::updateMetrics(
-                    Some(&hit),
-                    pf,
-                    Some(&self.metrics),
-                    Some(&self.no_match),
+                let scores = self
+                    .using_quality_scores
+                    .then(|| reads.iter().map(|read| read.get_qualities()).collect())
+                    .map(|scores: Option<Vec<_>>| scores.ok_or("java.lang.NullPointerException"))
+                    .transpose()?;
+                let pf=cluster.is_pf().ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "java.lang.Boolean.booleanValue()" because the return value of "picard.illumina.parser.ClusterData.isPf()" is null"#))?;
+                let hit = self.extractor.findBestBarcode(
+                    &mut lookup,
+                    &bases,
+                    scores.as_deref(),
+                    false,
                 )?;
-                for bc in bases.borrow().iter() {
-                    let data = bc
-                        .as_ref()
-                        .ok_or("java.lang.NullPointerException")?
-                        .borrow();
-                    if data.is_ascii() {
-                        writer.write_all(data)?;
+                BarcodeExtractor::updateMetrics(&hit, pf, &mut self.metrics)?;
+                for bases in bases {
+                    if bases.is_ascii() {
+                        pending.extend_from_slice(bases);
                     } else {
-                        writer.write_all(StringUtil::bytesToString(data).as_bytes())?;
+                        pending.extend_from_slice(StringUtil::bytesToString(bases).as_bytes());
                     }
                 }
                 writeln!(
-                    writer,
+                    pending,
                     "\t{}\t{}\t{}\t{}",
                     if hit.isMatched() { "Y" } else { "N" },
-                    hit.getBarcode().unwrap_or("null"),
+                    hit.getBarcode(),
                     hit.getMismatches(),
                     hit.getMismatchesToSecondBest()
                 )?;
+                while pending.len() >= ready + HELD {
+                    writer.write_all(&pending[..ready])?;
+                    pending.drain(..ready);
+                    ready = BLOCK;
+                }
             }
-            writer.flush()?;
+            writer.write_all(&pending)?;
+            writer.close()?;
             Ok(())
         })();
-        let _ = provider.close();
-        result
-    }
-
-    // Reader and extractor handles contain Rc. Only owned encoded blocks cross
-    // the queue so the native gzip writers can overlap on independent files.
-    fn run_group(jobs: &mut [Self]) {
-        std::thread::scope(|scope| {
-            let mut pending = Vec::new();
-            for job in jobs.iter_mut() {
-                let path = job.barcode_file.clone();
-                let (tx, rx) = std::sync::mpsc::sync_channel::<Option<Vec<u8>>>(2);
-                let (ready, start) = std::sync::mpsc::sync_channel(1);
-                let worker = scope.spawn(move || -> Result<(), String> {
-                    let Ok(Some(first)) = rx.recv() else {
-                        return Ok(());
-                    };
-                    let mut w = match TileWriter::open(&path) {
-                        Ok(w) => w,
-                        Err(e) => {
-                            let _ = ready.send(Err(e.to_string()));
-                            return Err(e.to_string());
-                        }
-                    };
-                    let _ = ready.send(Ok(()));
-                    w.write_all(&first).map_err(|e| e.to_string())?;
-                    while let Ok(block) = rx.recv() {
-                        match block {
-                            Some(v) => w.write_all(&v).map_err(|e| e.to_string())?,
-                            None => return w.flush().map_err(|e| e.to_string()),
-                        }
-                    }
-                    Ok(())
-                });
-                let result = job.process(|_| {
-                    tx.send(Some(vec![]))?;
-                    start.recv()??;
-                    Ok(Box::new(std::io::BufWriter::with_capacity(
-                        32768,
-                        BlockWriter(tx),
-                    )))
-                });
-                if let Err(e) = result {
-                    job.exception = Some(e);
-                }
-                pending.push(worker);
+        if let Err(e) = result {
+            // Picard leaves the stream open. Dropping a gzip encoder would add a trailer.
+            if let Some(mut writer) = output {
+                writer.abort();
             }
-            for (job, worker) in jobs.iter_mut().zip(pending) {
-                if let Err(e) = worker
-                    .join()
-                    .unwrap_or_else(|_| Err("writer thread failed".into()))
-                {
-                    job.exception = Some(e.into());
-                }
-            }
-        });
-    }
-}
-
-struct BlockWriter(std::sync::mpsc::SyncSender<Option<Vec<u8>>>);
-impl Write for BlockWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .send(Some(buf.to_vec()))
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0
-            .send(None)
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))
-    }
-}
-
-// Java closes the buffered writer only on a successful tile. Avoid publishing
-// the final partial buffer from Rust's automatic BufWriter drop on failure.
-struct TileWriter(Option<std::io::BufWriter<ruhtsjdk::htsjdk::samtools::util::IOUtilOutput>>);
-impl Drop for TileWriter {
-    fn drop(&mut self) {
-        if let Some(writer) = self.0.take() {
-            let _ = writer.into_parts();
+            self.fail(&*e);
         }
-    }
-}
-impl TileWriter {
-    fn open(path: &Path) -> NativeResult<Self> {
-        Ok(Self(Some(
-            IOUtil::openFileForBufferedWriting(path)
-                .map_err(|e| format!("{}: {}", e.className(), e.getMessage()))?,
-        )))
-    }
-}
-impl Write for TileWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.as_mut().unwrap().write(bytes)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        let writer = self.0.as_mut().unwrap();
-        writer.flush()?;
-        writer.get_mut().close()
-    }
-}
-
-pub(super) fn sheet<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    path: &JavaString,
-) -> Result<Vec<Metric>, Fault> {
-    // Preflight bounds this to the three-column, single-index TSV.
-    let data = read(clp.ch, Path::new(&path.to_string_lossy()))?;
-    let data = std::str::from_utf8(&data).map_err(|e| Fault::Internal(e.to_string()))?;
-    let mut rows = Vec::new();
-    for line in data.lines().skip(1) {
-        let fields: Vec<_> = line.split('\t').collect();
-        let [sequence, name, library] = fields.as_slice() else {
-            return Err(Fault::Internal("barcode sheet changed".into()));
-        };
-        if !sequence.bytes().all(|b| b == b'N') {
-            rows.push(Metric {
-                sequence: sequence.to_string(),
-                name: name.to_string(),
-                library: library.to_string(),
-                ..Metric::default()
-            });
+        if let Some(mut provider) = provider {
+            let _ = provider.close();
         }
-    }
-    Ok(rows)
-}
-
-impl<T: Transport> Program<T> for ExtractIlluminaBarcodes {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        let mut errors = Vec::new();
-        if let Value::File(path) = field(clp, CLASS, "BARCODE_FILE")? {
-            self.metrics = sheet(clp, &path)?;
-        } else if let Value::List(list) = field(clp, CLASS, "BARCODE")? {
-            for item in list {
-                let Value::Str(s) = item else {
-                    return Err(Fault::Internal("non-string barcode".into()));
-                };
-                let sequence = s.to_string_lossy();
-                if self.metrics.iter().any(|m| m.sequence == sequence) {
-                    errors.push(Some(JavaString::of(&format!(
-                        "Barcode {sequence} specified more than once."
-                    ))));
-                } else {
-                    self.metrics.push(Metric {
-                        sequence,
-                        ..Metric::default()
-                    });
-                }
-            }
-        }
-        Ok((!errors.is_empty()).then_some(errors))
-    }
-
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let metrics_file = JavaString::of(&file(clp, EXTRACT, "METRICS_FILE")?);
-        bytes::assert_file_is_writable(clp.ch, &metrics_file)?;
-        let out = match field(clp, CLASS, "OUTPUT_DIR")? {
-            Value::File(path) => path.to_string_lossy(),
-            Value::Null => file(clp, EXTRACT, "BASECALLS_DIR")?,
-            _ => return Err(Fault::Internal("invalid OUTPUT_DIR".into())),
-        };
-        bytes::assert_directory_is_writable(clp.ch, &JavaString::of(&out))?;
-        info(
-            clp.ch,
-            CLASS,
-            "Processing with 1 PerTileBarcodeExtractor(s).",
-        )?;
-        let matcher = Extractor::new(clp, &self.metrics)?;
-        let dual =
-            hts_fastq::text(clp, EXTRACT, "READ_STRUCTURE")?.as_deref() == Some("25T8B8B25T");
-        let len = if dual { 16 } else { 8 };
-        let unmatched = self.metrics.len();
-        self.metrics.push(Metric {
-            sequence: "N".repeat(len),
-            ..Metric::default()
-        });
-        let lane = Lane::new(&file(clp, EXTRACT, "BASECALLS_DIR")?)?;
-        let mut failed = false;
-        for &tile in &lane.tiles {
-            let name = runtime::format(clp.ch, "s_1_%04d_barcode.txt", &[Value::Int(tile as i32)])?;
-            let path = Path::new(&out).join(name.to_string_lossy());
-            info(
-                clp.ch,
-                CLASS,
-                &format!("Extracting barcodes for tile {tile}"),
-            )?;
-            let pf = lane.filter(clp.ch, tile)?;
-            let calls = lane.cycles(clp.ch, tile, 26..=25 + len, pf.len())?;
-            let mut writer = match IOUtil::openFileForBufferedWriting(&path) {
-                Ok(w) => w,
-                Err(_) => {
-                    let fault = bytes::failed_io_util_open(
-                        clp.ch,
-                        &JavaString::of(&path.to_string_lossy()),
-                        true,
-                    );
-                    let Fault::Thrown(token) = fault else {
-                        return Err(fault);
-                    };
-                    runtime::log(
-                        clp.ch,
-                        CLASS,
-                        runtime::Level::Error,
-                        Some(token.id),
-                        &[text(&format!("Error processing tile {tile}"))],
-                    )?;
-                    clp.ch.flush()?;
-                    runtime::token_release(clp.ch, token.id)?;
-                    failed = true;
-                    continue;
-                }
-            };
-            let io = |e: std::io::Error| Fault::Internal(format!("barcode writer: {e}"));
-            for (index, pass) in pf.into_iter().enumerate() {
-                let (bases, mut q) = calls.cluster(index);
-                for (b, qualities) in bases
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .zip(q.as_chunks_mut::<8>().0)
-                {
-                    crate::helpers::hts_illumina::eamss(b, qualities);
-                }
-                let hit = matcher.find(&self.metrics, &bases, &q);
-                self.metrics[hit.index.unwrap_or(unmatched)]
-                    .count(pass == 1, hit.index.map(|_| hit.distance));
-                let flag = if hit.index.is_some() { "Y" } else { "N" };
-                writer.write_all(&bases).map_err(io)?;
-                writeln!(
-                    writer,
-                    "\t{flag}\t{}\t{}\t{}",
-                    hit.label, hit.distance, hit.second
-                )
-                .map_err(io)?;
-            }
-            writer.flush().map_err(io)?;
-            writer.get_mut().close().map_err(io)?;
-        }
-        info(
-            clp.ch,
-            CLASS,
-            &format!("Processed {} tiles.", lane.tiles.len()),
-        )?;
-        if failed {
-            runtime::log(
-                clp.ch,
-                CLASS,
-                runtime::Level::Error,
-                None,
-                &[text(
-                    "Abandoning metrics calculation because one or more PerTileBarcodeExtractors failed.",
-                )],
-            )?;
-            return Ok(4);
-        }
-        barcode_metric::report(&self.metrics, dual).write(
-            clp,
-            &metrics_file,
-            "picard.illumina.BarcodeMetric",
-            barcode_metric::COLUMNS,
-            "",
-        )?;
-        Ok(0)
     }
 }
 
@@ -608,15 +487,21 @@ impl<T: Transport> Program<T> for ExtractIlluminaBarcodes {
 mod tests {
     use super::*;
 
+    /// The exception of a command that must have no cause.
+    fn failure(command: &mut ExtractIlluminaBarcodes) -> ThrowableRef {
+        let error = exceptions::of(&*command.doWork().unwrap_err());
+        assert!(error.getCause().is_none());
+        error
+    }
+
+    /// Observed with Picard, like the next two.
     #[test]
     fn metrics_check_precedes_output_and_lane_checks() {
         let mut command = ExtractIlluminaBarcodes::new();
         command.base.LANE = Some(vec![-1]);
         command.base.BASECALLS_DIR = Some(".".into());
-        let error = command.doWork().unwrap_err();
-        let exception = error.downcast_ref::<JavaException>().unwrap();
-        assert_eq!(exception.class, "java.lang.IllegalArgumentException");
-        assert!(error.source().is_none());
+        let error = failure(&mut command);
+        assert_eq!(error.class(), "java.lang.IllegalArgumentException");
         assert!(command.OUTPUT_DIR.is_none());
     }
 
@@ -624,9 +509,127 @@ mod tests {
     fn directory_as_metrics_preserves_sam_exception() {
         let mut command = ExtractIlluminaBarcodes::new();
         command.base.METRICS_FILE = Some(".".into());
-        let error = command.doWork().unwrap_err();
-        let exception = error.downcast_ref::<JavaException>().unwrap();
-        assert_eq!(exception.class, "htsjdk.samtools.SAMException");
-        assert!(error.source().is_none());
+        assert_eq!(
+            failure(&mut command).class(),
+            "htsjdk.samtools.SAMException"
+        );
+    }
+
+    #[test]
+    fn lanes_that_were_never_assigned_end_the_work_after_the_checks_of_the_outputs() {
+        let dir = std::env::temp_dir().join(format!("rupicard-no-lanes-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut command = ExtractIlluminaBarcodes::new();
+        command.base.BASECALLS_DIR = Some(dir.display().to_string());
+        command.base.METRICS_FILE = Some(dir.join("metrics").display().to_string());
+        command.base.READ_STRUCTURE = Some("4T4B".into());
+        assert_eq!(command.customCommandLineValidation().unwrap(), None);
+        let text = r#"java.lang.NullPointerException: Cannot invoke "java.util.List.iterator()" because "this.LANE" is null"#;
+        assert_eq!(failure(&mut command).toString().to_string_lossy(), text);
+        command.base.LANE = Some(Vec::new());
+        assert_eq!(command.doWork().unwrap(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn repeated_lane_counts_and_failed_gzip_output() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("barcode-gzip-{}", std::process::id()));
+        let lane = root.join("L001");
+        fs::create_dir_all(lane.join("C1.1")).unwrap();
+        fs::write(lane.join("C1.1/s_1_1101.bcl"), [1, 0, 0, 0, 40]).unwrap();
+        let filter = lane.join("s_1_1101.filter");
+        fs::write(&filter, [0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 1]).unwrap();
+        let mut command = ExtractIlluminaBarcodes::new();
+        command.base.BASECALLS_DIR = Some(root.display().to_string());
+        command.base.METRICS_FILE = Some(root.join("counts").display().to_string());
+        command.base.LANE = Some(vec![1, 1]);
+        command.base.READ_STRUCTURE = Some("1B".into());
+        command.BARCODE = vec!["A".into()];
+        command.base.COMPRESS_OUTPUTS = true;
+        assert_eq!(command.customCommandLineValidation().unwrap(), None);
+        assert_eq!(command.doWork().unwrap(), 0);
+        // One submission, then both extractors run for the second lane.
+        assert_eq!(locked(&command.base.barcodeToMetrics[0].1).READS, 3);
+        fs::write(&filter, [0, 0, 0]).unwrap();
+        assert_eq!(command.doWork().unwrap(), 4);
+        assert_eq!(
+            fs::read(command.getBarcodeFile(1, 1101)).unwrap(),
+            [31, 139, 8, 0, 0, 0, 0, 0, 0, 255]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_tile_keeps_a_partial_line_and_repeats_the_error() {
+        use std::fs;
+        const PROBE: &str = "BARCODE_FAILURE_PROBE";
+        if std::env::var_os(PROBE).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["failed_tile_keeps_a_partial_line", "--nocapture"])
+                .env(PROBE, "1")
+                .output()
+                .unwrap();
+            let log = String::from_utf8(child.stderr).unwrap();
+            assert!(child.status.success(), "{log}");
+            assert_eq!(
+                log.matches("Error processing tile 1101").count(),
+                3,
+                "{log}"
+            );
+            assert_eq!(log.matches("Didn't recognize PF Byte").count(), 3, "{log}");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("barcode-prefix-{}", std::process::id()));
+        let lane = root.join("L001");
+        fs::create_dir_all(lane.join("C1.1")).unwrap();
+        let count = 30_001u32.to_le_bytes();
+        let mut bcl = count.to_vec();
+        bcl.resize(30_005, 40);
+        fs::write(lane.join("C1.1/s_1_1101.bcl"), bcl).unwrap();
+        let mut filter = vec![0, 0, 0, 0, 3, 0, 0, 0];
+        filter.extend(count);
+        filter.resize(30_012, 1);
+        filter.push(2);
+        fs::write(lane.join("s_1_1101.filter"), filter).unwrap();
+        let mut command = ExtractIlluminaBarcodes::new();
+        command.base.BASECALLS_DIR = Some(root.display().to_string());
+        command.base.METRICS_FILE = Some(root.join("counts").display().to_string());
+        command.base.LANE = Some(vec![1, 1]);
+        command.base.READ_STRUCTURE = Some("1B".into());
+        command.BARCODE = vec!["A".into()];
+        command.base.COMPRESS_OUTPUTS = false;
+        assert_eq!(command.customCommandLineValidation().unwrap(), None);
+        assert_eq!(command.doWork().unwrap(), 4);
+        let output = fs::read(command.getBarcodeFile(1, 1101)).unwrap();
+        assert_eq!(output.len(), 253_952);
+        assert_eq!(output, &b"A\tY\tA\t0\t2\n".repeat(30_000)[..253_952]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn every_job_runs_once_and_a_panic_is_its_own_failure() {
+        for workers in [0, 1, 3, 100] {
+            let mut jobs: Vec<_> = (0..20).map(|i| (i, 0)).collect();
+            let results = for_each_tile(&mut jobs, workers, |(i, runs)| {
+                *runs += 1;
+                match *i {
+                    4 => panic!("tile {i}"),
+                    7 => Err(exceptions::without_message("java.io.IOException").into()),
+                    _ => Ok(()),
+                }
+            });
+            assert!(jobs.iter().all(|&(_, runs)| runs == 1));
+            for (i, result) in results.into_iter().enumerate() {
+                match i {
+                    4 => assert_eq!(
+                        result.unwrap_err().to_string(),
+                        "java.lang.RuntimeException: tile 4"
+                    ),
+                    7 => assert_eq!(result.unwrap_err().class(), "java.io.IOException"),
+                    _ => assert!(result.is_ok()),
+                }
+            }
+        }
     }
 }

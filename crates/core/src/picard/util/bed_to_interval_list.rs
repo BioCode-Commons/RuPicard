@@ -1,27 +1,22 @@
 //! Port of `picard/util/BedToIntervalList.java` (owner: T06).
 
 use crate::helpers::{
-    hts_fastq::flag,
-    hts_intervals::open_features,
-    hts_records::{file, paths},
+    exceptions, hts_intervals::Features, lifecycle::log, progress::progress_logger,
 };
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program, check_files};
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files_read_before};
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMFileHeader, SortOrder,
-        util::{Interval, IntervalList, Locatable},
+        util::{IOUtil, Interval, IntervalList, Locatable},
     },
     tribble::{
         NamedFeature,
         annotation::Strand,
         bed::{BEDCodec, BEDFeature},
-        readers::{LineIteratorImpl, SynchronousLineReader},
     },
     variant::utils::SAMSequenceDictionaryExtractor,
 };
-use rupicard_boundary::channel::{Fault, Transport};
 
-const CLASS: &str = "picard.util.BedToIntervalList";
 #[derive(Default)]
 pub struct BedToIntervalList;
 
@@ -49,19 +44,6 @@ fn validate(seq: &str, start: i32, end: i32, len: i32) -> Option<String> {
     }
 }
 
-impl<T: Transport> Program<T> for BedToIntervalList {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let sd = file(clp, CLASS, "SEQUENCE_DICTIONARY")?;
-        let (input, output) = paths(clp, CLASS)?;
-        let drop_missing = flag(clp, CLASS, "DROP_MISSING_CONTIGS")?;
-        let keep = flag(clp, CLASS, "KEEP_LENGTH_ZERO_INTERVALS")?;
-        let sort = flag(clp, CLASS, "SORT")?;
-        let unique = flag(clp, CLASS, "UNIQUE")?;
-        Self::doWork(&input, &output, &sd, sort, unique, drop_missing, keep)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
-    }
-}
 #[allow(non_snake_case)]
 impl BedToIntervalList {
     pub fn doWork(
@@ -74,35 +56,47 @@ impl BedToIntervalList {
         keep: bool,
     ) -> NativeResult<()> {
         if input == "/dev/stdin" {
-            return Err("BedToIntervalList does not support reading from standard input - a file must be provided.".into());
+            return Err(exceptions::error("java.lang.IllegalArgumentException", "BedToIntervalList does not support reading from standard input - a file must be provided.").into());
         }
-        check_files(&[input, sd], Some(output))?;
+        check_files_read_before(&[input, sd], output)?;
         let dict = SAMSequenceDictionaryExtractor::extractDictionary(sd)?
             .ok_or("Missing sequence dictionary")?;
         let mut header = SAMFileHeader::withSequenceDictionary(dict);
         header.setSortOrder(SortOrder::coordinate);
         let mut list = IntervalList::new(header);
-        let codec = BEDCodec::new();
-        let lines = LineIteratorImpl::new(SynchronousLineReader::new(open_features(input)?));
-        let mut rows = lines.filter_map(|l| l.and_then(|l| codec.decode(&l)).transpose());
-        // Tribble advances the iterator before returning its current row.
-        let mut pending = rows.next().transpose()?;
-        while let Some(row) = pending {
-            pending = rows.next().transpose()?;
+        let input = IOUtil::absolutePath(input)?;
+        let input = input.to_str().ok_or("Invalid input name")?;
+        let (_, rows) = Features::open(input, BEDCodec::new())?;
+        let log = log("BedToIntervalList");
+        let mut progress = progress_logger("BedToIntervalList", 1_000_000, "Processed", "records");
+        let (mut missing, mut bases, mut zero) = (0i32, 0i32, 0i32);
+        for row in rows {
+            let row = row?;
             let seq = row.getContig().ok_or("Missing BED contig")?;
             let (start, end) = (row.getStart(), row.getEnd());
             let Some(record) = list.getHeader().getSequenceDictionary().getSequence(seq) else {
                 if drop_missing {
+                    log.infoLazy(|| {
+                        format!("Dropping interval with missing contig: {seq}:{start}-{end}")
+                    });
+                    missing = missing.wrapping_add(1);
+                    bases = bases.wrapping_add(end.wrapping_sub(start));
                     continue;
                 }
-                return Err(
-                    format!("Sequence '{seq}' was not found in the sequence dictionary").into(),
-                );
+                return Err(exceptions::picard_error(format!(
+                    "Sequence '{seq}' was not found in the sequence dictionary"
+                ))
+                .into());
             };
             if let Some(reason) = validate(seq, start, end, record.getSequenceLength()) {
-                return Err(reason.into());
+                return Err(exceptions::picard_error(reason).into());
             }
-            if keep || start != end.wrapping_add(1) {
+            let empty = start == end.wrapping_add(1);
+            if empty && !keep {
+                log.infoLazy(|| {
+                    format!("Skipping writing length zero interval at {seq}:{start}-{end}.")
+                });
+            } else {
                 list.add(Interval::withStrandAndName(
                     seq,
                     start,
@@ -111,6 +105,32 @@ impl BedToIntervalList {
                     row.getName().filter(|name| !name.is_empty()),
                 ))?;
             }
+            if empty {
+                zero = zero.wrapping_add(1);
+            }
+            progress.recordPosition(Some(seq), start);
+        }
+        if drop_missing {
+            if bases == 0 {
+                log.info(["There were no missing regions."]);
+            } else {
+                log.warnLazy(|| {
+                    format!("There were {missing} missing regions with a total of {bases} bases")
+                });
+            }
+        }
+        if !keep {
+            if zero == 0 {
+                log.info(["No input regions had length zero, so none were skipped."]);
+            } else {
+                log.infoLazy(|| format!("Skipped writing a total of {zero} entries with length zero in the input file."));
+            }
+        } else if zero > 0 {
+            log.warnLazy(|| {
+                format!(
+                    "Input file had {zero} entries with length zero. Run with the KEEP_LENGTH_ZERO_INTERVALS flag set to false to remove these."
+                )
+            });
         }
         if sort {
             list = list.sorted()?;
@@ -118,7 +138,14 @@ impl BedToIntervalList {
         if unique {
             list = list.uniqued()?;
         }
-        list.write(output)?;
+        list.writeBulk(output)?;
+        log.infoLazy(|| {
+            format!(
+                "Wrote {} intervals spanning a total of {} bases",
+                list.size(),
+                list.getBaseCount()
+            )
+        });
         Ok(())
     }
 }

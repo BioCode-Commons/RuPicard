@@ -1,15 +1,15 @@
 //! Per-read quality yield and the mergeable Picard metrics row.
-use super::single_pass_sam_program::SinglePassCollector;
-use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProjection};
-use crate::picard::analysis::single_pass_sam_program::MetricsRead;
-use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
+use super::single_pass_sam_program::{SinglePassCollector, assert_writable, write_metrics_file};
+use crate::helpers::exceptions;
+use crate::helpers::exceptions::picard_error;
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files_read_before};
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SAMRecord,
     metrics::{MetricBase, MetricField, MetricsFile, StringHeader},
     reference::ReferenceSequence,
-    util::{DateParser, FormatValue},
+    util::FormatValue,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 const BEAN: &str = "picard.analysis.CollectQualityYieldMetrics$QualityYieldMetrics";
 const COLUMNS: [&str; 11] = [
@@ -26,19 +26,11 @@ const COLUMNS: [&str; 11] = [
     "PF_Q20_EQUIVALENT_YIELD",
 ];
 
-/// Picard records the launch time, not the end of the collection. Sphere uses UTC.
+/// The headers of a metrics file: the command line and the time of the launch.
 pub fn metrics_file(command: &str, started: SystemTime) -> NativeResult<MetricsFile<i32>> {
-    let seconds = started.duration_since(UNIX_EPOCH)?.as_secs();
-    let iso = DateParser::getIsoDate((seconds * 1000) as i64);
-    let day = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(seconds / 86400 % 7) as usize];
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ][iso[5..7].parse::<usize>()? - 1];
     let date = format!(
-        "Started on: {day} {month} {} {} UTC {}",
-        &iso[8..10],
-        &iso[11..19],
-        &iso[..4]
+        "Started on: {}",
+        rupicard_jdk::java::util::date::to_string(started)
     );
     let mut file = MetricsFile::new();
     file.addHeader(StringHeader::withValue(command)?);
@@ -83,7 +75,11 @@ impl QualityYieldMetrics {
     }
     pub(crate) fn from_row(bean: &MetricBase) -> NativeResult<Self> {
         if bean.getClassName() != BEAN {
-            return Err("Only objects of the same type can be merged".into());
+            return Err(exceptions::error(
+                "picard.PicardException",
+                "Only objects of the same type can be merged",
+            )
+            .into());
         }
         let mut metrics = Self::new();
         for field in bean.fields() {
@@ -139,10 +135,6 @@ impl QualityYieldMetricsCollector {
         record: &SAMRecord,
         _reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
-        self.accept_cached(&MetricsRead::new(record))
-    }
-    fn accept_cached(&mut self, read: &MetricsRead<'_>) -> NativeResult<()> {
-        let record = read.record;
         if (!self.secondary && record.isSecondaryAlignment())
             || (!self.supplementary && record.getSupplementaryAlignmentFlag())
         {
@@ -150,35 +142,21 @@ impl QualityYieldMetricsCollector {
         }
         let length = i64::from(record.getReadLength());
         let passes = !record.getReadFailsVendorQualityCheckFlag();
-        let tags = read.tags();
-        let oq = if self.metrics.original && tags.is_none() {
+        let oq = if self.metrics.original {
             record.getOriginalBaseQualities()?
         } else {
             None
         };
-        let quals = oq
-            .as_deref()
-            .or_else(|| tags.and_then(|t| t.qualities))
-            .or_else(|| record.getBaseQualities())
-            .unwrap_or_default();
-        self.accumulate(length, passes, quals);
-        Ok(())
-    }
-    fn accumulate(&mut self, length: i64, passes: bool, quals: &[u8]) {
+        let quals = match &oq {
+            Some(original) => original,
+            None => record.tryGetBaseQualities()?.unwrap_or_default(),
+        };
         let (mut q20, mut q30, mut sum) = (0i64, 0i64, 0i64);
-        // Even all -128 or all 127 scores fit in an i16 over 255
-        // positions. Both threshold counters fit in a u8 over this span.
-        for chunk in quals.chunks(255) {
-            let (mut high20, mut high30, mut total) = (0_u8, 0_u8, 0_i16);
-            for &b in chunk {
-                let q = b as i8;
-                total += i16::from(q);
-                high20 += u8::from(q >= 20);
-                high30 += u8::from(q >= 30);
-            }
-            sum += i64::from(total);
-            q20 += i64::from(high20);
-            q30 += i64::from(high30);
+        for &b in quals {
+            let q = b as i8;
+            sum += i64::from(q);
+            q20 += i64::from(q >= 20);
+            q30 += i64::from(q >= 30);
         }
         // SEQ determines read length even if QUAL is missing or OQ has a different length.
         let values = &mut self.metrics.values;
@@ -188,6 +166,7 @@ impl QualityYieldMetricsCollector {
                 values[i + 1] = values[i + 1].wrapping_add(delta);
             }
         }
+        Ok(())
     }
     pub fn finish(&mut self) {
         self.metrics.values[9] /= 20;
@@ -200,7 +179,7 @@ impl QualityYieldMetricsCollector {
 }
 
 pub struct CollectQualityYieldMetrics<'a> {
-    pub output: &'a str,
+    pub output: Option<&'a str>,
     pub headers: MetricsFile<i32>,
     pub original: bool,
     pub secondary: bool,
@@ -208,28 +187,46 @@ pub struct CollectQualityYieldMetrics<'a> {
     pub flow: bool,
     pub collector: Option<QualityYieldMetricsCollector>,
 }
-impl PackedCollector for CollectQualityYieldMetrics<'_> {
-    fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()> {
-        self.collector
-            .as_mut()
-            .ok_or("Collector not initialized")?
-            .accumulate(read.qualities.len() as i64, true, read.qualities);
+use super::single_pass_sam_program::{BatchProgram, Counts, Plan, Totals};
+impl BatchProgram for CollectQualityYieldMetrics<'_> {
+    // Equivalence: EQP-METRIC-BATCHES
+    fn plan(&mut self, _reference: Option<&std::sync::Arc<ReferenceSequence>>) -> Option<Plan> {
+        let local =
+            QualityYieldMetricsCollector::new(self.original, self.secondary, self.supplementary);
+        Some(Plan::new(
+            move || Ok(local),
+            |c, r| c.acceptRecord(r, None),
+            |c| Totals::Yield(c.metrics.values),
+        ))
+    }
+    // Equivalence: EQP-METRIC-BATCHES
+    fn merge(&mut self, counts: Counts) -> NativeResult<()> {
+        let Totals::Yield(values) = counts.0 else {
+            unreachable!("plan and owner agree")
+        };
+        let metrics = &mut self.collector.as_mut().expect("set up").metrics;
+        for (v, delta) in metrics.values.iter_mut().zip(values) {
+            *v = v.wrapping_add(delta);
+        }
         Ok(())
     }
 }
 #[allow(non_snake_case)]
 impl SinglePassCollector for CollectQualityYieldMetrics<'_> {
-    fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
-        Some(QualityProjection { collector: self })
+    fn batch_program(&mut self) -> Option<&mut dyn BatchProgram> {
+        Some(self)
     }
     fn usesNoRefReads(&self) -> bool {
         true
     }
     fn setup(&mut self, _header: &SAMFileHeader, input: &str) -> NativeResult<()> {
         if self.flow {
-            return Err("FLOW_MODE is obsolete. Flow support now provided by CollectQualityYieldMetricsFlow".into());
+            return Err(picard_error("FLOW_MODE is obsolete. Flow support now provided by CollectQualityYieldMetricsFlow").into());
         }
-        check_files(&[input], Some(self.output))?;
+        assert_writable(self.output)?;
+        if let Some(output) = self.output {
+            check_files_read_before(&[input], output)?;
+        }
         self.collector = Some(QualityYieldMetricsCollector::new(
             self.original,
             self.secondary,
@@ -242,53 +239,23 @@ impl SinglePassCollector for CollectQualityYieldMetrics<'_> {
         record: &SAMRecord,
         reference: Option<&ReferenceSequence>,
     ) -> NativeResult<()> {
-        self.accept_cached(&MetricsRead::new(record), reference)
-    }
-    fn accept_cached(
-        &mut self,
-        read: &MetricsRead<'_>,
-        _reference: Option<&ReferenceSequence>,
-    ) -> NativeResult<()> {
         self.collector
             .as_mut()
             .ok_or("Collector not initialized")?
-            .accept_cached(read)
+            .acceptRecord(record, reference)
     }
     fn finish(&mut self) -> NativeResult<()> {
         let collector = self.collector.as_mut().ok_or("Collector not initialized")?;
         collector.finish();
         collector.addMetricsToFile(&mut self.headers);
-        Ok(self.headers.writeFile(self.output)?)
+        write_metrics_file(&self.headers, self.output)?;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn signed_quality_sums_across_byte_counter_boundaries() {
-        for len in [0, 1, 254, 255, 256, 509, 510, 511, 1024] {
-            for score in [0_u8, 19, 20, 29, 30, 127, 128, 255] {
-                let mut record = SAMRecord::new(None);
-                record.setReadBases(vec![b'A'; len]);
-                record.setBaseQualities(vec![score; len]);
-                let mut collector = QualityYieldMetricsCollector::new(false, false, false);
-                collector.acceptRecord(&record, None).unwrap();
-                let n = len as i64;
-                let signed = score as i8;
-                assert_eq!(
-                    collector.metrics.values[5],
-                    if signed >= 20 { n } else { 0 }
-                );
-                assert_eq!(
-                    collector.metrics.values[7],
-                    if signed >= 30 { n } else { 0 }
-                );
-                assert_eq!(collector.metrics.values[9], n * i64::from(signed));
-            }
-        }
-    }
-
     #[test]
     fn merge_recomputes_mean_and_sums_finished_yields() {
         let mut a = QualityYieldMetricsCollector::new(false, false, false);
@@ -315,5 +282,29 @@ mod tests {
         b.values[0] = 1;
         a.merge(&b).unwrap();
         assert_eq!(a.values[0], i64::MIN);
+    }
+
+    #[test]
+    fn signed_quality_sums_across_byte_counter_boundaries() {
+        for len in [0, 1, 254, 255, 256, 509, 510, 511, 1024] {
+            for score in [0_u8, 19, 20, 29, 30, 127, 128, 255] {
+                let mut record = SAMRecord::new(None);
+                record.setReadBases(vec![b'A'; len]);
+                record.setBaseQualities(vec![score; len]);
+                let mut collector = QualityYieldMetricsCollector::new(false, false, false);
+                collector.acceptRecord(&record, None).unwrap();
+                let n = len as i64;
+                let signed = score as i8;
+                assert_eq!(
+                    collector.metrics.values[5],
+                    if signed >= 20 { n } else { 0 }
+                );
+                assert_eq!(
+                    collector.metrics.values[7],
+                    if signed >= 30 { n } else { 0 }
+                );
+                assert_eq!(collector.metrics.values[9], n * i64::from(signed));
+            }
+        }
     }
 }

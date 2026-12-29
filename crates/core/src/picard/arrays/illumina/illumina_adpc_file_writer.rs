@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 
 use super::illumina_genotype::IlluminaGenotype;
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use std::{
     borrow::Borrow,
@@ -30,7 +31,7 @@ impl IlluminaAdpcFileWriter {
     fn stream(&mut self) -> NativeResult<&mut BufWriter<File>> {
         self.output
             .as_mut()
-            .ok_or_else(|| "java.io.IOException: Stream Closed".into())
+            .ok_or_else(|| exceptions::error("java.io.IOException", "Stream Closed").into())
     }
 
     fn writeHeaderData(&mut self) -> NativeResult<()> {
@@ -94,8 +95,9 @@ impl Record {
         // intensity still leaves the first two bytes in the output stream.
         for value in [self.aIntensity, self.bIntensity] {
             let raw = u16::try_from(value).map_err(|_| {
-                format!(
-                    "picard.PicardException: Value {value} is out of range for a unsigned short"
+                exceptions::error(
+                    "picard.PicardException",
+                    format!("Value {value} is out of range for a unsigned short"),
                 )
             })?;
             output.write_all(&raw.to_le_bytes())?;
@@ -113,7 +115,12 @@ impl Record {
             };
             output.write_all(&bits.to_le_bytes())?;
         }
-        let genotype=self.genotype.ok_or("java.lang.NullPointerException: Cannot read field \"value\" because \"this.genotype\" is null")?;
+        let genotype = self.genotype.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot read field \"value\" because \"this.genotype\" is null",
+            )
+        })?;
         output.write_all(&genotype.value().to_le_bytes())?;
         Ok(())
     }

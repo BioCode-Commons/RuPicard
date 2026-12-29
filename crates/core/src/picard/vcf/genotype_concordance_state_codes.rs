@@ -19,21 +19,6 @@ pub enum GenotypeConcordanceStateCodes {
 }
 
 impl GenotypeConcordanceStateCodes {
-    pub const ALL: [Self; 12] = [
-        Self::MISSING_CODE,
-        Self::HOM_REF_CODE,
-        Self::HET_REF_VAR1_CODE,
-        Self::HET_VAR1_VAR2_CODE,
-        Self::HOM_VAR1_CODE,
-        Self::NO_CALL_CODE,
-        Self::LOW_GQ_CODE,
-        Self::LOW_DP_CODE,
-        Self::VC_FILTERED_CODE,
-        Self::GT_FILTERED_CODE,
-        Self::IS_MIXED_CODE,
-        Self::INCOMPARABLE_CODE,
-    ];
-
     pub const fn ordinal(self) -> i32 {
         self as i32
     }

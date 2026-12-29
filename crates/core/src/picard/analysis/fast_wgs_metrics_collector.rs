@@ -26,11 +26,11 @@
 
 use super::{
     abstract_wgs_metrics_collector::{
-        AbstractWgsMetricsCollector, WgsIntervals, WgsPolicy, bounds, bump, error, impl_collector,
-        null,
+        AbstractWgsMetricsCollector, WgsIntervals, WgsPolicy, bump, impl_collector,
     },
     counter_manager::{Counter, CounterManager},
 };
+use crate::helpers::exceptions::{bounds, check_hash_code, null, record_error};
 use ruhtsjdk::htsjdk::samtools::{
     reference::ReferenceSequence,
     util::{AbstractLocusInfo, EdgingRecordAndOffset, EdgingRecordType, SequenceUtil},
@@ -48,6 +48,7 @@ pub struct FastWgsMetricsCollector {
     pileupSize: Counter,
     unfilteredDepthSize: Counter,
     readsNames: HashMap<Option<String>, Vec<Edge>>,
+    batches: Option<Box<crate::helpers::wgs_threads::EdgeBatches>>,
 }
 
 /// Cloning an edge and taking its matching end event preserve the block.
@@ -78,8 +79,23 @@ impl FastWgsMetricsCollector {
             pileupSize,
             unfilteredDepthSize,
             readsNames: HashMap::new(),
+            batches: None,
         })
     }
+    pub(super) fn start_batches(&mut self) {
+        self.batches = Some(Box::new(crate::helpers::wgs_threads::EdgeBatches::new(
+            &self.base,
+            self.pileupSize.clone(),
+            self.unfilteredDepthSize.clone(),
+        )));
+    }
+
+    fn finish_batches(&mut self) {
+        if let Some(batches) = &mut self.batches {
+            batches.finish(&mut self.base);
+        }
+    }
+
     pub fn addInfo(
         &mut self,
         info: Option<&Locus>,
@@ -87,11 +103,39 @@ impl FastWgsMetricsCollector {
         referenceBaseN: bool,
     ) -> JResult<()> {
         let info=info.ok_or_else(||null("Cannot invoke \"htsjdk.samtools.util.AbstractLocusInfo.getSequenceIndex()\" because \"info\" is null"))?;
+        if self.previousSequenceIndex != info.getSequenceIndex() {
+            self.finish_batches();
+        }
         self.prepareCollector(info)?;
+        if let Some(batches) = &mut self.batches
+            && !batches.begin_locus(&mut self.base, info.getPosition())
+        {
+            self.finish_batches();
+            self.batches = None;
+        }
         for record in info.getRecordAndOffsets() {
-            let name = record.getReadName().map(str::to_owned);
+            let name = record
+                .getReadName()
+                .map_err(record_error)?
+                .map(str::to_owned);
             if record.getType() == EdgingRecordType::BEGIN {
                 let set = self.readsNames.entry(name).or_default();
+                if let Some(batches) = &mut self.batches {
+                    if batches
+                        .begin_read(record, r, |at, min| {
+                            Some(set.len() > Self::excludeByQuality(set, at, min).ok()?)
+                        })
+                        .is_some()
+                    {
+                        // Decoding a malformed tag may fail only on its first
+                        // access. Propagate that failure without retrying.
+                        check_hash_code(record.getRecord())?;
+                        set.push(record.clone());
+                        continue;
+                    }
+                    batches.finish(&mut self.base);
+                    self.batches = None;
+                }
                 Self::processRecord(
                     &mut self.base,
                     &self.unfilteredDepthSize,
@@ -105,7 +149,9 @@ impl FastWgsMetricsCollector {
                 self.removeRecordFromMap(record, name);
             }
         }
-        if !referenceBaseN {
+        if let Some(batches) = &mut self.batches {
+            batches.end_locus(!referenceBaseN);
+        } else if !referenceBaseN {
             let size = self.pileupSize.get(info.getPosition())?;
             let depth = size.min(self.base.coverageCap);
             if depth < size {
@@ -132,8 +178,8 @@ impl FastWgsMetricsCollector {
         set: &mut Vec<Edge>,
     ) -> JResult<()> {
         let mut processedLoci = base.counter;
-        let qualities = record.getBaseQualities();
-        let bases = record.getRecord().getReadBases();
+        let qualities = record.getBaseQualities().map_err(record_error)?;
+        let bases = record.getRecord().tryGetReadBases().map_err(record_error)?;
         for i in 0..record.getLength() {
             let index = i.wrapping_add(record.getRefPos());
             if base.isReferenceBaseN(index, r)? {
@@ -175,6 +221,8 @@ impl FastWgsMetricsCollector {
                 break;
             }
         }
+        // Picard adds the record to a HashSet.
+        check_hash_code(record.getRecord())?;
         if !set.iter().any(|x| same_begin(x, record)) {
             set.push(record.clone())
         }
@@ -201,16 +249,7 @@ impl FastWgsMetricsCollector {
         let mut bsq = 0;
         for record in set {
             if position.wrapping_sub(record.getRefPos()) >= record.getLength()
-                || i32::from(record.getBaseQualityAt(position).map_err(|m| {
-                    error(
-                        if m.starts_with("Cannot ") {
-                            "java.lang.NullPointerException"
-                        } else {
-                            "java.lang.IllegalArgumentException"
-                        },
-                        m,
-                    )
-                })?) < min
+                || i32::from(record.getBaseQualityAt(position).map_err(record_error)?) < min
             {
                 bsq += 1;
             }
@@ -219,3 +258,112 @@ impl FastWgsMetricsCollector {
     }
 }
 impl_collector!(FastWgsMetricsCollector, Locus);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruhtsjdk::htsjdk::samtools::{BAMRecordCodec, SAMFileHeader, SAMSequenceRecord};
+
+    #[test]
+    fn a_batch_leaves_every_error_to_the_direct_path() {
+        crate::helpers::wgs_threads::tests::a_guard_leaves_every_error(|record| {
+            let policy = Some(WgsPolicy::default());
+            let mut c = FastWgsMetricsCollector::new(policy, 500, None).unwrap();
+            c.start_batches();
+            let FastWgsMetricsCollector { base, batches, .. } = &mut c;
+            let batches = batches.as_mut().unwrap();
+            assert!(batches.begin_locus(base, 1));
+            let reference = ReferenceSequence::new("c", 0, b"A".repeat(500));
+            let Ok(edge) = Edge::createBeginRecord(record.clone(), 0, 2, 1) else {
+                return record;
+            };
+            batches.begin_read(&edge, Some(&reference), |_, _| Some(false));
+            record
+        });
+    }
+
+    /// Observed with Picard and VALIDATION_STRINGENCY=SILENT.
+    #[test]
+    fn a_damaged_record_fails_like_its_getters() {
+        let mut header = SAMFileHeader::new();
+        let sequence = SAMSequenceRecord::new("c", 2).unwrap();
+        header.addSequence(sequence.clone()).unwrap();
+        let header = std::sync::Arc::new(header);
+        let array = "java.lang.ArrayIndexOutOfBoundsException";
+        for (name, length, class, message) in [
+            (
+                2,
+                4,
+                array,
+                "arraycopy: last source index 12 out of bounds for byte[9]",
+            ),
+            (
+                200,
+                2,
+                "java.lang.StringIndexOutOfBoundsException",
+                "offset 0, count 199, length 9",
+            ),
+        ] {
+            // Name, 2M, two bases and qualities.
+            let mut data = b"r\0".to_vec();
+            data.extend_from_slice(&32_i32.to_le_bytes());
+            data.extend_from_slice(&[0x11, 30, 30]);
+            let mut frame = (32 + data.len() as i32).to_le_bytes().to_vec();
+            for field in [0_i32, 0, (60 << 8) | name, 1, length, -1, -1, 0] {
+                frame.extend_from_slice(&field.to_le_bytes());
+            }
+            frame.extend_from_slice(&data);
+            for threads in [false, true] {
+                let record = BAMRecordCodec::decode_spill(&mut frame.as_slice(), &header);
+                let record = record.unwrap().unwrap();
+                let mut locus = Locus::new(sequence.clone(), 1);
+                locus.add(Edge::createBeginRecord(record, 0, 2, 1).unwrap());
+                let reference = ReferenceSequence::new("c", 0, b"AA".to_vec());
+                let mut c =
+                    FastWgsMetricsCollector::new(Some(WgsPolicy::default()), 2, None).unwrap();
+                if threads {
+                    c.start_batches();
+                }
+                let failure = c.addInfo(Some(&locus), Some(&reference), false);
+                let failure = failure.unwrap_err();
+                assert_eq!(failure.class, class);
+                assert_eq!(failure.message, Some(message.into()));
+            }
+        }
+    }
+
+    #[test]
+    fn begin_propagates_first_tag_failure() {
+        let mut header = SAMFileHeader::new();
+        let sequence = SAMSequenceRecord::new("c", 2).unwrap();
+        header.addSequence(sequence.clone()).unwrap();
+        // Name, 2M, two bases and qualities, then an unterminated Z tag.
+        let mut data = b"r\0".to_vec();
+        data.extend_from_slice(&32_i32.to_le_bytes());
+        data.extend_from_slice(&[0x11, 30, 30]);
+        data.extend_from_slice(b"ZZZx");
+        // Read a BAM frame lazily so the first tag access happens in addInfo.
+        let mut frame = (32 + data.len() as i32).to_le_bytes().to_vec();
+        for field in [0_i32, 0, (60 << 8) | 2, 1, 2, -1, -1, 0] {
+            frame.extend_from_slice(&field.to_le_bytes());
+        }
+        frame.extend_from_slice(&data);
+        let record =
+            BAMRecordCodec::decode_spill(&mut frame.as_slice(), &std::sync::Arc::new(header))
+                .unwrap()
+                .unwrap();
+        let mut locus = Locus::new(sequence, 1);
+        locus.add(Edge::createBeginRecord(record, 0, 2, 1).unwrap());
+        let reference = ReferenceSequence::new("c", 0, b"AA".to_vec());
+        let mut c = FastWgsMetricsCollector::new(Some(WgsPolicy::default()), 2, None).unwrap();
+        c.start_batches();
+        let failure = c
+            .addInfo(Some(&locus), Some(&reference), false)
+            .unwrap_err();
+        assert_eq!(failure.class, "htsjdk.samtools.SAMFormatException");
+        assert_eq!(
+            failure.message,
+            Some("Null-terminated string tag value is not null terminated.".into())
+        );
+    }
+}

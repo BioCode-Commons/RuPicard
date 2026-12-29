@@ -3,29 +3,14 @@
 #![allow(non_snake_case)]
 
 use super::vcf_file_segment_generator::SubSegment;
+use crate::helpers::paths::absolute_path;
 use crate::picard::cmdline::command_line_program::NativeResult;
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use ruhtsjdk::htsjdk::samtools::{SAMSequenceRecord, util::Interval};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // java.io.File folds duplicate separators but leaves "." and ".." intact.
-pub(super) fn file_path(input: &Path) -> PathBuf {
-    let Some(raw) = input.to_str() else {
-        return input.to_owned();
-    };
-    if !raw.contains("//") && !raw.ends_with('/') {
-        return input.to_owned();
-    }
-    let mut path = PathBuf::new();
-    if input.is_absolute() {
-        path.push("/");
-    }
-    for part in raw.split('/').filter(|s| !s.is_empty()) {
-        path.push(part);
-    }
-    path
-}
-
 #[derive(Clone, Debug)]
 pub enum VcfFileSegment {
     Whole(Arc<SequenceSizedChunk>),
@@ -95,18 +80,12 @@ impl SequenceSizedChunk {
     pub fn new(sequence: SAMSequenceRecord, vcf: impl AsRef<Path>) -> Self {
         Self {
             sequence,
-            vcf: file_path(vcf.as_ref()),
+            vcf: IOUtil::filePath(vcf.as_ref()),
         }
     }
 
     pub fn toString(&self) -> NativeResult<String> {
-        let path = if self.vcf.as_os_str().is_empty() {
-            std::env::current_dir()?
-        } else if self.vcf.is_absolute() {
-            self.vcf.clone()
-        } else {
-            std::env::current_dir()?.join(&self.vcf)
-        };
+        let path = absolute_path(&self.vcf);
         let name = path.display();
         Ok(format!(
             "{}::{}:1-{}",

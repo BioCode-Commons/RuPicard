@@ -1,6 +1,7 @@
 //! Port of `picard/illumina/parser/fakers/FileFaker.java` (owner: T33A).
 
 use super::super::{readers::m_map_backed_iterator_factory::ByteBuffer, tile_index::TileIndex};
+use crate::helpers::exceptions::{self, null};
 use ruhtsjdk::htsjdk::samtools::util::BlockCompressedOutputStream;
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use rupicard_zlib::gzip::GzipWriter;
@@ -15,13 +16,6 @@ use std::{
 pub struct FakerState {
     pub size: i32,
     pub tiles: Option<Vec<Option<i32>>>,
-}
-
-pub(super) fn null(message: &'static str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
 }
 
 pub(super) fn expected_tiles() -> JavaException {
@@ -42,18 +36,15 @@ pub(super) fn index_tiles(state: &mut FakerState, index: Option<&TileIndex>) -> 
 
 pub fn allocate(size: i32) -> JResult<ByteBuffer> {
     if size < 0 {
-        return Err(JavaException {
-            class: "java.lang.IllegalArgumentException",
-            message: Some(format!("capacity < 0: ({size} < 0)").into()),
-        });
+        return Err(exceptions::error(
+            "java.lang.IllegalArgumentException",
+            format!("capacity < 0: ({size} < 0)"),
+        ));
     }
     let mut array = Vec::new();
     array
         .try_reserve_exact(size as usize)
-        .map_err(|_| JavaException {
-            class: "java.lang.OutOfMemoryError",
-            message: Some("Java heap space".into()),
-        })?;
+        .map_err(|_| exceptions::error("java.lang.OutOfMemoryError", "Java heap space"))?;
     array.resize(size as usize, 0);
     Ok(ByteBuffer::little_endian(array))
 }
@@ -70,10 +61,9 @@ pub(super) fn put_bytes(buffer: Option<&mut ByteBuffer>, data: &[u8]) -> JResult
         null(r#"Cannot invoke "java.nio.ByteBuffer.put(byte[])" because "buffer" is null"#)
     })?;
     if (buffer.remaining() as usize) < data.len() {
-        return Err(JavaException {
-            class: "java.nio.BufferOverflowException",
-            message: None,
-        });
+        return Err(exceptions::without_message(
+            "java.nio.BufferOverflowException",
+        ));
     }
     let offset = buffer.position() as usize;
     let end = offset + data.len();
@@ -81,29 +71,17 @@ pub(super) fn put_bytes(buffer: Option<&mut ByteBuffer>, data: &[u8]) -> JResult
     buffer.set_position(end as i32)
 }
 
-fn reason(e: &io::Error) -> String {
-    let text = e.to_string();
-    text.split(" (os error ")
-        .next()
-        .unwrap_or(&text)
-        .to_string()
-}
-
 pub(super) fn io_fault(e: io::Error) -> JavaException {
-    JavaException {
-        class: "java.io.IOException",
-        message: Some(reason(&e).into()),
-    }
+    exceptions::error("java.io.IOException", exceptions::reason(&e))
 }
 
 pub(super) fn create(path: Option<&Path>) -> JResult<File> {
-    let path = path.ok_or(JavaException {
-        class: "java.lang.NullPointerException",
-        message: None,
-    })?;
-    File::create(path).map_err(|e| JavaException {
-        class: "java.io.FileNotFoundException",
-        message: Some(format!("{} ({})", path.display(), reason(&e)).into()),
+    let path = path.ok_or_else(|| exceptions::without_message("java.lang.NullPointerException"))?;
+    File::create(path).map_err(|e| {
+        exceptions::error(
+            "java.io.FileNotFoundException",
+            format!("{} ({})", path.display(), exceptions::reason(&e)),
+        )
     })
 }
 
@@ -132,9 +110,11 @@ impl Output {
             let stream = GzipWriter::new(create(Some(path))?, -1).map_err(io_fault)?;
             Ok(Self::Gzip(Box::new(stream)))
         } else if filename.ends_with(b".bgzf") {
-            let stream = BlockCompressedOutputStream::create(path).map_err(|_| JavaException {
-                class: "htsjdk.samtools.util.RuntimeIOException",
-                message: Some(format!("Error opening: {}", path.display()).into()),
+            let stream = BlockCompressedOutputStream::create(path).map_err(|_| {
+                exceptions::error(
+                    "htsjdk.samtools.util.RuntimeIOException",
+                    format!("Error opening: {}", path.display()),
+                )
             })?;
             Ok(Self::Bgzf(Box::new(stream)))
         } else {
@@ -219,15 +199,14 @@ pub trait FileFaker {
         // Closing the channel also closes its stream. FileFaker closes
         // the stream again. HTSJDK 5.0.0 attempts another terminator on
         // the closed channel, throwing RuntimeIOException after the first
-        // close has made the entire file readable. RuHTSJDK 8ff85f6 treats
+        // close has made the entire file readable. RuHTSJDK treats
         // close as idempotent. The dedicated multi-tile path closes once.
         let block_compressed = matches!(output, Output::Bgzf(_));
         output.close()?;
         if block_compressed {
-            return Err(JavaException {
-                class: "htsjdk.samtools.util.RuntimeIOException",
-                message: None,
-            });
+            return Err(exceptions::without_message(
+                "htsjdk.samtools.util.RuntimeIOException",
+            ));
         }
         Ok(())
     }

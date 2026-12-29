@@ -25,6 +25,7 @@
 //! Port of picard/util/ClippingUtility.java (owner: U-ADAPTER).
 
 use super::{adapter_pair::AdapterPair, illumina_util::IlluminaAdapterId};
+use crate::helpers::exceptions::{self, null};
 use ruhtsjdk::htsjdk::samtools::{
     ReservedTagConstants, SAMRecord, SAMTagValue,
     util::{SequenceUtil, Tuple},
@@ -67,12 +68,89 @@ impl AdapterRef {
 pub type ReadRef<'a> = Option<&'a RefCell<SAMRecord>>;
 pub type Adapters<'a> = Option<&'a [Option<AdapterRef>]>;
 
-fn null(message: &'static str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
+// Equivalence: EQP-ADAPTER-SEARCH
+/// The class of each base for `bases_equal`. Class 0 is not equal to anything.
+const CLASSES: [u8; 256] = {
+    let mut classes = [0; 256];
+    let mut base = 0;
+    while base < 127 {
+        let mut first = 0;
+        while !SequenceUtil::basesEqual(base, first) {
+            first += 1;
+        }
+        classes[base as usize] = first + 1;
+        base += 1;
+    }
+    classes
+};
+/// `SequenceUtil::basesEqual` for inner loops. The compiler does not inline
+/// the original, which is in another crate.
+#[inline]
+pub fn bases_equal(left: u8, right: u8) -> bool {
+    let class = CLASSES[usize::from(left)];
+    class != 0 && class == CLASSES[usize::from(right)]
+}
+
+// Equivalence: EQP-ADAPTER-SEARCH
+/// An adapter for `differs`: `(classes[i] ^ CLASSES[b]) & masks[i]` is zero exactly if its base
+/// `i` is a no-call or `bases_equal` holds for it and `b`.
+struct AdapterClasses {
+    classes: Vec<u8>,
+    masks: Vec<u8>,
+}
+impl AdapterClasses {
+    fn new(adapter: &[u8]) -> Self {
+        let class = |&base: &u8| match CLASSES[usize::from(base)] {
+            0 => u8::MAX, // no byte has this class
+            class => class,
+        };
+        let mask = |&base: &u8| {
+            if SequenceUtil::isNoCall(base) {
+                0
+            } else {
+                u8::MAX
+            }
+        };
+        Self {
+            classes: adapter.iter().map(class).collect(),
+            masks: adapter.iter().map(mask).collect(),
+        }
+    }
+    // Equivalence: EQP-ADAPTER-SEARCH
+    /// Whether the adapter and the classes of a read, both cut to the shorter one, differ in at
+    /// least one base and in more than `allowed`. Java counts one difference after the other and
+    /// compares each new count with `allowed`. Counts only grow, so one of them exceeds it exactly
+    /// if the last one does, and this may count a block of bases at once.
+    #[inline]
+    fn differs(&self, read: &[u8], allowed: i32) -> bool {
+        const BLOCK: usize = 16;
+        let mut differences = 0;
+        let mut exceeds = |count: u8| {
+            differences += i32::from(count);
+            count > 0 && differences > allowed
+        };
+        let length = read.len().min(self.classes.len());
+        let (classes, classes_left) = self.classes[..length].as_chunks::<BLOCK>();
+        let (masks, masks_left) = self.masks[..length].as_chunks::<BLOCK>();
+        let (blocks, left) = read[..length].as_chunks::<BLOCK>();
+        for ((classes, masks), block) in classes.iter().zip(masks).zip(blocks) {
+            if exceeds(count_differences(classes, masks, block)) {
+                return true;
+            }
+        }
+        exceeds(count_differences(classes_left, masks_left, left))
     }
 }
+/// The arguments have the same length, at most 255. With a constant length the compiler uses
+/// vector instructions.
+#[inline(always)]
+fn count_differences(classes: &[u8], masks: &[u8], read: &[u8]) -> u8 {
+    let bases = classes.iter().zip(masks).zip(read);
+    bases
+        .map(|((class, mask), base)| u8::from((class ^ base) & mask != 0))
+        .sum()
+}
+
 const READ_NULL: &str = r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadNegativeStrandFlag()" because "read" is null"#;
 const BASES_NULL: &str = r#"Cannot read the array length because the return value of "htsjdk.samtools.SAMRecord.getReadBases()" is null"#;
 const ADAPTER_NULL: &str =
@@ -191,10 +269,10 @@ impl ClippingUtility {
                 1 => (false, ADAPTER_NULL),
                 2 => (true, REVERSE_NULL),
                 _ => {
-                    return Err(JavaException {
-                        class: "picard.PicardException",
-                        message: Some("Read template index must be 1 or 2".into()),
-                    });
+                    return Err(exceptions::error(
+                        "picard.PicardException",
+                        "Read template index must be 1 or 2",
+                    ));
                 }
             };
             let p = adapter.as_ref().ok_or_else(|| null(missing))?;
@@ -307,7 +385,8 @@ impl ClippingUtility {
             let r = record.ok_or_else(|| null(message))?;
             let size = r
                 .borrow()
-                .getReadBases()
+                .tryGetReadBases()
+                .map_err(exceptions::record_error)?
                 .ok_or_else(|| null(BASES_NULL))?
                 .len() as i32;
             if size > index {
@@ -319,15 +398,20 @@ impl ClippingUtility {
     pub fn getReadBases(read: Option<&SAMRecord>) -> JResult<Option<Cow<'_, [u8]>>> {
         let read = read.ok_or_else(|| null(READ_NULL))?;
         if !read.getReadNegativeStrandFlag() {
-            return Ok(read.getReadBases().map(Cow::Borrowed));
+            return Ok(read
+                .tryGetReadBases()
+                .map_err(exceptions::record_error)?
+                .map(Cow::Borrowed));
         }
         let mut bases = read
-            .getReadBases()
+            .tryGetReadBases()
+            .map_err(exceptions::record_error)?
             .ok_or_else(|| null(BASES_NULL))?
             .to_vec();
         SequenceUtil::reverseComplementInPlace(&mut bases);
         Ok(Some(Cow::Owned(bases)))
     }
+    // Equivalence: EQP-ADAPTER-SEARCH
     pub fn findIndexOfClipSequence(
         read: Option<&[u8]>,
         adapter_sequence: Option<&[u8]>,
@@ -342,12 +426,61 @@ impl ClippingUtility {
             return Ok(NO_MATCH);
         }
         let mut start = size.wrapping_sub(min_match);
-        'next: while start >= 0 {
-            let adapter = adapter_sequence.ok_or_else(|| {
-                null(r#"Cannot read the array length because "adapterSequence" is null"#)
-            })?;
-            let length = size.wrapping_sub(start).min(adapter.len() as i32);
+        if start < 0 {
+            return Ok(NO_MATCH);
+        }
+        let adapter = adapter_sequence.ok_or_else(|| {
+            null(r#"Cannot read the array length because "adapterSequence" is null"#)
+        })?;
+        let adapter_length = adapter.len() as i32;
+        let adapter = AdapterClasses::new(adapter);
+        let read: Vec<_> = read
+            .iter()
+            .map(|&base| CLASSES[usize::from(base)])
+            .collect();
+        while start >= 0 {
+            // A start behind the read leaves nothing to compare, and it is the result.
+            let part = read.get(start as usize..).unwrap_or_default();
+            let length = size.wrapping_sub(start).min(adapter_length);
             let allowed = (f64::from(length) * max_error_rate) as i32;
+            if !adapter.differs(part, allowed) {
+                return Ok(start);
+            }
+            start -= 1;
+        }
+        Ok(NO_MATCH)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn read(b: &[u8]) -> RefCell<SAMRecord> {
+        let mut r = SAMRecord::new(None);
+        r.setReadBases(b.to_vec());
+        RefCell::new(r)
+    }
+    #[test]
+    fn the_table_agrees_for_all_pairs_of_bytes() {
+        for left in 0..=255 {
+            for right in 0..=255 {
+                assert_eq!(
+                    bases_equal(left, right),
+                    SequenceUtil::basesEqual(left, right)
+                );
+            }
+        }
+    }
+    /// The loop of the Java method.
+    fn java_index(read: &[u8], adapter: &[u8], min_match: i32, rate: f64) -> i32 {
+        let size = read.len() as i32;
+        let mut start = size.wrapping_sub(min_match);
+        if size < min_match {
+            return NO_MATCH;
+        }
+        'next: while start >= 0 {
+            let length = size.wrapping_sub(start).min(adapter.len() as i32);
+            let allowed = (f64::from(length) * rate) as i32;
             let mut differences = 0;
             for i in 0..length {
                 let a = adapter[i as usize];
@@ -361,19 +494,37 @@ impl ClippingUtility {
                     }
                 }
             }
-            return Ok(start);
+            return start;
         }
-        Ok(NO_MATCH)
+        NO_MATCH
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn read(b: &[u8]) -> RefCell<SAMRecord> {
-        let mut r = SAMRecord::new(None);
-        r.setReadBases(b.to_vec());
-        RefCell::new(r)
+    #[test]
+    fn blocks_give_the_index_of_the_java_loop() {
+        let alphabet = b"ACGTACGTACGTNn.acgtRYM=\x7f\x80\xff";
+        let mut seed = 7_u32;
+        let mut random = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        let mut found = 0;
+        for round in 0..20_000 {
+            let letters = [2, 4, alphabet.len()][round % 3];
+            let adapter: Vec<u8> = (0..random(70)).map(|_| alphabet[random(letters)]).collect();
+            let mut read: Vec<u8> = (0..random(90)).map(|_| alphabet[random(letters)]).collect();
+            read.extend(&adapter[..random(adapter.len() + 1)]);
+            let min_match = random(16) as i32 - 2;
+            let rate = [0., 0.1, 0.25, 0.5, 1., -0.1, f64::NAN][random(7)];
+            let expected = java_index(&read, &adapter, min_match, rate);
+            let actual = ClippingUtility::findIndexOfClipSequence(
+                Some(&read),
+                Some(&adapter),
+                min_match,
+                rate,
+            );
+            assert_eq!(actual.unwrap(), expected);
+            found += usize::from(expected != NO_MATCH);
+        }
+        assert!((5_000..19_000).contains(&found), "{found}");
     }
     #[test]
     fn last_start_and_invalid_minimum() {
@@ -422,6 +573,6 @@ mod tests {
         assert!(
             matches!(ClippingUtility::getReadBases(Some(&r)).unwrap(),Some(Cow::Owned(b))if b==b"CGT")
         );
-        assert_eq!(r.getReadBases(), Some(b"ACG".as_slice()));
+        assert_eq!(r.tryGetReadBases().unwrap(), Some(b"ACG".as_slice()));
     }
 }

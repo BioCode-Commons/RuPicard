@@ -8,6 +8,9 @@ use super::illumina::{
     infinium_gtc_file::InfiniumGTCFile, infinium_gtc_record::InfiniumGTCRecord,
     infinium_vcf_fields::InfiniumVcfFields,
 };
+use crate::helpers::progress::{PositionLogger, position_logger};
+use crate::helpers::{exceptions, hts_records::file_name, lifecycle};
+use crate::helpers::{exceptions::caused, exceptions::picard_error};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::{
     samtools::{
@@ -15,7 +18,6 @@ use ruhtsjdk::htsjdk::{
         reference::ReferenceSequenceFileFactory,
         util::{IOUtil, SortingCollection, SortingError},
     },
-    tribble::TribbleException,
     variant::{
         variantcontext::{
             Allele, Genotype, VariantContext, VariantContextBuilder, VariantContextComparator,
@@ -27,12 +29,21 @@ use ruhtsjdk::htsjdk::{
     },
 };
 use rupicard_commons_io::filename_utils::remove_extension;
-use rupicard_jdk::java::lang::{double, j_str::JStr};
+use rupicard_jdk::java::io::file::absolute;
+use rupicard_jdk::java::lang::{double, j_str::JStr, math};
+use rupicard_jdk::java::text::decimal_format::{self, DecimalFormat};
 use std::{
-    cell::Cell,
     path::{Path, PathBuf},
-    rc::Rc,
+    sync::{Arc, LazyLock, Mutex},
 };
+
+/// `new DecimalFormat()` with at most three fraction digits and no grouping.
+static VCF_FORMAT: LazyLock<DecimalFormat> = LazyLock::new(|| {
+    let mut format = DecimalFormat::default_instance();
+    format.set_maximum_fraction_digits(3);
+    format.set_grouping_used(false);
+    format
+});
 
 #[derive(Default)]
 pub struct GtcToVcf<'a> {
@@ -52,66 +63,48 @@ pub struct GtcToVcf<'a> {
     pub max_records: i32,
     pub tmp_dirs: &'a [String],
     pub picard_version: &'a str,
+    /// Of the reference, read by the validation.
+    pub dictionary: Option<SAMSequenceDictionary>,
 }
 
-type Compare = Box<dyn Fn(&VariantContext, &VariantContext) -> i32>;
+type Compare = Box<dyn Fn(&VariantContext, &VariantContext) -> i32 + Send + Sync>;
 struct Contexts {
     records: SortingCollection<VariantContext, VCFRecordCodec, Compare>,
-    failure: Rc<Cell<Option<VCFHeaderLineError>>>,
+    failure: Arc<Mutex<Option<VCFHeaderLineError>>>,
 }
 
 // A dictionary lookup can first fail during a spill or during iteration.
 fn checked<T>(
-    failure: &Cell<Option<VCFHeaderLineError>>,
+    failure: &Mutex<Option<VCFHeaderLineError>>,
     result: Result<T, SortingError>,
 ) -> NativeResult<T> {
-    if let Some(e) = failure.take() {
+    if let Some(e) = failure.lock().unwrap().take() {
         return Err(format!("{}: {}", e.className(), e.getMessage()).into());
     }
-    Ok(result.map_err(sort_failure)?)
+    Ok(result?)
 }
 
-fn sort_failure(e: SortingError) -> String {
-    match e.getMessage() {
-        Some(message) => format!("{}: {message}", e.className()),
-        None => e.className().to_string(),
-    }
-}
-
-fn writer_failure(e: std::io::Error) -> String {
-    use ruhtsjdk::htsjdk::variant::{bcf2::BCF2Error, variantcontext::VariantContextError};
-    let inner = e.get_ref();
+fn writer_failure(e: std::io::Error) -> Box<dyn std::error::Error> {
     // Typed BCF failures travel inside an io::Error. Interval indexing
     // reports invalid coordinates directly as InvalidInput.
-    if let Some(v) = inner.and_then(|cause| cause.downcast_ref::<BCF2Error>()) {
-        return format!("{}: {v}", v.className());
+    if exceptions::throwable(&e).is_none() && e.kind() == std::io::ErrorKind::InvalidInput {
+        return exceptions::illegal_argument(e.to_string()).into();
     }
-    if let Some(v) = inner.and_then(|cause| cause.downcast_ref::<VariantContextError>()) {
-        return format!("{}: {v}", v.className());
-    }
-    if e.kind() == std::io::ErrorKind::InvalidInput {
-        return format!("java.lang.IllegalArgumentException: {e}");
-    }
-    e.to_string()
-}
-
-fn file_name(path: &str) -> &str {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or("")
+    e.into()
 }
 
 fn io_failure<T>(result: NativeResult<T>, path: Option<&str>) -> NativeResult<T> {
     let Err(e) = result else {
         return result;
     };
-    let message = e.to_string();
-    if !message.starts_with("java.io.") && !e.is::<std::io::Error>() {
+    if !exceptions::is_instance(&*e, "java.io.IOException") {
         return Err(e);
     }
     let which = match path {
-        Some(path) => format!("Error processing GTC File: {}", absolute(path)?),
+        Some(path) => format!("Error processing GTC File: {}", absolute(Path::new(path))?),
         None => "Error during setup".to_owned(),
     };
-    Err(format!("picard.PicardException: {which}\nCaused by: {message}").into())
+    Err(caused(picard_error(which), e).into())
 }
 
 fn same_manifest(a: &str, b: &str) -> bool {
@@ -134,7 +127,10 @@ impl GtcToVcf<'_> {
         true
     }
 
-    pub fn doWork(&self, dict: SAMSequenceDictionary) -> NativeResult<i32> {
+    // Equivalence: EQP-SORT-USERS
+    pub fn doWork(&self) -> NativeResult<i32> {
+        let dict = self.dictionary.clone();
+        let dict = dict.ok_or("The reference was not validated")?;
         let fingerprint_sex = Self::getFingerprintSex(self.fingerprint_vcf)?;
         let gender = self.getGenderFromGtcFile(self.gender_gtc, self.bpm)?;
         let mut gtc = io_failure(InfiniumGTCFile::new(self.input, self.bpm), Some(self.input))?;
@@ -144,12 +140,11 @@ impl GtcToVcf<'_> {
             self.createVCFHeader(&manifest, &gtc, gender.as_deref(), &fingerprint_sex, &dict)?;
         let codec = VCFRecordCodec::new(header.clone())?;
         let order = VariantContextComparator::fromDictionary(&dict)?;
-        let failure = Rc::new(Cell::new(None));
-        let reported = Rc::clone(&failure);
+        let failure = Arc::new(Mutex::new(None));
+        let reported = Arc::clone(&failure);
         let compare: Compare = Box::new(move |a, b| {
-            order.compare(a, b).unwrap_or_else(|error| {
-                reported.set(Some(error));
-                0
+            order.compareOr(a, b, |error| {
+                reported.lock().unwrap().get_or_insert(error);
             })
         });
         let directories = if self.tmp_dirs.is_empty() {
@@ -161,12 +156,21 @@ impl GtcToVcf<'_> {
             let _ = std::fs::create_dir_all(directory);
         }
         let records =
-            SortingCollection::newInstanceFromPaths(codec, compare, self.max_records, directories)
-                .map_err(sort_failure)?;
+            SortingCollection::newInstanceFromPaths(codec, compare, self.max_records, directories)?
+                // The difference of two starts overflows only if one is negative.
+                .withJava17RunSortIf(|v| v.getStart() < 0);
         let mut contexts = Contexts { records, failure };
         let zeroed = self.fillContexts(&mut contexts, &gtc, &manifest, &egt)?;
         let rate =
             f64::from(gtc.getNumCalls()) / f64::from(gtc.getNumberOfSnps().wrapping_sub(zeroed));
+        let log = lifecycle::log("GtcToVcf");
+        log.debugLazy(|| format!("NumCalls:    {}", gtc.getNumCalls()));
+        log.debugLazy(|| format!("NumNoCalls:  {}", gtc.getNumNoCalls()));
+        log.debugLazy(|| format!("NumSnps:     {}", gtc.getNumberOfSnps()));
+        log.debugLazy(|| format!("Zeroed:      {zeroed}"));
+        log.debugLazy(|| format!("IntOnly:     {}", gtc.getNumIntensityOnly()));
+        log.debugLazy(|| format!("GtcCallRate: {}", double::toString(gtc.getCallRate())));
+        log.debugLazy(|| format!("CallRate:    {}", double::toString(rate)));
         header.addMetaDataLine(VCFHeaderLine::new(
             InfiniumVcfFields::GTC_CALL_RATE,
             double::toString(rate),
@@ -180,26 +184,34 @@ impl GtcToVcf<'_> {
         Ok(0)
     }
 
-    pub fn customCommandLineValidation(&self) -> NativeResult<SAMSequenceDictionary> {
+    pub fn customCommandLineValidation(&mut self) -> NativeResult<Option<Vec<String>>> {
         for path in [self.input, self.manifest, self.bpm] {
-            IOUtil::assertFileIsReadable(path).map_err(|e| format!("{}: {e}", e.className()))?;
+            IOUtil::assertFileIsReadable(path)?;
         }
-        IOUtil::assertFileIsWritable(self.output).map_err(|e| format!("{}: {e}", e.className()))?;
-        let reference = ReferenceSequenceFileFactory::getReferenceSequenceFile(self.reference)
-            .map_err(|e| e.toString())?;
-        let dict=reference.getSequenceDictionary().ok_or(r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.SAMSequenceDictionary.getSequence(int)" because "sequenceDictionary" is null"#)?;
-        match dict.getSequenceByIndex(0).and_then(|s|s.getAssembly()){
-            Some("GRCh37")=>{},
-            None=>return Err("Assembly tag ('AS') is required in the sequence dictionary).".into()),
-            Some(s)=>return Err(format!("The selected reference sequence ('{s}') is not supported.  This tool is currently only implemented to support NCBI Build 37 / HG19 Reference Sequence.").into()),
+        IOUtil::assertFileIsWritable(self.output)?;
+        let reference = ReferenceSequenceFileFactory::getReferenceSequenceFile(self.reference)?;
+        let dict=reference.getSequenceDictionary()?.ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "htsjdk.samtools.SAMSequenceDictionary.getSequence(int)" because "sequenceDictionary" is null"#))?;
+        match dict.getSequenceByIndex(0).and_then(|s| s.getAssembly()) {
+            Some("GRCh37") => {}
+            None => {
+                return Ok(Some(vec![
+                    "Assembly tag ('AS') is required in the sequence dictionary).".into(),
+                ]));
+            }
+            Some(s) => {
+                return Ok(Some(vec![format!(
+                    "The selected reference sequence ('{s}') is not supported.  This tool is currently only implemented to support NCBI Build 37 / HG19 Reference Sequence."
+                )]));
+            }
         }
         for path in [self.fingerprint_vcf, self.gender_gtc]
             .into_iter()
             .flatten()
         {
-            IOUtil::assertFileIsReadable(path).map_err(|e| format!("{}: {e}", e.className()))?;
+            IOUtil::assertFileIsReadable(path)?;
         }
-        Ok(dict.clone())
+        self.dictionary = Some(dict.clone());
+        Ok(None)
     }
 
     fn setupAndGetManifest(
@@ -207,10 +219,20 @@ impl GtcToVcf<'_> {
         gtc: &InfiniumGTCFile,
     ) -> NativeResult<Build37ExtendedIlluminaManifest> {
         let manifest = io_failure(Build37ExtendedIlluminaManifest::new(self.manifest), None)?;
-        let gtc_name=remove_extension(gtc.getSnpManifest()).ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.equalsIgnoreCase(String)" because "gtcManifestName" is null"#)?;
-        let name = remove_extension(manifest.getDescriptorFileName());
+        let stem = |name| {
+            remove_extension(name)
+                .map_err(|e| exceptions::error("java.lang.IllegalArgumentException", e))
+        };
+        let gtc_name = stem(gtc.getSnpManifest())?.ok_or_else(|| exceptions::error(
+            "java.lang.NullPointerException",
+            r#"Cannot invoke "String.equalsIgnoreCase(String)" because "gtcManifestName" is null"#,
+        ))?;
+        let name = stem(manifest.getDescriptorFileName())?;
         if !name.is_some_and(|n| same_manifest(gtc_name, n)) {
-            return Err(format!("picard.PicardException: The GTC's manifest name {gtc_name} does not match the Illumina manifest name {}",name.unwrap_or("null")).into());
+            return Err(exceptions::error("picard.PicardException", format!("The GTC's manifest name {gtc_name} does not match the Illumina manifest name {}", name.unwrap_or("null"))).into());
+        }
+        if gtc.getNumberOfSnps() != manifest.getNumAssays() {
+            lifecycle::log("GtcToVcf").warnLazy(|| format!("The number of Assays in the GTC file: {} does not equal the number of Assays in the Illumina manifest file: {}",gtc.getNumberOfSnps(),manifest.getNumAssays()));
         }
         Ok(manifest)
     }
@@ -220,12 +242,8 @@ impl GtcToVcf<'_> {
             return Ok("Unknown".to_owned());
         };
         let mut reader = VCFFileReader::withRequirement(path, false).map_err(|e| {
-            e.get_ref()
-                .and_then(|err| err.downcast_ref::<TribbleException>())
-                .map_or_else(
-                    || format!("java.io.IOException: {e}"),
-                    TribbleException::toString,
-                )
+            exceptions::throwable(&e)
+                .unwrap_or_else(|| exceptions::error("java.io.IOException", e.to_string()).into())
         })?;
         let sex = reader
             .getFileHeader()
@@ -235,8 +253,9 @@ impl GtcToVcf<'_> {
             .to_owned();
         reader.close()?;
         if !matches!(sex.as_str(), "Male" | "Female" | "Unknown" | "NotReported") {
-            return Err(format!(
-                "java.lang.IllegalArgumentException: No enum constant picard.pedigree.Sex.{sex}"
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!("No enum constant picard.pedigree.Sex.{sex}"),
             )
             .into());
         }
@@ -252,7 +271,9 @@ impl GtcToVcf<'_> {
     }
 
     fn sample_name(&self) -> &str {
-        remove_extension(Some(file_name(self.input))).unwrap_or_default()
+        let name = file_name(self.input);
+        // No path has the character that `remove_extension` refuses.
+        remove_extension(Some(name)).ok().flatten().unwrap_or(name)
     }
 
     fn fillContexts(
@@ -262,6 +283,8 @@ impl GtcToVcf<'_> {
         manifest: &Build37ExtendedIlluminaManifest,
         egt: &InfiniumEGTFile,
     ) -> NativeResult<i32> {
+        let mut progress = position_logger("GtcToVcf", 100_000, "sorted", "records");
+        let mut written = 0i32;
         let mut it = manifest.extendedIterator();
         let mut index = 0i32;
         let mut zeroed = 0i32;
@@ -269,7 +292,15 @@ impl GtcToVcf<'_> {
         while it.hasNext()? {
             let r = it.next()?;
             let name = r.getName();
-            let &cluster=name.and_then(|n|egt.rsNameToIndex.get(n)).ok_or_else(||format!("picard.PicardException: Found no record in cluster file for manifest entry '{}'",name.unwrap_or("null")))?;
+            let &cluster = name.and_then(|n| egt.rsNameToIndex.get(n)).ok_or_else(|| {
+                exceptions::error(
+                    "picard.PicardException",
+                    format!(
+                        "Found no record in cluster file for manifest entry '{}'",
+                        name.unwrap_or("null")
+                    ),
+                )
+            })?;
             let cluster = cluster as usize;
             // A failed assay still consumes its GTC slot and can affect the call rate.
             if egt.totalScore[cluster] == 0.0 {
@@ -277,11 +308,23 @@ impl GtcToVcf<'_> {
             }
             if !r.isFail() {
                 let g = gtc.getRecord(index)?;
-                let v = self.makeVariantContext(sample, &r, &g, egt, cluster)?;
+                let v = self.makeVariantContext(sample, &r, &g, egt, cluster, &mut progress)?;
+                written = written.wrapping_add(1);
                 checked(&contexts.failure, contexts.records.add(v))?;
             }
             index = index.wrapping_add(1);
         }
+        let log = lifecycle::log("GtcToVcf");
+        log.infoLazy(|| format!("{written} Variants were written to file"));
+        log.infoLazy(|| format!("{} Variants in the GTC file", gtc.getNumberOfSnps()));
+        log.infoLazy(|| format!("{zeroed} Assays were zeroed out in the EGT file"));
+        log.infoLazy(|| {
+            format!(
+                "{} Variants on the {} genotyping array manifest file",
+                manifest.getNumAssays(),
+                manifest.getDescriptorFileName().unwrap_or("null")
+            )
+        });
         Ok(zeroed)
     }
 
@@ -295,7 +338,7 @@ impl GtcToVcf<'_> {
         builder
             .setOutputFile(self.output)?
             .setReferenceDictionary(dict.clone())
-            .setOptions(VariantContextWriterBuilder::DEFAULT_OPTIONS);
+            .setOptions(VariantContextWriterBuilder::defaultOptions());
         let mut writer = builder.build()?;
         let result = (|| -> NativeResult<()> {
             writer.writeHeader(header).map_err(writer_failure)?;
@@ -317,30 +360,13 @@ impl GtcToVcf<'_> {
         Ok(())
     }
 }
-// java.io.File.getAbsolutePath preserves embedded dot components.
-fn absolute(path: &str) -> NativeResult<String> {
-    let path = if Path::new(path).is_absolute() {
-        path.to_owned()
-    } else {
-        std::env::current_dir()?.join(path).display().to_string()
-    };
-    let mut result = String::with_capacity(path.len());
-    for part in path.split('/').filter(|s| !s.is_empty()) {
-        result.push('/');
-        result.push_str(part);
-    }
-    if result.is_empty() {
-        result.push('/');
-    }
-    Ok(result)
-}
 
 // Java's substring(0, lastIndexOf('.')) differs from removeExtension on a name without a dot.
 fn header_stem(name: &str) -> NativeResult<&str> {
     name.rsplit_once('.').map(|(stem, _)| stem).ok_or_else(|| {
-        format!(
-            "java.lang.StringIndexOutOfBoundsException: begin 0, end -1, length {}",
-            name.encode_utf16().count()
+        exceptions::error(
+            "java.lang.StringIndexOutOfBoundsException",
+            format!("begin 0, end -1, length {}", name.encode_utf16().count()),
         )
         .into()
     })
@@ -381,9 +407,10 @@ impl GtcToVcf<'_> {
             Some(&rupicard_jdk::java::util::date::now_string()),
         )?;
         meta("source", Some("GtcToVcf"))?;
-        let descriptor = manifest.getDescriptorFileName().ok_or(
-            r#"java.lang.NullPointerException: Cannot invoke "String.lastIndexOf(String)" because "descriptorFileName" is null"#,
-        )?;
+        let descriptor = manifest.getDescriptorFileName().ok_or_else(|| exceptions::error(
+            "java.lang.NullPointerException",
+            r#"Cannot invoke "String.lastIndexOf(String)" because "descriptorFileName" is null"#,
+        ))?;
         meta(F::ARRAY_TYPE, Some(header_stem(descriptor)?))?;
         meta(
             F::EXTENDED_ILLUMINA_MANIFEST_FILE,
@@ -406,9 +433,7 @@ impl GtcToVcf<'_> {
         }
 
         let controls = &ArraysControlInfo::CONTROL_INFO;
-        let raw_x = gtc.getRawControlXIntensities().ok_or(
-            r#"java.lang.NullPointerException: Cannot read the array length because the return value of "picard.arrays.illumina.InfiniumGTCFile.getRawControlXIntensities()" is null"#,
-        )?;
+        let raw_x = gtc.getRawControlXIntensities().ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot read the array length because the return value of "picard.arrays.illumina.InfiniumGTCFile.getRawControlXIntensities()" is null"#))?;
         // Integer division can yield zero. Picard then reads element zero for every control.
         let measurement_count = raw_x.len() / controls.len();
         for (i, control) in controls.iter().enumerate() {
@@ -433,7 +458,7 @@ impl GtcToVcf<'_> {
             .to_string_lossy();
         meta("content", Some(&content))?;
         meta(F::AUTOCALL_VERSION, gtc.getAutoCallVersion())?;
-        meta("reference", Some(&absolute(self.reference)?))?;
+        meta("reference", Some(&absolute(Path::new(self.reference))?))?;
         meta("picardVersion", Some(self.picard_version))?;
         meta(F::P_95_RED, Some(&gtc.getP95Red()?.to_string()))?;
         meta(F::P_95_GREEN, Some(&gtc.getP95Green()?.to_string()))?;
@@ -599,13 +624,14 @@ impl EuclideanValues {
 }
 
 impl GtcToVcf<'_> {
-    pub fn makeVariantContext(
+    fn makeVariantContext(
         &self,
         sample: &str,
         r: &Build37ExtendedIlluminaManifestRecord,
         g: &InfiniumGTCRecord,
         egt: &InfiniumEGTFile,
         cluster: usize,
+        progress: &mut PositionLogger,
     ) -> NativeResult<VariantContext> {
         use super::illumina::infinium_vcf_fields::{GENOTYPE_VALUES, InfiniumVcfFields as F};
         use ruhtsjdk::htsjdk::variant::variantcontext::{
@@ -620,10 +646,11 @@ impl GtcToVcf<'_> {
         }
         fn row<T>(values: &[T], index: usize) -> NativeResult<&T> {
             values.get(index).ok_or_else(|| {
-                format!(
-                    "java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {}",
-                    values.len()
-                ).into()
+                exceptions::error(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                    format!("Index {index} out of bounds for length {}", values.len()),
+                )
+                .into()
             })
         }
 
@@ -631,16 +658,20 @@ impl GtcToVcf<'_> {
         let b = r.getAlleleB()?;
         let reference = r.getRefAllele()?;
         let chr = r.getB37Chr();
-        let position = r.getB37Pos().ok_or(
-            r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because "position" is null"#,
-        )?;
+        let position = r.getB37Pos().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "java.lang.Integer.intValue()" because "position" is null"#,
+            )
+        })?;
         let end = position.wrapping_add(reference.length()).wrapping_sub(1);
+        progress.recordPosition(chr, position);
 
         let mut alleles = vec![reference.clone()];
         if a == b {
-            return Err(format!(
-                "picard.PicardException: Found same allele ({}) for A and B ",
-                a.getDisplayString()
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!("Found same allele ({}) for A and B ", a.getDisplayString()),
             )
             .into());
         }
@@ -718,16 +749,20 @@ impl GtcToVcf<'_> {
         if score == 0.0 {
             builder.filter(F::ZEROED_OUT_ASSAY).map_err(failure)?;
             if genotype.isCalled() {
-                let message = format!(
-                    "Found a call (genotype: {}) on a zeroed out Assay",
-                    genotype.toString()
-                );
+                let message = || {
+                    format!(
+                        "Found a call (genotype: {}) on a zeroed out Assay",
+                        genotype.toString()
+                    )
+                };
                 if self.strict {
-                    return Err(format!("picard.PicardException: {message}!!").into());
+                    return Err(exceptions::error(
+                        "picard.PicardException",
+                        format!("{}!!", message()),
+                    )
+                    .into());
                 }
-                eprintln!(
-                    "WARNING\tGtcToVcf\t{message}. This could occur if you called genotypes on a different cluster file than used here."
-                );
+                lifecycle::log("GtcToVcf").warnLazy(|| format!("{}. This could occur if you called genotypes on a different cluster file than used here.",message()));
             }
         }
         if r.isDupe() {
@@ -736,6 +771,7 @@ impl GtcToVcf<'_> {
         Ok(builder.make().map_err(failure)?)
     }
 
+    // Equivalence: EQP-ARRAY-ANGLES
     pub fn polarToEuclidean(
         &self,
         r: f32,
@@ -751,7 +787,7 @@ impl GtcToVcf<'_> {
         let r_variance = f64::from(rDeviation).powi(2);
         let angle = FRAC_PI_2 * f64::from(theta);
         let ratio = 1.0 + angle.tan();
-        let angular = -(FRAC_PI_2 * r) * (ratio * angle.cos()).powf(-2.0);
+        let angular = -(FRAC_PI_2 * r) * math::pow(ratio * angle.cos(), -2.0);
         let radial = 1.0 / ratio;
         let shared = angular.powi(2) * theta_variance;
         let variance_x = shared + radial.powi(2) * r_variance;
@@ -784,9 +820,12 @@ impl GtcToVcf<'_> {
             G::AB_CALL => [a.clone(), b.clone()],
             G::BB_CALL => [b.clone(), b.clone()],
             code => {
-                return Err(format!(
-                    "picard.PicardException: Unexpected genotype call [{code}] for SNP: {}",
-                    record.getName().unwrap_or("null")
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!(
+                        "Unexpected genotype call [{code}] for SNP: {}",
+                        record.getName().unwrap_or("null")
+                    ),
                 )
                 .into());
             }
@@ -817,21 +856,7 @@ impl GtcToVcf<'_> {
         if !value.is_finite() {
             return ".".into();
         }
-        let wide = f64::from(value);
-        if wide.abs() >= 9_007_199_254_740_992.0 {
-            // DecimalFormat expands the significant digits of the promoted
-            // double. Above 2^53 this can differ from printing the exact integer.
-            let s = rupicard_jdk::java::lang::double::toString(wide.abs());
-            let (mantissa, exponent) = s.split_once('E').expect("large finite double");
-            let width = exponent.parse::<usize>().expect("positive exponent") + 1;
-            let digits = mantissa.replace('.', "");
-            let sign = if value.is_sign_negative() { "-" } else { "" };
-            return format!("{sign}{digits:0<width$}");
-        }
-        // Both fixed-precision formatting and DecimalFormat use ties to even.
-        let mut text = format!("{wide:.3}");
-        text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
-        text
+        decimal_format::format(&VCF_FORMAT, f64::from(value))
     }
 }
 

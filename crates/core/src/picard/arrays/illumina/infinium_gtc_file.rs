@@ -6,10 +6,11 @@ use super::{
     infinium_file_toc::InfiniumFileTOC, infinium_gtc_record::InfiniumGTCRecord,
     infinium_transformation::InfiniumTransformation,
 };
+use crate::helpers::exceptions::{self, caused, picard_error};
+use crate::helpers::{jvm_heap, strings::decode_utf8};
 use crate::picard::cmdline::command_line_program::NativeResult;
 use std::{
     cell::Cell,
-    fs::File,
     io::{self, Read},
     ops::{Deref, DerefMut},
     path::{Path, absolute},
@@ -115,15 +116,20 @@ impl DerefMut for InfiniumGTCFile {
 }
 
 fn bounds(index: i32, length: usize) -> Box<dyn std::error::Error> {
-    format!(
-        "java.lang.ArrayIndexOutOfBoundsException: Index {index} out of bounds for length {length}"
+    exceptions::error(
+        "java.lang.ArrayIndexOutOfBoundsException",
+        format!("Index {index} out of bounds for length {length}"),
     )
     .into()
 }
 
 fn element<T: Copy>(values: Option<&[T]>, index: i32, kind: &str, name: &str) -> NativeResult<T> {
-    let values = values.ok_or_else(|| format!(
-        "java.lang.NullPointerException: Cannot load from {kind} array because \"this.{name}\" is null"))?;
+    let values = values.ok_or_else(|| {
+        exceptions::error(
+            "java.lang.NullPointerException",
+            format!("Cannot load from {kind} array because \"this.{name}\" is null"),
+        )
+    })?;
     values
         .get(index as usize)
         .copied()
@@ -132,10 +138,16 @@ fn element<T: Copy>(values: Option<&[T]>, index: i32, kind: &str, name: &str) ->
 
 fn length(count: i32) -> NativeResult<usize> {
     if count < 0 {
-        return Err(format!("java.lang.NegativeArraySizeException: {count}").into());
+        return Err(
+            exceptions::error("java.lang.NegativeArraySizeException", count.to_string()).into(),
+        );
     }
     if count >= i32::MAX - 1 {
-        return Err("java.lang.OutOfMemoryError: Requested array size exceeds VM limit".into());
+        return Err(exceptions::error(
+            "java.lang.OutOfMemoryError",
+            "Requested array size exceeds VM limit",
+        )
+        .into());
     }
     Ok(count as usize)
 }
@@ -181,25 +193,10 @@ impl InfiniumGTCFile {
     pub const BB_CALL: i8 = 3;
 
     pub fn new(gtc_file: impl AsRef<Path>, bpm_file: impl AsRef<Path>) -> NativeResult<Self> {
-        let path = gtc_file.as_ref();
-        let mut file = File::open(path).map_err(|e| {
-            let reason = e.to_string();
-            let reason = reason.split(" (os error ").next().unwrap_or(&reason);
-            format!(
-                "java.io.FileNotFoundException: {} ({reason})",
-                path.display()
-            )
-        })?;
-        if file.metadata().is_ok_and(|m| m.is_dir()) {
-            return Err(format!(
-                "java.io.FileNotFoundException: {} (Is a directory)",
-                path.display()
-            )
-            .into());
-        }
+        let mut file = exceptions::file_input_stream(gtc_file)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
-            .map_err(|e| format!("java.io.IOException: {e}"))?;
+            .map_err(|e| exceptions::error("java.io.IOException", e.to_string()))?;
         drop(file);
         let position = Rc::new(Cell::new(0));
         let data = InfiniumDataFile::new(
@@ -227,11 +224,11 @@ impl InfiniumGTCFile {
 
     fn loadNormalizationIds(&mut self, bpm_file: &Path) -> NativeResult<()> {
         let mut bpm = IlluminaBPMFile::new(bpm_file).map_err(|error| {
-            if error.is::<io::Error>() || error.to_string().starts_with("java.io.") {
+            if exceptions::is_instance(&*error, "java.io.IOException") {
                 let path = absolute(bpm_file).unwrap_or_else(|_| bpm_file.to_owned());
-                format!(
-                    "picard.PicardException: Error reading bpm file '{}'\nCaused by: {error}",
-                    path.display()
+                caused(
+                    picard_error(format!("Error reading bpm file '{}'", path.display())),
+                    error,
                 )
                 .into()
             } else {
@@ -247,6 +244,7 @@ impl InfiniumGTCFile {
         self.calculateRandTheta();
     }
 
+    // Equivalence: EQP-ARRAY-ANGLES
     fn calculateRandTheta(&mut self) {
         let f = &mut self.fields;
         let n = f.normalizedXIntensities.len();
@@ -270,14 +268,12 @@ impl InfiniumGTCFile {
             for byte in &mut bytes {
                 *byte = self.data.parseByte()? as u8;
             }
-            let identifier = match bytes {
-                [0xed, 0xa0..=0xbf, 0x80..=0xbf] => "\u{fffd}".to_owned(),
-                _ => String::from_utf8_lossy(&bytes).into_owned(),
-            };
+            let identifier = decode_utf8(&bytes).into_owned();
             self.data.setIdentifier(Some(identifier.clone()));
             if identifier != Self::GTC_IDENTIFIER {
-                return Err(format!(
-                    "picard.PicardException: Invalid identifier '{identifier}' for GTC file"
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!("Invalid identifier '{identifier}' for GTC file"),
                 )
                 .into());
             }
@@ -300,11 +296,16 @@ impl InfiniumGTCFile {
         self.normalizeIntensities()
     }
 
+    // Equivalence: EQP-ARRAY-ANGLES
     fn normalizeIntensities(&mut self) -> NativeResult<()> {
         let f = &self.fields;
-        let n = length(f.numberOfSnps)?;
-        let xs = f.rawXIntensities.as_deref().ok_or(
-            "java.lang.NullPointerException: Cannot read the array length because \"this.rawXIntensities\" is null")?;
+        let n = jvm_heap::array_length(f.numberOfSnps, size_of::<f32>())?;
+        let xs = f.rawXIntensities.as_deref().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot read the array length because \"this.rawXIntensities\" is null",
+            )
+        })?;
         // Do not trust a malformed inline count as an initial capacity.
         let mut nx = Vec::with_capacity(n.min(xs.len()));
         let mut ny = Vec::with_capacity(n.min(xs.len()));
@@ -358,7 +359,7 @@ impl InfiniumGTCFile {
         for values in [&mut nx, &mut ny] {
             values
                 .try_reserve_exact(n - values.len())
-                .map_err(|_| "java.lang.OutOfMemoryError: Java heap space")?;
+                .map_err(|_| exceptions::error("java.lang.OutOfMemoryError", "Java heap space"))?;
             values.resize(n, 0.0);
         }
         self.fields.normalizedXIntensities = nx;
@@ -414,7 +415,9 @@ impl InfiniumGTCFile {
                 // InputStream.read() yields an unsigned byte, or -1 at EOF.
                 let c = match self.data.parseByte() {
                     Ok(b) => char::from(b as u8),
-                    Err(e) if e.to_string() == "java.io.EOFException" => '\u{ffff}',
+                    Err(e) if exceptions::class_of(&*e) == Some("java.io.EOFException") => {
+                        '\u{ffff}'
+                    }
                     Err(e) => return Err(e),
                 };
                 self.fields.gender = Some(c.to_string());
@@ -584,14 +587,8 @@ impl InfiniumGTCFile {
     pub fn getAutoCallVersion(&self) -> Option<&str> {
         self.fields.autoCallVersion.as_deref()
     }
-    pub fn getRawControlXIntensitiesMut(&mut self) -> Option<&mut [i32]> {
-        self.fields.rawControlXIntensities.as_deref_mut()
-    }
     pub fn getRawControlXIntensities(&self) -> Option<&[i32]> {
         self.fields.rawControlXIntensities.as_deref()
-    }
-    pub fn getRawControlYIntensitiesMut(&mut self) -> Option<&mut [i32]> {
-        self.fields.rawControlYIntensities.as_deref_mut()
     }
     pub fn getRawControlYIntensities(&self) -> Option<&[i32]> {
         self.fields.rawControlYIntensities.as_deref()
@@ -656,71 +653,38 @@ impl InfiniumGTCFile {
     pub fn getDx(&self) -> i32 {
         self.fields.dx
     }
-    pub fn getBaseCallsMut(&mut self) -> Option<&mut [[i8; 2]]> {
-        self.fields.baseCalls.as_deref_mut()
-    }
     pub fn getBaseCalls(&self) -> Option<&[[i8; 2]]> {
         self.fields.baseCalls.as_deref()
     }
     pub fn getAbCalls(&self) -> i32 {
         self.fields.abCalls
     }
-    pub fn getRawXIntensitiesMut(&mut self) -> Option<&mut [i32]> {
-        self.fields.rawXIntensities.as_deref_mut()
-    }
     pub fn getRawXIntensities(&self) -> Option<&[i32]> {
         self.fields.rawXIntensities.as_deref()
-    }
-    pub fn getRawYIntensitiesMut(&mut self) -> Option<&mut [i32]> {
-        self.fields.rawYIntensities.as_deref_mut()
     }
     pub fn getRawYIntensities(&self) -> Option<&[i32]> {
         self.fields.rawYIntensities.as_deref()
     }
-    pub fn getNormalizedXIntensitiesMut(&mut self) -> Option<&mut [f32]> {
-        Some(&mut self.fields.normalizedXIntensities)
-    }
     pub fn getNormalizedXIntensities(&self) -> Option<&[f32]> {
         Some(&self.fields.normalizedXIntensities)
-    }
-    pub fn getNormalizedYIntensitiesMut(&mut self) -> Option<&mut [f32]> {
-        Some(&mut self.fields.normalizedYIntensities)
     }
     pub fn getNormalizedYIntensities(&self) -> Option<&[f32]> {
         Some(&self.fields.normalizedYIntensities)
     }
-    pub fn getbAlleleFreqsMut(&mut self) -> Option<&mut [f32]> {
-        self.fields.bAlleleFreqs.as_deref_mut()
-    }
     pub fn getbAlleleFreqs(&self) -> Option<&[f32]> {
         self.fields.bAlleleFreqs.as_deref()
-    }
-    pub fn getLogRRatiosMut(&mut self) -> Option<&mut [f32]> {
-        self.fields.logRRatios.as_deref_mut()
     }
     pub fn getLogRRatios(&self) -> Option<&[f32]> {
         self.fields.logRRatios.as_deref()
     }
-    pub fn getRIlmnMut(&mut self) -> Option<&mut [f32]> {
-        Some(&mut self.fields.RIlmn)
-    }
     pub fn getRIlmn(&self) -> Option<&[f32]> {
         Some(&self.fields.RIlmn)
-    }
-    pub fn getThetaIlmnMut(&mut self) -> Option<&mut [f32]> {
-        Some(&mut self.fields.thetaIlmn)
     }
     pub fn getThetaIlmn(&self) -> Option<&[f32]> {
         Some(&self.fields.thetaIlmn)
     }
-    pub fn getGenotypeBytesMut(&mut self) -> Option<&mut [i8]> {
-        self.fields.genotypeBytes.as_deref_mut()
-    }
     pub fn getGenotypeBytes(&self) -> Option<&[i8]> {
         self.fields.genotypeBytes.as_deref()
-    }
-    pub fn getGenotypeScoresMut(&mut self) -> Option<&mut [f32]> {
-        self.fields.genotypeScores.as_deref_mut()
     }
     pub fn getGenotypeScores(&self) -> Option<&[f32]> {
         self.fields.genotypeScores.as_deref()
@@ -742,21 +706,218 @@ impl InfiniumGTCFile {
         )
     }
     pub fn getP05Red(&self) -> NativeResult<i32> {
-        self.fields.redIntensityPercentiles.as_ref().map(|p|p.p05).ok_or_else(||r#"java.lang.NullPointerException: Cannot read field "p05" because "this.redIntensityPercentiles" is null"#.into())
+        self.fields
+            .redIntensityPercentiles
+            .as_ref()
+            .map(|p| p.p05)
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    r#"Cannot read field "p05" because "this.redIntensityPercentiles" is null"#,
+                )
+                .into()
+            })
     }
     pub fn getP50Red(&self) -> NativeResult<i32> {
-        self.fields.redIntensityPercentiles.as_ref().map(|p|p.p50).ok_or_else(||r#"java.lang.NullPointerException: Cannot read field "p50" because "this.redIntensityPercentiles" is null"#.into())
+        self.fields
+            .redIntensityPercentiles
+            .as_ref()
+            .map(|p| p.p50)
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    r#"Cannot read field "p50" because "this.redIntensityPercentiles" is null"#,
+                )
+                .into()
+            })
     }
     pub fn getP95Red(&self) -> NativeResult<i32> {
-        self.fields.redIntensityPercentiles.as_ref().map(|p|p.p95).ok_or_else(||r#"java.lang.NullPointerException: Cannot read field "p95" because "this.redIntensityPercentiles" is null"#.into())
+        self.fields
+            .redIntensityPercentiles
+            .as_ref()
+            .map(|p| p.p95)
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    r#"Cannot read field "p95" because "this.redIntensityPercentiles" is null"#,
+                )
+                .into()
+            })
     }
     pub fn getP05Green(&self) -> NativeResult<i32> {
-        self.fields.greenIntensityPercentiles.as_ref().map(|p|p.p05).ok_or_else(||r#"java.lang.NullPointerException: Cannot read field "p05" because "this.greenIntensityPercentiles" is null"#.into())
+        self.fields
+            .greenIntensityPercentiles
+            .as_ref()
+            .map(|p| p.p05)
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    r#"Cannot read field "p05" because "this.greenIntensityPercentiles" is null"#,
+                )
+                .into()
+            })
     }
     pub fn getP50Green(&self) -> NativeResult<i32> {
-        self.fields.greenIntensityPercentiles.as_ref().map(|p|p.p50).ok_or_else(||r#"java.lang.NullPointerException: Cannot read field "p50" because "this.greenIntensityPercentiles" is null"#.into())
+        self.fields
+            .greenIntensityPercentiles
+            .as_ref()
+            .map(|p| p.p50)
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    r#"Cannot read field "p50" because "this.greenIntensityPercentiles" is null"#,
+                )
+                .into()
+            })
     }
     pub fn getP95Green(&self) -> NativeResult<i32> {
-        self.fields.greenIntensityPercentiles.as_ref().map(|p|p.p95).ok_or_else(||r#"java.lang.NullPointerException: Cannot read field "p95" because "this.greenIntensityPercentiles" is null"#.into())
+        self.fields
+            .greenIntensityPercentiles
+            .as_ref()
+            .map(|p| p.p95)
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.NullPointerException",
+                    r#"Cannot read field "p95" because "this.greenIntensityPercentiles" is null"#,
+                )
+                .into()
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::gtc_to_vcf::GtcToVcf;
+    use super::*;
+
+    /// SplitMix64
+    struct Random(u64);
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        fn between(&mut self, low: f32, high: f32) -> f32 {
+            low + (high - low) * ((self.next() >> 40) as f32 / 16_777_216.0)
+        }
+    }
+
+    /// The four values of a SNP or of a cluster as they are printed
+    fn printed(values: [f32; 4]) -> String {
+        values.map(GtcToVcf::formatFloatForVcf).join(" ")
+    }
+    /// Their bits, which show more than three digits
+    fn bits(values: [f32; 4]) -> String {
+        let bits = |v: f32| if v.is_nan() { f32::NAN } else { v }.to_bits();
+        values.map(|v| format!("{:x}", bits(v))).join(" ")
+    }
+    /// FNV-1a of the lines
+    fn hash(lines: impl Iterator<Item = String>) -> u64 {
+        lines.fold(0xcbf2_9ce4_8422_2325, |hash, line| {
+            let bytes = line.bytes().chain(*b"\n");
+            bytes.fold(hash, |hash, b| {
+                (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            })
+        })
+    }
+
+    /// X, Y, R and theta of SNPs, of which `per` have the same transformation
+    fn normalized(
+        transformations: Vec<InfiniumTransformation>,
+        x: Vec<i32>,
+        y: Vec<i32>,
+        per: usize,
+    ) -> Vec<[f32; 4]> {
+        let count = x.len();
+        let mut file = InfiniumGTCFile {
+            data: InfiniumDataFile::new(io::empty(), false).unwrap(),
+            position: Rc::default(),
+            fields: GtcFields {
+                numberOfSnps: count as i32,
+                allNormalizationIds: (0..count).map(|i| (i / per) as i32).collect(),
+                uniqueNormalizationIds: (0..transformations.len() as i32).collect(),
+                normalizationTransformations: Some(transformations),
+                rawXIntensities: Some(x),
+                rawYIntensities: Some(y),
+                ..GtcFields::default()
+            },
+        };
+        file.normalizeAndCalculateStatistics().unwrap();
+        let f = &file.fields;
+        let columns = [
+            &f.normalizedXIntensities,
+            &f.normalizedYIntensities,
+            &f.RIlmn,
+            &f.thetaIlmn,
+        ];
+        (0..count).map(|i| columns.map(|c| c[i])).collect()
+    }
+
+    /// The hashes for SNPs and for clusters
+    fn hashes(seed: u64) -> [u64; 2] {
+        const PER: usize = 50;
+        let mut random = Random(seed);
+        let (mut transformations, mut xs, mut ys) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..400 {
+            let mut t = InfiniumTransformation::default();
+            t.setOffsetX(random.between(0.0, 1000.0));
+            t.setOffsetY(random.between(0.0, 1000.0));
+            t.setScaleX(random.between(500.0, 10_000.0));
+            t.setScaleY(random.between(500.0, 10_000.0));
+            t.setShear(random.between(-0.1, 0.1));
+            t.setTheta(random.between(-0.1, 0.4));
+            for i in 0..PER {
+                let (x, mut y) = ((random.next() >> 48) as i32, (random.next() >> 48) as i32);
+                if i % 2 == 0 {
+                    // On the axis of a homozygous call the terms of y nearly cancel.
+                    let theta = f64::from(t.getTheta());
+                    let tangent = theta + theta * theta * theta / 3.0;
+                    let along = (f64::from(x) - f64::from(t.getOffsetX())) * tangent;
+                    y = (along + f64::from(t.getOffsetY())).max(0.0) as i32;
+                }
+                xs.push(x);
+                ys.push(y);
+            }
+            transformations.push(t);
+        }
+        let snps = normalized(transformations, xs, ys, PER).into_iter();
+        let tool = GtcToVcf::default();
+        let clusters = (0..20_000).map(|i| {
+            let r = random.between(0.0, 3.0);
+            let deviation = random.between(0.0, 0.5);
+            let theta = random.between(0.0, 1.0);
+            let theta = match i % 32 {
+                0 => 0.0,
+                16 => 1.0,
+                _ => theta,
+            };
+            let v = tool.polarToEuclidean(r, deviation, theta, random.between(0.0, 0.2));
+            bits([v.meanX, v.meanY, v.devX, v.devY])
+        });
+        [hash(snps.map(bits)), hash(clusters)]
+    }
+
+    /// The hashes are those of the values that the same methods of Picard 3.5.0 give for the
+    /// same numbers on JDK 17.
+    #[test]
+    fn angles_give_the_values_of_java() {
+        assert_eq!(hashes(1), [0x31b0_40cb_fd8c_e1a4, 0x7822_2f0d_cd3a_e638]);
+    }
+
+    /// The known difference of EQP-ARRAY-ANGLES. The sine is rounded correctly here, but not in
+    /// Java. With such a small scale this shows. If this test fails, the limit of the entry has
+    /// gone or changed.
+    #[test]
+    fn a_tiny_scale_shows_the_last_bit_of_a_sine() {
+        let mut t = InfiniumTransformation::default();
+        t.setScaleX(1000.0);
+        t.setScaleY(1e-9);
+        t.setTheta(f32::from_bits(1_043_373_331));
+        let values = normalized(vec![t], vec![64_183], vec![11_181], 1);
+        // Java has 65.15 170161.203 170226.359 1.
+        assert_eq!(printed(values[0]), "65.15 170161.219 170226.375 1");
     }
 }

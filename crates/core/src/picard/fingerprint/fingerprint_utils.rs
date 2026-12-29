@@ -1,11 +1,11 @@
 //! Port of picard/fingerprint/FingerprintUtils.java.
 #![allow(non_snake_case)]
 use super::{
-    fingerprint::{NativeFingerprint, ordered_slots, spread},
-    haplotype_probabilities::HaplotypeProbabilities,
-    snp::NativeSnp,
+    fingerprint::NativeFingerprint, haplotype_probabilities::HaplotypeProbabilities, snp::NativeSnp,
 };
-use crate::picard::cmdline::command_line_program::NativeResult;
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{exceptions, hts_vcf2::VariantTree};
+use crate::picard::{cmdline::command_line_program::NativeResult, util::graph_utils::groups_order};
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMSequenceDictionary,
@@ -25,30 +25,19 @@ use std::{collections::BTreeMap, path::Path, rc::Rc};
 pub struct FingerprintUtils;
 pub struct VariantContextSet {
     dictionary: Option<SAMSequenceDictionary>,
-    variants: BTreeMap<(i32, i32), VariantContext>,
+    variants: VariantTree<VariantContext>,
 }
 impl VariantContextSet {
     pub fn new(dict: Option<&SAMSequenceDictionary>) -> Self {
         Self {
             dictionary: dict.cloned(),
-            variants: BTreeMap::new(),
+            variants: VariantTree::new(),
         }
     }
     pub fn add(&mut self, vc: VariantContext) -> NativeResult<bool> {
-        let dict=self.dictionary.as_ref().ok_or("java.lang.NullPointerException: Cannot invoke \"htsjdk.samtools.SAMSequenceDictionary.getSequenceIndex(String)\" because \"dict\" is null")?;
-        let key = (dict.getSequenceIndex(vc.getContig()), vc.getStart());
-        if let std::collections::btree_map::Entry::Vacant(slot) = self.variants.entry(key) {
-            slot.insert(vc);
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-    pub fn iter(&self) -> impl Iterator<Item = &VariantContext> {
-        self.variants.values()
-    }
-    pub fn size(&self) -> usize {
-        self.variants.len()
+        let dict=self.dictionary.as_ref().ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Cannot invoke \"htsjdk.samtools.SAMSequenceDictionary.getSequenceIndex(String)\" because \"dict\" is null"))?;
+        let contig = dict.getSequenceIndex(vc.getContig());
+        Ok(self.variants.add(contig, vc.getStart(), vc))
     }
 }
 type ContextStream<'a> = Box<dyn Iterator<Item = NativeResult<VariantContext>> + 'a>;
@@ -73,7 +62,7 @@ impl FingerprintUtils {
                     sample,
                     representative_only,
                 )?;
-                for variant in set.variants.into_values() {
+                for variant in set.variants {
                     writer.add(variant)?;
                 }
                 Ok(())
@@ -97,10 +86,10 @@ impl FingerprintUtils {
     ) -> NativeResult<Box<dyn VariantContextWriter>> {
         let mut builder = VariantContextWriterBuilder::new();
         builder
-            .setReferenceDictionary(reference.getSequenceDictionary().cloned())
+            .setReferenceDictionary(reference.getSequenceDictionary()?.cloned())
             .setOutputFile(output)?;
         let mut writer = builder.build()?;
-        let path = std::env::current_dir()?.join(reference_file);
+        let path = absolute_path(reference_file);
         let mut lines: Vec<VCFMetadataLine> = vec![
             VCFHeaderLine::new("reference", path.to_string_lossy().as_ref())?.into(),
             VCFHeaderLine::new("source", source)?.into(),
@@ -110,11 +99,9 @@ impl FingerprintUtils {
             lines.push(VCFStandardHeaderLines::getFormatLine(key)?.clone().into());
         }
         let mut header = VCFHeader::fromMetaDataAndSamples(lines, vec![sample.into()])?;
-        header.setSequenceDictionary(
-            reference
-                .getSequenceDictionary()
-                .ok_or("java.lang.NullPointerException: missing dictionary")?,
-        )?;
+        header.setSequenceDictionary(reference.getSequenceDictionary()?.ok_or_else(|| {
+            exceptions::error("java.lang.NullPointerException", "missing dictionary")
+        })?)?;
         writer.writeHeader(&header)?;
         Ok(writer)
     }
@@ -124,20 +111,24 @@ impl FingerprintUtils {
         sample: &str,
         representative_only: bool,
     ) -> NativeResult<VariantContextSet> {
-        let mut set = VariantContextSet::new(reference.getSequenceDictionary());
+        let mut set = VariantContextSet::new(reference.getSequenceDictionary()?);
         let mut index = BTreeMap::<Rc<JStr>, usize>::new();
         let mut names = Vec::new();
         let mut counts = Vec::new();
         let mut events = Vec::new();
         for (_, hp) in fingerprint.entries() {
             let snps = if representative_only {
-                vec![
-                    hp.getRepresentativeSnp()?
-                        .ok_or("java.lang.NullPointerException: missing representative SNP")?,
-                ]
+                vec![hp.getRepresentativeSnp()?.ok_or_else(|| {
+                    exceptions::error(
+                        "java.lang.NullPointerException",
+                        "missing representative SNP",
+                    )
+                })?]
             } else {
                 hp.getHaplotype()
-                    .ok_or("java.lang.NullPointerException: missing haplotype")?
+                    .ok_or_else(|| {
+                        exceptions::error("java.lang.NullPointerException", "missing haplotype")
+                    })?
                     .borrow()
                     .getSnps()
                     .values()
@@ -158,12 +149,19 @@ impl FingerprintUtils {
                 }
             }
         }
-        // groupingBy uses computeIfAbsent. Its bin order determines which
-        // duplicate is reported when several names are repeated.
-        let hashes: Vec<_> = names.iter().map(|s| spread(s.hashCode())).collect();
-        for i in ordered_slots(&hashes, events, true, |i, j| names[i].cmp(&names[j])) {
+        // The order of groupingBy determines which duplicate is reported when
+        // several names are repeated.
+        let hashes: Vec<_> = names.iter().map(|s| s.hashCode()).collect();
+        for i in groups_order(&hashes, events, |i, j| names[i].cmp(&names[j])) {
             if counts[i] > 1 {
-                return Err(format!("java.lang.IllegalArgumentException: Found same SNP name twice ({}) in fingerprint. Cannot create a VCF.",names[i].to_string_lossy()).into());
+                return Err(exceptions::error(
+                    "java.lang.IllegalArgumentException",
+                    format!(
+                        "Found same SNP name twice ({}) in fingerprint. Cannot create a VCF.",
+                        names[i].to_string_lossy()
+                    ),
+                )
+                .into());
             }
         }
         for (_, hp) in fingerprint.entries() {
@@ -188,7 +186,9 @@ impl FingerprintUtils {
         } else {
             let sites = hp
                 .getHaplotype()
-                .ok_or("java.lang.NullPointerException: missing haplotype")?
+                .ok_or_else(|| {
+                    exceptions::error("java.lang.NullPointerException", "missing haplotype")
+                })?
                 .borrow()
                 .getSnps()
                 .values();
@@ -203,24 +203,42 @@ impl FingerprintUtils {
         hp: &dyn HaplotypeProbabilities,
         snp: Option<&NativeSnp>,
     ) -> NativeResult<VariantContext> {
-        let s=snp.ok_or("java.lang.NullPointerException: Cannot invoke \"picard.fingerprint.Snp.getChrom()\" because \"snp\" is null")?;
+        let s = snp.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"picard.fingerprint.Snp.getChrom()\" because \"snp\" is null",
+            )
+        })?;
         let chrom = s
             .getChrom()
-            .ok_or("java.lang.NullPointerException: missing chromosome")?
+            .ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "missing chromosome")
+            })?
             .to_string_lossy();
         let pos = i64::from(s.getPos());
         let record = reference
             .getSubsequenceAt(&chrom, pos, pos)?
-            .ok_or("java.lang.NullPointerException: missing sequence")?;
+            .ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "missing sequence")
+            })?;
         let base = record
             .getBases()
             .first()
-            .ok_or("java.lang.ArrayIndexOutOfBoundsException: Index 0 out of bounds for length 0")?
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                    "Index 0 out of bounds for length 0",
+                )
+            })?
             .to_ascii_uppercase();
         let a = s.getAllele1();
         let b = s.getAllele2();
         if base != a && base != b {
-            return Err("picard.PicardException: Don't know how to deal with missing reference allele in fingerprinting map".into());
+            return Err(exceptions::error(
+                "picard.PicardException",
+                "Don't know how to deal with missing reference allele in fingerprinting map",
+            )
+            .into());
         }
         let swap = b == base;
         let alleles = [
@@ -257,10 +275,15 @@ impl FingerprintUtils {
             .make();
         match result {
             Ok(vc) => Ok(vc),
-            Err(e) if e.className() == "java.lang.IllegalArgumentException" => Err(format!(
-                "java.lang.IllegalArgumentException: Trouble creating variant at {chrom}-{pos}"
-            )
-            .into()),
+            Err(e)
+                if exceptions::is_subclass(e.className(), "java.lang.IllegalArgumentException") =>
+            {
+                Err(exceptions::error(
+                    "java.lang.IllegalArgumentException",
+                    format!("Trouble creating variant at {chrom}-{pos}"),
+                )
+                .into())
+            }
             Err(e) => Err(e.into()),
         }
     }

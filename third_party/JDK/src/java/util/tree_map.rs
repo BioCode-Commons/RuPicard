@@ -8,7 +8,7 @@
 //! `std::collections::BTreeMap`, O(log n); `BTreeMap::insert` keeps the stored key on a tie, as
 //! `TreeMap.put` does.
 //!
-//! Surface (B4J fix round, M3/M4): `TreeMap()`, `TreeMap(Comparator)`, `put`, `entrySet`, and the
+//! Surface: `TreeMap()`, `TreeMap(Comparator)`, `put`, `entrySet`, and the
 //! `Map` operations `get`, `containsKey`, `computeIfAbsent`, `remove`, `clear`, `size`, `isEmpty`,
 //! `keySet`, `values`, and `lastKey` of `SortedMap` (L113). Other navigation (`firstKey`, `floorKey`,
 //! `pollFirstEntry`, ...), `merge` and `removeIf` are not offered (no mapping row).

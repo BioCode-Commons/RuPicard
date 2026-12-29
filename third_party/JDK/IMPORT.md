@@ -37,13 +37,8 @@ Every imported file starts with the line
 | `j2/src/java/lang/Object.rs` | `java/lang/object.rs` |
 | `j2/src/java/lang/StrictMath.rs` | `java/util/random.rs`, private module `gaussian` (B4J fix round 2; was `java/lang/strict_math.rs`) |
 | `j2/src/java/util/Collections.rs` | `java/util/collections.rs` |
-| `j2/src/java/util/HashMap.rs` | `java/util/hash_map.rs` |
-| `j2/src/java/util/HashSet.rs` | `java/util/hash_set.rs` |
-| `j2/src/java/util/LinkedHashMap.rs` | `java/util/linked_hash_map.rs` |
-| `j2/src/java/util/LinkedHashSet.rs` | `java/util/linked_hash_set.rs` |
 | `j2/src/java/util/Random.rs` | `java/util/random.rs` |
 | `j2/src/java/util/TreeMap.rs` | `java/util/tree_map.rs` |
-| `j2/docs/HashMap-model.md` | `../docs/HashMap-model.md` (in `third_party/JDK/`) |
 | `j2/docs/Random-model.md` | `../docs/Random-model.md` (in `third_party/JDK/`) |
 
 The import itself is mechanical (script `rust-tests/jdk/import/import_rugatk.py`
@@ -69,6 +64,17 @@ requires). Its SunPro notice ("Permission to use, copy, modify, and distribute
 this software is freely granted, provided that this notice is preserved") is
 kept in the module's documentation; that portion stays under the fdlibm notice. fdlibm is
 not OpenJDK source.
+
+## Replaced after the import
+
+The hash maps and sets of the import (`HashMap`, `HashSet`, `LinkedHashMap`, `LinkedHashSet` and their model
+document) are gone. `java/util/hash_map.rs` and `hash_set.rs` now give access to the package `java-behavior` of the
+RuHTSJDK repository, whose authors saw none of this code. Nothing in RuPicard used the linked ones.
+
+The same package now gives everything else that went beyond the documentation of Java: `Math.log10`, `pow` and their
+relatives, the text of `float` and `double`, `DecimalFormat` and `Formatter`, `TreeMap` with a comparator that breaks its
+contract, sorts of objects, `ConcurrentHashMap`, names of temporary files, sums of streams of doubles, and time zones. Its
+documents say how each was observed.
 
 ## Dropped after the import (outside the J1/J2 allowlists)
 
@@ -110,10 +116,6 @@ the public surface (deleted, or kept `pub(crate)` where a remaining member needs
 | `java/lang/short.rs` | `MIN_VALUE`, `MAX_VALUE`, `SIZE`, `BYTES`, `toString`, `parseShort_radix`, `parseShort`, `valueOf`, `valueOf_radix`, `compare`, `hashCode`, `toUnsignedInt`, `toUnsignedLong`, `reverseBytes`, `compareUnsigned` |
 | `java/lang/throwable.rs` | `NeedsJvm`, `NUMBER_FORMAT_EXCEPTION`, `ARITHMETIC_EXCEPTION`, `STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION`, `ILLEGAL_ARGUMENT_EXCEPTION`, `NULL_POINTER_EXCEPTION`, `OUT_OF_MEMORY_ERROR`, `JavaException::new`, `JavaException::without_message`, `JavaException::number_format`, `JavaException::arithmetic`, `JavaException::for_input_string`, `JavaException::message_lossy`, `impl fmt::Display for NeedsJvm`, `impl std::error::Error for NeedsJvm` |
 | `java/util/collections.rs` | `shuffle` |
-| `java/util/hash_map.rs` | `DEFAULT_INITIAL_CAPACITY`, `DEFAULT_LOAD_FACTOR`, `MAXIMUM_CAPACITY`, `IllegalArgumentException`, `IllegalArgumentException::message_if_integral`, `tableSizeFor`, `RemoveEldest`, `KeyEncoder`, `OpLog`, `OpLog::bytes`, `OpLog::isComplete`, `OpLog::encoder`, `JavaKeyEncode`, `impl JavaKeyEncode for str`, `impl JavaKeyEncode for String`, `impl JavaKeyEncode for [u16]`, `impl JavaKeyEncode for crate::java::lang::j_str::JStr`, `impl JavaKeyEncode for i32`, `impl JavaKeyEncode for i64`, `impl JavaKeyEncode for f64`, `impl JavaKeyEncode for f32`, `impl JavaKeyEncode for bool`, `impl JavaKeyEncode for u16`, `impl JavaKeyEncode for & T`, `impl JavaKeyEncode for Box<T>`, `impl JavaKeyEncode for Option<T>`, `impl JavaKeyEncode for crate::java::lang::object::WithHash<T>`, `encoderFor`, `HashMap::withCapacityAndLoadFactor`, `HashMap::enableOpLog`, `HashMap::opLog`, `HashMap::needsJvmFallback`, `HashMap::treeifyEvents`, `HashMap::loadFactor`, `HashMap::threshold`, `HashMap::iter`, `HashMap::putIfAbsent`, `HashMap::computeIfPresent`, `HashMap::compute`, `HashMap::merge`, `HashMap::replace`, `HashMap::removeEntry`, `HashMap::removeIf`, `HashMap::retain`, `HashMap::putAllOrdered`, `HashMap::putAll`, `HashMap::fromOrdered`, `HashMap::fromMap`, `HashMap::javaClone`, `impl IntoIterator for &'a HashMap<K, V>` |
-| `java/util/hash_set.rs` | `HashSet::withCapacityAndLoadFactor`, `HashSet::collectionCapacity`, `HashSet::enableOpLog`, `HashSet::opLog`, `HashSet::needsJvmFallback`, `HashSet::treeifyEvents`, `HashSet::backingMap`, `HashSet::fromCollectionLogged`, `HashSet::remove`, `HashSet::removeIf`, `HashSet::retain`, `HashSet::clear`, `HashSet::javaClone`, `HashSet::fromSet`, `impl IntoIterator for &'a HashSet<K>` |
-| `java/util/linked_hash_map.rs` | `LinkedHashMap::withCapacity`, `LinkedHashMap::withCapacityAndLoadFactor`, `LinkedHashMap::withAccessOrder`, `LinkedHashMap::setRemoveEldestEntry`, `LinkedHashMap::isAccessOrder`, `LinkedHashMap::iter`, `LinkedHashMap::backingMap`, `LinkedHashMap::fromOrdered`, `LinkedHashMap::fromMap`, `LinkedHashMap::javaClone`, `LinkedHashMap::peek`, `LinkedHashMap::putIfAbsent`, `LinkedHashMap::computeIfPresent`, `LinkedHashMap::compute`, `LinkedHashMap::merge`, `LinkedHashMap::replace`, `LinkedHashMap::removeIf`, `LinkedHashMap::putAllOrdered` |
-| `java/util/linked_hash_set.rs` | `impl Default for LinkedHashSet<K>`, `LinkedHashSet::new`, `LinkedHashSet::withCapacityAndLoadFactor`, `LinkedHashSet::fromCollection`, `LinkedHashSet::remove`, `LinkedHashSet::removeIf`, `LinkedHashSet::clear`, `LinkedHashSet::javaClone` |
 | `java/util/mod.rs` | `mod collections` |
 | `java/util/random.rs` | `IllegalArgumentException`, `IllegalArgumentException.message`, `Random::setSeed`, `Random::internalState`, `Random::next`, `Random::nextInt`, `Random::nextIntBounded`, `Random::nextIntRange`, `Random::streamNextInt`, `Random::ints`, `Random::intsUnbounded`, `Random::streamNextDouble`, `Random::doubles`, `Random::doublesUnbounded`, `Random::nextLong`, `Random::nextBoolean`, `Random::nextFloat`, `Random::nextBytes` |
 | `java/util/tree_map.rs` | `Keyed`, `KeyRef`, `impl KeyRef<K, C>for Keyed<K, C>`, `impl Borrow<dyn KeyRef<K, C>+ 'a>for Keyed<K, C>`, `impl PartialEq for dyn KeyRef<K, C>+ _`, `impl Eq for dyn KeyRef<K, C>+ _`, `impl PartialOrd for dyn KeyRef<K, C>+ _`, `impl Ord for dyn KeyRef<K, C>+ _`, `impl PartialEq for Keyed<K, C>`, `impl Eq for Keyed<K, C>`, `impl PartialOrd for Keyed<K, C>`, `impl Ord for Keyed<K, C>`, `TreeMap::merge`, `TreeMap::firstKey`, `TreeMap::lastKey`, `TreeMap::pollFirstEntry`, `TreeMap::pollLastEntry`, `TreeMap::floorKey`, `TreeMap::lowerKey`, `TreeMap::ceilingKey`, `TreeMap::higherKey`, `TreeMap::iter`, `TreeMap::removeIf`, `NaturalInt`, `impl Comparator<i32>for NaturalInt`, `NaturalLong`, `impl Comparator<i64>for NaturalLong`, `NaturalDouble`, `impl Comparator<f64>for NaturalDouble`, `impl Comparator<str>for NaturalString`, `impl Comparator<& s str>for NaturalString`, `compareInt`, `compareLong`, `compareDouble`, `compareString` |
@@ -123,12 +125,8 @@ The layout rows of the deleted modules (`byte.rs`, `short.rs`, `float.rs`, `util
 and macros (`minmax`, `floor_divmod`, `scalb_impl`) were removed in a separate `lead-rows:` commit.
 
 Other changes in the fix round:
-- Tree bins are a strict failure (lead ruling L19.2, Astra B1): `JdkUnsupported::Treeify` from
-  `java/lang/throwable.rs` replaces RuGATK's `needsJvmFallback()` and operation log; a failed
-  `HashMap`/`HashSet` refuses every later operation. `NeedsJvm` is gone.
 - `String.join` past the VM's array limit returns `JdkUnsupported::StringTooLong` (Astra M2).
-- Model documents `docs/HashMap-model.md` and `docs/Random-model.md` carry a note on what is no
-  longer implemented.
+- The model document `docs/Random-model.md` carries a note on what is no longer implemented.
 
 ## Provenance supplement (Astra nit)
 

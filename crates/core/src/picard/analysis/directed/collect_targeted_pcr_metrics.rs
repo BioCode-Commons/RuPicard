@@ -20,6 +20,9 @@ pub struct CollectTargetedPcrMetrics {
     pub CUSTOM_AMPLICON_SET_NAME: Option<String>,
 }
 impl CollectTargetedMetrics for CollectTargetedPcrMetrics {
+    fn className(&self) -> &'static str {
+        "CollectTargetedPcrMetrics"
+    }
     fn getProbeIntervals(&self) -> NativeResult<IntervalList> {
         Ok(IntervalList::fromFile(&self.AMPLICON_INTERVALS)?)
     }

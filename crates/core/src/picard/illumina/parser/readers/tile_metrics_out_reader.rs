@@ -1,12 +1,10 @@
 //! Port of `picard/illumina/parser/readers/TileMetricsOutReader.java` (owner: T33A).
 
-use super::{
-    locs_file_reader::exception,
-    m_map_backed_iterator_factory::{
-        BinaryFileIterator, ByteBuffer, MMapBackedIteratorFactory as Factory, SharedByteBuffer,
-        require_file,
-    },
+use super::m_map_backed_iterator_factory::{
+    BinaryFileIterator, ByteBuffer, MMapBackedIteratorFactory as Factory, SharedByteBuffer,
+    require_file,
 };
+use crate::helpers::exceptions::error;
 use crate::picard::util::unsigned_type_util::{u_byte_to_int, u_int_to_float, u_short_to_int};
 use rupicard_jdk::java::lang::{double::floatToString, j_str::JStr, throwable::JResult};
 use std::{any::Any, path::Path};
@@ -27,7 +25,7 @@ impl TileMetricsOutReader {
                 .get()?,
         );
         let version = TileMetricsVersion::findByKey(id).ok_or_else(|| {
-            exception(
+            error(
                 "java.lang.NullPointerException",
                 r#"Cannot read field "headerSize" because "this.version" is null"#,
             )
@@ -37,7 +35,7 @@ impl TileMetricsOutReader {
         let mut header = bb_iterator.get_header_buffer();
         let actual_version = u_byte_to_int(header.get()?);
         if actual_version != version.version {
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!(
                     "TileMetricsOutReader expects the version number to be {}.  Actual Version in Header({actual_version})",
@@ -47,7 +45,7 @@ impl TileMetricsOutReader {
         }
         let actual_size = u_byte_to_int(header.get()?);
         if actual_size != version.record_size {
-            return Err(exception(
+            return Err(error(
                 "picard.PicardException",
                 format!(
                     "TileMetricsOutReader expects the record size to be {}.  Actual Record Size in Header({actual_size})",
@@ -103,7 +101,7 @@ impl IlluminaTileMetrics {
         version: Option<TileMetricsVersion>,
     ) -> JResult<Self> {
         let bb = bb.ok_or_else(|| {
-            exception(
+            error(
                 "java.lang.NullPointerException",
                 r#"Cannot invoke "java.nio.ByteBuffer.getShort()" because "bb" is null"#,
             )

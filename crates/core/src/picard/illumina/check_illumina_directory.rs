@@ -14,49 +14,31 @@ use super::{
         read_structure::ReadStructure,
         readers::{
             abstract_illumina_position_file_reader::{PositionReader, S_LOCS_FILE},
-            cbcl_reader::{CbclFailure, CbclReader},
+            cbcl_reader::CbclReader,
             locs_file_reader::LocsFileReader,
-            m_map_backed_iterator_factory::{absolute_path, file_path},
         },
     },
 };
-use crate::helpers::h_tile::{TILE_NUMBER_COMPARATOR, getTiledFiles};
-use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+use crate::helpers::h_tile::{TILE_NUMBER_COMPARATOR, get_tiled_files};
+use crate::helpers::paths::absolute_path;
+use crate::helpers::{
+    exceptions::{self, Outcome, error, picard_error},
+    lifecycle,
+};
+use ruhtsjdk::htsjdk::samtools::util::{IOUtil, Log};
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{
-    cell::RefCell,
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
 };
 
-fn error(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
-    }
-}
-fn picard(message: impl Into<String>) -> JavaException {
-    error("picard.PicardException", message)
+fn log() -> Log {
+    lifecycle::log("CheckIlluminaDirectory")
 }
 fn missing() -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: None,
-    }
-}
-fn cbcl_error(e: CbclFailure) -> JavaException {
-    match e {
-        CbclFailure::Java(e) => e,
-        CbclFailure::Unsupported(e) => {
-            error("java.lang.UnsupportedOperationException", e.to_string())
-        }
-    }
-}
-fn shared<T>(v: T) -> Rc<RefCell<T>> {
-    Rc::new(RefCell::new(v))
+    exceptions::without_message("java.lang.NullPointerException")
 }
 fn as_bool(value: Option<bool>, name: &str) -> JResult<bool> {
     value.ok_or_else(|| {
@@ -89,15 +71,23 @@ pub struct CheckIlluminaDirectory {
     pub LINK_LOCS: Option<bool>,
 }
 impl CheckIlluminaDirectory {
-    pub fn doWork(&mut self) -> JResult<i32> {
+    pub fn doWork(&mut self) -> Outcome<i32> {
         let readStructure = ReadStructure::parse(Some(&self.READ_STRUCTURE))?;
         if self.DATA_TYPES.is_empty() {
             self.DATA_TYPES = DATA_TYPES_WITHOUT_BARCODE.into();
         }
         let mapping = OutputMapping::new(Some(&readStructure))?;
+        let log = log();
+        let lanes: Vec<_> = self.LANES.iter().map(i32::to_string).collect();
+        log.info([format!(
+            "Checking lanes({} in basecalls directory ({})\n",
+            lanes.join(","),
+            absolute_path(&self.BASECALLS_DIR).display()
+        )]);
         let cycles = mapping.get_output_cycles()?;
+        log.info([format!("Expected cycles: {}", list(&cycles))]);
         let mut total = 0i32;
-        let base = file_path(&self.BASECALLS_DIR);
+        let base = IOUtil::filePath(&self.BASECALLS_DIR);
         let mut failing = Vec::new();
         for &lane in &self.LANES {
             let laneDir = base.join(Files::longLaneStr(lane));
@@ -116,7 +106,7 @@ impl CheckIlluminaDirectory {
                 let re = Base::makeLaneTileRegex(Some(".filter"), lane)?;
                 let tiled = Pattern::compile(&Base::escapePeriods(Some(&re))?)?;
                 let filterFiles =
-                    getTiledFiles(Some(&laneDir), Some(&tiled))?.ok_or_else(missing)?;
+                    get_tiled_files(Some(&laneDir), Some(&tiled))?.ok_or_else(missing)?;
                 let mut tiles = Vec::new();
                 for path in &filterFiles {
                     let name = path.file_name().and_then(|s| s.to_str());
@@ -131,7 +121,7 @@ impl CheckIlluminaDirectory {
                     LocsFileReader::new(base.parent().unwrap_or(Path::new("")).join(S_LOCS_FILE))?;
                 let mut locs = Vec::new();
                 while positions.has_next()? {
-                    locs.push(Some(Rc::new(positions.next()?)))
+                    locs.push(positions.next()?)
                 }
                 positions.close();
                 let mut filterMap = IlluminaFileMap::new();
@@ -142,28 +132,21 @@ impl CheckIlluminaDirectory {
                     .ok_or_else(missing)?;
                     filterMap.insert(integer(tile), Some(Arc::new(path)));
                 }
-                let filterMap = shared(filterMap);
-                let locs = shared(locs);
-                let files = cbcls
-                    .into_iter()
-                    .map(|p| Some(Arc::new(p)))
-                    .collect::<Vec<_>>();
+                let filterMap = Arc::new(filterMap);
+                let locs: Arc<[_]> = locs.into();
+                let files = cbcls.into_iter().map(Arc::new).collect::<Vec<_>>();
                 for tile in tiles {
                     let mut reader = CbclReader::new(
-                        Some(&files),
-                        Some(filterMap.clone()),
-                        Some(mapping.get_output_read_lengths()),
+                        &files,
+                        filterMap.clone(),
+                        mapping.get_output_read_lengths(),
                         tile,
                         Some(locs.clone()),
-                        Some(shared(mapping.get_output_cycles()?)),
-                    )
-                    .map_err(cbcl_error)?;
-                    let checked = (|| {
-                        reader.readHeader(tile).map_err(cbcl_error)?;
-                        let all = reader.getAllTiles();
-                        let all = all.borrow();
-                        for (key, value) in all.entrySet().map_err(|e| cbcl_error(e.into()))? {
-                            let values = value.as_ref().ok_or_else(missing)?.borrow();
+                        mapping.get_output_cycles()?.into(),
+                    )?;
+                    let checked: Outcome = (|| {
+                        reader.readHeader(tile)?;
+                        for (key, values) in reader.getAllTiles() {
                             let empty = values
                                 .iter()
                                 .filter(|v| v.getCompressedBlockSize() <= 2)
@@ -177,10 +160,10 @@ impl CheckIlluminaDirectory {
                                 )
                             })?;
                             if !empty.is_empty() {
-                                eprintln!(
-                                    "The following tiles have no data for cycle {cycle}\n{}",
-                                    list(&empty)
-                                )
+                                log.warn([format!(
+                                    "The following tiles have no data for cycle {cycle}"
+                                )]);
+                                log.warn([list(&empty)]);
                             }
                             let files = reader.getFilesForCycle(cycle);
                             let actual = files.iter().fold(0i64, |sum, file| {
@@ -193,15 +176,17 @@ impl CheckIlluminaDirectory {
                             let expected = values.iter().fold(0i64, |sum, t| {
                                 sum.wrapping_add(i64::from(t.getCompressedBlockSize()))
                             });
+                            let names = files
+                                .iter()
+                                .map(|p| p.display().to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            log.debug([format!("Key: {key}; Cycle: {cycle}; File: [{names}]; Expected size: {expected}; Actual size: {actual}")]);
                             if expected != actual {
-                                let names = files
-                                    .iter()
-                                    .map(|p| p.display().to_string())
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                return Err(picard(format!(
+                                return Err(picard_error(format!(
                                     "File [{names}] is not the expected size of {expected} instead it is {actual}"
-                                )));
+                                ))
+                                .into());
                             }
                         }
                         Ok(())
@@ -219,6 +204,8 @@ impl CheckIlluminaDirectory {
                     self.createLocFileSymlinks(&util, lane)?;
                     util = Files::new(Some(&base), lane)?;
                 }
+                log.info([format!("Checking lane {lane}")]);
+                log.info([format!("Expected tiles: {}", list(&expected))]);
                 let count = Self::verifyLane(
                     &mut util,
                     &expected,
@@ -227,42 +214,45 @@ impl CheckIlluminaDirectory {
                     as_bool(self.FAKE_FILES, "FAKE_FILES")?,
                 )?;
                 if count > 0 {
-                    eprintln!("Lane {lane} FAILED  Total Errors: {count}");
+                    log.info([format!("Lane {lane} FAILED  Total Errors: {count}")]);
                     total = total.wrapping_add(count);
                     failing.push(lane);
                 } else {
-                    eprintln!("Lane {lane} SUCCEEDED ")
+                    log.info([format!("Lane {lane} SUCCEEDED ")]);
                 }
             }
         }
         if total == 0 {
-            eprintln!("SUCCEEDED!  All required files are present and non-empty.");
+            log.info(["SUCCEEDED!  All required files are present and non-empty."]);
             Ok(0)
         } else {
-            if let Err(e) = fs::write("./errors.count", total.to_string()) {
-                eprintln!("Unable to write number of errors to file: {e}")
+            const COUNT: &str = "./errors.count";
+            if let Err(e) = fs::write(COUNT, total.to_string()) {
+                // Java's compiler takes the exception for a part of the text.
+                let e = exceptions::nio_file(COUNT, &e);
+                log.error([format!("Unable to write number of errors to file{e}")]);
             }
-            eprintln!(
+            log.info([format!(
                 "FAILED! There were {total} in the following lanes: {}",
                 list(&failing)
-            );
+            )]);
             Ok(1)
         }
     }
     pub fn createLocFileSymlinks(&self, util: &Files, lane: i32) -> JResult<()> {
-        let base = file_path(&self.BASECALLS_DIR);
+        let base = IOUtil::filePath(&self.BASECALLS_DIR);
         let parent=base.parent().filter(|p|!p.as_os_str().is_empty()).ok_or_else(||error("java.lang.NullPointerException",r#"Cannot invoke "java.io.File.getAbsolutePath()" because the return value of "java.io.File.getParentFile()" is null"#))?;
         let parent = absolute_path(parent);
         let source = parent.join(S_LOCS_FILE);
         let directory = parent.join(Files::longLaneStr(lane));
         if !source.exists() {
-            return Err(picard(format!(
+            return Err(picard_error(format!(
                 "Locations file {} does not exist.",
                 source.display()
             )));
         }
         if !directory.exists() && fs::create_dir_all(&directory).is_err() {
-            return Err(picard(format!(
+            return Err(picard_error(format!(
                 "Could not create lane directory: {}.",
                 directory.display()
             )));
@@ -292,11 +282,12 @@ impl CheckIlluminaDirectory {
             };
             if let Err(e) = result {
                 if e.kind() == std::io::ErrorKind::NotADirectory {
-                    return Err(picard("Could not create symlink: ln: Not a directory\n"));
+                    return Err(picard_error(
+                        "Could not create symlink: ln: Not a directory\n",
+                    ));
                 }
-                let detail = e.to_string();
-                let reason = detail.split(" (os error").next().unwrap_or(&detail);
-                return Err(picard(format!(
+                let reason = exceptions::reason(&e);
+                return Err(picard_error(format!(
                     "Could not create symlink: ln: failed to create symbolic link '{}': {reason}\n",
                     dest.display()
                 )));
@@ -310,14 +301,15 @@ impl CheckIlluminaDirectory {
         cycles: &[i32],
         types: &BTreeSet<Data>,
         fake: bool,
-    ) -> JResult<i32> {
+    ) -> Outcome<i32> {
         if tiles.is_empty() {
-            return Err(picard(
+            return Err(picard_error(
                 "0 input tiles were specified!  Check to make sure this lane is in the InterOp file!",
-            ));
+            )
+            .into());
         }
         if cycles.is_empty() {
-            return Err(picard("0 output cycles were specified!"));
+            return Err(picard_error("0 output cycles were specified!").into());
         }
         let expected = tiles.iter().copied().map(Some).collect::<Vec<_>>();
         let types = types.iter().copied().map(Some).collect::<Vec<_>>();
@@ -327,11 +319,12 @@ impl CheckIlluminaDirectory {
             if fake {
                 for &ty in &missing {
                     let format = Factory::findPreferredFormat(ty, Some(util))?;
-                    util.getUtil(format)?.borrow_mut().fakeFiles(
-                        Some(&expected),
-                        Some(cycles),
-                        format,
-                    )?;
+                    log().info([format!(
+                        "Faking files for {}",
+                        ty.map_or("null", |ty| ty.name())
+                    )]);
+                    util.getUtil(format)?
+                        .fakeFiles(Some(&expected), Some(cycles), format)?;
                 }
             }
             let names = missing
@@ -340,30 +333,27 @@ impl CheckIlluminaDirectory {
                 .map(|v| v.name())
                 .collect::<Vec<_>>()
                 .join(", ");
-            eprintln!(
+            log().info([format!(
                 "Could not find a format with available files for the following data types: {names}"
-            );
+            )]);
         }
         let mut count = missing.len() as i32;
-        let tiles = shared(expected);
         for (format, _) in formats {
-            let item = util.getUtil(Some(format))?;
-            let mut selected = item.borrow_mut();
-            selected.setTilesForPerRunFile(Some(tiles.clone()))?;
-            let expected = tiles.borrow();
+            let selected = util.getUtil(Some(format))?;
+            selected.setTilesForPerRunFile(&expected)?;
             let errors = selected.verify(Some(&expected), Some(cycles))?;
             if !errors.is_empty() && fake {
                 selected.fakeFiles(Some(&expected), Some(cycles), Some(format))?;
             }
             count = count.wrapping_add(errors.len() as i32);
             for msg in errors {
-                eprintln!("{msg}")
+                log().info([msg]);
             }
         }
         Ok(count)
     }
     pub fn customCommandLineValidation(&self) -> JResult<Option<Vec<String>>> {
-        IOUtil::assertDirectoryIsReadable(file_path(&self.BASECALLS_DIR))
+        IOUtil::assertDirectoryIsReadable(IOUtil::filePath(&self.BASECALLS_DIR))
             .map_err(|e| error(e.className(), e.getMessage()))?;
         Ok(self.LANES.iter().any(|&lane| lane < 1).then(|| {
             vec![format!(

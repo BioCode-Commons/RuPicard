@@ -91,10 +91,7 @@ impl LibraryIdGenerator {
         header: &'a SAMFileHeader,
         rec: &SAMRecord,
     ) -> Result<&'a str, SAMRecordError> {
-        Ok(Self::library_for_group(
-            header,
-            rec.getStringAttribute(SAMTag::RG)?,
-        ))
+        Ok(Self::library_for_group(header, rec.castString(SAMTag::RG)?))
     }
     pub(crate) fn library_for_group<'a>(header: &'a SAMFileHeader, id: Option<&str>) -> &'a str {
         let Some(id) = id else {
@@ -111,7 +108,7 @@ impl LibraryIdGenerator {
             .map_or(UNKNOWN, Self::getReadGroupLibraryName)
     }
     pub fn getLibraryId(&mut self, rec: &SAMRecord) -> Result<i16, SAMRecordError> {
-        Ok(self.id_for_group(rec.getStringAttribute(SAMTag::RG)?))
+        Ok(self.id_for_group(rec.castString(SAMTag::RG)?))
     }
     pub(crate) fn id_for_group(&mut self, group: Option<&str>) -> i16 {
         let name = Self::library_for_group(&self.header, group);

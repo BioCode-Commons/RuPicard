@@ -1,7 +1,8 @@
 //! Port of `picard/illumina/parser/readers/BclQualityEvaluationStrategy.java` (owner: T33A).
 
+use crate::helpers::exceptions;
 use crate::picard::util::graph_utils::map_order;
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicI32, Ordering},
@@ -91,9 +92,14 @@ impl BclQualityEvaluationStrategy {
         let revised = Self::generateRevisedQuality(quality);
         if i32::from(quality) < Self::ILLUMINA_ALLEGED_MINIMUM_QUALITY {
             // AtomicInteger.incrementAndGet wraps in signed 32-bit arithmetic.
-            self.counter(quality).fetch_add(1, Ordering::SeqCst);
+            self.logQuality(quality, 1);
         }
         revised
+    }
+
+    /// Count `n` observations of a quality below the alleged minimum.
+    pub fn logQuality(&self, quality: i8, n: i32) {
+        self.counter(quality).fetch_add(n, Ordering::SeqCst);
     }
 
     fn entries(&self) -> impl Iterator<Item = (i8, &AtomicI32)> {
@@ -119,17 +125,14 @@ impl BclQualityEvaluationStrategy {
         if errors.is_empty() {
             return Ok(());
         }
-        Err(JavaException {
-            class: "picard.PicardException",
-            message: Some(
-                format!(
-                    "Found BCL qualities that fell beneath minimum threshold of {}: {}.",
-                    self.minimum_revised_quality,
-                    errors.join("; ")
-                )
-                .into(),
+        Err(exceptions::error(
+            "picard.PicardException",
+            format!(
+                "Found BCL qualities that fell beneath minimum threshold of {}: {}.",
+                self.minimum_revised_quality,
+                errors.join("; ")
             ),
-        })
+        ))
     }
 
     pub fn getPoorQualityFrequencies(&self) -> PoorQualityFrequencies {

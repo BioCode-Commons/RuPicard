@@ -1,6 +1,7 @@
 //! Port of picard/vcf/GenotypeConcordance.java (owner T26).
 use super::{
     by_interval_list_variant_context_iterator::ByIntervalListVariantContextIterator,
+    fix_vcf_header::in_hash_set_order,
     genotype_concordance_contingency_metrics::GenotypeConcordanceContingencyMetrics as Contingency,
     genotype_concordance_counts::GenotypeConcordanceCounts as Counts,
     genotype_concordance_detail_metrics::GenotypeConcordanceDetailMetrics as Detail,
@@ -10,10 +11,14 @@ use super::{
     genotype_concordance_states::{CALL_MAP, CallState, TRUTH_MAP, TruthAndCallStates, TruthState},
     genotype_concordance_summary_metrics::GenotypeConcordanceSummaryMetrics as Summary,
     paired_variant_sub_context_iterator::{PairedVariantSubContextIterator, VariantRows, VcfTuple},
-    vcf_format_converter::{VariantOutput, open_variant_reader},
+    vcf_format_converter::open_variant_reader,
 };
+use crate::helpers::progress::position_logger;
+use crate::helpers::{exceptions, lifecycle};
 use crate::picard::{
-    cmdline::command_line_program::{NativeResult, check_files, local_path},
+    cmdline::command_line_program::{
+        NativeResult, check_files, check_files_read_before, local_path, warn_if_replaced,
+    },
     util::sequence_dictionary_utils::SequenceDictionaryUtils,
 };
 use ruhtsjdk::htsjdk::{
@@ -26,7 +31,7 @@ use ruhtsjdk::htsjdk::{
         variantcontext::{
             Allele, Genotype, GenotypeBuilder, GenotypesContext, VariantAttribute, VariantContext,
             VariantContextBuilder, VariantType,
-            writer::{Options, VariantContextWriterBuilder},
+            writer::{Options, VariantContextWriter, VariantContextWriterBuilder},
         },
         vcf::{
             VCFFileReader, VCFHeader, VCFHeaderLineCount, VCFHeaderLineType, VCFInfoHeaderLine,
@@ -34,6 +39,7 @@ use ruhtsjdk::htsjdk::{
         },
     },
 };
+use rupicard_jdk::java::util::hash_map::JavaHashMap;
 use std::{path::Path, sync::Arc};
 
 pub struct GenotypeConcordance<'a> {
@@ -56,15 +62,29 @@ pub struct GenotypeConcordance<'a> {
     pub indel_counter: Option<Counts>,
 }
 
+// Equivalence: EQP-VCF-STATES
+struct Classification {
+    states: TruthAndCallStates,
+    output_alleles: Option<Alleles>,
+}
+
 fn sample(header: &VCFHeader, provided: Option<&str>, role: &str) -> NativeResult<String> {
     if let Some(name) = provided {
         return Ok(name.to_owned());
     }
     if header.getNGenotypeSamples() > 1 {
-        return Err(format!("picard.PicardException: {role}_SAMPLE is required when the {role}_VCF has more than one sample").into());
+        return Err(exceptions::error(
+            "picard.PicardException",
+            format!("{role}_SAMPLE is required when the {role}_VCF has more than one sample"),
+        )
+        .into());
     }
     header.getGenotypeSamples().first().cloned().ok_or_else(|| {
-        "java.lang.IndexOutOfBoundsException: Index 0 out of bounds for length 0".into()
+        exceptions::error(
+            "java.lang.IndexOutOfBoundsException",
+            "Index 0 out of bounds for length 0",
+        )
+        .into()
     })
 }
 
@@ -78,17 +98,8 @@ fn rows<'a>(
             it.hasNext().then(|| it.next())
         })))
     } else {
-        Ok(Box::new(reader.iterator()?.map(|item| {
-            item.map_err(|err| -> Box<dyn std::error::Error> {
-                // A reader failure may wrap the VCF codec error with only the
-                // position of the last successful record. Keep both diagnostics.
-                if let Some(cause) = std::error::Error::source(&err) {
-                    format!("{err}: {cause}").into()
-                } else {
-                    err.into()
-                }
-            })
-        })))
+        let rows = reader.streamingIterator()?;
+        Ok(Box::new(rows.map(|item| item.map_err(Into::into))))
     }
 }
 
@@ -123,7 +134,7 @@ impl GenotypeConcordance<'_> {
         self.indel_counter.as_ref()
     }
 
-    pub fn customCommandLineValidation(&mut self) -> NativeResult<()> {
+    pub fn customCommandLineValidation(&mut self) -> NativeResult<Option<Vec<String>>> {
         let truth = local_path(self.truth_vcf)?;
         let call = local_path(self.call_vcf)?;
         IOUtil::assertFileIsReadable(&truth)?;
@@ -140,11 +151,7 @@ impl GenotypeConcordance<'_> {
         if self.missing_sites_hom_ref && self.intervals.is_empty() {
             errors.push("You cannot use the MISSING_HOM option without also supplying an interval list over which missing sites are considered confident homozygous reference calls.".into());
         }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("\n").into())
-        }
+        Ok((!errors.is_empty()).then_some(errors))
     }
     fn indexExists(path: &Path) -> NativeResult<bool> {
         Ok(Tribble::indexPath(path)?.exists() || Tribble::tabixIndexPath(path)?.exists())
@@ -157,8 +164,8 @@ impl GenotypeConcordance<'_> {
         file
     }
 
+    // Equivalence: EQP-VCF-STATES
     pub fn doWork(&mut self) -> NativeResult<i32> {
-        self.customCommandLineValidation()?;
         let prefix = self.output;
         let summary_path = format!("{prefix}{}", Self::SUMMARY_METRICS_FILE_EXTENSION);
         let detail_path = format!("{prefix}{}", Self::DETAILED_METRICS_FILE_EXTENSION);
@@ -170,11 +177,16 @@ impl GenotypeConcordance<'_> {
             call_path.to_str().ok_or("Non-UTF8 call path")?,
         ];
         for path in [&summary_path, &detail_path, &contingency_path] {
-            check_files(&operands, Some(path))?;
+            check_files_read_before(&operands, path)?;
+            warn_if_replaced(self.intervals, path);
         }
         let scheme = Factory::getScheme(self.missing_sites_hom_ref);
         let mut intervals: Option<IntervalList> = None;
         let mut interval_dictionary = None;
+        let log = lifecycle::log("GenotypeConcordance");
+        if !self.intervals.is_empty() {
+            log.info(["Starting to load intervals list(s)."]);
+        }
         let mut genome_base_count = 0;
         for raw in self.intervals {
             let path = local_path(raw)?;
@@ -192,6 +204,11 @@ impl GenotypeConcordance<'_> {
             });
         }
         let intervals = intervals.map(|x| x.uniqued()).transpose()?;
+        if intervals.is_some() {
+            log.info(["Finished loading up intervals list(s)."]);
+        }
+        // The tuples that belong to neither counter, by the types of truth and call
+        let mut uncovered: Vec<((VariantType, VariantType), i32)> = Vec::new();
         let mut truth = open_variant_reader(&truth_path, self.use_vcf_index)?;
         let mut call = open_variant_reader(&call_path, self.use_vcf_index)?;
         let th = truth.getFileHeader();
@@ -200,7 +217,11 @@ impl GenotypeConcordance<'_> {
         let cs = sample(ch, self.call_sample, "CALL")?;
         for (header, file, name) in [(th, self.truth_vcf, &ts), (ch, self.call_vcf, &cs)] {
             if !header.getGenotypeSamples().contains(name) {
-                return Err(format!("picard.PicardException: File {file} does not contain genotypes for sample {name}").into());
+                return Err(exceptions::error(
+                    "picard.PicardException",
+                    format!("File {file} does not contain genotypes for sample {name}"),
+                )
+                .into());
             }
         }
         let dictionary = th.getSequenceDictionary()?;
@@ -226,23 +247,50 @@ impl GenotypeConcordance<'_> {
                 PairedVariantSubContextIterator::new(left, &ts, right, &cs, dictionary.as_ref())?;
             self.snp_counter = Some(Counts::new());
             self.indel_counter = Some(Counts::new());
+            let mut progress =
+                position_logger("GenotypeConcordance", 10_000, "checked", "variants");
+            log.info(["Starting iteration over variants."]);
             while paired.hasNext() {
                 let tuple = paired.next()?;
-                Self::classifyVariantsWithCounters(
-                    tuple.left_variant_context.as_ref(),
+                let truth = tuple.left_variant_context.as_ref();
+                let call = tuple.right_variant_context.as_ref();
+                let classification = Self::classify(
+                    truth,
                     &ts,
-                    tuple.right_variant_context.as_ref(),
+                    call,
                     &cs,
-                    self.snp_counter.as_mut(),
-                    self.indel_counter.as_mut(),
                     self.min_gq,
                     self.min_dp,
                     self.ignore_filter_status,
                 )?;
+                let counted = Self::count_states(
+                    truth,
+                    call,
+                    classification.states,
+                    self.snp_counter.as_mut(),
+                    self.indel_counter.as_mut(),
+                );
+                if !counted {
+                    let types = [truth, call]
+                        .map(|vc| vc.map_or(VariantType::NO_VARIATION, VariantContext::getType));
+                    let types = (types[0], types[1]);
+                    match uncovered.iter_mut().find(|(known, _)| *known == types) {
+                        Some((_, count)) => *count = count.wrapping_add(1),
+                        None => uncovered.push((types, 1)),
+                    }
+                }
                 if let Some(out) = &mut writer {
-                    self.writeVcfTuple(&tuple, out, &scheme, &ts, &cs)?;
+                    self.writeVcfTuple(&tuple, classification, out, &scheme, &ts, &cs)?;
+                }
+                if let Some(vc) = truth.or(call) {
+                    progress.recordPosition(Some(vc.getContig()), vc.getStart());
                 }
             }
+        }
+        // The metrics come after all full blocks, as in Java. This matters if a link makes the VCF and a metrics file one file, or if a
+        // block cannot be written.
+        if let Some(out) = &mut writer {
+            out.settle()?;
         }
 
         if self.missing_sites_hom_ref {
@@ -277,7 +325,9 @@ impl GenotypeConcordance<'_> {
                 m.values(),
             ));
         }
-        summary.writeFile(summary_path)?;
+        summary
+            .writeFile(&summary_path)
+            .map_err(|e| exceptions::metrics_file(&summary_path, e))?;
         let mut detail = self.metrics();
         for (kind, counts) in groups {
             Self::outputDetailMetricsFile(
@@ -290,7 +340,9 @@ impl GenotypeConcordance<'_> {
                 self.output_all_rows,
             )?;
         }
-        detail.writeFile(detail_path)?;
+        detail
+            .writeFile(&detail_path)
+            .map_err(|e| exceptions::metrics_file(&detail_path, e))?;
         let mut contingency = self.metrics();
         for (kind, counts) in groups {
             let m = Contingency::fromCounts(kind, counts, &ts, &cs, self.missing_sites_hom_ref)?;
@@ -300,10 +352,22 @@ impl GenotypeConcordance<'_> {
                 m.values(),
             ));
         }
-        contingency.writeFile(contingency_path)?;
+        contingency
+            .writeFile(&contingency_path)
+            .map_err(|e| exceptions::metrics_file(&contingency_path, e))?;
+        // Java prints a `HashMap` with these keys, which came in this order.
+        let mut conditions = JavaHashMap::new();
+        for ((truth, call), count) in uncovered {
+            conditions.put(format!("{truth} {call}"), count);
+        }
+        for (condition, count) in &conditions {
+            log.info([format!(
+                "Uncovered truth/call Variant Context Type Counts: {condition} {count}"
+            )]);
+        }
         call.close()?;
         truth.close()?;
-        if let Some(out) = writer {
+        if let Some(mut out) = writer {
             out.close()?;
         }
         Ok(0)
@@ -314,19 +378,20 @@ impl GenotypeConcordance<'_> {
         truth: &VCFHeader,
         call: &VCFHeader,
         inputs: &[&str],
-    ) -> NativeResult<Option<VariantOutput>> {
+    ) -> NativeResult<Option<Box<dyn VariantContextWriter>>> {
         if !self.output_vcf {
             return Ok(None);
         }
         let path = format!("{}{}", self.output, Self::OUTPUT_VCF_FILE_EXTENSION);
         check_files(inputs, Some(&path))?;
+        warn_if_replaced(self.intervals, &path);
         let mut builder = VariantContextWriterBuilder::new();
         builder
             .setOutputFile(&path)?
             .setReferenceDictionary(call.getSequenceDictionary()?)
             .setOption(Options::ALLOW_MISSING_FIELDS_IN_HEADER)
             .setOption(Options::INDEX_ON_THE_FLY);
-        let mut out = VariantOutput::build(&mut builder, &path)?;
+        let mut out = builder.build()?;
         let mut lines = call.getMetaDataInInputOrder();
         lines.extend(truth.getMetaDataInInputOrder());
         lines.push(
@@ -340,17 +405,8 @@ impl GenotypeConcordance<'_> {
         );
         // Picard first unions declarations in a set. The VCF writer
         // compares contigs by index alone, so the first declaration at
-        // that index wins, including its optional assembly. Order by
-        // the declared metadata fields, never per-process identities.
-        let mut lines = VCFHeader::fromMetaData(lines).getMetaDataInInputOrder();
-        let mut capacity = 16;
-        while lines.len() > capacity / 4 * 3 {
-            capacity *= 2;
-        }
-        lines[1..].sort_by_cached_key(|line| {
-            let code = line.hashCode() as u32;
-            (code ^ (code >> 16)) as usize & (capacity - 1)
-        });
+        // that index wins, including its optional assembly.
+        let lines = in_hash_set_order(Vec::new(), lines);
         out.writeHeader(&VCFHeader::fromMetaDataAndSamples(
             lines,
             vec![
@@ -361,10 +417,12 @@ impl GenotypeConcordance<'_> {
         Ok(Some(out))
     }
 
+    // Equivalence: EQP-VCF-STATES
     fn writeVcfTuple(
         &self,
         tuple: &VcfTuple,
-        writer: &mut VariantOutput,
+        classification: Classification,
+        writer: &mut dyn VariantContextWriter,
         scheme: &Scheme,
         ts: &str,
         cs: &str,
@@ -376,13 +434,19 @@ impl GenotypeConcordance<'_> {
         {
             return Ok(());
         }
-        let alleles = Self::normalizeAlleles(truth, ts, call, cs, self.ignore_filter_status)?;
+        let alleles = match classification.output_alleles {
+            Some(alleles) => alleles,
+            None => Self::normalizeAlleles(truth, ts, call, cs, self.ignore_filter_status)?,
+        };
         if alleles.all_alleles.0.is_empty() {
             return Ok(());
         }
-        let initial = call
-            .or(truth)
-            .ok_or("Both truth and call contexts are null!")?;
+        let initial = call.or(truth).ok_or_else(|| {
+            exceptions::error(
+                "java.lang.IllegalStateException",
+                "Both truth and call contexts are null!",
+            )
+        })?;
         let all = alleles.asList()?;
         let mut site = Vec::new();
         for a in &all {
@@ -419,18 +483,11 @@ impl GenotypeConcordance<'_> {
             false,
         )?;
         vc.genotypes(GenotypesContext::fromGenotypes(genotypes));
-        let pair = Self::determineState(
-            truth,
-            ts,
-            call,
-            cs,
-            self.min_gq,
-            self.min_dp,
-            self.ignore_filter_status,
-        )?;
         let values = scheme
-            .getConcordanceStateArray(pair.truth_state, pair.call_state)
-            .ok_or("java.lang.NullPointerException: Missing scheme tuple")?;
+            .getConcordanceStateArrayFor(classification.states)
+            .ok_or_else(|| {
+                exceptions::error("java.lang.NullPointerException", "Missing scheme tuple")
+            })?;
         vc.attribute(
             Self::CONTINGENCY_STATE_TAG,
             VariantAttribute::List(
@@ -499,19 +556,32 @@ impl GenotypeConcordance<'_> {
         min_dp: i32,
         ignore: bool,
     ) -> NativeResult<bool> {
+        let pair = Self::determineState(truth, ts, call, cs, min_gq, min_dp, ignore)?;
+        Ok(Self::count_states(truth, call, pair, snp, indel))
+    }
+
+    // Equivalence: EQP-VCF-STATES
+    // GenotypeConcordance.java:632-682, classifyVariantsWithCounters
+    // after determineState. The main loop already has the state pair.
+    fn count_states(
+        truth: Option<&VariantContext>,
+        call: Option<&VariantContext>,
+        pair: TruthAndCallStates,
+        snp: Option<&mut Counts>,
+        indel: Option<&mut Counts>,
+    ) -> bool {
         use VariantType::{INDEL, MIXED, NO_VARIATION, SNP};
         let a = truth.map_or(NO_VARIATION, VariantContext::getType);
         let b = call.map_or(NO_VARIATION, VariantContext::getType);
-        let pair = Self::determineState(truth, ts, call, cs, min_gq, min_dp, ignore)?;
         let counter = match (a, b) {
             (SNP, SNP | MIXED | NO_VARIATION) | (MIXED | NO_VARIATION, SNP) => snp,
             (INDEL, INDEL | MIXED | NO_VARIATION) | (MIXED | NO_VARIATION, INDEL) => indel,
-            _ => return Ok(false),
+            _ => return false,
         };
         if let Some(counts) = counter {
             counts.increment(pair);
         }
-        Ok(true)
+        true
     }
 
     pub fn addMissingTruthAndMissingCallStates(variants: f64, bases: i64, counts: &mut Counts) {
@@ -568,10 +638,18 @@ impl Alleles {
         c2: Option<&str>,
     ) -> NativeResult<Self> {
         if t1.is_none() && t2.is_some() {
-            return Err("truthAllele2 should be null if truthAllele1 is null.".into());
+            return Err(exceptions::error(
+                "java.lang.IllegalStateException",
+                "truthAllele2 should be null if truthAllele1 is null.",
+            )
+            .into());
         }
         if c1.is_none() && c2.is_some() {
-            return Err("callAllele2 should be null if callAllele1 is null.".into());
+            return Err(exceptions::error(
+                "java.lang.IllegalStateException",
+                "callAllele2 should be null if callAllele1 is null.",
+            )
+            .into());
         }
         let index = |s: Option<&str>| -> NativeResult<i32> {
             let Some(s) = s else { return Ok(-1) };
@@ -646,7 +724,14 @@ impl GenotypeConcordance<'_> {
                 return Ok(None);
             };
             let [a, b] = g.getAlleles() else {
-                return Err(format!("java.lang.IllegalStateException: Genotype for Variant Context: {} does not have exactly 2 alleles",ctx.toString()?).into());
+                return Err(exceptions::error(
+                    "java.lang.IllegalStateException",
+                    format!(
+                        "Genotype for Variant Context: {} does not have exactly 2 alleles",
+                        ctx.toString()?
+                    ),
+                )
+                .into());
             };
             Ok(Some((
                 ctx.getReference().getBaseString(),
@@ -665,10 +750,13 @@ impl GenotypeConcordance<'_> {
             };
             let suffix =
                 Self::getStringSuffix(long, short, "Ref alleles mismatch").map_err(|_| {
-                    format!(
-                        "java.lang.IllegalStateException: Ref alleles mismatch between: {} and {}",
-                        truth.and_then(|v| v.toString().ok()).unwrap_or_default(),
-                        call.and_then(|v| v.toString().ok()).unwrap_or_default()
+                    exceptions::error(
+                        "java.lang.IllegalStateException",
+                        format!(
+                            "Ref alleles mismatch between: {} and {}",
+                            truth.and_then(|v| v.toString().ok()).unwrap_or_default(),
+                            call.and_then(|v| v.toString().ok()).unwrap_or_default()
+                        ),
                     )
                 })?;
             for a in pair {
@@ -722,9 +810,9 @@ impl GenotypeConcordance<'_> {
         if ctx.isFiltered() {
             return Ok(Some(Code::VC_FILTERED_CODE));
         }
-        let gt = ctx
-            .getGenotype(sample)?
-            .ok_or("java.lang.NullPointerException: missing genotype")?;
+        let gt = ctx.getGenotype(sample)?.ok_or_else(|| {
+            exceptions::error("java.lang.NullPointerException", "missing genotype")
+        })?;
         Ok(if gt.isNoCall() {
             Some(Code::NO_CALL_CODE)
         } else if gt.isFiltered() {
@@ -748,6 +836,21 @@ impl GenotypeConcordance<'_> {
         min_dp: i32,
         ignore: bool,
     ) -> NativeResult<TruthAndCallStates> {
+        Ok(Self::classify(truth, ts, call, cs, min_gq, min_dp, ignore)?.states)
+    }
+
+    // Equivalence: EQP-VCF-STATES
+    // GenotypeConcordance.java:949-1009, determineState. Also return the
+    // normalized alleles for the writer when its inputs are identical.
+    fn classify(
+        truth: Option<&VariantContext>,
+        ts: &str,
+        call: Option<&VariantContext>,
+        cs: &str,
+        min_gq: i32,
+        min_dp: i32,
+        ignore: bool,
+    ) -> NativeResult<Classification> {
         let t = Self::getStateCode(truth, ts, min_gq, min_dp)?
             .and_then(|code| TRUTH_MAP.get(&code.ordinal()).copied());
         // Picard clears the site flag without re-running genotype filters.
@@ -761,6 +864,10 @@ impl GenotypeConcordance<'_> {
             cs,
             ignore,
         )?;
+        // A low-quality genotype, for example, can be absent from the
+        // state calculation but present in the VCF. Reuse the normalized
+        // alleles only when both calls to normalizeAlleles see the same pair.
+        let same_inputs = (t.is_none() || truth.is_none()) && (c.is_none() || call.is_none());
         let [a, b] = alleles.truth;
         let t = match t {
             Some(v) => v,
@@ -773,7 +880,10 @@ impl GenotypeConcordance<'_> {
             None if a == b => CallState::getHom(a)?,
             None => CallState::getHet(a, b)?,
         };
-        Ok(TruthAndCallStates::new(t, c))
+        Ok(Classification {
+            states: TruthAndCallStates::new(t, c),
+            output_alleles: same_inputs.then_some(alleles),
+        })
     }
     pub fn getStringSuffix<'s>(long: &'s str, short: &str, error: &str) -> NativeResult<&'s str> {
         long.strip_prefix(short)
@@ -799,4 +909,442 @@ impl<T: PartialEq> OrderedSet<T> {
         self.0.push(value);
         true
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::vcf_format_converter::VcfFormatConverter;
+    use super::*;
+    use ruhtsjdk::htsjdk::samtools::{
+        Defaults,
+        util::{BlockCompressedInputStream, BlockCompressedOutputStream},
+    };
+    use std::fs::File;
+    use std::io::{BufWriter, Read, Write};
+    use std::path::PathBuf;
+
+    /// SplitMix64
+    struct Random(u64);
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) % n as u64) as usize
+        }
+        fn pick<T: Copy>(&mut self, values: &[T]) -> T {
+            values[self.below(values.len())]
+        }
+
+        /// A record of a sample. Its reference allele fits to `genome` unless it is faulty.
+        fn line(&mut self, contig: usize, at: usize, genome: &[u8], faulty: bool) -> String {
+            let length = self.pick(&[1, 1, 1, 2, 3]);
+            let mut reference = String::from_utf8(genome[at..at + length].to_vec()).unwrap();
+            if faulty && self.below(400) == 0 {
+                reference.replace_range(..1, "N");
+            }
+            let mut alleles = vec![reference.clone()];
+            for _ in 0..self.pick(&[0, 1, 1, 1, 1, 1, 1, 2, 2]) {
+                let base = self.pick(&["A", "C", "G", "T"]);
+                let allele = match self.below(12) {
+                    0..6 => format!("{base}{}", &reference[1..]),
+                    6..8 => format!("{reference}{base}"),
+                    8..10 => reference[..1].to_owned(),
+                    10 => "*".to_owned(),
+                    _ => "<DEL>".to_owned(),
+                };
+                if !alleles.contains(&allele) {
+                    alleles.push(allele);
+                }
+            }
+            // Only the output could fail at the reference of this one, and it leaves the pair out.
+            let hidden = faulty && self.below(150) == 0;
+            if hidden {
+                reference.replace_range(..1, "N");
+                alleles = vec![reference.clone(), "<DEL>".to_owned()];
+            }
+            let alternates = if alleles.len() == 1 {
+                ".".into()
+            } else {
+                alleles[1..].join(",")
+            };
+            let filter = self.pick(&[".", "PASS", "PASS", "PASS", "q1", "q1;q2"]);
+            let filter = if hidden { "PASS" } else { filter };
+            let quality = self.pick(&[".", "50", "0.5"]);
+            let mut line = format!("c{contig}\t{}\t.\t{reference}\t{alternates}", at + 1);
+            line += &format!("\t{quality}\t{filter}\tDP=9\tGT:GQ:DP:FT:XX");
+            let ploidy = if faulty && self.below(300) == 0 {
+                2 * self.below(2) + 1
+            } else {
+                2
+            };
+            let calls: Vec<_> = (0..ploidy)
+                .map(|_| match self.below(12) {
+                    0 => ".".to_owned(),
+                    1..4 => "0".to_owned(),
+                    4..9 => (alleles.len() - 1).to_string(),
+                    _ => self.below(alleles.len()).to_string(),
+                })
+                .collect();
+            // Both alternate alleles make some records mixed.
+            let calls = match alleles.len() == 3 && ploidy == 2 && self.below(3) == 0 {
+                true => ["1", "2"].map(ToOwned::to_owned).to_vec(),
+                false => calls,
+            };
+            line += &format!("\t{}", calls.join(self.pick(&["/", "|"])));
+            for values in [
+                &[".", "20", "40", "99"][..],
+                &[".", "5", "30"],
+                // The state of a filtered genotype is known, so its alleles do not count.
+                if hidden {
+                    &["lowq"]
+                } else {
+                    &[".", "PASS", "PASS", "lowq"]
+                },
+                &[".", "x"],
+            ] {
+                line += &format!(":{}", self.pick(values));
+            }
+            line + "\n"
+        }
+
+        /// Two files over the same bases
+        fn pair(&mut self, faulty: bool) -> [String; 2] {
+            let mut texts = ["truth0", "call0"].map(|sample| {
+                let mut text = "##fileformat=VCFv4.2\n".to_owned();
+                for (kind, key, class) in [
+                    ("INFO", "DP", "Integer"),
+                    ("FORMAT", "GT", "String"),
+                    ("FORMAT", "GQ", "Integer"),
+                    ("FORMAT", "DP", "Integer"),
+                    ("FORMAT", "FT", "String"),
+                    ("FORMAT", "XX", "String"),
+                ] {
+                    text +=
+                        &format!("##{kind}=<ID={key},Number=1,Type={class},Description=\"d\">\n");
+                }
+                for filter in ["q1", "q2"] {
+                    text += &format!("##FILTER=<ID={filter},Description=\"d\">\n");
+                }
+                text += "##contig=<ID=c0,length=200>\n##contig=<ID=c1,length=200>\n";
+                text + "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t" + sample + "\n"
+            });
+            for contig in 0..2 {
+                let genome: Vec<_> = (0..200).map(|_| self.pick(b"ACGT")).collect();
+                let mut at = 0;
+                while at < 190 {
+                    let who = self.below(6);
+                    for (i, text) in texts.iter_mut().enumerate() {
+                        if who != i {
+                            *text += &self.line(contig, at, &genome, faulty);
+                        }
+                    }
+                    at += 1 + self.below(4);
+                }
+            }
+            texts
+        }
+    }
+
+    /// `options` are MIN_GQ, MIN_DP, IGNORE_FILTER_STATUS and OUTPUT_ALL_ROWS.
+    fn command<'a>(
+        files: &'a [String; 2],
+        output: &'a str,
+        options: (i32, i32, bool, bool),
+        intervals: &'a [String],
+    ) -> GenotypeConcordance<'a> {
+        let (min_gq, min_dp, ignore_filter_status, output_all_rows) = options;
+        GenotypeConcordance {
+            truth_vcf: &files[0],
+            call_vcf: &files[1],
+            truth_sample: None,
+            call_sample: None,
+            output,
+            output_vcf: true,
+            intervals,
+            intersect_intervals: true,
+            min_gq,
+            min_dp,
+            output_all_rows,
+            use_vcf_index: false,
+            missing_sites_hom_ref: !intervals.is_empty(),
+            ignore_filter_status,
+            headers: Default::default(),
+            snp_counter: Some(Counts::new()),
+            indel_counter: Some(Counts::new()),
+        }
+    }
+
+    fn decompressed(path: &str) -> String {
+        let mut text = String::new();
+        let mut file = BlockCompressedInputStream::fromFile(path).unwrap();
+        file.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            std::fs::create_dir(&folder).unwrap();
+            Self(folder)
+        }
+        fn path(&self, name: &str) -> String {
+            self.0.join(name).to_str().unwrap().to_owned()
+        }
+        fn write(&self, name: &str, text: &str) -> String {
+            let path = self.path(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The states, the output and the error. In the plain form the pair is classified again for the
+    /// output, as in Java, and its alleles are normalized again.
+    fn run(tool: &mut GenotypeConcordance<'_>, plain: bool) -> NativeResult<()> {
+        let mut readers = [tool.truth_vcf, tool.call_vcf]
+            .map(|path| VCFFileReader::withRequirement(Path::new(path), false).unwrap());
+        let [truth, call] = &mut readers;
+        let dictionary = truth.getFileHeader().getSequenceDictionary()?;
+        let mut writer = tool
+            .getVariantContextWriter(truth.getFileHeader(), call.getFileHeader(), &[])?
+            .unwrap();
+        let scheme = Factory::getScheme(tool.missing_sites_hom_ref);
+        let [ts, cs] = ["truth0", "call0"];
+        let result = (|| -> NativeResult<()> {
+            let [left, right] = [rows(truth, None)?, rows(call, None)?];
+            let mut pairs =
+                PairedVariantSubContextIterator::new(left, ts, right, cs, dictionary.as_ref())?;
+            while pairs.hasNext() {
+                let pair = pairs.next()?;
+                let [truth, call] =
+                    [&pair.left_variant_context, &pair.right_variant_context].map(Option::as_ref);
+                let classify = |tool: &GenotypeConcordance<'_>| {
+                    let ignore = tool.ignore_filter_status;
+                    let (gq, dp) = (tool.min_gq, tool.min_dp);
+                    GenotypeConcordance::classify(truth, ts, call, cs, gq, dp, ignore)
+                };
+                let mut found = classify(tool)?;
+                let counters = (tool.snp_counter.as_mut(), tool.indel_counter.as_mut());
+                GenotypeConcordance::count_states(
+                    truth,
+                    call,
+                    found.states,
+                    counters.0,
+                    counters.1,
+                );
+                if plain {
+                    found = classify(tool)?;
+                    found.output_alleles = None;
+                }
+                tool.writeVcfTuple(&pair, found, &mut writer, &scheme, ts, cs)?;
+            }
+            Ok(())
+        })();
+        writer.close()?;
+        result
+    }
+
+    /// The VCF is a link to the last metrics file, which is written while the VCF is still open. The
+    /// number of records is such that the last full block empties the buffer behind the compression.
+    /// If this block waited for a thread, the content of the buffer would come after the metrics.
+    #[test]
+    fn a_vcf_that_is_a_metrics_file_too_has_the_bytes_of_a_single_thread() {
+        let folder = Folder::new("linked");
+        let mut random = Random(2);
+        let mut head = "##fileformat=VCFv4.2\n##contig=<ID=c0,length=99999>\n".to_owned();
+        head += "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"d\">\n";
+        head += "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t";
+        let line = |i| {
+            let bases: String = (0..150)
+                .map(|_| random.pick(&['A', 'C', 'G', 'T']))
+                .collect();
+            format!("c0\t{i}\t.\tA\tA{bases}\t.\t.\t.\tGT\t0/1\n")
+        };
+        let lines: Vec<_> = (1..8000).map(line).collect();
+        let names = |name: &str| {
+            [
+                GenotypeConcordance::OUTPUT_VCF_FILE_EXTENSION,
+                GenotypeConcordance::CONTINGENCY_METRICS_FILE_EXTENSION,
+            ]
+            .map(|extension| folder.path(name) + extension)
+        };
+        let run = |name: &str, records: usize| {
+            let files = ["truth0", "call0"].map(|sample| {
+                let text = format!("{head}{sample}\n{}", lines[..records].concat());
+                folder.write(sample, &text)
+            });
+            let output = folder.path(name);
+            let mut tool = command(&files, &output, (0, 0, false, false), &[]);
+            assert_eq!(tool.doWork().unwrap(), 0);
+        };
+        let [[vcf, metrics], [link, linked]] = ["plain", "linked"].map(names);
+        run("plain", lines.len());
+        // The end of the text of the last block that does not fit into the buffer any more
+        let bytes = std::fs::read(&vcf).unwrap();
+        let (mut at, mut buffered, mut length, mut end) = (0, 0, 0, 0);
+        while at < bytes.len() {
+            let size = 1 + usize::from(u16::from_le_bytes([bytes[at + 16], bytes[at + 17]]));
+            at += size;
+            length += u32::from_le_bytes(bytes[at - 4..at].try_into().unwrap()) as usize;
+            buffered += size;
+            if buffered > Defaults::BUFFER_SIZE as usize {
+                (buffered, end) = (size, length);
+            }
+        }
+        let text = decompressed(&vcf);
+        let records = text[..end].lines().filter(|l| !l.starts_with('#')).count() + 1;
+        assert!(end > 9 * 65_536 && records < lines.len(), "{end} {records}");
+        std::os::unix::fs::symlink(&linked, link).unwrap();
+        run("plain", records);
+        run("linked", records);
+        // Without a name, the stream does not use the pool.
+        let expected = folder.path("expected");
+        let file = File::create(&expected).unwrap();
+        let file = BufWriter::with_capacity(Defaults::BUFFER_SIZE as usize, file);
+        let mut stream = BlockCompressedOutputStream::new(file, None).unwrap();
+        stream.write_all(decompressed(&vcf).as_bytes()).unwrap();
+        std::fs::copy(metrics, &expected).unwrap();
+        stream.close().unwrap();
+        assert!(std::fs::read(linked).unwrap() == std::fs::read(expected).unwrap());
+    }
+
+    #[test]
+    fn the_output_is_the_same_if_each_pair_is_classified_twice() {
+        let folder = Folder::new("states");
+        let mut random = Random(1);
+        let (mut good, mut failed) = (0, 0);
+        for round in 0..40 {
+            let [truth, call] = random.pair(true);
+            let files = [
+                folder.write("truth.vcf", &truth),
+                folder.write("call.vcf", &call),
+            ];
+            let options = (
+                random.pick(&[0, 30]),
+                random.pick(&[0, 10]),
+                random.below(2) == 0,
+                false,
+            );
+            let intervals = if random.below(2) == 0 {
+                vec!["some".to_owned()]
+            } else {
+                vec![]
+            };
+            let [found, expected] = [false, true].map(|plain| {
+                let output = folder.path("out");
+                let mut tool = command(&files, &output, options, &intervals);
+                let result = run(&mut tool, plain).map_err(|e| e.to_string());
+                let counts = [&tool.snp_counter, &tool.indel_counter].map(|counts| {
+                    let counts = counts.as_ref().unwrap();
+                    let count = |t| CallState::ALL.map(|c| counts.getCount(t, c));
+                    TruthState::ALL.map(count)
+                });
+                let path = output.clone() + GenotypeConcordance::OUTPUT_VCF_FILE_EXTENSION;
+                (result, format!("{counts:?}"), decompressed(&path))
+            });
+            assert_eq!(found, expected, "round {round}, {options:?}, {intervals:?}");
+            match found.0 {
+                Ok(()) => good += 1,
+                Err(_) => failed += 1,
+            }
+        }
+        assert!(good > 10 && failed > 10, "{good} {failed}");
+    }
+
+    /// FNV-1a of the lines behind the header
+    fn hash(text: &str) -> u64 {
+        let lines = text
+            .lines()
+            .filter(|line| !line.starts_with("##") && !line.starts_with("# "));
+        lines.fold(0xcbf2_9ce4_8422_2325, |hash, line| {
+            line.bytes().chain(*b"\n").fold(hash, |hash, b| {
+                (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            })
+        })
+    }
+
+    #[test]
+    fn the_files_are_those_of_picard() {
+        let folder = Folder::new("concordance");
+        let interval = "@HD\tVN:1.6\n@SQ\tSN:c0\tLN:200\n@SQ\tSN:c1\tLN:200\nc0\t20\t150\t+\ta\n";
+        let intervals = [folder.write("a.interval_list", interval)];
+        let options = [
+            ((0, 0, false, false), &intervals[..0]),
+            ((30, 0, false, true), &[]),
+            ((0, 10, true, false), &[]),
+            ((30, 10, true, true), &intervals),
+            ((0, 0, false, false), &intervals),
+        ];
+        let found = std::array::from_fn(|i| {
+            let mut random = Random(100 + i as u64);
+            let [truth, call] = random.pair(false);
+            let files = [("truth", &truth), ("call", &call)].map(|(name, text)| {
+                let plain = folder.write(&format!("{i}.{name}.plain.vcf"), text);
+                // Queries need an index.
+                let indexed = folder.path(&format!("{i}.{name}.vcf"));
+                VcfFormatConverter::new()
+                    .doWork(&plain, &indexed, false)
+                    .unwrap();
+                indexed
+            });
+            let output = folder.path(&format!("{i}"));
+            let (options, intervals) = options[i];
+            command(&files, &output, options, intervals)
+                .doWork()
+                .unwrap();
+            let read = |extension| std::fs::read_to_string(format!("{output}{extension}")).unwrap();
+            [
+                hash(&read(GenotypeConcordance::SUMMARY_METRICS_FILE_EXTENSION)),
+                hash(&read(GenotypeConcordance::DETAILED_METRICS_FILE_EXTENSION)),
+                hash(&read(
+                    GenotypeConcordance::CONTINGENCY_METRICS_FILE_EXTENSION,
+                )),
+                hash(&decompressed(
+                    &(output.clone() + GenotypeConcordance::OUTPUT_VCF_FILE_EXTENSION),
+                )),
+            ]
+        });
+        assert_eq!(found, RECORDED);
+    }
+
+    /// The hashes of the four files of Picard 3.5.0 for the same inputs and options
+    const RECORDED: [[u64; 4]; 5] = [
+        [
+            0xd782_7d84_7d51_850e,
+            0x56ae_7f44_a5d2_370b,
+            0xed89_c556_9c75_6d7f,
+            0x07d9_4662_af64_307a,
+        ],
+        [
+            0x3e61_17db_6bc7_7488,
+            0xf21b_ef4f_a7af_2dc4,
+            0x9ad5_11e5_5e8e_3e09,
+            0x70bb_e041_64d3_cbb4,
+        ],
+        [
+            0x0b75_a7d7_d7b4_7bf6,
+            0x4f02_c30e_420c_8044,
+            0xb023_70ba_bd75_6a41,
+            0x6934_6c9e_f656_c0a0,
+        ],
+        [
+            0x8b82_cd65_2c12_b87c,
+            0x222e_259b_9e34_f33a,
+            0x93ca_74f8_8851_dbd6,
+            0x9196_f038_0546_5257,
+        ],
+        [
+            0x52a5_7c6f_623f_9580,
+            0x1956_66f2_5486_e919,
+            0x87fb_59a3_08d6_ffa2,
+            0xd9c6_9774_eb37_69be,
+        ],
+    ];
 }

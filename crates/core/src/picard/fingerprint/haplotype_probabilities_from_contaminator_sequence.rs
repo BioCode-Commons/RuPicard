@@ -3,19 +3,16 @@
 use super::{
     haplotype_probabilities::{
         Base, Genotype, HaplotypeProbabilities, NUM_GENOTYPES, SharedBlock, SharedTriple,
-        equal_blocks, illegal_arg,
+        equal_blocks,
     },
     haplotype_probabilities_from_sequence::HaplotypeProbabilitiesFromSequence as Reads,
     haplotype_probabilities_using_log_likelihoods::{probability_log10, probability_pow10},
     snp::NativeSnp,
 };
+use crate::helpers::exceptions::{self, illegal_argument};
 use crate::picard::util::math_util as math;
 use ruhtsjdk::htsjdk::samtools::util::QualityUtil;
-use rupicard_jdk::java::lang::{
-    double,
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{double, j_str::JStr, throwable::JResult};
 use std::{any::Any, cell::Cell, ops::Deref, rc::Rc};
 
 type ModelMap = [[f64; NUM_GENOTYPES]; NUM_GENOTYPES];
@@ -30,13 +27,13 @@ impl HaplotypeProbabilitiesFromContaminatorSequence {
     pub fn new(haplotype_block: Option<SharedBlock>, contamination: f64) -> JResult<Self> {
         let inner = Reads::new(haplotype_block);
         if contamination.is_nan() || contamination > 1.0 {
-            return Err(illegal_arg(format!(
+            return Err(illegal_argument(format!(
                 "contamination must be <=1, found {}",
                 double::toString(contamination)
             )));
         }
         if contamination < 0.0 {
-            return Err(illegal_arg(format!(
+            return Err(illegal_argument(format!(
                 "contamination must be >=0, found {}",
                 double::toString(contamination)
             )));
@@ -80,13 +77,8 @@ impl HaplotypeProbabilitiesFromContaminatorSequence {
             return Ok(());
         };
         // The observation count changes before quality validation.
-        let error =
-            QualityUtil::getErrorProbabilityFromPhredScore(i32::from(qual)).map_err(|e| {
-                JavaException {
-                    class: "java.lang.ArrayIndexOutOfBoundsException",
-                    message: Some(e.into()),
-                }
-            })?;
+        let error = QualityUtil::getErrorProbabilityFromPhredScore(i32::from(qual))
+            .map_err(|e| exceptions::error("java.lang.ArrayIndexOutOfBoundsException", e))?;
         let c = self.contamination.get();
         let mut m = self.log_likelihood_map.get();
         for cont in Genotype::values() {
@@ -136,13 +128,13 @@ impl HaplotypeProbabilitiesFromContaminatorSequence {
             } else {
                 msg.push_str("null")
             }
-            return Err(illegal_arg(msg));
+            return Err(illegal_argument(msg));
         }
-        let o = (other as &dyn Any)
-            .downcast_ref::<Self>()
-            .ok_or_else(|| illegal_arg("Can only merge HaplotypeProbabilities of same class."))?;
+        let o = (other as &dyn Any).downcast_ref::<Self>().ok_or_else(|| {
+            illegal_argument("Can only merge HaplotypeProbabilities of same class.")
+        })?;
         if o.contamination.get() != self.contamination.get() {
-            return Err(illegal_arg(
+            return Err(illegal_argument(
                 "Can only merge HaplotypeProbabilitiesFromContaminatorSequence with the same contamination value.",
             ));
         }
@@ -170,10 +162,6 @@ impl HaplotypeProbabilitiesFromContaminatorSequence {
         self.inner
             .update_dependent_with(|| self.updateLikelihoods())?;
         self.inner.getPosteriorProbabilities()
-    }
-    pub fn getPosteriorProbabilities0(&self) -> JResult<Vec<f64>> {
-        self.updateLikelihoods()?;
-        self.inner.getPosteriorProbabilities0()
     }
     pub fn getLodMostProbableGenotype(&self) -> JResult<f64> {
         self.inner

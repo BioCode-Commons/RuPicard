@@ -24,8 +24,8 @@
 
 #![allow(non_snake_case)]
 use super::base_distribution_by_cycle_metrics::BaseDistributionByCycleMetricsRow;
-use super::single_pass_sam_program::{CycleOutput, MetricsRead, SinglePassCollector};
-use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProjection};
+use super::single_pass_sam_program::{CycleOutput, SinglePassCollector, write_metrics_file};
+use crate::helpers::lifecycle;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use crate::picard::metrics::multilevel_metrics::MetricBean;
 use ruhtsjdk::htsjdk::samtools::metrics::MetricsFile;
@@ -48,16 +48,51 @@ impl<'a> CollectBaseDistributionByCycle<'a> {
         self.options.validate()
     }
 }
-impl PackedCollector for CollectBaseDistributionByCycle<'_> {
-    fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()> {
-        self.hist
-            .add_packed(read.packed, read.qualities.len(), read.reverse, read.second);
+use super::single_pass_sam_program::{BatchProgram, Counts, Plan, Totals};
+impl BatchProgram for CollectBaseDistributionByCycle<'_> {
+    // Equivalence: EQP-METRIC-BATCHES
+    fn plan(&mut self, _reference: Option<&std::sync::Arc<ReferenceSequence>>) -> Option<Plan> {
+        let aligned = self.options.aligned_only;
+        let pf = self.options.pf_only;
+        Some(Plan::new(
+            move || {
+                Ok(CollectBaseDistributionByCycle::new(
+                    CycleOutput::counts_only(aligned, pf),
+                ))
+            },
+            |local, r| local.acceptRead(r, None),
+            |local| Totals::Bases(local.hist),
+        ))
+    }
+    // Equivalence: EQP-METRIC-BATCHES
+    fn merge(&mut self, counts: Counts) -> NativeResult<()> {
+        let Totals::Bases(from) = counts.0 else {
+            unreachable!("plan and owner agree")
+        };
+        self.hist.ensureArraysBigEnough(from.maxLengthSoFar);
+        self.hist.seenSecondEnd |= from.seenSecondEnd;
+        for (to, part) in [
+            (
+                &mut self.hist.firstReadTotalsByCycle,
+                from.firstReadTotalsByCycle,
+            ),
+            (
+                &mut self.hist.secondReadTotalsByCycle,
+                from.secondReadTotalsByCycle,
+            ),
+        ] {
+            for (bins, counts) in to.iter_mut().zip(part) {
+                for (v, n) in bins.iter_mut().zip(counts) {
+                    *v = v.wrapping_add(n);
+                }
+            }
+        }
         Ok(())
     }
 }
 impl SinglePassCollector for CollectBaseDistributionByCycle<'_> {
-    fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
-        Some(QualityProjection { collector: self })
+    fn batch_program(&mut self) -> Option<&mut dyn BatchProgram> {
+        Some(self)
     }
     fn setup(&mut self, header: &SAMFileHeader, _samFile: &str) -> NativeResult<()> {
         self.plotSubtitle = self.options.subtitle(header)?;
@@ -74,25 +109,16 @@ impl SinglePassCollector for CollectBaseDistributionByCycle<'_> {
         }
         self.hist.addRecord(rec)
     }
-    fn accept_cached(
-        &mut self,
-        read: &MetricsRead<'_>,
-        _reference: Option<&ReferenceSequence>,
-    ) -> NativeResult<()> {
-        if self.options.skip(read.record) {
-            return Ok(());
-        }
-        if let Some(bases) = read.tags_with_bases().and_then(|t| t.bases) {
-            return self.hist.add_bases(read.record, bases);
-        }
-        self.hist.addRecord(read.record)
-    }
     fn finish(&mut self) -> NativeResult<()> {
         self.hist.addToMetricsFile(&mut self.options.headers);
-        self.options.headers.writeFile(self.options.output)?;
-        if !self.hist.isEmpty() {
+        let output = write_metrics_file(&self.options.headers, self.options.output)?;
+        if self.hist.isEmpty() {
+            lifecycle::log("CollectBaseDistributionByCycle")
+                .warn(["No valid bases found in input file. No plot will be produced."]);
+        } else {
             // Picard reports a different name for this script in its exception text.
             self.options.plot(
+                output,
                 &self.plotSubtitle,
                 "baseDistributionByCycle.R",
                 "nucleotideDistributionByCycle.R",
@@ -102,6 +128,9 @@ impl SinglePassCollector for CollectBaseDistributionByCycle<'_> {
     }
 }
 
+/// Java keeps `long[5][length]` and a separate count per cycle. Here the five bins of one cycle lie
+/// together. Every base increments one bin and the count of its cycle, so the count is the sum of
+/// the five bins and is not stored.
 #[derive(Default)]
 pub struct HistogramGenerator {
     maxLengthSoFar: usize,
@@ -120,22 +149,13 @@ impl HistogramGenerator {
         }
     }
     pub fn addRecord(&mut self, rec: &SAMRecord) -> NativeResult<()> {
-        let Some(bases) = rec.getReadBases() else {
+        let Some(bases) = rec.tryGetReadBases()? else {
             return Ok(());
         };
-        self.add_bases(rec, bases)
-    }
-    fn add_bases(&mut self, rec: &SAMRecord, bases: &[u8]) -> NativeResult<()> {
         let length = bases.len();
         let rc = rec.getReadNegativeStrandFlag();
         self.ensureArraysBigEnough(length + 1);
-        let second = rec.getReadPairedFlag() && rec.getSecondOfPairFlag()?;
-        self.accumulate(bases, rc, second);
-        Ok(())
-    }
-    fn accumulate(&mut self, bases: &[u8], rc: bool, second: bool) {
-        let length = bases.len();
-        let totals = if second {
+        let totals = if rec.getReadPairedFlag() && rec.getSecondOfPairFlag()? {
             self.seenSecondEnd = true;
             &mut self.secondReadTotalsByCycle
         } else {
@@ -160,53 +180,7 @@ impl HistogramGenerator {
         } else {
             cycles.zip(bases).for_each(increment);
         }
-    }
-    // Each packed BAM byte holds two bases, in high-then-low order. The
-    // unused low nibble of an odd-length sequence is never a new cycle.
-    fn add_packed(&mut self, packed: &[u8], length: usize, reverse: bool, second: bool) {
-        const PAIRS: [[u8; 2]; 256] = {
-            let bases = b"=ACMGRSVTWYHKDBN";
-            let mut pairs = [[0; 2]; 256];
-            let mut i = 0;
-            while i < pairs.len() {
-                pairs[i] = [
-                    HistogramGenerator::baseToInt(bases[i >> 4]) as u8,
-                    HistogramGenerator::baseToInt(bases[i & 15]) as u8,
-                ];
-                i += 1;
-            }
-            pairs
-        };
-        self.ensureArraysBigEnough(length + 1);
-        let totals = if second {
-            self.seenSecondEnd = true;
-            &mut self.secondReadTotalsByCycle
-        } else {
-            &mut self.firstReadTotalsByCycle
-        };
-        let cycles = &mut totals[1..=length];
-        let count = |bins: &mut [i64; 5], code: u8| {
-            let bin = &mut bins[usize::from(code)];
-            *bin = bin.wrapping_add(1);
-        };
-        if reverse {
-            for (pair, &byte) in cycles.rchunks_exact_mut(2).zip(packed) {
-                let [first, last] = PAIRS[usize::from(byte)];
-                count(&mut pair[1], first);
-                count(&mut pair[0], last);
-            }
-        } else {
-            for (pair, &byte) in cycles.as_chunks_mut::<2>().0.iter_mut().zip(packed) {
-                let [first, last] = PAIRS[usize::from(byte)];
-                count(&mut pair[0], first);
-                count(&mut pair[1], last);
-            }
-        }
-        if length & 1 == 1 {
-            let byte = packed[length / 2];
-            let index = if reverse { 0 } else { length - 1 };
-            count(&mut cycles[index], PAIRS[usize::from(byte)][0]);
-        }
+        Ok(())
     }
     fn ensureArraysBigEnough(&mut self, length: usize) {
         if length > self.maxLengthSoFar {
@@ -259,52 +233,107 @@ impl HistogramGenerator {
 
 #[cfg(test)]
 mod tests {
-    use super::HistogramGenerator;
+    use super::*;
+    use crate::helpers::exceptions;
+    use crate::picard::analysis::{
+        histogram_generator as qualities, quality_score_distribution::QualityScoreDistribution,
+        single_pass_sam_program::CycleOutput,
+    };
+    use ruhtsjdk::htsjdk::samtools::{BAMRecordCodec, ValidationStringency};
+    use std::sync::Arc;
 
     #[test]
-    fn packed_cycles_match_decoded_counts_for_each_byte_and_tail() {
-        let mut expected = HistogramGenerator::default();
-        let mut actual = HistogramGenerator::default();
-        let alphabet = b"=ACMGRSVTWYHKDBN";
-        for length in [0_usize, 1, 2, 3, 4, 5, 15, 16, 17, 150, 151, 152] {
-            for second in [true, false] {
-                for reverse in [true, false] {
-                    for start in 0..=255u8 {
-                        let packed: Vec<u8> = (0..length.div_ceil(2))
-                            .map(|i| start.wrapping_add((i as u8).wrapping_mul(37)))
-                            .collect();
-                        let decoded: Vec<u8> = packed
-                            .iter()
-                            .flat_map(|&c| {
-                                [alphabet[usize::from(c >> 4)], alphabet[usize::from(c & 15)]]
-                            })
-                            .take(length)
-                            .collect();
-                        expected.ensureArraysBigEnough(length + 1);
-                        expected.accumulate(&decoded, reverse, second);
-                        actual.add_packed(&packed, length, reverse, second);
-                        assert_eq!(actual.maxLengthSoFar, expected.maxLengthSoFar);
-                        assert_eq!(actual.seenSecondEnd, expected.seenSecondEnd);
-                        assert_eq!(
-                            actual.firstReadTotalsByCycle,
-                            expected.firstReadTotalsByCycle
-                        );
-                        assert_eq!(
-                            actual.secondReadTotalsByCycle,
-                            expected.secondReadTotalsByCycle
-                        );
-                    }
-                }
-            }
+    fn bases_and_qualities_beyond_the_end_of_a_record_fail() -> NativeResult<()> {
+        let header = Arc::new(SAMFileHeader::new());
+        let mut rec = SAMRecord::new(Some(header.clone()));
+        rec.setReadName("r");
+        rec.setReadString("ACGT");
+        rec.setBaseQualities(vec![30; 4]);
+        let mut good = Vec::new();
+        BAMRecordCodec::new(header.clone()).encodeTo(&mut rec, &mut good)?;
+        let negative = || Some("java.lang.NegativeArraySizeException: -5".to_owned());
+        let array =
+            |text: String| Some(format!("java.lang.ArrayIndexOutOfBoundsException: {text}"));
+        let base = |n: i32| array(format!("Index {n} out of bounds for length 8"));
+        let quality = |n: i32| {
+            array(format!(
+                "arraycopy: last source index {n} out of bounds for byte[8]"
+            ))
+        };
+        // Behind the fixed 32 bytes there are "r\0", two of bases and four of qualities. The number
+        // of operators is at 12, that of bases at 16.
+        for (field, value, bases, quals) in [
+            (16, vec![4, 0, 0, 0], None, None),
+            (16, 5000i32.to_le_bytes().into(), base(8), quality(7502)),
+            (16, (-5i32).to_le_bytes().into(), negative(), negative()),
+            (12, vec![40, 0], base(162), quality(168)),
+        ] {
+            let mut bytes = good.clone();
+            bytes[4 + field..][..value.len()].copy_from_slice(&value);
+            let mut read = BAMRecordCodec::decode_spill(&mut &bytes[..], &header)?.unwrap();
+            read.setValidationStringency(ValidationStringency::SILENT);
+            let text = |e: NativeResult<()>| e.err().map(|e| exceptions::of(&*e).to_string());
+            assert_eq!(text(HistogramGenerator::default().addRecord(&read)), bases);
+            let options = CycleOutput {
+                input: None,
+                output: None,
+                chart: None,
+                aligned_only: false,
+                pf_only: false,
+                headers: Default::default(),
+            };
+            let result = QualityScoreDistribution::new(options, false).acceptRead(&read, None);
+            assert_eq!(text(result), bases);
+            let result = qualities::HistogramGenerator::new(false).addRecord(&read);
+            assert_eq!(result.err().map(|e| e.to_string()), quals);
         }
+        Ok(())
     }
 
     #[test]
-    fn packed_cycles_keep_java_wrapping_and_ignore_padding() {
+    fn cycles_match_single_counts_for_each_pair_of_bases_and_tail() -> NativeResult<()> {
+        let mut actual = HistogramGenerator::default();
+        let mut expected = [vec![[0_i64; 5]; 153], vec![[0_i64; 5]; 153]];
+        let alphabet = b"=ACMGRSVTWYHKDBN";
+        let header = Arc::new(SAMFileHeader::new());
+        for length in [0_usize, 1, 2, 3, 4, 5, 15, 16, 17, 150, 151, 152] {
+            for flags in [1 + 64, 1 + 64 + 16, 1 + 128, 1 + 128 + 16] {
+                for start in 0..=255u8 {
+                    let pairs = (0..length.div_ceil(2) as u8)
+                        .map(|i| start.wrapping_add(i.wrapping_mul(37)));
+                    let bases: Vec<u8> = pairs
+                        .flat_map(|c| [c >> 4, c & 15].map(|code| alphabet[usize::from(code)]))
+                        .take(length)
+                        .collect();
+                    for (i, base) in bases.iter().enumerate() {
+                        let cycle = if flags & 16 == 0 { i + 1 } else { length - i };
+                        let bin = b"ACGT".iter().position(|b| b == base).unwrap_or(4);
+                        expected[usize::from(flags & 128 != 0)][cycle][bin] += 1;
+                    }
+                    let mut record = SAMRecord::new(Some(header.clone()));
+                    record.setFlags(flags);
+                    record.setReadBases(bases);
+                    actual.addRecord(&record)?;
+                }
+            }
+            assert_eq!(actual.maxLengthSoFar, length + 1);
+            assert!(actual.seenSecondEnd);
+            assert_eq!(actual.firstReadTotalsByCycle, expected[0][..=length]);
+            assert_eq!(actual.secondReadTotalsByCycle, expected[1][..=length]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cycles_keep_java_wrapping() -> NativeResult<()> {
         let mut bins = HistogramGenerator::default();
         bins.ensureArraysBigEnough(2);
         bins.firstReadTotalsByCycle[1][0] = i64::MAX;
-        bins.add_packed(&[0x1f], 1, true, false);
+        let mut record = SAMRecord::new(None);
+        record.setReadNegativeStrandFlag(true);
+        record.setReadBases(b"A".to_vec());
+        bins.addRecord(&record)?;
         assert_eq!(bins.firstReadTotalsByCycle[1], [i64::MIN, 0, 0, 0, 0]);
+        Ok(())
     }
 }

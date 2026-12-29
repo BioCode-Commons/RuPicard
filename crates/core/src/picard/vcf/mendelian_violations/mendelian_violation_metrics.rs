@@ -2,6 +2,7 @@
 // Copyright (c) 2016 The Broad Institute. See licenses/picard-LICENSE.txt.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions;
 use crate::picard::{cmdline::command_line_program::NativeResult, pedigree::sex::Sex};
 use ruhtsjdk::htsjdk::samtools::{
     metrics::{MetricBase, MetricField},
@@ -48,7 +49,7 @@ impl MendelianViolationMetrics {
     pub(super) fn merge(&mut self, other: &Self) -> NativeResult<()> {
         fn check(field: &str, a: &str, b: &str) -> NativeResult<()> {
             if a != b {
-                return Err(format!("java.lang.IllegalStateException: Field {field} is annotated as @MergeByAssertEquals, but found two different values: {a} & {b}").into());
+                return Err(exceptions::error("java.lang.IllegalStateException", format!("Field {field} is annotated as @MergeByAssertEquals, but found two different values: {a} & {b}")).into());
             }
             Ok(())
         }

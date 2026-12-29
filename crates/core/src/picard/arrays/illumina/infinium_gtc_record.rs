@@ -1,6 +1,7 @@
 //! Port of picard.arrays.illumina.InfiniumGTCRecord.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::util::FormatUtil;
 use rupicard_jdk::java::lang::{integer::parseInt, j_str::JStr};
@@ -49,9 +50,12 @@ impl InfiniumGTCRecord {
     }
 
     pub fn fromCsv<'a>(csvString: impl Into<Option<&'a str>>) -> NativeResult<Self> {
-        let text = csvString.into().ok_or(
-            "java.lang.NullPointerException: Cannot invoke \"String.split(String)\" because \"csvString\" is null"
-        )?;
+        let text = csvString.into().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"String.split(String)\" because \"csvString\" is null",
+            )
+        })?;
         // String.split(",") drops trailing empties only when the separator
         // matches. An empty input therefore has one empty component.
         let mut components: Vec<_> = text.split(',').collect();
@@ -62,8 +66,11 @@ impl InfiniumGTCRecord {
         }
         let field = |i: usize| {
             components.get(i).copied().ok_or_else(|| {
-            format!("java.lang.ArrayIndexOutOfBoundsException: Index {i} out of bounds for length {}", components.len())
-        })
+                exceptions::error(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                    format!("Index {i} out of bounds for length {}", components.len()),
+                )
+            })
         };
         let int = |i| -> NativeResult<i32> { Ok(parseInt(&JStr::from(field(i)?))?) };
         let float = |i| -> NativeResult<f32> {
@@ -75,7 +82,9 @@ impl InfiniumGTCRecord {
             } else {
                 FormatUtil::new().parseFloat(s)
             };
-            result.map_err(|error| format!("java.lang.NumberFormatException: {error}").into())
+            result.map_err(|error| {
+                exceptions::error("java.lang.NumberFormatException", error.to_string()).into()
+            })
         };
         // Access and parse in declaration order so earlier malformed tokens
         // win over a missing later field. Components after logRRatio are ignored.

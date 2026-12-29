@@ -2,8 +2,9 @@
 // Copyright (c) 2015 The Broad Institute. See licenses/picard-LICENSE.txt.
 #![allow(non_snake_case)]
 use super::crosscheck_metric::CrosscheckMetric;
+use crate::helpers::exceptions;
 use crate::picard::metrics::multilevel_metrics::{MetricBean, metric_fields};
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 use std::{
     ops::{Deref, DerefMut},
     rc::Rc,
@@ -54,24 +55,23 @@ impl ClusteredCrosscheckMetric {
     }
     /// Copy the source's public fields directly, including any cluster fields.
     pub fn from_metric(metric: Option<&dyn CrosscheckSource>) -> JResult<Self> {
-        let metric = metric.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(r#"Cannot invoke "Object.getClass()" because "base" is null"#.into()),
+        let metric = metric.ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "Object.getClass()" because "base" is null"#,
+            )
         })?;
         if let Some(field) = metric.first_extra_public_field() {
-            return Err(JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some(
-                    format!(
-                        "Can not set {} field {}.{} to {}",
-                        field.java_type,
-                        field.owner,
-                        field.name,
-                        Self::CLASS
-                    )
-                    .into(),
+            return Err(exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!(
+                    "Can not set {} field {}.{} to {}",
+                    field.java_type,
+                    field.owner,
+                    field.name,
+                    Self::CLASS
                 ),
-            });
+            ));
         }
         let clustered = metric.clustered();
         Ok(Self {

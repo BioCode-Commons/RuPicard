@@ -1,20 +1,12 @@
 //! Port of `picard/fingerprint/CrosscheckMetric.java` (owner: T07).
 // Copyright (c) 2016 The Broad Institute. See licenses/picard-LICENSE.txt.
 #![allow(non_snake_case)]
+use crate::helpers::exceptions::{self, null};
 use crate::picard::metrics::multilevel_metrics::{MetricBean, MetricCell, metric_fields};
 use ruhtsjdk::htsjdk::samtools::util::{FormatType, FormatValue};
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::{fmt, rc::Rc};
 
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
 fn enum_value<T: Copy>(
     name: Option<&JStr>,
     class: &str,
@@ -33,10 +25,10 @@ fn enum_value<T: Copy>(
         .encode_utf16()
         .collect();
     units.extend_from_slice(name.as_units());
-    Err(JavaException {
-        class: "java.lang.IllegalArgumentException",
-        message: Some(JStr::from_units(units)),
-    })
+    Err(exceptions::error(
+        "java.lang.IllegalArgumentException",
+        JStr::from_units(units),
+    ))
 }
 fn compare(ordinal: i32, other: Option<i32>) -> JResult<i32> {
     let other = other

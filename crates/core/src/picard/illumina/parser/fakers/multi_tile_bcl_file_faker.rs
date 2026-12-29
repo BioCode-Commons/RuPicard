@@ -50,11 +50,8 @@ impl MultiTileBclFileFaker {
     ) -> JResult<()> {
         index_tiles(&mut self.state, index)?;
         let mut output = Output::open(path)?;
-        let mut records = index
-            .expect("index_tiles checked the non-null index")
-            .iterator();
-        while records.has_next() {
-            let record = records.next_java()?;
+        let index = index.expect("index_tiles checked the non-null index");
+        for record in index.records() {
             let n = record.get_num_clusters_in_tile();
             let mut buffer = allocate(n.wrapping_add(4))?;
             self.state.size = n;

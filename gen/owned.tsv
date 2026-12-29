@@ -1,33 +1,32 @@
-crates/boundary/src/batch.rs	module:boundary	S0A
-crates/boundary/src/channel.rs	module:boundary	S0A
-crates/boundary/src/effects.rs	module:boundary	S0A
-crates/boundary/src/session.rs	module:boundary	S0A
-crates/boundary/src/status.rs	module:boundary	S0A
-crates/boundary/src/tally.rs	module:boundary	S0A
-crates/boundary/src/token.rs	module:boundary	S0A
-crates/boundary/src/value.rs	module:boundary	S0A
-crates/boundary/src/wire.rs	module:boundary	S0A
+crates/core/src/helpers/args_schema.rs	module:helpers	Barclay
+crates/core/src/helpers/arguments.rs	module:helpers	Barclay
+crates/core/src/helpers/bam_projection.rs	module:helpers	T04
 crates/core/src/helpers/bfq_gzip.rs	module:helpers	T04
-crates/core/src/helpers/h_barcode.rs	helper	T15
+crates/core/src/helpers/collector_threads.rs	module:helpers	U-COLLECT
+crates/core/src/helpers/exceptions.rs	module:helpers	T10
 crates/core/src/helpers/h_discover.rs	helper	S0C
-crates/core/src/helpers/h_fpreads.rs	helper	U-FP
 crates/core/src/helpers/h_tile.rs	helper	T33A
-crates/core/src/helpers/hts_bamtime.rs	module:helpers	T01
 crates/core/src/helpers/hts_batch.rs	module:helpers	T10
-crates/core/src/helpers/hts_fastq.rs	module:helpers	T04
 crates/core/src/helpers/hts_fingerprint.rs	module:helpers	T25
-crates/core/src/helpers/hts_illumina.rs	module:helpers	T33C
 crates/core/src/helpers/hts_intervals.rs	module:helpers	T06
-crates/core/src/helpers/hts_metrics2.rs	module:helpers	T10
-crates/core/src/helpers/hts_pipeline2.rs	module:helpers	T01
-crates/core/src/helpers/hts_precheck.rs	module:helpers	T02
 crates/core/src/helpers/hts_records.rs	module:helpers	T01
-crates/core/src/helpers/hts_records2.rs	module:helpers	T01
 crates/core/src/helpers/hts_records3.rs	module:helpers	T03
-crates/core/src/helpers/hts_runfolder.rs	module:helpers	T33C
-crates/core/src/helpers/hts_vcf.rs	module:helpers	T05
 crates/core/src/helpers/hts_vcf2.rs	module:helpers	T05
-crates/core/src/helpers/u_alnfix.rs	helper	U-ALNFIX
+crates/core/src/helpers/jvm_heap.rs	module:helpers	T15
+crates/core/src/helpers/lifecycle.rs	module:helpers	Barclay
+crates/core/src/helpers/locus_threads.rs	module:helpers	T31
+crates/core/src/helpers/metric_batches.rs	module:helpers	U-COLLECT
+crates/core/src/helpers/open_files.rs	module:helpers	T15
+crates/core/src/helpers/oxo_read_counter.rs	module:helpers	T13
+crates/core/src/helpers/paths.rs	module:helpers	U-COLLECT
+crates/core/src/helpers/progress.rs	module:helpers	U-COLLECT
+crates/core/src/helpers/strings.rs	module:helpers	U-COLLECT
+crates/core/src/helpers/threads.rs	module:helpers	T15
+crates/core/src/helpers/uncaught.rs	module:helpers	T15
+crates/core/src/helpers/wgs_read_counter.rs	module:helpers	T19
+crates/core/src/helpers/wgs_threads.rs	module:helpers	T19
+crates/core/src/helpers/work_memory.rs	module:helpers	T15
+crates/core/src/helpers/written_reads.rs	module:helpers	T33C
 crates/core/src/picard/analysis/abstract_wgs_metrics_collector.rs	file	T19
 crates/core/src/picard/analysis/adapter_utility.rs	file	U-ADAPTER
 crates/core/src/picard/analysis/alignment_summary_metrics.rs	file	T11
@@ -527,38 +526,28 @@ crates/core/src/picard/vcf/update_vcf_sequence_dictionary.rs	file	T05
 crates/core/src/picard/vcf/vcf_format_converter.rs	file	T05
 crates/core/src/picard/vcf/vcf_to_interval_list.rs	file	T05
 crates/core/src/picard/vcf/vcf_utils.rs	file	U-VCFUTIL
-crates/rupicard/src/approvals.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/argschema.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/bin/rupicard.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/bin/rupicard_precheck.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/bin/rupicard_route.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/cli.rs	module:cli	P0-LAYOUT
-crates/rupicard/src/ioargs.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/launch.rs	module:cli	P0-LAUNCH
+crates/rupicard/src/cli/command.rs	module:cli	Barclay
+crates/rupicard/src/cli/commands.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/dispatch.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/nulls.rs	module:cli	Barclay
+crates/rupicard/src/cli/tools/analysis.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/tools/annotation.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/tools/arrays.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/tools/fastq.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/tools/fingerprint.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/tools/illumina.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/tools/markduplicates.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/tools/reference.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/tools/sam.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/tools/util.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/cli/tools/vcf.rs	module:cli	P0-LAYOUT
 crates/rupicard/src/main.rs	module:cli	P0-LAYOUT
-crates/rupicard/src/pins.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/platform.rs	module:cli	S0A
-crates/rupicard/src/precheck.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/preflight.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/provenance.rs	module:cli	S0A
-crates/rupicard/src/routing.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/sha256.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/toml_subset.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/tool.rs	module:registry	P0-LAYOUT
-crates/spi/src/arguments.rs	module:spi	S0A
-crates/spi/src/bgzf.rs	module:spi	B8
-crates/spi/src/bytes.rs	module:spi	S0B
-crates/spi/src/functions.rs	module:spi	U-BASE
-crates/spi/src/markdup_sort.rs	module:spi	T15
-crates/spi/src/process.rs	module:spi	B9
-crates/spi/src/pull.rs	module:spi	S0P
-crates/spi/src/reads.rs	module:spi	S0B
-crates/spi/src/runtime.rs	module:spi	S0A
-crates/spi/src/selftest.rs	module:spi	S0A
 third_party/Barclay/src/argparser/command_line_argument_parser.rs	module:barclay	Barclay
 third_party/Barclay/src/argparser/command_line_exception.rs	module:barclay	Barclay
 third_party/Barclay/src/argparser/strict_boolean_converter.rs	module:barclay	Barclay
 third_party/Barclay/src/argparser/tagged_argument_parser.rs	module:barclay	Barclay
+third_party/Barclay/src/command_line_parsers.rs	module:barclay	Barclay
 third_party/Barclay/src/help.rs	module:barclay	Barclay
 third_party/Commons Compress/src/block_sort.rs	module:commons-compress	CommonsCompress
 third_party/Commons Compress/src/bzip2_compressor_output_stream.rs	module:commons-compress	CommonsCompress
@@ -569,8 +558,10 @@ third_party/Commons Lang/src/string_utils.rs	module:lang	CommonsLang
 third_party/Commons Math/src/combinatorics.rs	module:math	CommonsMath
 third_party/Commons Math/src/distribution.rs	module:math	CommonsMath
 third_party/Commons Math/src/error.rs	module:math	CommonsMath
+third_party/Commons Math/src/exponential.rs	module:math-private	CommonsMath
 third_party/Commons Math/src/inference.rs	module:math	CommonsMath
 third_party/Commons Math/src/integration.rs	module:math	CommonsMath
+third_party/Commons Math/src/java_bits.rs	module:math-private	CommonsMath
 third_party/Commons Math/src/linear.rs	module:math	CommonsMath
 third_party/Commons Math/src/logarithm.rs	module:math	CommonsMath
 third_party/Commons Math/src/optim.rs	module:math	CommonsMath
@@ -578,8 +569,6 @@ third_party/Commons Math/src/random.rs	module:math	CommonsMath
 third_party/Commons Math/src/special.rs	module:math	CommonsMath
 third_party/Google Cloud Storage NIO/src/configuration.rs	module:gcs-nio	CloudStorageNIO
 third_party/Google Cloud Storage NIO/src/path.rs	module:gcs-nio	CloudStorageNIO
-third_party/HTSJDK/src/format_util.rs	module:htsjdk	HTSJDK
-third_party/HTSJDK/src/metrics_file.rs	module:htsjdk	HTSJDK
 third_party/HTSJDK/src/quality_util.rs	module:htsjdk	HTSJDK
 third_party/Hipparchus/src/org/hipparchus/distribution/continuous/NormalDistribution.rs	module:hipparchus	Hipparchus
 third_party/Hipparchus/src/org/hipparchus/special/Erf.rs	module:hipparchus	Hipparchus
@@ -588,6 +577,7 @@ third_party/Hipparchus/src/org/hipparchus/stat/descriptive/StreamingStatistics.r
 third_party/Hipparchus/src/org/hipparchus/stat/fitting/EmpiricalDistribution.rs	module:hipparchus	Hipparchus
 third_party/Hipparchus/src/org/hipparchus/util/ContinuedFraction.rs	module:hipparchus	Hipparchus
 third_party/JDK/src/java/io/file.rs	module:jdk	JavaIO
+third_party/JDK/src/java/io/streams.rs	module:jdk	JavaIO
 third_party/JDK/src/java/lang/character.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/character_data.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/double.rs	module:jdk	B4J
@@ -597,25 +587,22 @@ third_party/JDK/src/java/lang/j_str_uppercase.rs	module:jdk-private	B4J
 third_party/JDK/src/java/lang/jls.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/long.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/math.rs	module:jdk	B4J
-third_party/JDK/src/java/lang/math_exp.rs	module:jdk-private	B4J
-third_party/JDK/src/java/lang/math_log10.rs	module:jdk-private	B4J
 third_party/JDK/src/java/lang/object.rs	module:jdk	B4J
 third_party/JDK/src/java/lang/throwable.rs	module:jdk	B4J
+third_party/JDK/src/java/math/big_decimal.rs	module:jdk	B4J
+third_party/JDK/src/java/text/decimal_format.rs	module:jdk	B4J
 third_party/JDK/src/java/util/arrays.rs	module:jdk	B4J
 third_party/JDK/src/java/util/comparator_tree.rs	module:jdk	B4J
+third_party/JDK/src/java/util/concurrent_hash_map.rs	module:jdk	B4J
 third_party/JDK/src/java/util/date.rs	module:jdk	B4J
-third_party/JDK/src/java/util/formatter.rs	module:jdk	JavaFormatter
+third_party/JDK/src/java/util/double_stream.rs	module:jdk	B4J
+third_party/JDK/src/java/util/formatter.rs	module:jdk	B4J
 third_party/JDK/src/java/util/gaussian.rs	module:jdk-private	B4J
 third_party/JDK/src/java/util/hash_map.rs	module:jdk	B4J
 third_party/JDK/src/java/util/hash_set.rs	module:jdk	B4J
-third_party/JDK/src/java/util/insertion_map.rs	module:jdk	B4J
-third_party/JDK/src/java/util/linked_hash_map.rs	module:jdk	B4J
-third_party/JDK/src/java/util/linked_hash_set.rs	module:jdk	B4J
 third_party/JDK/src/java/util/properties.rs	module:jdk	B4J
 third_party/JDK/src/java/util/random.rs	module:jdk	B4J
 third_party/JDK/src/java/util/regex/pattern.rs	module:jdk	B4J
-third_party/JDK/src/java/util/regex/pattern_data.rs	module:jdk-private	B4J
-third_party/JDK/src/java/util/tim_sort.rs	module:jdk	B4J
 third_party/JDK/src/java/util/tree_map.rs	module:jdk	B4J
 third_party/JDK/src/java/util/tree_set.rs	module:jdk	U-FP
 third_party/LAPACK/src/dbdsqr.rs	module:lapack	LAPACK
@@ -639,6 +626,5 @@ third_party/ojAlgo/src/primitive.rs	module:ojalgo	ojAlgo
 third_party/ojAlgo/src/raw_singular_value.rs	module:ojalgo	ojAlgo
 third_party/ojAlgo/src/singular_value.rs	module:ojalgo	ojAlgo
 third_party/zlib/src/gzip.rs	module:zlib	T04
-third_party/zlib/src/gzip_input.rs	module:zlib	T04
 third_party/zlib/src/huffman.rs	module:zlib-private	T04
 third_party/zlib/src/matcher.rs	module:zlib-private	T04

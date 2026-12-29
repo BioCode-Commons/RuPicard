@@ -1,14 +1,12 @@
 //! Port of `picard/nio/DeleteRecursive.java` (owner: S0C).
 //!
-//! Keep a shutdown guard in the application scope when using the global
-//! registry. Independent owners can instead retain a scoped registry.
+//! The owner of the paths keeps the value; dropping it deletes them.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions::error;
+use crate::helpers::{lifecycle::log, uncaught::describe};
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
-use rupicard_jdk::java::{
-    io::file::file_name,
-    lang::throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::{io::file::file_name, lang::throwable::JResult};
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -26,12 +24,6 @@ static GLOBAL: LazyLock<Registry> = LazyLock::new(registry);
 
 fn registry() -> Registry {
     Mutex::new(Some(Entries::default()))
-}
-fn error(class: &'static str, detail: &str) -> JavaException {
-    JavaException {
-        class,
-        message: Some(detail.into()),
-    }
 }
 
 fn push(registry: &Registry, path: Option<&Path>) -> JResult<()> {
@@ -81,18 +73,27 @@ fn drain(registry: &Registry, mut remove: impl FnMut(&Path)) -> JResult<()> {
 }
 
 fn remove_tree(path: &Path) {
-    // Picard ignores an individual cleanup error and continues in reverse order.
-    let _ = IOUtil::recursiveDelete(path);
+    // An individual cleanup error does not stop the others.
+    if let Err(e) = IOUtil::recursiveDelete(path) {
+        log("DeleteRecursivelyOnExitPathHook").debugWithThrowable(
+            &describe(&e),
+            [
+                "Could not recursively delete ",
+                &path.to_string_lossy(),
+                " during JVM shutdown because we encountered the following exception:",
+            ],
+        );
+    }
 }
 
-#[must_use = "Keep a guard alive until normal shutdown."]
+#[must_use = "The paths are deleted when this is dropped."]
 pub struct DeleteRecursivelyOnExitPathHook {
-    local: Option<Registry>,
+    paths: Registry,
 }
 
 impl DeleteRecursivelyOnExitPathHook {
-    fn new() -> Self {
-        Self { local: None }
+    pub(super) fn new() -> Self {
+        Self { paths: registry() }
     }
     pub fn add(path: Option<&Path>) -> JResult<()> {
         push(&GLOBAL, path)
@@ -101,29 +102,11 @@ impl DeleteRecursivelyOnExitPathHook {
         drain(&GLOBAL, remove_tree)
     }
 
-    pub fn shutdownGuard() -> Self {
-        Self::new()
-    }
-    pub fn scoped() -> Self {
-        Self {
-            local: Some(registry()),
-        }
-    }
-    fn entries(&self) -> &Registry {
-        self.local.as_ref().unwrap_or(&GLOBAL)
-    }
     pub fn register(&self, path: Option<&Path>) -> JResult<()> {
-        push(self.entries(), path)
+        push(&self.paths, path)
     }
     pub fn finish(&self) -> JResult<()> {
-        drain(self.entries(), remove_tree)
-    }
-    pub fn pending(&self) -> Option<Vec<Option<PathBuf>>> {
-        self.entries()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|x| x.stack.clone())
+        drain(&self.paths, remove_tree)
     }
 }
 impl Drop for DeleteRecursivelyOnExitPathHook {

@@ -1,4 +1,4 @@
-# Pinned Rust toolchain (lead-owned). The gate runs this cargo and rustc directly,
+# Pinned Rust toolchain. The gate runs this cargo and rustc directly,
 # never through rustup, and refuses any other build. Format: key TAB value.
 release	1.100.1
 commit-hash	20ddd01716a87c0fcf06ae4752d85a4abc15bcdf

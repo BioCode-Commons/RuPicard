@@ -1,6 +1,6 @@
 // Adapted in Rust from Apache Commons Math 3.6.1. See LICENSE.txt and NOTICE.txt.
 //! Pearson goodness-of-fit, legacy rank statistics, and batch sample moments.
-use crate::{error::MathError, special::chi_cdf};
+use crate::{error::MathError, special::chi_square_cdf};
 
 /// Unweighted batch Mean.evaluate, with a second pass to correct rounding
 /// in the initial estimate. Keep the original input order in both passes.
@@ -48,7 +48,7 @@ pub struct Percentile {
 
 impl Percentile {
     pub fn new(quantile: f64) -> Result<Self, &'static str> {
-        if !(0.0 < quantile && quantile <= 100.0) {
+        if quantile <= 0.0 || quantile > 100.0 {
             return Err("Percentile must be in (0, 100].");
         }
         Ok(Self { quantile })
@@ -56,22 +56,25 @@ impl Percentile {
 
     /// Input must be in ascending order. A caller taking multiple quantiles
     /// of the same data can share a single sorted array.
-    pub fn evaluate_sorted_counts(&self, work: &[i32]) -> f64 {
+    pub fn evaluate_sorted_counts(&self, work: &[i32]) -> Result<f64, &'static str> {
         self.evaluate_sorted(work)
     }
 
     /// As with counts, callers supply finite values in ascending order.
-    /// Integer and double observations use the same rank interpolation.
-    pub fn evaluate_sorted<T: Copy>(&self, work: &[T]) -> f64
+    /// Java accepts a NaN quantile until interpolation would select index -1.
+    pub fn evaluate_sorted<T: Copy>(&self, work: &[T]) -> Result<f64, &'static str>
     where
         f64: From<T>,
     {
         let length = work.len();
         if length == 0 {
-            return f64::NAN;
+            return Ok(f64::NAN);
         }
         if length == 1 {
-            return f64::from(work[0]);
+            return Ok(f64::from(work[0]));
+        }
+        if self.quantile.is_nan() {
+            return Err("NaN percentile selects index -1.");
         }
         let p = self.quantile / 100.0;
         let pos = if p == 1.0 {
@@ -80,17 +83,17 @@ impl Percentile {
             p * (length + 1) as f64
         };
         if pos < 1.0 {
-            return f64::from(work[0]);
+            return Ok(f64::from(work[0]));
         }
         if pos >= length as f64 {
-            return f64::from(work[length - 1]);
+            return Ok(f64::from(work[length - 1]));
         }
         let fpos = pos.floor();
         let int_pos = fpos as usize;
         let dif = pos - fpos;
         let lower = f64::from(work[int_pos - 1]);
         let upper = f64::from(work[int_pos]);
-        lower + dif * (upper - lower)
+        Ok(lower + dif * (upper - lower))
     }
 }
 
@@ -124,11 +127,19 @@ pub fn chi_square(expected: &[f64], observed: &[i64]) -> Result<f64, MathError> 
 /// Keep the original subtraction, including rounding to zero in the extreme tail.
 pub fn chi_square_test(expected: &[f64], observed: &[i64]) -> Result<f64, MathError> {
     let stat = chi_square(expected, observed)?;
-    Ok(1. - chi_cdf(expected.len() - 1, stat / 2.)?)
+    Ok(1. - chi_square_cdf(expected.len() - 1, stat)?)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nan_percentile_fails_only_when_a_rank_is_needed() {
+        let p = Percentile::new(f64::NAN).unwrap();
+        assert!(p.evaluate_sorted_counts(&[]).unwrap().is_nan());
+        assert_eq!(p.evaluate_sorted_counts(&[1]), Ok(1.0));
+        assert!(p.evaluate_sorted_counts(&[1, 2]).is_err());
+    }
+
     #[test]
     fn rescale_and_tail() {
         assert_eq!(chi_square(&[1., 1.], &[8, 12]), Ok(0.8));

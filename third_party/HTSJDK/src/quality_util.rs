@@ -1,13 +1,12 @@
 //! HTSJDK QualityUtil operations used by Picard SAM error metrics.
 
-use commons_math::logarithm::log10;
-use rupicard_jdk::java::lang::math::round_f64;
+use rupicard_jdk::java::lang::math::{log10, round_f64};
 
 pub struct QualityUtil;
 
 impl QualityUtil {
     /// An ulp of error in the logarithm can move a score across a half-integer.
-    /// Use the compensated logarithm and retain the Java long-to-int narrowing.
+    /// The narrowing from long to int is Java's.
     #[allow(non_snake_case)]
     pub fn getPhredScoreFromErrorProbability(probability: f64) -> i32 {
         round_f64(-10.0 * log10(probability)) as i32

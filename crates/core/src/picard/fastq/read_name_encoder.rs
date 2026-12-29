@@ -1,7 +1,8 @@
 //! Port of `picard/fastq/ReadNameEncoder.java` (owner: T33C).
 
+use crate::helpers::exceptions;
 use crate::picard::illumina::parser::cluster_data::ClusterData;
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::lang::throwable::JResult;
 
 /// Read names for writing FASTQ records and short names for sorting them.
 pub trait ReadNameEncoder {
@@ -16,11 +17,6 @@ pub trait ReadNameEncoder {
 
 /// Both encoders first dereference the cluster to read the lane.
 pub(super) fn require_cluster(cluster: Option<&ClusterData>) -> JResult<&ClusterData> {
-    cluster.ok_or_else(|| JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(
-            r#"Cannot invoke "picard.illumina.parser.ClusterData.getLane()" because "cluster" is null"#
-                .into(),
-        ),
-    })
+    cluster.ok_or_else(|| exceptions::error("java.lang.NullPointerException", r#"Cannot invoke "picard.illumina.parser.ClusterData.getLane()" because "cluster" is null"#
+                ))
 }

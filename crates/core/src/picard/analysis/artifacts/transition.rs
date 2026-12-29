@@ -1,17 +1,9 @@
 //! Port of `picard/analysis/artifacts/Transition.java` (owner: T13).
 
+use crate::helpers::exceptions;
 use ruhtsjdk::htsjdk::samtools::util::SequenceUtil;
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
-use std::{
-    fmt,
-    sync::{
-        OnceLock, RwLock,
-        atomic::{AtomicI8, Ordering},
-    },
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
+use std::{fmt, sync::RwLock};
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -34,6 +26,8 @@ pub enum Transition {
     TtoT,
 }
 
+/// Java's public field `base` is not final. Picard assigns it in the constructor only, so here it
+/// is a function of the constant.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Base {
@@ -44,12 +38,6 @@ pub enum Base {
 }
 
 const BASES: [char; 4] = ['A', 'C', 'G', 'T'];
-static BASE_BYTES: [AtomicI8; 4] = [
-    AtomicI8::new(b'A' as i8),
-    AtomicI8::new(b'C' as i8),
-    AtomicI8::new(b'G' as i8),
-    AtomicI8::new(b'T' as i8),
-];
 
 fn lookup<T: Copy>(
     class: &str,
@@ -57,19 +45,17 @@ fn lookup<T: Copy>(
     name: fn(T) -> &'static str,
     key: Option<&str>,
 ) -> JResult<T> {
-    let key = key.ok_or_else(|| JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some("Name is null".into()),
-    })?;
+    let key =
+        key.ok_or_else(|| exceptions::error("java.lang.NullPointerException", "Name is null"))?;
     values
         .iter()
         .copied()
         .find(|&v| name(v) == key)
-        .ok_or_else(|| JavaException {
-            class: "java.lang.IllegalArgumentException",
-            message: Some(
-                format!("No enum constant picard.analysis.artifacts.{class}.{key}").into(),
-            ),
+        .ok_or_else(|| {
+            exceptions::error(
+                "java.lang.IllegalArgumentException",
+                format!("No enum constant picard.analysis.artifacts.{class}.{key}"),
+            )
         })
 }
 
@@ -103,11 +89,8 @@ impl Base {
         self as i32
     }
 
-    pub fn base(self) -> i8 {
-        BASE_BYTES[self as usize].load(Ordering::Relaxed)
-    }
-    pub fn set_base(self, value: i8) {
-        BASE_BYTES[self as usize].store(value, Ordering::Relaxed);
+    pub const fn base(self) -> i8 {
+        b"ACGT"[self as usize] as i8
     }
 
     pub fn valueOf(name: &str) -> JResult<Self> {
@@ -145,56 +128,23 @@ static ALT_VALUES: RwLock<[Option<Transition>; 12]> = RwLock::new({
     ]
 });
 
-struct IndexMaps {
-    bases: RwLock<[i32; 256]>,
-    transitions: [[Transition; 4]; 4],
-}
-
-impl IndexMaps {
-    fn initialize() -> Option<Self> {
-        // The nested Base enum is initialized separately. A byte can be
-        // changed before the outer class first reads it. Subsequent changes
-        // to Base.base have no effect on the already initialized map.
-        let mut bases = [-1; 256];
-        for &b in Base::values() {
-            *bases.get_mut(b.base() as usize)? = b.ordinal();
-        }
-        let transitions =
-            std::array::from_fn(|i| std::array::from_fn(|j| Transition::new(BASES[i], BASES[j])));
-        Some(Self {
-            bases: RwLock::new(bases),
-            transitions,
-        })
+/// `baseIndexMap`. Java fills the array when the class is initialized, and nothing changes it.
+static BASE_INDEX_MAP: [i32; 256] = {
+    let mut map = [-1; 256];
+    let mut i = 0;
+    while i < Base::ALL.len() {
+        map[Base::ALL[i].base() as usize] = Base::ALL[i].ordinal();
+        i += 1;
     }
+    map
+};
 
-    fn get() -> JResult<&'static Self> {
-        static MAPS: OnceLock<Option<IndexMaps>> = OnceLock::new();
-        let mut first = false;
-        let maps = MAPS.get_or_init(|| {
-            first = true;
-            Self::initialize()
-        });
-        match maps {
-            Some(maps) => Ok(maps),
-            None if first => Err(JavaException {
-                class: "java.lang.ExceptionInInitializerError",
-                message: None,
-            }),
-            None => Err(JavaException {
-                class: "java.lang.NoClassDefFoundError",
-                message: Some(
-                    "Could not initialize class picard.analysis.artifacts.Transition".into(),
-                ),
-            }),
-        }
-    }
-
-    fn find(&self, reference: usize, call: usize) -> Option<Transition> {
-        let bases = self.bases.read().unwrap_or_else(|e| e.into_inner());
-        let i = *bases.get(reference)? as usize;
-        let j = *bases.get(call)? as usize;
-        self.transitions.get(i)?.get(j).copied()
-    }
+fn find(reference: usize, call: usize) -> Option<Transition> {
+    let base = |unit: usize| {
+        let index = usize::try_from(*BASE_INDEX_MAP.get(unit)?).ok()?;
+        BASES.get(index).copied()
+    };
+    Some(Transition::new(base(reference)?, base(call)?))
 }
 
 #[allow(non_snake_case)]
@@ -218,18 +168,12 @@ impl Transition {
         Self::TtoT,
     ];
 
-    // Only enum initialization calls this constructor. The discriminant
-    // encodes both immutable bases in the same order as Java values().
+    // The position of a value gives its two bases, 4 * ref + call.
     const fn new(reference: char, call: char) -> Self {
         Self::ALL[4 * Base::new(reference) as usize + Base::new(call) as usize]
     }
 
-    pub fn initialize() -> JResult<()> {
-        IndexMaps::get().map(|_| ())
-    }
-
     pub fn values() -> JResult<&'static [Self]> {
-        Self::initialize()?;
         Ok(&Self::ALL)
     }
     pub const fn ordinal(self) -> i32 {
@@ -249,43 +193,34 @@ impl Transition {
         lookup("Transition", Self::values()?, Self::name, name)
     }
 
-    pub fn baseIndexMap() -> JResult<&'static RwLock<[i32; 256]>> {
-        Ok(&IndexMaps::get()?.bases)
+    #[inline]
+    pub const fn baseIndexMap() -> &'static [i32; 256] {
+        &BASE_INDEX_MAP
     }
 
     pub fn transitionOf(reference: char, call: char) -> JResult<Self> {
-        let maps = IndexMaps::get()?;
-        maps.find(reference as usize, call as usize).ok_or_else(|| {
+        find(reference as usize, call as usize).ok_or_else(|| {
             let message = format!(
                 "Base params should be one of {{A, C, T, G}} but ref={reference} and call={call}"
             );
-            JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some(message.into()),
-            }
+            exceptions::error("java.lang.IllegalArgumentException", message)
         })
     }
 
     /// Java char overload retaining isolated surrogate units in diagnostics.
     pub fn transition_of_units(reference: u16, call: u16) -> JResult<Self> {
-        let maps = IndexMaps::get()?;
-        maps.find(usize::from(reference), usize::from(call))
-            .ok_or_else(|| {
-                let mut message = JStr::from("Base params should be one of {A, C, T, G} but ref=");
-                message.push_unit(reference);
-                message.push_str(" and call=");
-                message.push_unit(call);
-                JavaException {
-                    class: "java.lang.IllegalArgumentException",
-                    message: Some(message),
-                }
-            })
+        find(usize::from(reference), usize::from(call)).ok_or_else(|| {
+            let mut message = JStr::from("Base params should be one of {A, C, T, G} but ref=");
+            message.push_unit(reference);
+            message.push_str(" and call=");
+            message.push_unit(call);
+            exceptions::illegal_argument(message)
+        })
     }
 
     // Java exposes the actual nullable array, so mutations are visible to
     // subsequent calls. They never change values() or either index map.
     pub fn altValues() -> JResult<&'static RwLock<[Option<Self>; 12]>> {
-        Self::initialize()?;
         Ok(&ALT_VALUES)
     }
 
@@ -335,12 +270,11 @@ mod tests {
 
     #[test]
     fn index_map_and_alternates_have_java_layout() {
-        let map = Transition::baseIndexMap().unwrap().read().unwrap();
+        let map = Transition::baseIndexMap();
         for (byte, &index) in map.iter().enumerate() {
             let expected = b"ACGT".iter().position(|&b| byte == usize::from(b));
             assert_eq!(index, expected.map_or(-1, |i| i as i32));
         }
-        drop(map);
         let a = Transition::altValues().unwrap();
         assert!(std::ptr::eq(a, Transition::altValues().unwrap()));
         let expected: Vec<_> = Transition::values()

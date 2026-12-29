@@ -1,55 +1,50 @@
 //! Port of `picard/nio/PicardHtsPath.java` (owner: S0C).
 // Copyright (c) 2022 The Broad Institute. See licenses/picard-LICENSE.txt.
 #![allow(non_snake_case)]
+use crate::helpers::exceptions::{self, raised};
 use ruhtsjdk::htsjdk::{
     io::{HtsPath, HtsPathError, IOPath},
     samtools::util::{HttpTransport, IOUtil, NativeHttpTransport},
 };
-use rupicard_boundary::wire::JavaString;
 use rupicard_jdk::java::{
     io::file::{file_name, file_uri, path_uri, unix_child, unix_file_name, unix_sibling},
-    lang::{
-        j_str::JStr,
-        throwable::{JavaException, ThrowableRef},
-    },
+    lang::throwable::{JavaException, ThrowableRef},
     util::regex::pattern::Pattern,
 };
 use std::{
     fmt,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 pub const CLASS: &str = "picard.nio.PicardHtsPath";
 const IO: &str = "htsjdk.samtools.util.RuntimeIOException";
 type Result<T> = std::result::Result<T, ThrowableRef>;
 
-fn err(class: &'static str, msg: impl Into<JStr>) -> ThrowableRef {
-    ThrowableRef::message(class, Some(Arc::new(msg.into())))
-}
 fn missing() -> ThrowableRef {
-    ThrowableRef::message("java.lang.NullPointerException", None)
+    ThrowableRef::from(exceptions::without_message(
+        "java.lang.NullPointerException",
+    ))
 }
 fn npe(s: &str) -> ThrowableRef {
-    err("java.lang.NullPointerException", s)
+    raised("java.lang.NullPointerException", s)
 }
 fn argument(s: &str) -> ThrowableRef {
-    err("java.lang.IllegalArgumentException", s)
+    raised("java.lang.IllegalArgumentException", s)
 }
 fn wrapped(cause: ThrowableRef) -> ThrowableRef {
-    ThrowableRef::with_cause(IO, Some(Arc::new(cause.toString())), Some(cause))
+    exceptions::caused(exceptions::error(IO, cause.toString()), cause)
 }
 fn java(e: JavaException) -> ThrowableRef {
-    ThrowableRef::message(e.class, e.message.map(Arc::new))
+    e.into()
 }
 fn constructor_error(raw: &str, e: HtsPathError) -> ThrowableRef {
     let cause = if raw.contains('\0') {
-        Some(err(
+        Some(raised(
             "java.nio.file.InvalidPathException",
             format!("Nul character not allowed: {raw}"),
         ))
     } else if raw.ends_with("://") {
-        Some(err(
+        Some(raised(
             "java.net.URISyntaxException",
             format!(
                 "Expected authority at index {}: {raw}",
@@ -59,7 +54,11 @@ fn constructor_error(raw: &str, e: HtsPathError) -> ThrowableRef {
     } else {
         None
     };
-    ThrowableRef::with_cause(e.className(), Some(Arc::new(e.getMessage().into())), cause)
+    let error = exceptions::error(e.className(), e.getMessage());
+    match cause {
+        Some(cause) => exceptions::caused(error, cause),
+        None => error.into(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +77,7 @@ impl fmt::Display for ResolvedPath {
 
 fn validate_child(name: &str) -> Result<()> {
     if name.contains('\0') {
-        return Err(err(
+        return Err(raised(
             "java.nio.file.InvalidPathException",
             format!("Nul character not allowed: {name}"),
         ));
@@ -136,45 +135,28 @@ impl ResolvedPath {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PicardHtsPath {
-    raw: JavaString,
-    path: Result<HtsPath>,
+    path: HtsPath,
 }
-impl PartialEq for PicardHtsPath {
-    fn eq(&self, other: &Self) -> bool {
-        match (&self.path, &other.path) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => self.raw == other.raw,
-        }
-    }
-}
-impl Eq for PicardHtsPath {}
 
 impl PicardHtsPath {
-    fn ready(path: HtsPath) -> Self {
-        Self {
-            raw: JavaString::of(path.getRawInputString()),
-            path: Ok(path),
-        }
-    }
     pub fn from_raw(raw: Option<&str>) -> Result<Self> {
         let raw = raw.ok_or_else(|| argument("object cannot be null."))?;
         HtsPath::new(raw)
-            .map(Self::ready)
+            .map(|path| Self { path })
             .map_err(|e| constructor_error(raw, e))
     }
     pub fn from_hts(original: Option<&HtsPath>) -> Result<Self> {
-        Ok(Self::ready(HtsPath::copyOf(
-            original.ok_or_else(|| argument("object cannot be null."))?,
-        )))
+        let path = HtsPath::copyOf(original.ok_or_else(|| argument("object cannot be null."))?);
+        Ok(Self { path })
     }
     pub fn from_local_file(file: Option<&Path>) -> Result<Self> {
         let path = file
             .ok_or_else(|| npe(r#"Cannot invoke "java.io.File.toURI()" because "file" is null"#))?;
         let normalized = file_name(&path.to_string_lossy());
         let uri = file_uri(Path::new(&normalized))
-            .map_err(|e| err("java.io.IOException", e.to_string()))?;
+            .map_err(|e| raised("java.io.IOException", e.to_string()))?;
         Self::from_raw(Some(&uri))
     }
     pub fn fromPaths(items: Option<&[Option<&str>]>) -> Result<Vec<Self>> {
@@ -186,13 +168,10 @@ impl PicardHtsPath {
             .collect()
     }
     pub fn as_hts(&self) -> &HtsPath {
-        self.path.as_ref().expect("validated PicardHtsPath")
-    }
-    fn checked(&self) -> Result<&HtsPath> {
-        self.path.as_ref().map_err(Clone::clone)
+        &self.path
     }
     pub fn toPath(&self) -> Result<ResolvedPath> {
-        let path = self.checked()?;
+        let path = &self.path;
         let uri = path.getURIString();
         if path.getScheme().eq_ignore_ascii_case("gs") {
             let (bucket, path) = rupicard_gcs_nio::path::components(uri, path.getURIPath())
@@ -200,8 +179,8 @@ impl PicardHtsPath {
             return Ok(ResolvedPath::Gcs { bucket, path });
         }
         let mut local = IOUtil::getPath(uri).map_err(|e| {
-            let failure = err(e.className(), e.getMessage());
-            if e.className() == "java.io.IOException" {
+            let failure = raised(e.className(), e.getMessage());
+            if exceptions::is_subclass(e.className(), "java.io.IOException") {
                 wrapped(failure)
             } else {
                 failure
@@ -219,9 +198,8 @@ impl PicardHtsPath {
     }
     pub fn fromPath(input: Option<&ResolvedPath>) -> Result<Self> {
         let uri = match input.ok_or_else(missing)? {
-            ResolvedPath::Local(path) => {
-                path_uri(path).map_err(|e| err("java.io.IOException", e.to_string()))?
-            }
+            ResolvedPath::Local(path) => path_uri(&IOUtil::filePath(path))
+                .map_err(|e| raised("java.io.IOException", e.to_string()))?,
             ResolvedPath::Gcs { bucket, path } => rupicard_gcs_nio::path::uri(bucket, path),
         };
         Self::from_raw(Some(&uri))
@@ -229,35 +207,32 @@ impl PicardHtsPath {
     pub fn isOther(path: Option<&Self>) -> Result<bool> {
         Self::is_other_with_transport(path, &NativeHttpTransport)
     }
-
-    /// Use the same provider behavior with a caller-supplied HTTP transport.
-    /// The default transport does not discover or send cloud credentials.
+    /// The same with the caller's transport for the metadata of a `gs` path. The default one neither
+    /// looks for credentials nor sends any, so it sees public objects only.
+    ///
+    /// A StorageException has the class and message of Picard's, but not always its cause: Java
+    /// keeps the whole answer there, or the exception of a failed connection.
     pub fn is_other_with_transport(
         path: Option<&Self>,
         transport: &dyn HttpTransport,
     ) -> Result<bool> {
         Self::is_other_with(path, |bucket, key| {
             HtsPath::readGcsAttributes(bucket, key, transport)
-                .map(|attrs| attrs.isOther())
+                .map(|attributes| attributes.isOther())
                 .map_err(|e| {
-                    let class = e.className();
-                    let message = e.getMessage().to_owned();
-                    match class {
-                        "java.nio.file.NoSuchFileException" => wrapped(err(class, message)),
-                        "com.google.cloud.storage.StorageException" => ThrowableRef::with_cause(
-                            class,
-                            Some(Arc::new(message.clone().into())),
-                            Some(err(
-                                "com.google.api.client.googleapis.json.GoogleJsonResponseException",
-                                message,
-                            )),
-                        ),
-                        _ => err(class, message),
+                    let failure = exceptions::error(e.className(), e.getMessage());
+                    match e.className() {
+                        "java.nio.file.NoSuchFileException" => wrapped(failure.into()),
+                        "com.google.cloud.storage.StorageException" => {
+                            let class =
+                                "com.google.api.client.googleapis.json.GoogleJsonResponseException";
+                            exceptions::caused(failure, raised(class, e.getMessage()))
+                        }
+                        _ => failure.into(),
                     }
                 })
         })
     }
-
     pub fn is_other_with(
         path: Option<&Self>,
         gcs: impl FnOnce(&str, &str) -> Result<bool>,
@@ -265,26 +240,25 @@ impl PicardHtsPath {
         let p = path.ok_or_else(|| {
             npe(r#"Cannot invoke "htsjdk.io.IOPath.isPath()" because "ioPath" is null"#)
         })?;
-        let h = p.checked()?;
+        let h = &p.path;
         if !h.getScheme().eq_ignore_ascii_case("gs") && !h.isPath() {
             return Ok(true);
         }
-        // A rejected GCS authority is not a Path. Picard checks isPath()
-        // before requesting attributes, so no metadata lookup occurs.
         let path = match p.toPath() {
+            // Then isPath() is false in Java, and nothing asks the storage.
             Err(_) if h.getScheme().eq_ignore_ascii_case("gs") => return Ok(true),
-            result => result?,
+            path => path?,
         };
         match &path{
             ResolvedPath::Gcs{bucket,path}=>gcs(bucket,path),
             ResolvedPath::Local(file)=>std::fs::metadata(file).map(|m|!m.is_dir()&&!m.is_file()&&!m.is_symlink()).map_err(|e|{
                 let text=path.to_string();
                 let cause=match e.raw_os_error(){
-                    Some(2)=>err("java.nio.file.NoSuchFileException",text),
-                    Some(13)=>err("java.nio.file.AccessDeniedException",text),
+                    Some(2)=>raised("java.nio.file.NoSuchFileException",text),
+                    Some(13)=>raised("java.nio.file.AccessDeniedException",text),
                     code=>{
                         let reason=match code{Some(20)=>"Not a directory",Some(40)=>"Too many levels of symbolic links or unable to access attributes of symbolic link",_=>"I/O error"};
-                        err("java.nio.file.FileSystemException",format!("{text}: {reason}"))
+                        raised("java.nio.file.FileSystemException",format!("{text}: {reason}"))
                     }
                 };
                 wrapped(cause)
@@ -312,9 +286,9 @@ impl PicardHtsPath {
         let new = if append {
             old + ext
         } else {
-            let h = path.checked()?;
+            let h = &path.path;
             let suffix = h.getExtension().ok_or_else(|| {
-                err(
+                raised(
                     "picard.PicardException",
                     format!(
                         "The original path must have an extension when append = false: {}",
@@ -340,70 +314,11 @@ impl ResolvedPath {
     }
 }
 
-// Older callers still accept the boundary's UTF-16 arguments. All path
-// operations are native. Only the caller's error representation needs a token.
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-fn fault<T: Transport>(ch: &mut Channel<T>, e: ThrowableRef) -> Fault {
-    let message = e.getMessage().map(|s| JavaString(s.as_units().to_vec()));
-    let cause = if let Some(cause) = e.getCause() {
-        match fault(ch, cause) {
-            Fault::Thrown(token) => Some(token),
-            other => return other,
-        }
-    } else {
-        None
-    };
-    crate::picard::picard_exception::throwable(ch, e.class(), message.as_ref(), cause.as_ref())
-}
-impl PicardHtsPath {
-    /// For prevalidated legacy arguments only. New callers use from_raw.
-    pub fn new(raw: JavaString) -> Self {
-        let text = raw.to_string_lossy();
-        let path = HtsPath::new(&text).map_err(|e| constructor_error(&text, e));
-        Self { raw, path }
-    }
-    pub fn from_file<T: Transport>(
-        ch: &mut Channel<T>,
-        file: &JavaString,
-    ) -> std::result::Result<Self, Fault> {
-        Self::from_local_file(Some(Path::new(&file.to_string_lossy()))).map_err(|e| fault(ch, e))
-    }
-    pub fn raw_input_string(&self) -> &JavaString {
-        &self.raw
-    }
-    pub fn scheme<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-    ) -> std::result::Result<Option<JavaString>, Fault> {
-        Ok(Some(JavaString::of(
-            self.checked().map_err(|e| fault(ch, e))?.getScheme(),
-        )))
-    }
-    pub fn uri_string<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-    ) -> std::result::Result<JavaString, Fault> {
-        Ok(JavaString::of(
-            self.checked().map_err(|e| fault(ch, e))?.getURIString(),
-        ))
-    }
-    pub fn to_file<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-    ) -> std::result::Result<JavaString, Fault> {
-        match self.toPath().map_err(|e| fault(ch, e))? {
-            ResolvedPath::Local(p) => Ok(JavaString::of(&file_name(&p.to_string_lossy()))),
-            ResolvedPath::Gcs { .. } => Err(fault(
-                ch,
-                ThrowableRef::message("java.lang.UnsupportedOperationException", None),
-            )),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruhtsjdk::htsjdk::samtools::util::{HttpError, HttpRequest, HttpResponse};
+
     #[test]
     fn different_uri_forms_and_copy() {
         let f = PicardHtsPath::from_local_file(Some(Path::new("/a b"))).unwrap();
@@ -443,6 +358,7 @@ mod tests {
         let p = PicardHtsPath::from_raw(Some("file:///items/alpha.txt%2F")).unwrap();
         assert_eq!(p.toPath().unwrap().to_string(), "/items/alpha.txt/");
     }
+    /// Observed with Picard, without a network.
     #[test]
     fn gcs_non_paths_and_roots_do_not_contact_storage() {
         for (uri, other) in [
@@ -451,9 +367,58 @@ mod tests {
             ("gs://a/a", true),
             ("gs://demo-bucket/file#fragment", true),
             ("gs://demo-bucket:8080/a", true),
+            ("gs://demo-bucket", false),
+            ("GS://demo-bucket/", false),
+            ("gs://Demo/a", true),
+            ("gs:///a", true),
+            ("gs://demo-bucket/dir/.", false),
+            ("gs://demo-bucket/a?x=y", true),
         ] {
             let p = PicardHtsPath::from_raw(Some(uri)).unwrap();
-            assert_eq!(PicardHtsPath::isOther(Some(&p)).unwrap(), other);
+            let offline =
+                |request: HttpRequest<'_>| -> std::result::Result<HttpResponse, HttpError> {
+                    panic!("{uri} asks for {}", request.url)
+                };
+            let result = PicardHtsPath::is_other_with_transport(Some(&p), &offline);
+            assert_eq!(result.unwrap(), other, "{uri}");
+        }
+    }
+
+    /// The results, classes and first messages were observed with Picard and a storage on this
+    /// machine that gives these answers. The message behind `denied` is longer in Java.
+    #[test]
+    fn gcs_attributes_come_from_the_answers_of_the_storage() {
+        let answer = |request: HttpRequest<'_>| -> std::result::Result<HttpResponse, HttpError> {
+            let root = "https://storage.googleapis.com/storage/v1/b/demo-bucket/o";
+            let (status, body) = match request.url.strip_prefix(root).unwrap() {
+                "/obj?projection=full" | "/obj%2F?projection=full" => (200, r#"{"size":"5"}"#),
+                "/private?projection=full" => (403, r#"{"error":{"message":"denied"}}"#),
+                "?maxResults=1&prefix=dir/&projection=full" => {
+                    (200, r#"{"items":[{"name":"dir/x"}]}"#)
+                }
+                other if other.starts_with('?') => (200, "{}"),
+                _ => (404, "{}"),
+            };
+            Ok(HttpResponse::new(status, "", Vec::new(), body.as_bytes()))
+        };
+        let storage = "com.google.cloud.storage.StorageException: denied\n\
+            Caused by: com.google.api.client.googleapis.json.GoogleJsonResponseException: denied";
+        let missing = "htsjdk.samtools.util.RuntimeIOException: java.nio.file.NoSuchFileException: gs://demo-bucket/none\n\
+            Caused by: java.nio.file.NoSuchFileException: gs://demo-bucket/none";
+        let slashes = "java.lang.IllegalArgumentException: I/O not allowed on dot-dirs or extra slashes when !permitEmptyPathComponents: /a//b";
+        for (key, expected) in [
+            ("obj", Ok(false)),
+            ("obj/", Ok(false)),
+            ("dir", Ok(false)),
+            ("dir/", Ok(false)),
+            ("none", Err(missing)),
+            ("private", Err(storage)),
+            ("a//b", Err(slashes)),
+        ] {
+            let p = PicardHtsPath::from_raw(Some(&format!("gs://demo-bucket/{key}"))).unwrap();
+            let result = PicardHtsPath::is_other_with_transport(Some(&p), &answer)
+                .map_err(|e| crate::helpers::uncaught::describe(&e));
+            assert_eq!(result, expected.map_err(str::to_owned), "{key}");
         }
     }
 

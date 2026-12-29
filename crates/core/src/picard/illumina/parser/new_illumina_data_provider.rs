@@ -1,44 +1,49 @@
 //! Port of `picard/illumina/parser/NewIlluminaDataProvider.java` (owner: T33A).
 #![allow(non_snake_case)]
 use super::{
-    base_illumina_data_provider::BaseIlluminaDataProvider as Base,
+    base_illumina_data_provider::{BaseIlluminaDataProvider as Base, Provider},
     cluster_data::ClusterData,
     illumina_file_map::{IlluminaFileMap, integer},
     output_mapping::OutputMapping,
     readers::{
         abstract_illumina_position_file_reader::{PositionReader, S_LOCS_FILE},
         barcode_file_reader::BarcodeFileReader,
-        cbcl_reader::{CbclFailure, CbclReader},
+        cbcl_reader::{CbclReader, Locations},
         locs_file_reader::LocsFileReader,
-        m_map_backed_iterator_factory::file_path,
     },
 };
+use crate::helpers::exceptions::{self, Outcome, error, null};
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
-use rupicard_jdk::java::{
-    lang::throwable::{JResult, JavaException},
-    util::regex::pattern::Pattern,
-};
+use rupicard_jdk::java::{lang::throwable::JResult, util::regex::pattern::Pattern};
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ops::Bound,
     path::{Path, PathBuf},
-    rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
-type ResultOf<T> = Result<T, CbclFailure>;
-const PICARD: &str = "picard.PicardException";
-const MISSING_LIST: &str = r#"Cannot read the array length because "<parameter1>" is null"#;
-fn error(class: &'static str, message: impl Into<String>) -> JavaException {
-    JavaException {
-        class,
-        message: Some(message.into().into()),
+/// Picard reads the locations of the flow cell again for every provider. The
+/// providers of one factory share them.
+#[derive(Default)]
+pub struct LocationCache(Mutex<Option<Locations>>);
+impl LocationCache {
+    fn read(&self, file: &Path) -> Outcome<Locations> {
+        let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(locations) = &*cache {
+            return Ok(locations.clone());
+        }
+        let mut reader = LocsFileReader::new(file)?;
+        let mut rows = Vec::new();
+        while reader.has_next()? {
+            rows.push(reader.next()?);
+        }
+        reader.close();
+        Ok(cache.insert(rows.into()).clone())
     }
 }
-fn null(message: &str) -> JavaException {
-    error("java.lang.NullPointerException", message)
-}
+
+const PICARD: &str = "picard.PicardException";
+const MISSING_LIST: &str = r#"Cannot read the array length because "<parameter1>" is null"#;
 fn listing(dir: Option<&Path>, expression: &str, missing: &str) -> JResult<Vec<PathBuf>> {
     let pattern = Pattern::compile(expression)?;
     let dir = dir.ok_or_else(|| {
@@ -96,16 +101,17 @@ impl NewIlluminaDataProvider {
         barcodes: Option<&Path>,
         lane: i32,
         requested: Option<&[Option<i32>]>,
-    ) -> ResultOf<Self> {
+        locations: &LocationCache,
+    ) -> Outcome<Self> {
         let base = Base::new(lane, mapping)?;
         let mapping = mapping.expect("Base checked outputMapping");
         let tile_order = tile_order(requested)?;
-        let first = tile_order.first().copied().ok_or(JavaException {
-            class: "java.util.NoSuchElementException",
-            message: None,
-        })?;
+        let first = tile_order
+            .first()
+            .copied()
+            .ok_or_else(|| exceptions::without_message("java.util.NoSuchElementException"))?;
         let lane_name = format!("L{:0>3}", lane.to_string());
-        let dir = basecalls.map(file_path);
+        let dir = basecalls.map(IOUtil::filePath);
         let lane_dir = match dir.as_deref() {
             Some(path) if path.as_os_str().is_empty() => Path::new("/").join(&lane_name),
             Some(path) => path.join(&lane_name),
@@ -120,10 +126,7 @@ impl NewIlluminaDataProvider {
             return Err(error(PICARD, "No CBCL files found.").into());
         }
         IOUtil::assertFilesAreReadable(&files).map_err(|e| error(e.className(), e.getMessage()))?;
-        let cbcls = files
-            .into_iter()
-            .map(|p| Some(Arc::new(p)))
-            .collect::<Vec<_>>();
+        let cbcls = files.into_iter().map(Arc::new).collect::<Vec<_>>();
         let dir = dir.as_deref().ok_or_else(|| {
             null(concat!(
                 r#"Cannot invoke "java.io.File.getParentFile()" "#,
@@ -136,13 +139,7 @@ impl NewIlluminaDataProvider {
             .join(S_LOCS_FILE);
         IOUtil::assertFileIsReadable(&loc_file)
             .map_err(|e| error(e.className(), e.getMessage()))?;
-        let mut loc_reader = LocsFileReader::new(&loc_file)?;
-        let mut rows = Vec::new();
-        while loc_reader.has_next()? {
-            rows.push(Some(Rc::new(loc_reader.next()?)));
-        }
-        loc_reader.close();
-        let locs = Rc::new(RefCell::new(rows));
+        let locs = locations.read(&loc_file)?;
         if lane < 0 {
             return Err(error(PICARD, format!("Lane ({lane}) cannot be negative")).into());
         }
@@ -172,18 +169,18 @@ impl NewIlluminaDataProvider {
                 filters.insert(integer(tile), Some(Arc::new(path)));
             }
         }
-        let filters = Rc::new(RefCell::new(filters));
+        let filters = Arc::new(filters);
         let mut readers = BTreeMap::new();
         // Construction (and the first validation error) follows the caller's
         // list before iteration in numeric order.
         for &tile in requested.unwrap_or_default().iter().flatten() {
             let reader = CbclReader::new(
-                Some(&cbcls),
-                Some(filters.clone()),
-                Some(mapping.get_output_read_lengths()),
+                &cbcls,
+                filters.clone(),
+                mapping.get_output_read_lengths(),
                 tile,
                 Some(locs.clone()),
-                Some(Rc::new(RefCell::new(mapping.get_output_cycles()?))),
+                mapping.get_output_cycles()?.into(),
             )?;
             readers.insert(tile, reader);
         }
@@ -196,7 +193,15 @@ impl NewIlluminaDataProvider {
         })
     }
 
-    pub fn close(&mut self) -> JResult<()> {
+    fn reader(&mut self, method: &str) -> Outcome<&mut CbclReader> {
+        Ok(self.currentTile.and_then(|tile|self.readers.get_mut(&tile)).ok_or_else(||null(format!(
+            "Cannot invoke \"picard.illumina.parser.readers.CbclReader.{method}()\" because the return value of \"java.util.Map.get(Object)\" is null"
+        )))?)
+    }
+}
+
+impl Provider for NewIlluminaDataProvider {
+    fn close(&mut self) -> Outcome {
         for reader in self.readers.values_mut() {
             reader.clear();
             reader.close();
@@ -206,23 +211,17 @@ impl NewIlluminaDataProvider {
         }
         Ok(())
     }
-    pub fn seekToTile(&mut self, tile: Option<i32>) {
+    fn seekToTile(&mut self, tile: Option<i32>) -> Outcome {
         self.currentTile = tile;
+        Ok(())
     }
-
-    fn reader(&mut self, method: &str) -> JResult<&mut CbclReader> {
-        self.currentTile.and_then(|tile|self.readers.get_mut(&tile)).ok_or_else(||null(&format!(
-            "Cannot invoke \"picard.illumina.parser.readers.CbclReader.{method}()\" because the return value of \"java.util.Map.get(Object)\" is null"
-        )))
-    }
-    pub fn hasNext(&mut self) -> ResultOf<bool> {
+    fn hasNext(&mut self) -> Outcome<bool> {
         Ok(
             self.reader("hasNext")?.hasNext()?
                 || self.currentTile < self.tile_order.last().copied(),
         )
     }
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> ResultOf<Option<ClusterData>> {
+    fn next(&mut self) -> Outcome<ClusterData> {
         if !self.reader("hasNext")?.hasNext()? {
             let current = self.currentTile.expect("reader found current tile");
             let higher = self
@@ -230,20 +229,21 @@ impl NewIlluminaDataProvider {
                 .range((Bound::Excluded(current), Bound::Unbounded))
                 .next()
                 .copied();
-            self.seekToTile(higher);
+            self.seekToTile(higher)?;
         }
-        let Some(data) = self.reader("next")?.next()? else {
-            return Ok(None);
-        };
+        // Picard returns null for an empty tile between others, and its
+        // callers then fail on the missing cluster.
+        let mut data = self.reader("next")?.next()?.ok_or_else(|| {
+            null(r#"Cannot invoke "picard.illumina.parser.ClusterData.isPf()" because "cluster" is null"#)
+        })?;
         let mut cluster = ClusterData::from_types(&self.base.outputReadTypes);
         cluster.set_lane(self.base.lane);
         cluster.set_tile(data.get_tile());
         if let Some(barcode) = self.barcode_files.get_mut(&Some(data.get_tile())) {
             cluster.set_matched_barcode(barcode.next()?);
         }
-        self.base
-            .addReadDataCbcl(Some(&mut cluster), self.base.numReads, Some(&data))?;
-        Ok(Some(cluster))
+        self.base.addReadDataCbcl(&mut cluster, &mut data)?;
+        Ok(cluster)
     }
 }
 
@@ -282,12 +282,13 @@ mod tests {
             (None, "java.lang.NullPointerException"),
             (Some(&[][..]), "java.util.NoSuchElementException"),
         ] {
-            let Err(CbclFailure::Java(e)) =
-                NewIlluminaDataProvider::new(Some(&mapping), None, None, 1, list)
+            let locations = LocationCache::default();
+            let Err(e) =
+                NewIlluminaDataProvider::new(Some(&mapping), None, None, 1, list, &locations)
             else {
                 panic!("expected tile failure")
             };
-            assert_eq!(e.class, kind);
+            assert_eq!(e.class(), kind);
         }
     }
 }

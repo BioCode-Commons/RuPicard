@@ -4,16 +4,13 @@ use super::haplotype_probabilities_using_log_likelihoods::probability_log10;
 use super::{
     haplotype_probabilities::{
         Base, Genotype, HaplotypeProbabilities, SharedBlock, SharedTriple, equal_blocks,
-        illegal_arg,
     },
     haplotype_probabilities_using_log_likelihoods::HaplotypeProbabilitiesUsingLogLikelihoods as Logs,
     snp::NativeSnp,
 };
+use crate::helpers::exceptions::{self, illegal_argument};
 use ruhtsjdk::htsjdk::samtools::util::QualityUtil;
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::{j_str::JStr, throwable::JResult};
 use std::{cell::Cell, ops::Deref, rc::Rc};
 
 pub struct HaplotypeProbabilitiesFromSequence {
@@ -49,13 +46,8 @@ impl HaplotypeProbabilitiesFromSequence {
     pub fn addToProbs(&self, snp: Option<&NativeSnp>, base: u8, qual: i8) -> JResult<()> {
         self.assertSnpPartOfHaplotype(snp)?;
         let ll = self.inner.getLogLikelihoods();
-        let error =
-            QualityUtil::getErrorProbabilityFromPhredScore(i32::from(qual)).map_err(|e| {
-                JavaException {
-                    class: "java.lang.ArrayIndexOutOfBoundsException",
-                    message: Some(e.into()),
-                }
-            })?;
+        let error = QualityUtil::getErrorProbabilityFromPhredScore(i32::from(qual))
+            .map_err(|e| exceptions::error("java.lang.ArrayIndexOutOfBoundsException", e))?;
         let snp = snp.expect("contains rejects null");
         let first = base == snp.getAllele1();
         if first || base == snp.getAllele2() {
@@ -106,10 +98,10 @@ impl HaplotypeProbabilitiesFromSequence {
             } else {
                 msg.push_str("null");
             }
-            return Err(illegal_arg(msg));
+            return Err(illegal_argument(msg));
         }
         let Some([a, b, c]) = other.sequence_counts() else {
-            return Err(illegal_arg(format!(
+            return Err(illegal_argument(format!(
                 "Can only merge() HaplotypeProbabilities of same class: Tried to merge a picard.fingerprint.{} with a picard.fingerprint.{}.",
                 owner.model_class(),
                 other.model_class()
@@ -198,6 +190,22 @@ impl HaplotypeProbabilities for SequenceModel {
     }
 }
 
+#[cfg(test)]
+impl HaplotypeProbabilitiesFromSequence {
+    /// All fields but the block
+    pub(super) fn state(&self) -> String {
+        let Self {
+            inner,
+            obs_allele1,
+            obs_allele2,
+            obs_allele_other,
+        } = self;
+        format!(
+            "{} {obs_allele1:?} {obs_allele2:?} {obs_allele_other:?}",
+            inner.state()
+        )
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::super::{

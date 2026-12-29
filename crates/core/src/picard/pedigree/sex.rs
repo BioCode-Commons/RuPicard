@@ -1,6 +1,7 @@
 //! Port of picard.pedigree.Sex.
 #![allow(non_snake_case)]
 
+use crate::helpers::exceptions;
 use crate::picard::cmdline::command_line_program::NativeResult;
 use std::fmt;
 
@@ -54,9 +55,12 @@ impl Sex {
     }
 
     pub fn fromString<'a>(sex_string: impl Into<Option<&'a str>>) -> NativeResult<Self> {
-        let text = sex_string.into().ok_or(
-            "java.lang.NullPointerException: Cannot invoke \"String.equalsIgnoreCase(String)\" because \"sexString\" is null",
-        )?;
+        let text = sex_string.into().ok_or_else(|| {
+            exceptions::error(
+                "java.lang.NullPointerException",
+                "Cannot invoke \"String.equalsIgnoreCase(String)\" because \"sexString\" is null",
+            )
+        })?;
         // The Kelvin sign is the only non-ASCII character equal ignoring
         // case to a letter in one of these four names or symbols on JDK 17.
         let folded;
@@ -73,7 +77,11 @@ impl Sex {
                     || candidate.eq_ignore_ascii_case(s.name())
             })
             .ok_or_else(|| {
-                format!("picard.PicardException: Unrecognized Sex string: {text}").into()
+                exceptions::error(
+                    "picard.PicardException",
+                    format!("Unrecognized Sex string: {text}"),
+                )
+                .into()
             })
     }
 }

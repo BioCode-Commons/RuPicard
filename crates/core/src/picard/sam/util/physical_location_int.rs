@@ -1,6 +1,7 @@
 //! Port of `picard/sam/util/PhysicalLocationInt.java` (owner: U-SAMUTIL).
 
 use super::physical_location::{NO_VALUE, PhysicalLocation};
+use crate::helpers::exceptions;
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 
 #[derive(Clone, Copy, Debug)]
@@ -21,10 +22,7 @@ impl Default for PhysicalLocationInt {
 }
 
 fn not_implemented() -> JavaException {
-    JavaException {
-        class: "picard.PicardException",
-        message: Some("Not Implemented".into()),
-    }
+    exceptions::error("picard.PicardException", "Not Implemented")
 }
 
 #[allow(non_snake_case)]

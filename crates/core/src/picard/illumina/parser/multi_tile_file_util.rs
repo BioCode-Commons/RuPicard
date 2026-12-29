@@ -9,24 +9,24 @@ use super::{
     illumina_parser::IlluminaParser,
     multi_tile_filter_parser::MultiTileFilterParser,
     multi_tile_locs_parser::MultiTileLocsParser,
-    parameterized_file_util::{FileUtil, ParameterizedFileUtil, SharedFaker},
-    per_tile_parser::null,
+    parameterized_file_util::{BoxedFaker, FileUtil, ParameterizedFileUtil},
     pos_parser::SupportedIlluminaFormat,
-    readers::m_map_backed_iterator_factory::{absolute_path, file_path},
     tile_index::TileIndex,
 };
-use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use crate::helpers::exceptions::{self, Outcome, null};
+use crate::helpers::paths::absolute_path;
+use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+use rupicard_jdk::java::lang::throwable::{JResult, ThrowableRef};
 use std::{
-    cell::RefCell,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    rc::Rc,
+    sync::Arc,
 };
 
 pub struct MultiTileFileUtil {
     pub parent: ParameterizedFileUtil,
     pub bci: PathBuf,
-    pub tileIndex: Option<TileIndex>,
+    pub tileIndex: Option<Arc<TileIndex>>,
     pub dataFile: Option<PathBuf>,
 }
 
@@ -52,7 +52,7 @@ pub(super) fn child_file(directory: Option<&Path>, name: &str) -> PathBuf {
     match directory {
         None => PathBuf::from(name),
         Some(dir) if dir.as_os_str().is_empty() => Path::new("/").join(name),
-        Some(dir) => file_path(dir).join(name),
+        Some(dir) => IOUtil::filePath(dir).join(name),
     }
 }
 
@@ -65,8 +65,8 @@ pub(super) fn missing_index(bci: &Path) -> Vec<String> {
 
 // Catch only checked I/O failures from the fakers, leaving PicardException
 // and HTSJDK RuntimeIOException to propagate to the caller.
-pub(super) fn creation_error(bci: &Path, error: JavaException) -> JResult<Vec<String>> {
-    match error.class {
+pub(super) fn creation_error(bci: &Path, error: ThrowableRef) -> Outcome<Vec<String>> {
+    match error.class() {
         "java.io.IOException"
         | "java.io.FileNotFoundException"
         | "java.io.EOFException"
@@ -84,12 +84,13 @@ impl MultiTileFileUtil {
         extension: Option<&str>,
         base: Option<&Path>,
         bciDir: Option<&Path>,
-        fileFaker: Option<SharedFaker>,
+        fileFaker: Option<BoxedFaker>,
         lane: i32,
-    ) -> JResult<Self> {
+    ) -> Outcome<Self> {
         let parent = ParameterizedFileUtil::new(false, extension, base, fileFaker, lane)?;
         let bci = bci_path(bciDir, lane);
         let tileIndex = bci.exists().then(|| TileIndex::new(&bci)).transpose()?;
+        let tileIndex = tileIndex.map(Arc::new);
         let dataFile = Self::find_data_file(&parent)?;
         Ok(Self {
             parent,
@@ -110,43 +111,40 @@ impl MultiTileFileUtil {
         if files.len() > 1 {
             // The original message says filter even when scanning LOCS.
             let dir = parent.base.as_deref().expect("directory was listed");
-            return Err(JavaException {
-                class: "picard.PicardException",
-                message: Some(
-                    format!(
-                        "More than one filter file found in {}",
-                        absolute_path(dir).display()
-                    )
-                    .into(),
+            return Err(exceptions::error(
+                "picard.PicardException",
+                format!(
+                    "More than one filter file found in {}",
+                    absolute_path(dir).display()
                 ),
-            });
+            ));
         }
         Ok(files.pop())
     }
 
     pub fn getTiles(&self) -> Vec<i32> {
         self.tileIndex
-            .as_ref()
+            .as_deref()
             .map(TileIndex::get_tiles)
             .unwrap_or_default()
     }
 
-    fn create_files(&mut self, expectedTiles: Option<&[Option<i32>]>) -> JResult<()> {
+    fn create_files(&mut self, expectedTiles: Option<&[Option<i32>]>) -> Outcome {
         BciFileFaker::default().fakeBciFile(Some(&self.bci), expectedTiles.map(<[_]>::to_vec))?;
         // Update the in-memory index immediately. The previous data file is
         // retained if the faker or the subsequent directory listing fails.
-        self.tileIndex = Some(TileIndex::new(&self.bci)?);
-        let faker = self.faker.as_ref().ok_or_else(|| {
+        self.tileIndex = Some(Arc::new(TileIndex::new(&self.bci)?));
+        let faker = self.parent.faker.as_mut().ok_or_else(|| {
             null(concat!(
                 r#"Cannot invoke "picard.illumina.parser.fakers.FileFaker.fakeFile(java.io.File, "#,
                 r#"java.util.List, int, String)" because "this.faker" is null"#,
             ))
         })?;
-        faker.borrow_mut().fakeFileForTiles(
-            self.base.as_deref(),
+        faker.fakeFileForTiles(
+            self.parent.base.as_deref(),
             expectedTiles.map(<[_]>::to_vec),
-            self.lane,
-            self.extension.as_deref(),
+            self.parent.lane,
+            self.parent.extension.as_deref(),
         )?;
         self.dataFile = Self::find_data_file(&self.parent)?;
         Ok(())
@@ -172,25 +170,18 @@ impl FileUtil for MultiTileFileUtil {
         expectedTiles: Option<&[Option<i32>]>,
         _expectedCycles: Option<&[i32]>,
         _format: Option<SupportedIlluminaFormat>,
-    ) -> JResult<Vec<String>> {
+    ) -> Outcome<Vec<String>> {
         if let Err(error) = self.create_files(expectedTiles) {
             return creation_error(&self.bci, error);
         }
-        self.tileIndex
-            .as_ref()
-            .expect("created index")
-            .verify(expectedTiles)
+        let index = self.tileIndex.as_ref().expect("created index");
+        Ok(index.verify(expectedTiles)?)
     }
 }
 
 pub trait MultiTileParserFactory: FileUtil {
-    type Parser<'a>: IlluminaParser
-    where
-        Self: 'a;
-    fn makeParser<'a>(
-        &'a self,
-        requestedTiles: Option<&'a [Option<i32>]>,
-    ) -> JResult<Self::Parser<'a>>;
+    type Parser: IlluminaParser;
+    fn makeParser(&self, requestedTiles: Option<&[Option<i32>]>) -> JResult<Self::Parser>;
 }
 
 pub struct MultiTileFilterFileUtil(pub MultiTileFileUtil);
@@ -208,8 +199,8 @@ impl DerefMut for MultiTileFilterFileUtil {
 }
 
 impl MultiTileFilterFileUtil {
-    pub fn new(basecallLaneDir: Option<&Path>, lane: i32) -> JResult<Self> {
-        let faker = Rc::new(RefCell::new(FilterFileFaker::default()));
+    pub fn new(basecallLaneDir: Option<&Path>, lane: i32) -> Outcome<Self> {
+        let faker = Box::new(FilterFileFaker::default());
         MultiTileFileUtil::new(
             Some(".filter"),
             basecallLaneDir,
@@ -222,13 +213,10 @@ impl MultiTileFilterFileUtil {
 }
 
 impl MultiTileParserFactory for MultiTileFilterFileUtil {
-    type Parser<'a> = MultiTileFilterParser<'a>;
-    fn makeParser<'a>(
-        &'a self,
-        requestedTiles: Option<&'a [Option<i32>]>,
-    ) -> JResult<MultiTileFilterParser<'a>> {
+    type Parser = MultiTileFilterParser;
+    fn makeParser(&self, requestedTiles: Option<&[Option<i32>]>) -> JResult<MultiTileFilterParser> {
         MultiTileFilterParser::new(
-            self.tileIndex.as_ref(),
+            self.tileIndex.clone(),
             requestedTiles,
             self.dataFile.as_deref(),
         )
@@ -251,7 +239,7 @@ impl FileUtil for MultiTileFilterFileUtil {
         tiles: Option<&[Option<i32>]>,
         cycles: Option<&[i32]>,
         format: Option<SupportedIlluminaFormat>,
-    ) -> JResult<Vec<String>> {
+    ) -> Outcome<Vec<String>> {
         self.0.fakeFiles(tiles, cycles, format)
     }
 }
@@ -271,20 +259,17 @@ impl DerefMut for MultiTileLocsFileUtil {
 }
 
 impl MultiTileLocsFileUtil {
-    pub fn new(basecallLaneDir: Option<&Path>, bciDir: Option<&Path>, lane: i32) -> JResult<Self> {
-        let faker = Rc::new(RefCell::new(MultiTileLocsFileFaker::default()));
+    pub fn new(basecallLaneDir: Option<&Path>, bciDir: Option<&Path>, lane: i32) -> Outcome<Self> {
+        let faker = Box::new(MultiTileLocsFileFaker::default());
         MultiTileFileUtil::new(Some(".locs"), basecallLaneDir, bciDir, Some(faker), lane).map(Self)
     }
 }
 
 impl MultiTileParserFactory for MultiTileLocsFileUtil {
-    type Parser<'a> = MultiTileLocsParser<'a>;
-    fn makeParser<'a>(
-        &'a self,
-        requestedTiles: Option<&'a [Option<i32>]>,
-    ) -> JResult<MultiTileLocsParser<'a>> {
+    type Parser = MultiTileLocsParser;
+    fn makeParser(&self, requestedTiles: Option<&[Option<i32>]>) -> JResult<MultiTileLocsParser> {
         MultiTileLocsParser::new(
-            self.tileIndex.as_ref(),
+            self.tileIndex.clone(),
             requestedTiles,
             self.dataFile.as_deref(),
             self.lane,
@@ -308,7 +293,7 @@ impl FileUtil for MultiTileLocsFileUtil {
         tiles: Option<&[Option<i32>]>,
         cycles: Option<&[i32]>,
         format: Option<SupportedIlluminaFormat>,
-    ) -> JResult<Vec<String>> {
+    ) -> Outcome<Vec<String>> {
         self.0.fakeFiles(tiles, cycles, format)
     }
 }

@@ -24,6 +24,7 @@
  * THE SOFTWARE.
  */
 
+use crate::helpers::exceptions::{self, null};
 use crate::picard::fingerprint::{
     diploid_genotype::DiploidGenotype, diploid_haplotype::DiploidHaplotype,
 };
@@ -33,8 +34,9 @@ use ruhtsjdk::htsjdk::{
 };
 use rupicard_jdk::java::lang::{
     j_str::{JStr, LoneSurrogate},
-    throwable::{JResult, JavaException},
+    throwable::JResult,
 };
+use rupicard_jdk::java::util::tree_set::TreeElement;
 use std::{any::Any, cell::RefCell, rc::Rc, sync::OnceLock};
 
 pub type SharedPanels = Rc<RefCell<Vec<Option<Rc<JStr>>>>>;
@@ -53,10 +55,58 @@ pub struct NativeSnp {
     genotypes: [DiploidGenotype; 3],
 }
 
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
+// Equivalence: EQP-FINGERPRINT-FILES
+/// All that a SNP keeps, for the same one in another thread
+pub(super) struct SnpImage {
+    name: Option<JStr>,
+    chrom: Option<JStr>,
+    pos: i32,
+    allele1: u8,
+    allele2: u8,
+    maf: f64,
+    fingerprint_panels: Vec<Option<JStr>>,
+    genotypes: [DiploidGenotype; 3],
+}
+impl SnpImage {
+    // Equivalence: EQP-FINGERPRINT-FILES
+    pub(super) fn of(snp: &NativeSnp) -> Self {
+        // Every field has its name here, so that a new one cannot be forgotten.
+        let NativeSnp {
+            name,
+            chrom,
+            pos,
+            allele1,
+            allele2,
+            maf,
+            fingerprint_panels,
+            genotypes,
+        } = snp;
+        let panels = fingerprint_panels.borrow();
+        Self {
+            name: name.as_deref().cloned(),
+            chrom: chrom.as_deref().cloned(),
+            pos: *pos,
+            allele1: *allele1,
+            allele2: *allele2,
+            maf: *maf,
+            fingerprint_panels: panels.iter().map(|p| p.as_deref().cloned()).collect(),
+            genotypes: *genotypes,
+        }
+    }
+    // Equivalence: EQP-FINGERPRINT-FILES
+    pub(super) fn snp(&self) -> NativeSnp {
+        let shared = |text: &Option<JStr>| text.clone().map(Rc::new);
+        let panels = self.fingerprint_panels.iter().map(shared).collect();
+        NativeSnp {
+            name: shared(&self.name),
+            chrom: shared(&self.chrom),
+            pos: self.pos,
+            allele1: self.allele1,
+            allele2: self.allele2,
+            maf: self.maf,
+            fingerprint_panels: Rc::new(RefCell::new(panels)),
+            genotypes: self.genotypes,
+        }
     }
 }
 
@@ -64,10 +114,8 @@ fn null(message: &str) -> JavaException {
 // a single base. Keep those identities while allocating a fresh result list.
 fn alternate(base: u8) -> JResult<&'static Allele> {
     static ALLELES: [OnceLock<Allele>; 256] = [const { OnceLock::new() }; 256];
-    let allele = Allele::createAlternateByte(base).map_err(|e| JavaException {
-        class: e.className(),
-        message: Some(e.getMessage().into()),
-    })?;
+    let allele = Allele::createAlternateByte(base)
+        .map_err(|e| exceptions::error(e.className(), e.getMessage()))?;
     Ok(ALLELES[usize::from(base)].get_or_init(|| allele))
 }
 
@@ -155,15 +203,14 @@ impl NativeSnp {
             .iter()
             .position(|g| Some(*g) == gt)
             .map(|i| i as i32)
-            .ok_or_else(|| JavaException {
-                class: "java.lang.IllegalArgumentException",
-                message: Some(
+            .ok_or_else(|| {
+                exceptions::error(
+                    "java.lang.IllegalArgumentException",
                     format!(
                         "Genotype {} is not valid for this SNP.",
                         gt.map_or("null", DiploidGenotype::name)
-                    )
-                    .into(),
-                ),
+                    ),
+                )
             })
     }
     pub fn getAlleleString(&self) -> String {
@@ -241,6 +288,11 @@ impl NativeSnp {
     }
 }
 
+impl TreeElement for NativeSnp {
+    fn compare_naturally(&self, other: &Self) -> JResult<i32> {
+        self.compareTo(Some(other))
+    }
+}
 #[cfg(test)]
 mod native_snp_tests {
     use super::*;
