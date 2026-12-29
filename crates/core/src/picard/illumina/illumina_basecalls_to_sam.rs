@@ -9,7 +9,7 @@ use super::{
         ClusterDataToSamConverter, LaneToReadGroup, MolecularTags, PopulateBarcode,
     },
     custom_adapter_pair::CustomAdapterPair,
-    extract_barcodes_program::ExtractBarcodesProgram,
+    extract_barcodes_program::{ExtractBarcodesProgram, sheet_error},
     parser::{
         cluster_data::ClusterData, read_structure::ReadStructure,
         readers::bcl_quality_evaluation_strategy::BclQualityEvaluationStrategy,
@@ -62,6 +62,21 @@ fn npe() -> JavaException {
         class: "java.lang.NullPointerException",
         message: None,
     }
+}
+// The OUTPUT column is a java.io.File. File.getName() retains literal
+// "." and ".." names that Path::file_name() discards.
+fn library_output(raw: &str, tile: Option<i32>) -> PathBuf {
+    let file = super::parser::readers::m_map_backed_iterator_factory::file_path(Path::new(raw));
+    let Some(tile) = tile else {
+        return file;
+    };
+    let path = file.to_string_lossy();
+    if path == "/" {
+        // The root has no parent and its File.getName() is empty.
+        return PathBuf::from(format!("{tile}."));
+    }
+    let (parent, name) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
+    PathBuf::from(format!("{parent}{tile}.{name}"))
 }
 fn marker(r: SAMRecord) -> MarkerRead {
     Arc::new(Mutex::new(RefCell::new(r)))
@@ -143,6 +158,21 @@ impl Writer<SAMRecordsForCluster> for SAMFileWriterWrapper {
 impl ConvertedClusterDataWriter<SAMRecordsForCluster> for SAMFileWriterWrapper {}
 pub struct QueryNameComparator;
 impl QueryNameComparator {
+    // Only the stock command owns both the converter and the sorter. Its
+    // query names are immutable while a run is sorted. No locks or borrows
+    // survive a call, including when the full comparator is needed.
+    fn append_sort_key(row: &SAMRecordsForCluster, bytes: &mut Vec<u8>) -> bool {
+        let Some(Some(first)) = row.records.first() else {
+            return false;
+        };
+        let Ok(guard) = first.try_lock() else {
+            return false;
+        };
+        let Ok(record) = guard.try_borrow() else {
+            return false;
+        };
+        SAMRecordQueryNameComparator::appendSortKey(&record, bytes)
+    }
     pub fn compare(&self, a: &SAMRecordsForCluster, b: &SAMRecordsForCluster) -> JResult<i32> {
         fn first(s: &SAMRecordsForCluster) -> JResult<&MarkerRead> {
             s.records
@@ -578,11 +608,9 @@ impl IlluminaBasecallsToSam {
         Ok(SAMFileWriterWrapper::new(Box::new(w)))
     }
     fn libraryPath(&self) -> Result<String> {
-        Ok(
-            std::path::absolute(self.LIBRARY_PARAMS.as_ref().ok_or_else(npe)?)?
-                .display()
-                .to_string(),
-        )
+        use super::parser::readers::m_map_backed_iterator_factory::{absolute_path, file_path};
+        let file = file_path(Path::new(self.LIBRARY_PARAMS.as_deref().ok_or_else(npe)?));
+        Ok(absolute_path(&file).display().to_string())
     }
     pub fn findAndFilterExpectedColumns(
         &self,
@@ -635,7 +663,7 @@ impl IlluminaBasecallsToSam {
                 "Cannot invoke \"java.nio.file.Path.getFileName()\" because \"path\" is null",
             )
         })?;
-        let p = TabbedTextFileWithHeaderParser::file(path)?;
+        let p = TabbedTextFileWithHeaderParser::file(path).map_err(sheet_error)?;
         let n = self
             .readStructure
             .as_ref()
@@ -667,9 +695,9 @@ impl IlluminaBasecallsToSam {
         let tags = self.findAndFilterExpectedColumns(&actual, &expected)?;
         self.checkRgTagColumns(&tags)?;
         let mut rows = Vec::new();
-        let it = p.iterator()?;
-        while it.hasNext()? {
-            rows.push(it.next()?)
+        let it = p.iterator().map_err(sheet_error)?;
+        while it.hasNext().map_err(sheet_error)? {
+            rows.push(it.next().map_err(sheet_error)?)
         }
         let mut capacity = rows.len().max(1).next_power_of_two();
         self.barcodeSamWriterMap = Default::default();
@@ -681,11 +709,19 @@ impl IlluminaBasecallsToSam {
             let key = if values.is_empty() || values.iter().any(|s| s.as_deref() == Some("N")) {
                 None
             } else {
+                // A table can change between validation and writer setup.
+                // StringUtil.join rejects a missing value before opening this row.
                 Some(
                     values
                         .iter()
-                        .map(|s| s.as_deref().unwrap_or("null"))
-                        .collect::<String>(),
+                        .map(Option::as_deref)
+                        .collect::<Option<String>>()
+                        .ok_or_else(|| {
+                            fail(
+                                "java.lang.NullPointerException",
+                                r#"Cannot invoke "Object.toString()" because "obj" is null"#,
+                            )
+                        })?,
                 )
             };
             if self
@@ -706,13 +742,10 @@ impl IlluminaBasecallsToSam {
                     params.push((t.clone(), value))
                 }
             }
-            let mut out = PathBuf::from(row.getField("OUTPUT")?.ok_or_else(npe)?);
-            if let Some(tile) = self.PROCESS_SINGLE_TILE {
-                out.set_file_name(format!(
-                    "{tile}.{}",
-                    out.file_name().unwrap_or_default().to_string_lossy()
-                ))
-            }
+            let out = library_output(
+                row.getField("OUTPUT")?.ok_or_else(npe)?,
+                self.PROCESS_SINGLE_TILE,
+            );
             let w = self.buildSamFileWriter(
                 &out,
                 row.getField("SAMPLE_ALIAS")?,
@@ -833,6 +866,9 @@ impl IlluminaBasecallsToSam {
         }
         self.basecallsConverter = Some(b.build()?);
         let built = self.basecallsConverter.as_mut().unwrap();
+        if let BuiltBasecallsConverter::Sorted(sorted) = &mut *built {
+            sorted.sort_key = Some(QueryNameComparator::append_sort_key);
+        }
         let output = built
             .getLaneFactories()
             .first()

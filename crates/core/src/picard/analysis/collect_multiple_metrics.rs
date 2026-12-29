@@ -771,7 +771,10 @@ impl Child {
                 return Err(failed().into());
             };
             let mut parsed = None;
-            if selected == Program::RnaSeqMetrics {
+            if matches!(
+                selected,
+                Program::RnaSeqMetrics | Program::CollectInsertSizeMetrics
+            ) {
                 use rupicard_jdk::java::lang::{double, integer};
                 let bad = |message: String| {
                     if legacy {
@@ -789,26 +792,54 @@ impl Child {
                     ))
                     .into());
                 }
+                if selected == Program::CollectInsertSizeMetrics
+                    && k == "INCLUDE_DUPLICATES"
+                    && !legacy
+                    && val.is_none()
+                    && !value.eq_ignore_ascii_case("true")
+                    && !value.eq_ignore_ascii_case("false")
+                {
+                    return Err(bad(format!("Illegal argument value: Positional arguments were provided ',{value}}}' but no positional argument is defined for this tool.")).into());
+                }
                 let kind = match k.as_str() {
+                    "INCLUDE_DUPLICATES"
+                        if selected == Program::CollectInsertSizeMetrics && value == "null" =>
+                    {
+                        Some(("boolean", "Boolean"))
+                    }
                     "MINIMUM_LENGTH" | "END_BIAS_BASES" => Some(("int", "Integer")),
-                    "RRNA_FRAGMENT_PERCENTAGE" => Some(("double", "Double")),
+                    "RRNA_FRAGMENT_PERCENTAGE" | "DEVIATIONS" => Some(("double", "Double")),
+                    "MINIMUM_PCT" => Some(("float", "Float")),
+                    "HISTOGRAM_WIDTH" | "MIN_HISTOGRAM_WIDTH" if value != "null" => {
+                        Some(("int", "Integer"))
+                    }
                     _ => None,
                 };
                 if let Some((primitive, boxed)) = kind {
                     if value == "null" {
                         if legacy {
-                            return Err(JavaException{
-                                class:"java.lang.IllegalArgumentException",
-                                message:Some(format!("Can not set {primitive} field picard.analysis.CollectRnaSeqMetrics.{k} to null value").into())
+                            let owner = if selected == Program::RnaSeqMetrics {
+                                "CollectRnaSeqMetrics"
+                            } else {
+                                "CollectInsertSizeMetrics"
+                            };
+                            return Err(JavaException {
+                                class: "java.lang.IllegalArgumentException",
+                                message: Some(format!("Can not set {primitive} field picard.analysis.{owner}.{k} to null value").into()),
                             }.into());
                         }
-                        return Err(bad(format!("Illegal argument value: Argument '{k}' is not a nullable argument type.")).into());
+                        let name = if k == "MINIMUM_PCT" {
+                            "M/MINIMUM_PCT"
+                        } else {
+                            &k
+                        };
+                        return Err(bad(format!("Illegal argument value: Argument '{name}' is not a nullable argument type.")).into());
                     }
                     let text = JStr::from(value);
-                    let normalized = if primitive == "int" {
-                        integer::parseInt(&text).map(|v| v.to_string())
-                    } else {
-                        double::parseDouble(&text).map(|v| v.to_string())
+                    let normalized = match primitive {
+                        "int" => integer::parseInt(&text).map(|v| v.to_string()),
+                        "float" => double::parseFloat(&text).map(|v| v.to_string()),
+                        _ => double::parseDouble(&text).map(|v| v.to_string()),
                     };
                     parsed=Some(normalized.map_err(|_|bad(format!("Argument {k} has a bad value: {value}. Failure constructing '{boxed}' from the string '{value}'.")))?);
                 } else if value != "null" {
@@ -901,7 +932,7 @@ impl Child {
                     .get("MIN_HISTOGRAM_WIDTH")
                     .map(str::parse)
                     .transpose()?,
-                MINIMUM_PCT: self.number("MINIMUM_PCT", 0.05)? as f32,
+                MINIMUM_PCT: self.get("MINIMUM_PCT").unwrap_or("0.05").parse()?,
                 METRIC_ACCUMULATION_LEVEL: self.levels()?,
                 INCLUDE_DUPLICATES: self.flag("INCLUDE_DUPLICATES", false),
                 multiCollector: None,

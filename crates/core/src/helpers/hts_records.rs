@@ -4,12 +4,12 @@
 //! for compression, as do eligible explicit USE_JDK_DEFLATER streams.
 
 use ruhtsjdk::htsjdk::samtools::util::{
-    BlockCompressedStreamConstants as Bgzf, BlockGunzipper, Md5CalculatingOutputStream,
-    zip::InflaterFactory,
+    BlockCompressedOutputStream, BlockCompressedStreamConstants as Bgzf, BlockGunzipper,
+    Md5CalculatingOutputStream, zip::InflaterFactory,
 };
 use ruhtsjdk::htsjdk::samtools::{
-    BAMFileWriter, Defaults, FactorySamReader, SAMRecord, SAMWriterError, SamReaderError,
-    SamReaderFactory, SamReaderFactoryError, SortOrder, ValidationStringency,
+    BAMFileWriter, Defaults, FactorySamReader, SAMRecord, SAMWriterError, SamInputResource,
+    SamReaderError, SamReaderFactory, SamReaderFactoryError, SortOrder, ValidationStringency,
 };
 use rupicard_boundary::channel::{Channel, Fault, Transport};
 use rupicard_boundary::value::Value;
@@ -326,6 +326,74 @@ impl Default for AlignmentIo {
         }
     }
 }
+#[derive(Clone, Copy)]
+enum OutputCheck {
+    All,
+    DeferDirectories,
+    AliasesOnly,
+}
+
+// These native commands surface the exception class as well as its detail.
+// Keep unrelated errors and previously wrapped Java exceptions unchanged.
+pub(crate) fn alignment_error(
+    e: Box<dyn std::error::Error>,
+    md5_output: Option<&str>,
+) -> Box<dyn std::error::Error> {
+    use ruhtsjdk::htsjdk::samtools::{SAMException, util::IOUtilError};
+    use rupicard_jdk::java::lang::throwable::JavaException;
+
+    let (class, detail) = if let Some(v) = e.downcast_ref::<IOUtilError>() {
+        (v.className(), Some(v.getMessage().to_owned()))
+    } else if let Some(v) = e.downcast_ref::<SamReaderFactoryError>() {
+        let detail = v.getMessage();
+        let class = if matches!(
+            v,
+            SamReaderFactoryError::Reader(SamReaderError::Indexing(_))
+        ) && detail
+            .as_deref()
+            .is_some_and(|text| text.starts_with("File is not a supported reference file type: "))
+        {
+            "java.lang.IllegalArgumentException"
+        } else {
+            v.className()
+        };
+        (class, detail)
+    } else if let Some(v) = e.downcast_ref::<SamReaderError>() {
+        (v.className(), v.getMessage())
+    } else if let Some(v) = e.downcast_ref::<SAMWriterError>() {
+        let mut message = v.getMessage();
+        // The native text writer owns a separate MD5 stream. Java's
+        // SAMTextWriter.finish includes the NIO class when closing it.
+        // BAM wraps the same cause with its detail alone.
+        if let SAMWriterError::Io(error) = v
+            && error.get_ref().is_some_and(|cause| {
+                cause.is::<ruhtsjdk::htsjdk::samtools::util::RuntimeIOException>()
+            })
+            && md5_output.is_some_and(|path| {
+                SamReaderType::SAM_TYPE
+                    .hasValidFileExtension(Path::new(path).file_name().and_then(|p| p.to_str()))
+            })
+        {
+            let cause = match error.kind() {
+                io::ErrorKind::PermissionDenied => "java.nio.file.AccessDeniedException",
+                io::ErrorKind::NotFound => "java.nio.file.NoSuchFileException",
+                _ => "java.nio.file.FileSystemException",
+            };
+            message = message.map(|text| format!("{cause}: {text}"));
+        }
+        (v.className(), message)
+    } else if let Some(v) = e.downcast_ref::<SAMException>() {
+        (v.getClassName(), v.getMessage().map(str::to_owned))
+    } else {
+        return e;
+    };
+    JavaException {
+        class,
+        message: detail.map(Into::into),
+    }
+    .into()
+}
+
 impl AlignmentIo {
     pub(crate) fn from_clp<T: Transport>(clp: &mut Clp<'_, T>) -> Result<Self, Fault> {
         let opts = common(clp)?;
@@ -343,20 +411,35 @@ impl AlignmentIo {
         })
     }
     pub fn check(&self, input: &str, output: &str) -> NativeResult<()> {
-        self.check_paths(input, output, false)
+        self.check_paths(input, output, OutputCheck::All)
     }
     pub(crate) fn check_conversion(&self, input: &str, output: &str) -> NativeResult<()> {
-        self.check_paths(input, output, output.ends_with(".bam"))
+        let mode = if output.ends_with(".bam") {
+            OutputCheck::DeferDirectories
+        } else {
+            OutputCheck::All
+        };
+        self.check_paths(input, output, mode)
     }
-    fn check_paths(&self, input: &str, output: &str, defer_directory: bool) -> NativeResult<()> {
+    pub(crate) fn check_writer_aliases(&self, input: &str, output: &str) -> NativeResult<()> {
+        self.check_paths(input, output, OutputCheck::AliasesOnly)
+    }
+    fn check_paths(&self, input: &str, output: &str, mode: OutputCheck) -> NativeResult<()> {
         let mut inputs = vec![input];
         inputs.extend(self.reference.as_deref().and_then(Path::to_str));
-        check_files(&inputs, Some(output))?;
+        let aliases_only = matches!(mode, OutputCheck::AliasesOnly);
+        if aliases_only {
+            crate::picard::cmdline::command_line_program::check_output_alias(&inputs, output)?;
+        } else {
+            check_files(&inputs, Some(output))?;
+        }
         let sidecar = |path: &str| {
             // SamFormatConverter opens a BAM before its index and writes
             // the MD5 on close. An existing sidecar directory must fail at
             // that step. Retain input and reference alias protection.
-            if defer_directory && Path::new(path).is_dir() {
+            if aliases_only
+                || matches!(mode, OutputCheck::DeferDirectories) && Path::new(path).is_dir()
+            {
                 crate::picard::cmdline::command_line_program::check_output_alias(&inputs, path)
             } else {
                 check_files(&inputs, Some(path))
@@ -463,10 +546,18 @@ impl AlignmentIo {
             && file.metadata()?.is_file()
             && header.getSortOrder() == SortOrder::coordinate;
         let blocks = Blocks::new(file, output, self.md5);
-        let mut w = BAMFileWriter::withCompressionLevel(
+        // Match SAMFileWriterFactory's Path overload. The raw File overload
+        // would parse spaces and literal percent signs as URI syntax.
+        let uri = SamInputResource::ofPath(path)
+            .data()
+            .asUrl()
+            .map(|url| url.replacen("file:", "file://", 1))
+            .ok_or_else(|| io::Error::other("Could not resolve BAM output URI"))?;
+        let mut w = BAMFileWriter::withFilename(
             PendingBam(Some(blocks)),
-            Some(path),
+            Some(&uri),
             self.compression,
+            BlockCompressedOutputStream::getDefaultDeflaterFactory(),
         )?;
         w.setSortOrder(header.getSortOrder(), presorted)?;
         if let Some(n) = self.max_records {

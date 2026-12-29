@@ -7,7 +7,7 @@ use super::{
     },
     basecalls_converter_builder::{BasecallsConverterBuilder, BuiltBasecallsConverter},
     custom_adapter_pair::CustomAdapterPair,
-    extract_barcodes_program::ExtractBarcodesProgram,
+    extract_barcodes_program::{ExtractBarcodesProgram, sheet_error},
     parser::{
         cluster_data::ClusterData,
         read_data::{ReadData, SharedBytes},
@@ -40,7 +40,7 @@ use rupicard_jdk::java::lang::{
 };
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
@@ -153,6 +153,33 @@ pub fn command_error(error: Box<dyn std::error::Error>) -> Box<dyn std::error::E
     }
     error
 }
+// Java takes the parent of the absolute File and the last name of the
+// original File. A final "." or ".." is a literal prefix for the suffix.
+fn output_prefix_parts(prefix: &Path) -> io::Result<(Option<PathBuf>, String)> {
+    let file = super::parser::readers::m_map_backed_iterator_factory::file_path(prefix);
+    let Some(text) = file.to_str() else {
+        // Preserve native non-Unicode parent paths supplied by Rust callers.
+        let full = std::path::absolute(&file)?;
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        return Ok((full.parent().map(Path::to_owned), name.into_owned()));
+    };
+    match text {
+        "/" => Ok((None, String::new())),
+        "" => Ok((
+            std::env::current_dir()?.parent().map(Path::to_owned),
+            String::new(),
+        )),
+        _ => {
+            let (parent, name) = match text.rsplit_once('/') {
+                None => (std::env::current_dir()?, text),
+                Some(("", name)) => (PathBuf::from("/"), name),
+                Some((dir, name)) if file.is_absolute() => (PathBuf::from(dir), name),
+                Some((dir, name)) => (std::env::current_dir()?.join(dir), name),
+            };
+            Ok((Some(parent), name.to_owned()))
+        }
+    }
+}
 impl IlluminaBasecallsToFastq {
     #[doc(hidden)]
     pub fn set_null_arguments(&mut self, is_null: impl Fn(&str) -> bool) {
@@ -170,8 +197,29 @@ impl IlluminaBasecallsToFastq {
         }
         Ok(self.MAX_RECORDS_IN_RAM)
     }
+    fn output_failure(&self, failed_close: bool) {
+        if let Some(sender) = &self.streams {
+            // Java skips close on initialization and read failures. The pool may have
+            // an active drain, but a queue below its initial threshold
+            // must not start writing just because the pool is dropped.
+            let (tx, rx) = mpsc::sync_channel(1);
+            let end = if failed_close {
+                OutputAction::FailedClose(tx)
+            } else {
+                OutputAction::Abandon(tx)
+            };
+            if sender.send(end).is_ok() {
+                let _ = rx.recv();
+            }
+        }
+    }
     pub fn doWork(&mut self) -> NativeResult<i32> {
-        self.initialize()?;
+        if let Err(e) = self.initialize() {
+            // Earlier rows may already have opened compressed destinations.
+            // Pool cleanup must not add an EOF block to an unclosed stream.
+            self.output_failure(false);
+            return Err(e);
+        }
         let keys: Vec<_> = self.writers.borrow().iter().map(|x| x.0.clone()).collect();
         if let Err(e) = self
             .converter
@@ -179,6 +227,7 @@ impl IlluminaBasecallsToFastq {
             .unwrap()
             .processTilesAndWritePerSampleOutputs(Some(&keys))
         {
+            self.output_failure(e.class == "java.util.concurrent.CompletionException");
             if e.class == "java.io.IOException" {
                 return Err(format!(
                     "picard.PicardException: Error converting basecalls to Fastq.\nCaused by: {e}"
@@ -248,6 +297,31 @@ impl IlluminaBasecallsToFastq {
         let rest = self.args.customCommandLineValidation()?;
         Ok(self.args.collectErrorMessages(&mut errors, Some(&rest)))
     }
+    // The Java map survives repeated runs on the same command. HashMap.put
+    // replaces an existing writer, including the one under the null key.
+    // Only old entries need indexing. A second key within this run's sheet
+    // is rejected before the writer is opened.
+    fn previous_writer_slots(&self) -> HashMap<Option<String>, usize> {
+        self.writers
+            .borrow()
+            .iter()
+            .enumerate()
+            .map(|(index, (key, _))| (key.clone(), index))
+            .collect()
+    }
+    fn put_writer(
+        &self,
+        previous: &HashMap<Option<String>, usize>,
+        key: Option<String>,
+        writer: SharedWriter<Record>,
+    ) {
+        let mut entries = self.writers.borrow_mut();
+        if let Some(&index) = previous.get(&key) {
+            entries[index].1 = Some(writer);
+        } else {
+            entries.push((key, Some(writer)));
+        }
+    }
     fn initialize(&mut self) -> NativeResult<()> {
         self.adapters=self.ADAPTERS_TO_CHECK.clone().ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.util.Collection.toArray()" because "c" is null"#)?;
         if let (Some(a), Some(b)) = (&self.FIVE_PRIME_ADAPTER, &self.THREE_PRIME_ADAPTER) {
@@ -279,7 +353,7 @@ impl IlluminaBasecallsToFastq {
         let demux = self.OUTPUT_PREFIX.is_none();
         if let Some(prefix) = &self.OUTPUT_PREFIX {
             let writer = self.buildWriter(prefix, 1)?;
-            self.writers.borrow_mut().push((None, Some(writer)));
+            self.put_writer(&self.previous_writer_slots(), None, writer);
         } else {
             self.populateWritersFromMultiplexParams()?;
         }
@@ -343,7 +417,10 @@ impl IlluminaBasecallsToFastq {
             .cloned()
             .collect::<Vec<_>>();
         if !absent.is_empty() {
-            let p = std::path::absolute(self.MULTIPLEX_PARAMS.as_ref().unwrap())?;
+            let file = super::parser::readers::m_map_backed_iterator_factory::file_path(Path::new(
+                self.MULTIPLEX_PARAMS.as_ref().unwrap(),
+            ));
+            let p = super::parser::readers::m_map_backed_iterator_factory::absolute_path(&file);
             return Err(format!("picard.PicardException: MULTIPLEX_PARAMS file {} is missing the following columns: {}.",p.display(),absent.join(", ")).into());
         }
         Ok(())
@@ -353,7 +430,7 @@ impl IlluminaBasecallsToFastq {
             .MULTIPLEX_PARAMS
             .as_deref()
             .ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.nio.file.Path.getFileName()" because "path" is null"#)?;
-        let p = Sheet::file(file)?;
+        let p = Sheet::file(file).map_err(sheet_error)?;
         let mut expected = vec!["OUTPUT_PREFIX".to_string()];
         let n = self
             .args
@@ -365,34 +442,36 @@ impl IlluminaBasecallsToFastq {
         expected.extend((1..=n).map(|i| format!("BARCODE_{i}")));
         self.assertExpectedColumns(&p.columnLabelsList(), &expected)?;
         let mut rows = vec![];
-        let iter = p.iterator()?;
-        while iter.hasNext()? {
-            rows.push(iter.next()?);
+        let iter = p.iterator().map_err(sheet_error)?;
+        while iter.hasNext().map_err(sheet_error)? {
+            rows.push(iter.next().map_err(sheet_error)?);
         }
+        let previous = self.previous_writer_slots();
         let mut seen = HashSet::new();
         for row in &rows {
             let parts = expected[1..]
                 .iter()
                 .map(|s| row.getField(s.as_str()))
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sheet_error)?;
             let key = if parts.is_empty() || parts.contains(&Some("N")) {
                 None
             } else {
-                Some(
-                    parts
-                        .into_iter()
-                        .map(|v| v.unwrap_or("null"))
-                        .collect::<String>(),
-                )
+                // StringUtil.join calls toString only after the special N
+                // check. Fail before opening the current row's destination.
+                Some(parts.into_iter().collect::<Option<String>>().ok_or(
+                    r#"java.lang.NullPointerException: Cannot invoke "Object.toString()" because "obj" is null"#,
+                )?)
             };
             if !seen.insert(key.clone()) {
                 return Err(format!("picard.PicardException: Row for barcode {} appears more than once in MULTIPLEX_PARAMS file {file}",key.as_deref().unwrap_or("null")).into());
             }
             let prefix = row
-                .getField("OUTPUT_PREFIX")?
+                .getField("OUTPUT_PREFIX")
+                .map_err(sheet_error)?
                 .ok_or("java.lang.NullPointerException")?;
             let w = self.buildWriter(Path::new(prefix), rows.len() as i32)?;
-            self.writers.borrow_mut().push((key, Some(w)));
+            self.put_writer(&previous, key, w);
         }
         if seen.is_empty() {
             return Err(format!(
@@ -404,10 +483,10 @@ impl IlluminaBasecallsToFastq {
         Ok(())
     }
     fn buildWriter(&self, prefix: &Path, samples: i32) -> NativeResult<SharedWriter<Record>> {
-        let full = std::path::absolute(prefix)?;
-        let dir = full.parent().ok_or("java.lang.NullPointerException")?;
-        IOUtil::assertDirectoryIsWritable(dir)?;
-        let name = prefix.file_name().unwrap_or_default().to_string_lossy();
+        let (directory, name) = output_prefix_parts(prefix)?;
+        let dir = directory.as_deref();
+        IOUtil::assertDirectoryIsWritableNullable(dir)?;
+        let dir = dir.ok_or("java.lang.NullPointerException")?;
         let suffix = if self.args.COMPRESS_OUTPUTS {
             "fastq.gz"
         } else {
@@ -451,7 +530,8 @@ impl ClusterDataConverter<Record> for NoOpClusterConverter {
         )))
     }
 }
-type Packet = Vec<(usize, Vec<u8>)>;
+// Preserve write boundaries even when a name or a base contains a newline.
+type Packet = Vec<(usize, Vec<u8>, usize, usize)>;
 // Java invokes the FASTQ writer inside AsyncWriterPool. Queue a failed
 // record in sequence so the pool can distinguish a write from a close error.
 // Only the exceptional path allocates space for both the prefix and cause.
@@ -459,14 +539,80 @@ type QueuedPacket = Result<Packet, Box<(Packet, WriterError)>>;
 type Reply = mpsc::SyncSender<Result<usize, WriterError>>;
 enum OutputAction {
     Open(Vec<PathBuf>, i32, Reply),
+    Start(usize),
+    Boundary(usize, usize),
+    FailedClose(mpsc::SyncSender<()>),
     Emit(usize, Packet),
+    Abandon(mpsc::SyncSender<()>),
     Finish(usize, Reply),
 }
 struct FileGroup {
+    started: bool,
+    submitted: usize,
+    boundary: Option<usize>,
+    pending: Vec<Packet>,
     output: Vec<Box<dyn FastqOutput>>,
     error: Option<WriterError>,
 }
+impl FileGroup {
+    fn emit(&mut self, records: Packet) {
+        if self.error.is_none() {
+            for (i, data, name, bases) in records {
+                if let Err(e) = self.output[i].emit(&data, name, bases) {
+                    self.error = Some(WriterError::new(
+                        "htsjdk.samtools.util.RuntimeIOException",
+                        e.to_string(),
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    fn release(&mut self) {
+        self.boundary = None;
+        self.started = true;
+        for packet in std::mem::take(&mut self.pending) {
+            self.emit(packet);
+        }
+    }
+    fn waiting(&self) -> bool {
+        self.boundary.is_some_and(|limit| self.submitted >= limit)
+    }
+}
+// Java writes the marker, name, newline, bases, three separator bytes,
+// scores and final newline separately. A missing score array after an
+// empty read can stop the record immediately after the separator.
+fn emit_parts(
+    out: &mut (impl Write + ?Sized),
+    data: &[u8],
+    name: usize,
+    bases: usize,
+) -> io::Result<()> {
+    let n = 1 + name;
+    let b = n + 1 + bases;
+    let mut start = 0;
+    for end in [
+        1,
+        n,
+        n + 1,
+        b,
+        b + 1,
+        b + 2,
+        b + 3,
+        data.len() - 1,
+        data.len(),
+    ] {
+        if end > start {
+            out.write_all(&data[start..end])?;
+            start = end;
+        }
+    }
+    Ok(())
+}
 trait FastqOutput: Write {
+    fn emit(&mut self, data: &[u8], name: usize, bases: usize) -> io::Result<()> {
+        emit_parts(self, data, name, bases)
+    }
     fn finish(&mut self) -> io::Result<()>;
 }
 // A failed Java async write leaves its OutputStream unclosed. BufWriter
@@ -499,11 +645,24 @@ impl<W: Write> Drop for FastqBuffer<W> {
 }
 
 impl<W: Write> FastqOutput for FastqBuffer<W> {
+    fn emit(&mut self, data: &[u8], name: usize, bases: usize) -> io::Result<()> {
+        let buf = self.0.as_mut().expect("live buffer");
+        // Coalesce a whole record only if doing so cannot trigger a flush
+        // or bypass an empty buffer. These decisions affect failed commands.
+        if data.len() < buf.capacity() && data.len() <= buf.capacity() - buf.buffer().len() {
+            buf.write_all(data)
+        } else {
+            emit_parts(buf, data, name, bases)
+        }
+    }
     fn finish(&mut self) -> io::Result<()> {
         self.flush()
     }
 }
 impl FastqOutput for BlockCompressedOutputStream<'static> {
+    fn emit(&mut self, data: &[u8], _name: usize, _bases: usize) -> io::Result<()> {
+        self.write_all(data)
+    }
     fn finish(&mut self) -> io::Result<()> {
         self.close()
     }
@@ -522,6 +681,7 @@ fn output_channel() -> io::Result<mpsc::SyncSender<OutputAction>> {
         .name("fastq-output".into())
         .spawn(move || {
             let mut writers: Vec<Option<FileGroup>> = Vec::new();
+            let mut abandoned = false;
             for cmd in rx {
                 match cmd {
                     OutputAction::Open(paths, level, reply) => {
@@ -533,35 +693,75 @@ fn output_channel() -> io::Result<mpsc::SyncSender<OutputAction>> {
                             let id = writers.len();
                             writers.push(Some(FileGroup {
                                 output,
+                                started: false,
+                                submitted: 0,
+                                boundary: None,
+                                pending: Vec::new(),
                                 error: None,
                             }));
                             id
                         }));
                     }
+                    OutputAction::Start(id) => {
+                        if let Some(group) = &mut writers[id] {
+                            group.release();
+                        }
+                    }
+                    OutputAction::Boundary(id, submitted) => {
+                        // A prior drain can still have messages in flight. The
+                        // next tile starts a new queue after those messages.
+                        if let Some(group) = &mut writers[id] {
+                            group.boundary = Some(submitted);
+                        }
+                    }
                     OutputAction::Emit(id, records) => {
                         let Some(s) = writers[id].as_mut() else {
                             continue;
                         };
-                        if s.error.is_none() {
-                            for (i, data) in records {
-                                if let Err(e) = s.output[i].write_all(&data) {
-                                    s.error = Some(WriterError::new(
-                                        "htsjdk.samtools.util.RuntimeIOException",
-                                        e.to_string(),
-                                    ));
-                                    break;
-                                }
+                        if s.waiting() {
+                            if !abandoned {
+                                s.pending.push(records);
+                            }
+                        } else {
+                            s.emit(records);
+                        }
+                        s.submitted += 1;
+                    }
+                    OutputAction::FailedClose(reply) => {
+                        // A failed close ran the queued records up to its error.
+                        for group in writers.iter_mut().flatten() {
+                            group.release();
+                        }
+                        writers.fill_with(|| None);
+                        let _ = reply.send(());
+                    }
+                    OutputAction::Abandon(reply) => {
+                        // Late messages keep their slot id. Let an activated
+                        // queue finish its records, without flushing a tail.
+                        abandoned = true;
+                        for slot in &mut writers {
+                            if slot
+                                .as_ref()
+                                .is_some_and(|group| !group.started || group.waiting())
+                            {
+                                *slot = None;
                             }
                         }
+                        let _ = reply.send(());
                     }
                     OutputAction::Finish(id, reply) => {
                         let res = (|| -> Result<usize, WriterError> {
                             if let Some(mut group) = writers[id].take() {
+                                if !abandoned {
+                                    group.release();
+                                }
                                 if let Some(e) = group.error {
                                     return Err(e);
                                 }
-                                for w in &mut group.output {
-                                    w.finish()?;
+                                if !abandoned {
+                                    for w in &mut group.output {
+                                        w.finish()?;
+                                    }
                                 }
                             }
                             Ok(id)
@@ -605,10 +805,47 @@ impl Writer<QueuedPacket> for FileQueue {
         Ok(())
     }
 }
+// Count from the most recent active batch. Several short tiles can
+// accumulate before the next drain. A writer that has not reached its
+// threshold must carry that count into the next tile.
+struct QueueProgress {
+    sender: mpsc::SyncSender<OutputAction>,
+    id: usize,
+    threshold: i32,
+    remaining: i32,
+    last: Option<(i32, i32)>,
+    submitted: usize,
+}
+impl QueueProgress {
+    fn begin(&mut self, lane: i32, tile: i32) -> Result<(), WriterError> {
+        let key = (lane, tile);
+        if self.remaining == 0 && self.last != Some(key) {
+            self.sender
+                .send(OutputAction::Boundary(self.id, self.submitted))
+                .map_err(disconnected)?;
+            self.remaining = self.threshold;
+        }
+        self.last = Some(key);
+        Ok(())
+    }
+    fn submitted(&mut self) -> Result<(), WriterError> {
+        self.submitted += 1;
+        if self.remaining > 0 {
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                self.sender
+                    .send(OutputAction::Start(self.id))
+                    .map_err(disconnected)?;
+            }
+        }
+        Ok(())
+    }
+}
 struct ClusterToFastqWriter {
     encoder: Rc<dyn ReadNameEncoder>,
     limits: [i32; 3],
     sink: PooledWriter<QueuedPacket>,
+    progress: QueueProgress,
     trimmingQuality: Option<i32>,
     minimum: Option<i32>,
     marker: Option<AdapterMarker>,
@@ -643,6 +880,15 @@ impl ClusterToFastqWriter {
         } else {
             Some(AdapterMarker::new(Some(&program.adapters))?)
         };
+        let threshold = capacity / 2;
+        let progress = QueueProgress {
+            sender: sender.clone(),
+            id,
+            threshold: threshold.max(1),
+            remaining: threshold.max(1),
+            last: None,
+            submitted: 0,
+        };
         let sink = program
             .pool
             .as_ref()
@@ -651,12 +897,13 @@ impl ClusterToFastqWriter {
             .pool(
                 FileQueue { sender, id },
                 WriterQueue::bounded(capacity)?,
-                capacity / 2,
+                threshold,
             )?;
         Ok(Self {
             encoder: program.encoder.clone().unwrap(),
             limits,
             sink,
+            progress,
             trimmingQuality: program.TRIMMING_QUALITY,
             minimum: (!program.null_minimum).then_some(program.MIN_TRIMMED_LENGTH),
             marker,
@@ -664,9 +911,14 @@ impl ClusterToFastqWriter {
     }
     fn makeWriter(path: &Path, level: i32) -> Result<Box<dyn FastqOutput>, WriterError> {
         let fail = |e: io::Error| {
+            use ruhtsjdk::htsjdk::io::{HtsPath, IOPath};
+            let uri = HtsPath::new(&path.to_string_lossy()).map_or_else(
+                |_| format!("file://{}", path.display()),
+                |p| p.getURI().to_owned(),
+            );
             WriterError::withCause(
                 "htsjdk.samtools.util.RuntimeIOException",
-                format!("Error opening file: file://{}", path.display()),
+                format!("Error opening file: {uri}"),
                 e.into(),
             )
         };
@@ -734,7 +986,7 @@ impl ClusterToFastqWriter {
         read.set_qualities(quals);
         Ok(())
     }
-    fn writeSingle(name: &str, read: &ReadData, v: &mut Vec<u8>) -> Result<(), WriterError> {
+    fn writeSingle(name: &str, read: &ReadData, v: &mut Vec<u8>) -> Result<usize, WriterError> {
         let bases = read.get_bases().ok_or_else(|| {
             WriterError::new(
                 "java.lang.NullPointerException",
@@ -782,7 +1034,7 @@ impl ClusterToFastqWriter {
             )
         })?);
         v.push(b'\n');
-        Ok(())
+        Ok(len)
     }
 }
 impl Writer<Record> for ClusterToFastqWriter {
@@ -827,17 +1079,24 @@ impl Writer<Record> for ClusterToFastqWriter {
                 let mut bytes = Vec::new();
                 let result = Self::writeSingle(&name, &read.borrow(), &mut bytes);
                 if !bytes.is_empty() {
-                    packet.push((pos as usize, bytes));
+                    packet.push((
+                        pos as usize,
+                        bytes,
+                        name.len(),
+                        result.as_ref().copied().unwrap_or(0),
+                    ));
                 }
                 result?;
             }
             Ok(())
         })();
         // The pool reports the first failed record in its original position.
+        self.progress.begin(record.get_lane(), record.get_tile())?;
         self.sink.write(match result {
             Ok(()) => Ok(packet),
             Err(error) => Err(Box::new((packet, error))),
-        })
+        })?;
+        self.progress.submitted()
     }
     fn close(&mut self) -> Result<(), WriterError> {
         self.sink.close()
@@ -1013,7 +1272,7 @@ impl ClusterDataQueryNameComparator {
 
 #[test]
 fn pooled_writer_reports_first_error_after_prior_bytes() {
-    for prefix in [vec![], vec![(1, b"@partial\n".to_vec())]] {
+    for prefix in [vec![], vec![(1, b"@partial\n".to_vec(), 7, 0)]] {
         let (sender, receiver) = mpsc::sync_channel(4);
         let mut pool = AsyncWriterPool::withThreads(1).unwrap();
         let mut writer = pool
@@ -1023,13 +1282,15 @@ fn pooled_writer_reports_first_error_after_prior_bytes() {
                 8,
             )
             .unwrap();
-        let first = vec![(0, b"@r\nC\n+\n!\n".to_vec())];
+        let first = vec![(0, b"@r\nC\n+\n!\n".to_vec(), 1, 1)];
         let cause = WriterError::new("java.lang.NullPointerException", "trim");
         writer.write(Ok(first.clone())).unwrap();
         writer
             .write(Err(Box::new((prefix.clone(), cause.clone()))))
             .unwrap();
-        writer.write(Ok(vec![(0, b"discarded".to_vec())])).unwrap();
+        writer
+            .write(Ok(vec![(0, b"discarded".to_vec(), 0, 0)]))
+            .unwrap();
         let err = pool.close().unwrap_err();
         assert_eq!(err.className(), "java.util.concurrent.CompletionException");
         let close = err.getCause().unwrap();

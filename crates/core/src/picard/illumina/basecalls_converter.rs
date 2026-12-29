@@ -273,8 +273,35 @@ impl<O> BasecallsConverter<O> {
             return pool.borrow_mut().close();
         }
         let map=self.barcodeRecordWriterMap.as_ref().ok_or_else(||WriterError::new("java.lang.NullPointerException",r#"Cannot invoke "java.util.Map.values()" because "this.barcodeRecordWriterMap" is null"#))?;
-        let writers: Vec<_> = map.borrow().iter().map(|(_, w)| w.clone()).collect();
-        for writer in writers {
+        let count = map.borrow().len();
+        // A shared map can be changed by a writer's close callback. Remember
+        // the key order only when an alias can reach the map. The public Vec
+        // has no modification count for changes that leave the keys identical.
+        let keys =
+            (count > 1 && (Rc::strong_count(map) > 1 || Rc::weak_count(map) > 0)).then(|| {
+                map.borrow()
+                    .iter()
+                    .map(|(k, _)| k.clone())
+                    .collect::<Vec<_>>()
+            });
+        for index in 0..count {
+            let writer = {
+                let entries = map.borrow();
+                // LinkedHashMap checks structural changes on next(), after the
+                // previous close succeeded, and never after the final close.
+                if index != 0
+                    && keys.as_ref().is_some_and(|expected| {
+                        entries.len() != count
+                            || entries.iter().map(|(key, _)| key).ne(expected.iter())
+                    })
+                {
+                    return Err(WriterError::withoutMessage(
+                        "java.util.ConcurrentModificationException",
+                    ));
+                }
+                // Replacements are visible and can include a null value.
+                entries[index].1.clone()
+            };
             writer
                 .ok_or_else(|| {
                     WriterError::new(

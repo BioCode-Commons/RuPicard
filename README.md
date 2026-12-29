@@ -17,7 +17,7 @@ For parity with Picard, TMP_DIR setup can add read and write permissions
 for all users, even for existing paths. See [temporary directory permissions](PORT_STATUS.md#temporary-directory-permissions).
 
 **This is a development snapshot.** The [verification status](PORT_STATUS.md)
-lists the 46 newly integrated source files, including 8 under review.
+lists the 46 newly integrated source files, including 4 under review.
 A native entry point indicates availability only. Check the open differences
 before relying on a command for analysis.
 

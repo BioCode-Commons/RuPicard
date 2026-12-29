@@ -222,7 +222,13 @@ impl AbstractMarkDuplicatesCommandLineProgram {
                 factory.enable([SamReaderFactoryOption::EAGERLY_DECODE]);
             }
             factory.referenceSequenceNullable(self.reference.as_deref())?;
-            let mut reader = factory.openResource(SamInputResource::of(input))?;
+            let resource = if input.starts_with("file:") {
+                let path = crate::picard::cmdline::command_line_program::local_path(input)?;
+                SamInputResource::ofFile(path)
+            } else {
+                SamInputResource::of(input)
+            };
+            let mut reader = factory.openResource(resource)?;
             if workers > 0 || serial {
                 reader.prepare_packed_bam_scan(workers.saturating_sub(1).min(2));
             }
@@ -529,7 +535,19 @@ impl DuplicationMetricsFile {
             format!("Could not write metrics to file: {}: {e}", path.display()).into()
         };
         if file.getAllHistograms().iter().all(Option::is_some) {
-            return file.writeFile(path).map_err(io_error);
+            // MetricsFile already supplies the absolute Java file name.
+            // Adding the caller's raw spelling here repeats the diagnostic.
+            return file.writeFile(path).map_err(|e| {
+                let class = e
+                    .get_ref()
+                    .and_then(|v| v.downcast_ref::<ruhtsjdk::htsjdk::samtools::SAMException>())
+                    .map_or("htsjdk.samtools.SAMException", |cause| cause.getClassName());
+                JavaException {
+                    class,
+                    message: Some(e.to_string().into()),
+                }
+                .into()
+            });
         }
         // Java flushes the table, then buffers the section separator. A
         // null histogram aborts the write before the next explicit flush.

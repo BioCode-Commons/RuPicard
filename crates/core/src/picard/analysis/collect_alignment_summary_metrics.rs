@@ -23,7 +23,9 @@
  */
 
 #![allow(non_snake_case)]
-use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProjection};
+use super::single_pass_sam_program::{
+    PackedCollector, PackedQuality, QualityProjection, file_error,
+};
 use super::{
     alignment_summary_metrics_collector::{
         AlignmentSummaryMetricsCollector, IndividualAlignmentSummaryMetricsCollector,
@@ -160,7 +162,7 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
         Some(QualityProjection { collector: self })
     }
     fn setup(&mut self, header: &SAMFileHeader, _input: &str) -> NativeResult<()> {
-        IOUtil::assertFileIsWritable(self.OUTPUT)?;
+        IOUtil::assertFileIsWritable(self.OUTPUT).map_err(file_error)?;
         if let Some(path) = self.HISTOGRAM_FILE {
             if !self
                 .METRIC_ACCUMULATION_LEVEL
@@ -168,7 +170,7 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
             {
                 self.HISTOGRAM_FILE = None;
             } else {
-                IOUtil::assertFileIsWritable(path)?
+                IOUtil::assertFileIsWritable(path).map_err(file_error)?
             }
         }
         self.collector = Some(AlignmentSummaryMetricsCollector::new(

@@ -23,7 +23,9 @@
  */
 
 #![allow(non_snake_case)]
-use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProjection};
+use super::single_pass_sam_program::{
+    PackedCollector, PackedQuality, QualityProjection, file_error,
+};
 use super::{
     directed::insert_size_metrics_collector::{InsertSizeMetricsCollector, histogram_error},
     metric_accumulation_level::MetricAccumulationLevel,
@@ -53,18 +55,11 @@ pub struct CollectInsertSizeMetrics<'a> {
     pub headers: MetricsFile<i32>,
 }
 impl CollectInsertSizeMetrics<'_> {
+    pub fn parse_minimum(value: &str) -> Option<f32> {
+        rupicard_jdk::java::lang::double::parseFloat(&JStr::from(value)).ok()
+    }
     pub fn minimum_text(value: f32) -> String {
-        if !value.is_finite() || value == 0.0 {
-            return rupicard_jdk::java::lang::double::toString(f64::from(value));
-        }
-        if (0.001..10_000_000.0).contains(&value.abs()) {
-            return format!("{value:?}");
-        }
-        let mut text = format!("{value:e}");
-        if !text.contains('.') {
-            text = format!("{value:.1e}");
-        }
-        text.replace('e', "E")
+        rupicard_jdk::java::lang::double::floatToString(value)
     }
     pub fn customCommandLineValidation(&self) -> NativeResult<Option<Vec<String>>> {
         let mut errors = Vec::new();
@@ -120,9 +115,9 @@ impl SinglePassCollector for CollectInsertSizeMetrics<'_> {
         false
     }
     fn setup(&mut self, header: &SAMFileHeader, _samFile: &str) -> NativeResult<()> {
-        IOUtil::assertFileIsWritable(self.OUTPUT)?;
+        IOUtil::assertFileIsWritable(self.OUTPUT).map_err(file_error)?;
         if let Some(chart) = self.Histogram_FILE {
-            IOUtil::assertFileIsWritable(chart)?;
+            IOUtil::assertFileIsWritable(chart).map_err(file_error)?;
         }
         self.multiCollector = Some(InsertSizeMetricsCollector::new(
             &self.METRIC_ACCUMULATION_LEVEL,

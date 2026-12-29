@@ -940,28 +940,17 @@ pub fn parse_native_double(value: &str) -> NativeResult<f64> {
     use rupicard_jdk::java::lang::{double::parseDouble, j_str::JStr};
     Ok(parseDouble(&JStr::from(value)).map_err(|_| format!("For input string: {value:?}"))?)
 }
+pub use rupicard_jdk::java::io::file::file_name as native_file_name;
+pub fn parse_native_long(value: &str) -> Option<i64> {
+    use rupicard_jdk::java::lang::{j_str::JStr, long::parseLong};
+    parseLong(&JStr::from(value)).ok()
+}
+pub fn parse_native_integer(value: &str) -> Option<i32> {
+    use rupicard_jdk::java::lang::{integer::parseInt, j_str::JStr};
+    parseInt(&JStr::from(value)).ok()
+}
 pub fn native_double_text(v: f64) -> String {
-    if v.is_nan() {
-        return "NaN".into();
-    }
-    if v.is_infinite() {
-        return if v.is_sign_negative() {
-            "-Infinity"
-        } else {
-            "Infinity"
-        }
-        .into();
-    }
-    if v == 0.0 || (0.001..1.0e7).contains(&v.abs()) {
-        return format!("{v:?}");
-    }
-    let s = format!("{v:E}");
-    let (n, e) = s.split_once('E').expect("finite exponential");
-    if n.contains('.') {
-        s
-    } else {
-        format!("{n}.0E{e}")
-    }
+    rupicard_jdk::java::lang::double::toString(v)
 }
 
 // Standalone lifecycle shared by the Rust dispatcher and embedded tools.
@@ -1206,13 +1195,33 @@ impl CommandLineProgram {
         };
         program.doWork(self)
     }
+    // File.mkdirs first tries the exact path. When a missing component
+    // precedes "..", it retries on the canonical path, without creating
+    // the skipped component. Later operations still use the original path.
+    pub(crate) fn create_tmp_directory(path: &std::path::Path) {
+        if path.exists() {
+            return;
+        }
+        if path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        {
+            if std::fs::create_dir(path).is_err()
+                && path.to_str().is_some()
+                && let Ok(canonical) = IOUtil::getFullCanonicalPath(path)
+                && !canonical.is_empty()
+            {
+                let _ = std::fs::create_dir_all(canonical);
+            }
+        } else {
+            let _ = std::fs::create_dir_all(path);
+        }
+    }
     /// File.mkdirs, setReadable(true, false), and setWritable(true, false).
     /// Picard also updates existing targets. Only the leaf is changed, and
     /// each failed operation is ignored until a later use of the path.
     fn prepare_tmp_dir(path: &std::path::Path) {
-        if !path.exists() {
-            let _ = std::fs::create_dir_all(path);
-        }
+        Self::create_tmp_directory(path);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

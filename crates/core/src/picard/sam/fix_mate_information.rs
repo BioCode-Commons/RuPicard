@@ -33,6 +33,16 @@ impl FixMateInformation {
         sort_order: Option<&str>,
         io: &AlignmentIo,
     ) -> NativeResult<()> {
+        self.fix(inputs, output, sort_order, io)
+            .map_err(|e| crate::helpers::hts_records::alignment_error(e, output.filter(|_| io.md5)))
+    }
+    fn fix(
+        &self,
+        inputs: &[String],
+        output: Option<&str>,
+        sort_order: Option<&str>,
+        io: &AlignmentIo,
+    ) -> NativeResult<()> {
         let mut readers = Vec::new();
         let mut all_query = true;
         for input in inputs {
@@ -52,7 +62,8 @@ impl FixMateInformation {
         let path = if let Some(out) = output {
             let names = inputs.iter().map(String::as_str).collect::<Vec<_>>();
             check_files(&names, Some(out))?;
-            std::path::absolute(out)?
+            // File.getAbsoluteFile retains explicit dot components.
+            std::path::PathBuf::from(rupicard_jdk::java::io::file::absolute(Path::new(out))?)
         } else {
             if inputs.len() != 1 {
                 return Err("Must specify either an explicit OUTPUT file or a single INPUT file to be overridden.".into());
@@ -134,7 +145,11 @@ impl FixMateInformation {
             let mut h = source.tryClone()?;
             h.setSortOrder(order);
             if io.index && order != SortOrder::coordinate {
-                return Err("Can't CREATE_INDEX unless sort order is coordinate".into());
+                return Err(rupicard_jdk::java::lang::throwable::JavaException {
+                    class: "picard.PicardException",
+                    message: Some("Can't CREATE_INDEX unless sort order is coordinate".into()),
+                }
+                .into());
             }
             if packed && order == SortOrder::queryname && cpus >= 2 {
                 return io.stream_output(input, out, Arc::new(h)).write(

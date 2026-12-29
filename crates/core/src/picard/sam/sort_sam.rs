@@ -52,8 +52,16 @@ impl SortSam {
         order: SortOrder,
         io: &AlignmentIo,
     ) -> NativeResult<()> {
-        io.check_conversion(input, output)?;
+        Self::sort(input, output, order, io)
+            .map_err(|e| hts::alignment_error(e, io.md5.then_some(output)))
+    }
+    fn sort(input: &str, output: &str, order: SortOrder, io: &AlignmentIo) -> NativeResult<()> {
+        // Picard checks the input and output before opening the reference.
+        // The writer opens the index after the BAM and creates the MD5 at
+        // close. Keep alias guards, but let those operations fail in order.
+        crate::picard::cmdline::command_line_program::check_files(&[input], Some(output))?;
         let mut reader = io.reader(input)?;
+        io.check_writer_aliases(input, output)?;
         let cpus = if input.ends_with(".bam")
             && std::fs::metadata(input).is_ok_and(|m| m.is_file() && m.len() >= 1024 * 1024)
         {
@@ -87,12 +95,14 @@ impl SortSam {
             && input.ends_with(".bam")
             && output.ends_with(".bam")
             && std::fs::metadata(input).is_ok_and(|m| m.is_file());
+        // On larger CPU sets SILENT still uses the ordinary iterator.
+        // Inflate independent BGZF blocks ahead of that iterator without
+        // moving record decoding, validation or lookahead off the caller.
+        // Keep the existing small-CPU decode queue and alias guard intact.
+        if fresh_output && (retain || (cpus > 4 && io.policy == "SILENT")) {
+            reader.prepare_bam_inflate_ahead(2);
+        }
         let records = if retain {
-            // Read ahead only for large files and fresh output. In particular,
-            // opening a path that aliases the input may truncate the source.
-            if fresh_output {
-                reader.prepare_bam_inflate_ahead(2);
-            }
             reader.coordinate_sort_iterator()?
         } else {
             reader.iterator()?
@@ -121,6 +131,7 @@ impl<T: Transport> Program<T> for SortSam {
             .map_err(|e| Fault::InvalidInput(e.to_string()))
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

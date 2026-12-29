@@ -42,7 +42,8 @@ use rupicard_core::picard::arrays::merge_ped_into_vcf::MergePedIntoVcf;
 use rupicard_core::picard::arrays::vcf_to_adpc::VcfToAdpc;
 use rupicard_core::picard::cmdline::argumentcollections::reference_argument_collection::ReferenceArgumentCollection;
 use rupicard_core::picard::cmdline::command_line_program::{
-    NativeCommandLine, native_double_text, parse_native_double,
+    NativeCommandLine, native_double_text, native_file_name, parse_native_double,
+    parse_native_integer, parse_native_long,
 };
 use rupicard_core::picard::fastq::bam_to_bfq::BamToBfq;
 use rupicard_core::picard::flow::flow_based_argument_collection::FlowBasedArgumentCollection;
@@ -347,6 +348,41 @@ fn mate_default<'a>(tool: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
+fn vcf_order_command(tool: &str) -> bool {
+    matches!(tool, "SortVcf" | "MergeVcfs")
+}
+
+fn sam_sort_fix_or_merge(tool: &str) -> bool {
+    matches!(tool, "SortSam" | "FixMateInformation" | "MergeSamFiles")
+}
+
+// ValidateSamFile uses the NIO path, including the final slash retained
+// by UnixUriUtils for file:///...// and file:///...%2F. The reference
+// option is converted to a File separately.
+fn validation_path(raw: &str) -> NativeResult<std::path::PathBuf> {
+    use rupicard_core::picard::nio::picard_hts_path::{PicardHtsPath, ResolvedPath};
+
+    if raw.starts_with("file:/") {
+        let resolved = PicardHtsPath::from_raw(Some(raw))
+            .and_then(|p| p.toPath())
+            .map_err(|e| e.toString().to_string())?;
+        if let ResolvedPath::Local(path) = resolved {
+            return Ok(path);
+        }
+    }
+    if raw.contains("://") {
+        return local_path(raw);
+    }
+    local_path(&native_file_name(raw))
+}
+
+fn standalone_metrics(tool: &str) -> bool {
+    matches!(
+        tool,
+        "CollectAlignmentSummaryMetrics" | "CollectInsertSizeMetrics"
+    )
+}
+
 fn extraction_command(tool: &str) -> bool {
     matches!(tool, "IdentifyContaminant" | "ExtractFingerprint")
 }
@@ -647,7 +683,12 @@ fn modern_arguments<'a>(
             }
             let display = if sam_files.is_some()
                 || host == Host::Gatk
-                || (matches!(tool, BCL_FASTQ | BCL_SAM) && token.starts_with("--"))
+                || ((vcf_order_command(tool)
+                    || matches!(
+                        tool,
+                        BCL_FASTQ | BCL_SAM | "CollectInsertSizeMetrics" | "CollectMultipleMetrics"
+                    ))
+                    && token.starts_with("--"))
             {
                 name
             } else {
@@ -765,7 +806,14 @@ fn modern_arguments<'a>(
                             || to_fastq(&d.tool)
                             || mate_command(&d.tool)
                             || extraction_command(&d.tool)
-                            || matches!(d.tool.as_str(), BCL_FASTQ | BCL_SAM)
+                            || vcf_order_command(&d.tool)
+                            || matches!(
+                                d.tool.as_str(),
+                                BCL_FASTQ
+                                    | BCL_SAM
+                                    | "CollectInsertSizeMetrics"
+                                    | "CollectMultipleMetrics"
+                            )
                     })
                 {
                     return Err(format!("Illegal argument value: Positional arguments were provided ',{}}}' but no positional argument is defined for this tool.", positional.iter().map(|s|s.as_str()).collect::<Vec<_>>().join(",")).into());
@@ -1254,6 +1302,9 @@ impl Options {
                         "PROB_EXPLICIT_READS" | "NUM_PROCESSORS" | "N_CYCLES"
                     ) {
                         if !legacy {
+                            if let Some(alias) = field.aliases.first() {
+                                return Err(format!("Illegal argument value: Argument '{alias}/{key}' is not a nullable argument type.").into());
+                            }
                             return Err(mate_null_error(field, false).into());
                         }
                         let t = if field.java_type == "java.lang.Integer" {
@@ -1284,6 +1335,8 @@ impl Options {
             if !field.collection {
                 if explicit.contains(key) {
                     if (host == Host::Gatk && !legacy)
+                        || vcf_order_command(tool)
+                        || matches!(tool, "CollectInsertSizeMetrics" | "CollectMultipleMetrics")
                         || matches!(
                             tool,
                             "CompareSAMs"
@@ -1304,7 +1357,7 @@ impl Options {
                         || mate_command(tool)
                     {
                         if legacy {
-                            let key = if tool == SAM_ERROR {
+                            let key = if tool == SAM_ERROR || vcf_order_command(tool) {
                                 args.iter()
                                     .filter_map(|s| s.split_once('='))
                                     .map(|(k, _)| k)
@@ -1392,6 +1445,16 @@ impl Options {
                     _ => {}
                 }
             }
+            let raw = if tool == MARK_DUPLICATES
+                && key == "MAX_OPTICAL_DUPLICATE_SET_SIZE"
+                && raw != "null"
+            {
+                parse_native_long(&raw)
+                    .ok_or_else(|| mate_number_error(key, "Long", &raw, legacy))?
+                    .to_string()
+            } else {
+                raw
+            };
             if (mate_command(tool) || tool == TILE_SAMPLE || to_fastq(tool)) && !field.collection {
                 if raw == "null" {
                     // A missing option and a supplied Java null produce different
@@ -1559,6 +1622,113 @@ impl Options {
                 }
             }
             if raw == "null" && key != "SAM_FILES" {
+                if vcf_order_command(tool)
+                    && matches!(key.as_str(), "CREATE_INDEX" | "MAX_RECORDS_IN_RAM")
+                {
+                    parsed.values.remove(key);
+                    parsed
+                        .supplied
+                        .insert(key.clone(), if legacy { vec![raw] } else { Vec::new() });
+                    continue;
+                }
+                if standalone_metrics(tool) && matches!(key.as_str(), "INPUT" | "OUTPUT") {
+                    if legacy {
+                        let label = args
+                            .iter()
+                            .filter_map(|s| s.split_once('='))
+                            .map(|(k, _)| k)
+                            .rfind(|k| {
+                                k.eq_ignore_ascii_case(key)
+                                    || field
+                                        .aliases
+                                        .iter()
+                                        .any(|alias| alias.eq_ignore_ascii_case(k))
+                            })
+                            .unwrap_or(key);
+                        return Err(
+                            format!("non-null value must be provided for '{label}'.").into()
+                        );
+                    }
+                    parsed.supplied.insert(key.clone(), Vec::new());
+                    continue;
+                }
+                if (tool == "CollectInsertSizeMetrics"
+                    && matches!(key.as_str(), "INCLUDE_DUPLICATES" | "ASSUME_SORTED"))
+                    || (tool == "CollectMultipleMetrics"
+                        && matches!(
+                            key.as_str(),
+                            "STOP_AFTER"
+                                | "INCLUDE_UNPAIRED"
+                                | "ASSUME_SORTED"
+                                | "DO_NOT_CREATE_PLOTS"
+                        ))
+                {
+                    let owner = if tool == "CollectInsertSizeMetrics" && key == "ASSUME_SORTED" {
+                        "SinglePassSamProgram"
+                    } else {
+                        tool
+                    };
+                    let kind = if key == "STOP_AFTER" {
+                        "int"
+                    } else {
+                        "boolean"
+                    };
+                    if legacy {
+                        return Err(format!("java.lang.IllegalArgumentException: Can not set {kind} field picard.analysis.{owner}.{key} to null value").into());
+                    }
+                    return Err(format!(
+                        "Illegal argument value: Argument '{key}' is not a nullable argument type."
+                    )
+                    .into());
+                }
+                if (tool == "CollectDuplicateMetrics" && key == "STOP_AFTER")
+                    || standalone_metrics(tool)
+                        && matches!(
+                            key.as_str(),
+                            "DEVIATIONS" | "MINIMUM_PCT" | "STOP_AFTER" | "MAX_INSERT_SIZE"
+                        )
+                {
+                    let (owner, kind) = match key.as_str() {
+                        "DEVIATIONS" => (tool, "double"),
+                        "MINIMUM_PCT" => (tool, "float"),
+                        "MAX_INSERT_SIZE" => (tool, "int"),
+                        _ => ("SinglePassSamProgram", "long"),
+                    };
+                    if legacy {
+                        return Err(format!("java.lang.IllegalArgumentException: Can not set {kind} field picard.analysis.{owner}.{key} to null value").into());
+                    }
+                    let label = if key == "MINIMUM_PCT" {
+                        "M/MINIMUM_PCT"
+                    } else {
+                        key
+                    };
+                    return Err(format!("Illegal argument value: Argument '{label}' is not a nullable argument type.").into());
+                }
+                if tool == "ValidateSamFile"
+                    && matches!(
+                        key.as_str(),
+                        "INPUT" | "MODE" | "MAX_OUTPUT" | "INDEX_VALIDATION_STRINGENCY"
+                    )
+                {
+                    if legacy && key == "INPUT" {
+                        let label = args
+                            .iter()
+                            .filter_map(|s| s.split_once('='))
+                            .map(|(k, _)| k)
+                            .rfind(|k| {
+                                k.eq_ignore_ascii_case("I") || k.eq_ignore_ascii_case("INPUT")
+                            })
+                            .unwrap_or("INPUT");
+                        return Err(
+                            format!("non-null value must be provided for '{label}'.").into()
+                        );
+                    }
+                    parsed.values.remove(key);
+                    parsed
+                        .supplied
+                        .insert(key.clone(), if legacy { vec![raw] } else { vec![] });
+                    continue;
+                }
                 if field.collection {
                     if !legacy && key == "INPUT" {
                         if mate_command(tool) {
@@ -1603,6 +1773,47 @@ impl Options {
                     if legacy {format!("Problem constructing ReadStructure from the string '{raw}'.")}
                     else {format!("Argument READ_STRUCTURE has a bad value: {raw}. Failure constructing 'ReadStructure' from the string '{raw}'.")}
                 })?
+            } else if (standalone_metrics(tool)
+                || matches!(tool, "CollectDuplicateMetrics" | "CollectMultipleMetrics")
+                || matches!(tool, EXTRACT_COMMAND | BCL_FASTQ | BCL_SAM)
+                || (tool == MARK_DUPLICATES && matches!(key.as_str(), "OUTPUT" | "METRICS_FILE")))
+                && field.java_type == "java.io.File"
+            {
+                native_file_name(&raw)
+            } else if (standalone_metrics(tool) || tool == "CollectDuplicateMetrics")
+                && key == "STOP_AFTER"
+            {
+                parse_native_long(&raw)
+                    .ok_or_else(|| mate_number_error(key, "Long", &raw, legacy))?
+                    .to_string()
+            } else if tool == "CollectInsertSizeMetrics" && key == "MINIMUM_PCT" {
+                CollectInsertSizeMetrics::parse_minimum(&raw)
+                    .ok_or_else(|| mate_number_error(key, "Float", &raw, legacy))?
+                    .to_string()
+            } else if tool == "CollectInsertSizeMetrics" && key == "DEVIATIONS" {
+                parse_native_double(&raw)
+                    .map_err(|_| mate_number_error(key, "Double", &raw, legacy))?;
+                raw
+            } else if field.java_type == "java.lang.Integer"
+                && (sam_sort_fix_or_merge(tool)
+                    || vcf_order_command(tool)
+                    || (tool == "CollectInsertSizeMetrics"
+                        && matches!(key.as_str(), "HISTOGRAM_WIDTH" | "MIN_HISTOGRAM_WIDTH"))
+                    || (tool == "CollectMultipleMetrics" && key == "STOP_AFTER")
+                    || (!raw.is_ascii()
+                        && (standalone_metrics(tool)
+                            || matches!(
+                                tool,
+                                HISEQ_COMMAND
+                                    | "CollectMultipleMetrics"
+                                    | "ValidateSamFile"
+                                    | MARK_DUPLICATES
+                            ))))
+            {
+                // Integer.parseInt accepts decimal digits from multiple scripts.
+                parse_native_integer(&raw)
+                    .ok_or_else(|| mate_number_error(key, "Integer", &raw, legacy))?
+                    .to_string()
             } else if field.java_type == "java.lang.Integer" {
                 raw.parse::<i32>()
                     .map_err(|e|match (tool,legacy){
@@ -1901,7 +2112,63 @@ impl Options {
     }
 
     fn push_value(&mut self, tool: &str, field: &ArgDef, raw: &str) -> NativeResult<()> {
-        if tool == "CollectMultipleMetrics"
+        if field.long == "SORT_ORDER" && matches!(tool, "SortSam" | "FixMateInformation") {
+            use rupicard_core::picard::sam::merge_bam_alignment::SortOrder as HeaderOrder;
+
+            let sort = tool == "SortSam";
+            let invalid = if sort {
+                SortOrder::new(raw).is_err()
+            } else {
+                HeaderOrder::valueOf(raw).is_err()
+            };
+            if invalid {
+                let reason = format!("'{raw}' is not a valid value for SortOrder.");
+                if self.legacy {
+                    return Err(format!("ERROR: {reason}").into());
+                }
+                let choices = if sort {
+                    ["queryname", "coordinate", "duplicate"]
+                        .into_iter()
+                        .map(|name| Ok(format!("{name} ({})", SortOrder::new(name)?.getHelpDoc())))
+                        .collect::<NativeResult<Vec<_>>>()?
+                        .join("\n")
+                } else {
+                    let names = HeaderOrder::values()
+                        .iter()
+                        .map(|order| order.name())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("Possible values: {{{names}}}")
+                };
+                return Err(format!(
+                    "Argument SORT_ORDER has a bad value: {raw}. {reason} Allowed values are {choices}"
+                )
+                .into());
+            }
+        }
+        if tool == "ValidateSamFile" {
+            use rupicard_core::picard::sam::validate_sam_file::ValidateSamFile;
+            ValidateSamFile::check_enum(&field.long, raw, self.legacy)?;
+        }
+        if standalone_metrics(tool) {
+            let invalid = match field.long.as_str() {
+                "EXPECTED_PAIR_ORIENTATIONS" if !matches!(raw, "FR" | "RF" | "TANDEM") => {
+                    Some(("PairOrientation", "FR, RF, TANDEM"))
+                }
+                "VALIDATION_STRINGENCY" if !matches!(raw, "STRICT" | "LENIENT" | "SILENT") => {
+                    Some(("ValidationStringency", "STRICT, LENIENT, SILENT"))
+                }
+                _ => None,
+            };
+            if let Some((kind, choices)) = invalid {
+                let problem = format!("'{raw}' is not a valid value for {kind}.");
+                if self.legacy {
+                    return Err(format!("ERROR: {problem}").into());
+                }
+                return Err(format!("Argument {} has a bad value: {raw}. {problem} Allowed values are Possible values: {{{choices}}}", field.long).into());
+            }
+        }
+        if (tool == "CollectMultipleMetrics" || standalone_metrics(tool))
             && matches!(field.long.as_str(), "PROGRAM" | "METRIC_ACCUMULATION_LEVEL")
         {
             use rupicard_core::picard::analysis::collect_multiple_metrics::Program;
@@ -1971,13 +2238,55 @@ impl Options {
             let choices = IlluminaAdapterPair::values().map(|x| x.name()).join(", ");
             return Err(if self.legacy{error}else{format!("Argument {} has a bad value: {raw}. {error} Allowed values are Possible values: {{{choices}}} ",field.long)}.into());
         }
-        let value = if raw.is_empty() && field.java_type.ends_with("HtsPath") {
+        // Apply File semantics to each element after list expansion. The
+        // String inputs of MergeSamFiles retain IOUtil.getPaths URI handling.
+        let value = if (sam_sort_fix_or_merge(tool)
+            && matches!(field.long.as_str(), "INPUT" | "OUTPUT" | "INTERVALS")
+            || vcf_order_command(tool)
+                && matches!(
+                    field.long.as_str(),
+                    "INPUT" | "OUTPUT" | "SEQUENCE_DICTIONARY"
+                ))
+            && field.java_type == "java.io.File"
+        {
+            native_file_name(raw)
+        } else if raw.is_empty() && field.java_type.ends_with("HtsPath") {
             String::from(".")
+        } else if tool == "CollectAlignmentSummaryMetrics"
+            && field.long == "REFERENCE_SEQUENCE"
+            && raw.starts_with("file:")
+        {
+            // This command uses a File, so a file: prefix is literal.
+            std::env::current_dir()?
+                .join(native_file_name(raw))
+                .to_str()
+                .ok_or("Non-UTF8 file name")?
+                .to_owned()
+        } else if matches!(
+            tool,
+            MARK_DUPLICATES | "CollectDuplicateMetrics" | "CollectMultipleMetrics"
+        ) && field.long == "REFERENCE_SEQUENCE"
+            && raw.starts_with("file:")
+        {
+            let path =
+                local_path(raw).map_err(|e| format!("java.lang.IllegalArgumentException: {e}"))?;
+            native_file_name(path.to_str().ok_or("Non-UTF8 file name")?)
+        } else if matches!(tool, "CompareSAMs" | "ValidateSamFile")
+            && field.long == "REFERENCE_SEQUENCE"
+            && (raw.starts_with("file:") || !raw.contains("://"))
+        {
+            let path = local_path(raw)?;
+            native_file_name(path.to_str().ok_or("Non-UTF8 file name")?)
+        } else if tool == "ValidateSamFile" && matches!(field.long.as_str(), "INPUT" | "OUTPUT") {
+            // Retain the URI spelling until validation_path resolves it.
+            raw.to_owned()
         } else if tool != "CompareMetrics"
             && !((matches!(
                 tool,
                 "CompareSAMs"
                     | "CheckDuplicateMarking"
+                    | "CollectDuplicateMetrics"
+                    | "CollectMultipleMetrics"
                     | TILE_SAMPLE
                     | TO_FASTQ
                     | TO_TAGS
@@ -1988,7 +2297,8 @@ impl Options {
                     | BCL_SAM
                     | HISEQ_COMMAND
                     | SAM_ERROR
-            ) || mate_command(tool))
+            ) || mate_command(tool)
+                || standalone_metrics(tool))
                 && field.java_type == "java.io.File")
             && raw.starts_with("file:")
             && crate::argschema::is_path_type(&field.java_type)
@@ -3268,6 +3578,26 @@ impl CliProgram<'_> {
             });
         }
         // Missing required arguments stop parsing before TMP_DIR is prepared.
+        if standalone_metrics(tool) {
+            for key in ["INPUT", "OUTPUT"] {
+                if !opts.supplied.contains_key(key) {
+                    return Err(if opts.legacy {
+                        format!("Option '{key}' is required.")
+                    } else {
+                        format!("Argument {key} was missing: Argument '{key}' is required")
+                    }
+                    .into());
+                }
+            }
+        }
+        if tool == "ValidateSamFile" && !opts.supplied.contains_key("INPUT") {
+            return Err(if opts.legacy {
+                "Option 'INPUT' is required."
+            } else {
+                "Argument INPUT was missing: Argument 'INPUT' is required"
+            }
+            .into());
+        }
         if tool == HISEQ_COMMAND {
             for key in ["BASECALLS_DIR", "OUTPUT", "LANE"] {
                 if opts.opt(key).is_none() {
@@ -3603,10 +3933,24 @@ fn run_tool(
             | "CollectRrbsMetrics"
             | "CollectRnaSeqMetrics"
             | "CollectInsertSizeMetrics"
+            | "CollectMultipleMetrics"
     )
     .then(|| {
         rupicard_core::picard::util::r_executor::ScriptDirectory::for_command(opts.all("TMP_DIR"))
     });
+    // CommandLineProgram unboxes CREATE_INDEX after TMP_DIR setup but
+    // before either command begins reading its inputs.
+    if vcf_order_command(tool)
+        && opts.supplied.contains_key("CREATE_INDEX")
+        && opts.opt("CREATE_INDEX").is_none()
+    {
+        return Err(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()" because "this.CREATE_INDEX" is null"#.into());
+    }
+    if standalone_metrics(tool) && (opts.opt("INPUT").is_none() || opts.opt("OUTPUT").is_none()) {
+        return Err(
+            "java.lang.IllegalArgumentException: Cannot check readability of null file.".into(),
+        );
+    }
     match tool {
         "ConvertSequencingArtifactToOxoG" => {
             use rupicard_core::picard::analysis::artifacts::convert_sequencing_artifact_to_oxo_g::ConvertSequencingArtifactToOxoG;
@@ -3675,12 +4019,19 @@ fn run_tool(
             return job.doWork();
         }
         MARK_DUPLICATES | MATE_CIGAR | SIMPLE_MATE | UMI_MATE => {
-            // The parser records the input spelling for the command header.
-            // Resolve file URIs only for the actual reader.
+            // MarkDuplicates validates input URLs before opening them, so
+            // defer file URI resolution until the reader is actually opened.
             let inputs = opts
                 .all("INPUT")
                 .iter()
                 .map(|s| -> NativeResult<String> {
+                    if tool == MARK_DUPLICATES {
+                        return Ok(if s.starts_with("file:") || s.contains("://") {
+                            s.clone()
+                        } else {
+                            native_file_name(s)
+                        });
+                    }
                     Ok(local_path(s)?
                         .into_os_string()
                         .into_string()
@@ -3700,6 +4051,9 @@ fn run_tool(
                 reference: opts
                     .opt("REFERENCE_SEQUENCE")
                     .map(|raw| -> NativeResult<_> {
+                        if tool == MARK_DUPLICATES && !raw.contains("://") {
+                            return Ok(std::env::current_dir()?.join(native_file_name(raw)));
+                        }
                         Ok(std::env::current_dir()?.join(local_path(raw)?))
                     })
                     .transpose()?,
@@ -5346,28 +5700,28 @@ fn run_tool(
             return job.doWork();
         }
         "ValidateSamFile" => {
-            use rupicard_core::picard::sam::validate_sam_file::ValidateSamFile;
-            let input = opts
-                .opt("INPUT")
-                .ok_or("ERROR: Option 'INPUT' is required.")?;
-            let mode = opts.opt("MODE").unwrap_or("VERBOSE");
-            if !matches!(mode, "VERBOSE" | "SUMMARY") {
-                return Err(format!("ERROR: '{mode}' is not a valid value for Mode.").into());
-            }
-            let index = opts
-                .opt("INDEX_VALIDATION_STRINGENCY")
-                .unwrap_or("EXHAUSTIVE");
-            if !matches!(index, "NONE" | "EXHAUSTIVE" | "LESS_EXHAUSTIVE") {
-                return Err(format!(
-                    "ERROR: '{index}' is not a valid value for IndexValidationStringency."
-                )
-                .into());
-            }
+            use rupicard_core::picard::sam::validate_sam_file::{ReturnTypes, ValidateSamFile};
+            let Some(input) = opts.opt("INPUT") else {
+                eprintln!(
+                    r#"Cannot invoke "picard.nio.PicardHtsPath.toPath()" because "this.INPUT" is null"#
+                );
+                return Ok(ReturnTypes::FAILED.value());
+            };
+            let mode = opts
+                .opt("MODE")
+                .or_else(|| (!opts.supplied.contains_key("MODE")).then_some("VERBOSE"));
+            let index = opts.opt("INDEX_VALIDATION_STRINGENCY").unwrap_or_else(|| {
+                if opts.supplied.contains_key("INDEX_VALIDATION_STRINGENCY") {
+                    "null"
+                } else {
+                    "EXHAUSTIVE"
+                }
+            });
             let mut job = ValidateSamFile {
-                input: local_path(input)?,
-                output: opts.opt("OUTPUT").map(local_path).transpose()?,
+                input: validation_path(input)?,
+                output: opts.opt("OUTPUT").map(validation_path).transpose()?,
                 reference: opts.opt("REFERENCE_SEQUENCE").map(local_path).transpose()?,
-                summary: mode == "SUMMARY",
+                summary: mode == Some("SUMMARY"),
                 ignore: ValidateSamFile::ignored(opts.all("IGNORE"))?,
                 max_output: if opts.supplied.contains_key("MAX_OUTPUT")
                     && opts.opt("MAX_OUTPUT").is_none()
@@ -5386,7 +5740,7 @@ fn run_tool(
             if let Some(messages) = job.customCommandLineValidation() {
                 return Err(messages.join("\n").into());
             }
-            return Ok(job.doWork());
+            return Ok(job.do_work_with_mode(mode.map(|m| m == "SUMMARY")));
         }
         "CollectRnaSeqMetrics" => {
             for key in ["REF_FLAT", "STRAND_SPECIFICITY", "INPUT", "OUTPUT"] {
@@ -5767,11 +6121,15 @@ fn run_tool(
             let mut job = SortVcf::new();
             job.create_index = opts.flag("CREATE_INDEX", job.create_index);
             job.reference_sequence = opts.opt("REFERENCE_SEQUENCE").map(str::to_owned);
-            return job.doWork(
+            return job.run_with_options(
                 opts.all("INPUT"),
                 opts.req("OUTPUT")?,
                 opts.opt("SEQUENCE_DICTIONARY"),
-                opts.int("MAX_RECORDS_IN_RAM", 500_000)?,
+                if opts.supplied.contains_key("MAX_RECORDS_IN_RAM") {
+                    opts.opt("MAX_RECORDS_IN_RAM").map(str::parse).transpose()?
+                } else {
+                    Some(500_000)
+                },
                 opts.all("TMP_DIR"),
             );
         }
@@ -5917,8 +6275,16 @@ fn run_tool(
             for dir in tmp_dirs.clone() {
                 let _ = std::fs::create_dir_all(dir);
             }
+            let reference = match opts.opt("REFERENCE_SEQUENCE") {
+                Some(raw)
+                    if matches!(tool, "SortSam" | "FixMateInformation") && !raw.contains("://") =>
+                {
+                    Some(std::env::current_dir()?.join(native_file_name(raw)))
+                }
+                path => path.map(Into::into),
+            };
             let io = AlignmentIo {
-                reference: opts.opt("REFERENCE_SEQUENCE").map(Into::into),
+                reference,
                 policy: policy.to_owned(),
                 index: opts.flag("CREATE_INDEX", false),
                 md5: opts.flag("CREATE_MD5_FILE", false),
@@ -6240,6 +6606,7 @@ pub fn run(args: impl Iterator<Item = String>) -> i32 {
         1
     })
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

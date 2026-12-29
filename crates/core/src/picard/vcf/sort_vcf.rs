@@ -1,7 +1,9 @@
 //! Port of picard/vcf/SortVcf.java (owner: T05).
 
 use super::vcf_format_converter::VariantOutput;
-use crate::picard::cmdline::command_line_program::{NativeResult, check_files, local_path};
+use crate::picard::cmdline::command_line_program::{
+    NativeResult, check_files, check_output_alias, local_path,
+};
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMSequenceDictionary, SamReaderFactory, ValidationStringency,
@@ -279,6 +281,31 @@ impl SortVcf {
         max_records: i32,
         tmp_dirs: &[String],
     ) -> NativeResult<i32> {
+        self.run(inputs, output, dict, Some(max_records), tmp_dirs)
+    }
+
+    /// CLI arguments can explicitly null a boxed Java setting. Delay unboxing
+    /// until Picard has completed the corresponding input checks.
+    pub fn run_with_options(
+        &self,
+        inputs: &[String],
+        output: &str,
+        dict: Option<&str>,
+        max_records: Option<i32>,
+        tmp_dirs: &[String],
+    ) -> NativeResult<i32> {
+        self.run(inputs, output, dict, max_records, tmp_dirs)
+            .map_err(super::vcf_format_converter::command_failure)
+    }
+
+    fn run(
+        &self,
+        inputs: &[String],
+        output: &str,
+        dict: Option<&str>,
+        max_records: Option<i32>,
+        tmp_dirs: &[String],
+    ) -> NativeResult<i32> {
         let paths: Vec<_> = inputs.iter().map(String::as_str).chain(dict).collect();
         check_files(&paths, None)?;
         let dictionary = if let Some(path) = dict {
@@ -304,10 +331,12 @@ impl SortVcf {
             Self::collectFileReadersAndHeaders(inputs, &mut samples, dictionary, text_sort)?;
         let merged = VCFUtils::smartMergeHeaders(&mut headers, false)?;
         let header = Arc::new(VCFHeader::fromMetaDataAndSamples(merged, samples)?);
+        let max_records = max_records.ok_or(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Integer.intValue()" because "this.MAX_RECORDS_IN_RAM" is null"#)?;
         let replayable = !self.create_index && output.ends_with(".vcf");
         let sorted = Self::sortInputs(readers, &header, max_records, tmp_dirs, replayable)?;
-        // Preserve the original late output check and protect input aliases.
-        check_files(&paths, Some(output))?;
+        // The writer opens the target itself. Keep the alias guard without
+        // replacing its FileNotFoundException with a writability precheck.
+        check_output_alias(&paths, output)?;
         self.writeSortedOutput(output, &header, sorted)?;
         Ok(0)
     }

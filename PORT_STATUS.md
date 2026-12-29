@@ -5,8 +5,8 @@ This snapshot targets the production sources of Picard 3.5.0 at
 declarations. The [22 unmapped declarations](#unmapped-declarations)
 all belong to BaitDesigner.
 
-Of the 496 mapped files, 488 have passed individual differential checks.
-The remaining 8 are under review. Individual results do not cover every
+Of the 496 mapped files, 492 have passed individual differential checks.
+The remaining 4 are under review. Individual results do not cover every
 combination of commands.
 
 CheckIlluminaDirectory now rebinds empty DATA_TYPES fields to the shared
@@ -16,7 +16,7 @@ handle to see later updates. A borrowed slice is an immutable snapshot.
 
 The standalone dispatcher exposes 120 of the 121 upstream commands.
 BaitDesigner has no entry point. Some commands have known limitations.
-RuHTSJDK is pinned to `06d184991089159d138d8b4004b6d6d4bddb8437`.
+RuHTSJDK is pinned to `ad0ba5ecd899ac979ead1b3445046d3b861ba88e`.
 The RunInfo.xml reader uses roxmltree 0.21.3.
 
 PicardHtsPath.isOther uses RuHTSJDK to query GCS attributes. The default
@@ -143,6 +143,24 @@ counts agreed. Only 192 of 2,304 choices agreed at the same position.
 Acceptance covers individual choices and does not guarantee identical
 per-label totals or frequencies.
 
+## BasecallsConverter label assignment
+
+The direct maybeDemultiplex comparison passed under the repeated-Java
+criterion. It checked the return value, stored label, exception and all
+six counters for every label and the unmatched group. On eight hosts
+over three rounds, 192 of 216 comparisons matched exactly, including
+default settings, real input and a 108,000-call replay. The abstract
+processing hook is evaluated with each concrete converter separately.
+
+The other 24 comparisons used 16 colliding artificial keys and permitted
+ties. Each comparison created 32 fresh objects in one JVM. Java produced
+nine distinct complete two-call outcomes per comparison. Every Rust
+outcome including its final counters occurred in the corresponding JVM.
+Only 120 of 768 outcomes matched at the same ordinal. A tied record can
+go to a different label, and aggregate counts by label can change.
+This result does not establish identical selection frequencies. See also
+[parser order](#tile-boundaries-and-parser-order).
+
 ## Adapter selection
 
 All 72 ordinary comparisons matched, allowing two parameter names
@@ -214,12 +232,65 @@ when comparing runs with different memory limits.
 
 ## HiSeq PF failure metrics
 
-All 360 repeated-command comparisons passed. The fix corrects 240
-previous discrepancies when a command is reused. In a separate 504-case
-CLI suite, 168 successful commands and 318 failures agreed. In 18 other
-failures the programs named different readers. In 16,128 direct provider
-checks, 5,856 differed in method and exception type and 336 in diagnostic
-text. These differences were also present before the fix.
+The command and its reuse checks passed on eight hosts, three trials per
+input. The 1,944 CLI comparisons covered both Rust launchers. We counted
+each host, input and trial once. Another 360 comparisons exercised repeated
+calls to the same command object. The exit statuses, reported metrics and
+file effects agreed. In 48 CLI cases, diagnostics listed the same missing
+data types in a different order. In another 48 cases, a truncated input
+caused a different reader diagnostic. Each command returned 4 and left
+existing reports unchanged.
+
+A separate test repeated that failure 96 times on each command object
+before a successful call. Across 24 JVMs, all 2,304 failures returned 4.
+Each JVM logged three distinct diagnostics for the same input, including
+the one Rust produced. The test alternated between existing and absent
+report files. Both implementations preserved the existing files and
+created no reports on failure. All 24 successful calls then produced
+byte-identical summary and detailed reports.
+
+The public reader is tracked separately. In 16,128 observations, all
+records matched in order. At the same iteration, 6,024 observations differed
+in the failing method and exception class and 456 differed in diagnostic
+text alone. For each input and trial, every Rust outcome occurred in the
+corresponding JVM. The multi-tile observations are [recorded separately](#tile-boundaries-and-parser-order).
+
+## Tile boundaries and parser order
+
+CollectIlluminaBasecallingMetrics matched the agreed criteria in 2,232
+command comparisons on eight hosts with three rounds per input. Each pair
+used identical arguments and files. Both Rust launchers agreed. All 744
+successful reports matched after decompression and exclusion of the start
+time. The 1,488 nonzero exits included 57 differences in the display order
+of missing data types. In 120 other cases the fresh JVM reported a
+different failure. Each complete Rust error and each fresh Java error
+recurred in the corresponding 96-call Java run on the same input.
+
+Reusing a command object gave 720 additional comparisons covering 1,608
+calls. All 1,224 reports matched byte for byte. For 48 comparisons the
+first Java error differed. The complete Rust sequence, including the
+reports after that failure, occurred in the corresponding JVM. No reports
+were assembled from separate trials.
+
+IlluminaDataProviderFactory passed 8,112 cases covering 6,463,992 records
+and 114,766,272 fields on the tested inputs. A separate order test opened
+1,728 providers. Every complete Rust result occurred in the corresponding
+JVM on the same input. Java chooses the first parser by iterating a map
+keyed by parser objects. Rust uses the format list. Both use the first
+parser to select the tile and check for more records. A test-only reverse
+order control confirmed that all records and operations matched with the
+same first parser. Neither production code nor the tests inject JVM
+identity hashes.
+
+**Malformed input can change tile assignments.** With aligned boundaries
+all 576 comparisons agreed across both orders. With equal totals but
+misaligned boundaries, 312 of 576 comparisons assigned a different tile to
+the second and third records. Their bases and filter flags agreed. The
+624 tile differences can change per-tile summaries and identifiers derived
+from tile numbers. With unequal totals, 216 of 576 comparisons differed
+in when and how the reader failed, affecting 648 operations. Acceptance
+uses the behavior observed across repeated Java calls. It does not promise
+the same tile or error at a particular call number on malformed input.
 
 ## Primary alignment keys
 
@@ -514,11 +585,11 @@ that uses these counts or scores can reach a different decision.
 | [fingerprint/FingerprintChecker.java](./crates/core/src/picard/fingerprint/fingerprint_checker.rs) | Passed with order checks | [Score comparisons](#fingerprint-score-comparisons) include colliding keys and partial score reads. |
 | [fingerprint/IdentifyContaminant.java](./crates/core/src/picard/fingerprint/identify_contaminant.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [illumina/BarcodeExtractor.java](./crates/core/src/picard/illumina/barcode_extractor.rs) | Passed with order checks | [Permissive barcode ties](#barcode-metrics-map) can change the selected label and per-label counts. |
-| [illumina/BasecallsConverter.java](./crates/core/src/picard/illumina/basecalls_converter.rs) | Under review | Direct comparisons passed. Parser behavior remains open. Tied barcodes can change assignments. |
+| [illumina/BasecallsConverter.java](./crates/core/src/picard/illumina/basecalls_converter.rs) | [Passed with order checks](#basecallsconverter-label-assignment) | Permissive ties can change label assignments and per-label totals. |
 | [illumina/BasecallsConverterBuilder.java](./crates/core/src/picard/illumina/basecalls_converter_builder.rs) | Under review | Callbacks can run on a different thread than in Java even when record output matches. |
 | [illumina/CheckIlluminaDirectory.java](./crates/core/src/picard/illumina/check_illumina_directory.rs) | Passed | 744 comparisons across eight hosts covered shared defaults, retained references, command reuse, and both CLI forms. |
 | [illumina/ClusterDataToSamConverter.java](./crates/core/src/picard/illumina/cluster_data_to_sam_converter.rs) | [Passed](#shared-illumina-arrays) | Edits through either handle agree with Java, including when fields share the same array. |
-| [illumina/CollectIlluminaBasecallingMetrics.java](./crates/core/src/picard/illumina/collect_illumina_basecalling_metrics.rs) | Under review | Malformed tile data can change the first parser error or shift a record between tiles. |
+| [illumina/CollectIlluminaBasecallingMetrics.java](./crates/core/src/picard/illumina/collect_illumina_basecalling_metrics.rs) | [Passed with order checks](#tile-boundaries-and-parser-order) | Repeated commands and post-error reports matched Java outcomes. |
 | [illumina/CollectIlluminaLaneMetrics.java](./crates/core/src/picard/illumina/collect_illumina_lane_metrics.rs) | Passed | CLI and direct tests passed, including mixed metric classes. |
 | [illumina/ExtractBarcodesProgram.java](./crates/core/src/picard/illumina/extract_barcodes_program.rs) | Passed with order checks | [Permissive barcode ties](#barcode-metrics-map) can change the selected label and per-label counts. |
 | [illumina/ExtractIlluminaBarcodes.java](./crates/core/src/picard/illumina/extract_illumina_barcodes.rs) | Passed with shutdown difference | [Lane validation, matching errors and partial output](#barcode-lane-and-output-validation). Java can leave an executor alive after a missing lane. |
@@ -527,9 +598,9 @@ that uses these counts or scores can reach a different decision.
 | [illumina/MarkIlluminaAdapters.java](./crates/core/src/picard/illumina/mark_illumina_adapters.rs) | Passed separately | Repeat the checks in the integrated build. |
 | [illumina/SortedBasecallsConverter.java](./crates/core/src/picard/illumina/sorted_basecalls_converter.rs) | Under review | Callbacks can run on a different thread than in Java even when record output matches. |
 | [illumina/UnsortedBasecallsConverter.java](./crates/core/src/picard/illumina/unsorted_basecalls_converter.rs) | Under review | Callbacks can run on a different thread than in Java even when record output matches. |
-| [illumina/parser/IlluminaDataProviderFactory.java](./crates/core/src/picard/illumina/parser/illumina_data_provider_factory.rs) | Under review | Malformed tile data can change the first parser error or shift a record between tiles. |
+| [illumina/parser/IlluminaDataProviderFactory.java](./crates/core/src/picard/illumina/parser/illumina_data_provider_factory.rs) | [Passed with order checks](#tile-boundaries-and-parser-order) | Malformed input can change tile labels and the operation that fails. |
 | [illumina/parser/TileMetricsUtil.java](./crates/core/src/picard/illumina/parser/tile_metrics_util.rs) | Passed with order checks | [Tile values](#tile-order-and-lane-metrics) matched by lane and tile. Numeric comparisons treat NaN payloads separately. |
-| [illumina/quality/CollectHiSeqXPfFailMetrics.java](./crates/core/src/picard/illumina/quality/collect_hi_seq_x_pf_fail_metrics.rs) | Under review | Repeated commands matched in 360 comparisons. [Provider errors](#hiseq-pf-failure-metrics) remain under review. |
+| [illumina/quality/CollectHiSeqXPfFailMetrics.java](./crates/core/src/picard/illumina/quality/collect_hi_seq_x_pf_fail_metrics.rs) | [Passed with diagnostic differences](#hiseq-pf-failure-metrics) | Failed inputs preserved existing reports. The next successful call matched Java. |
 | [sam/FilterSamReads.java](./crates/core/src/picard/sam/filter_sam_reads.rs) | Passed | JavaScript filtering and equivalent failures verified. |
 | [sam/MergeSamFiles.java](./crates/core/src/picard/sam/merge_sam_files.rs) | Passed with order checks | Tied records in an unsorted merge can change which sequence survives downstream duplicate removal. |
 | [sam/SamErrorMetric/CollectSamErrorMetrics.java](./crates/core/src/picard/sam/sam_error_metric/collect_sam_error_metrics.rs) | [Passed with fixed candidate order](#overlapping-read-pairs) | All 624 comparisons matched with the same candidate order. Raw Java results and quality filter risks are recorded separately. |

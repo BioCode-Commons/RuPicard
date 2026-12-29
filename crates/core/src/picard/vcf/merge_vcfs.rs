@@ -3,7 +3,7 @@ use super::{
     gather_vcfs::{add_comments, unroll_vcf_paths},
     vcf_format_converter::{CopyCursor, CopyInput, VariantOutput},
 };
-use crate::picard::cmdline::command_line_program::{NativeResult, check_files, local_path};
+use crate::picard::cmdline::command_line_program::{NativeResult, check_output_alias, local_path};
 use ruhtsjdk::htsjdk::{
     samtools::{
         SamReaderFactory,
@@ -126,6 +126,17 @@ impl MergeVcfs {
         dict: Option<&str>,
         comments: &[String],
     ) -> NativeResult<i32> {
+        self.run(inputs, output, dict, comments)
+            .map_err(super::vcf_format_converter::command_failure)
+    }
+
+    fn run(
+        &self,
+        inputs: &[String],
+        output: &str,
+        dict: Option<&str>,
+        comments: &[String],
+    ) -> NativeResult<i32> {
         let paths = unroll_vcf_paths(inputs)?;
         let mut dictionary = if let Some(path) = dict {
             let reference = self
@@ -133,9 +144,21 @@ impl MergeVcfs {
                 .as_deref()
                 .map(local_path)
                 .transpose()?;
+            use ruhtsjdk::htsjdk::{
+                io::{HtsPath, IOPath},
+                samtools::{SamReaderError, SamReaderFactoryError},
+            };
+            let path = HtsPath::new(path)?.toPath()?.to_owned();
             let h = SamReaderFactory::makeDefault()
                 .referenceSequenceNullable(reference.as_deref())?
-                .getFileHeaderPath(local_path(path)?)?;
+                .getFileHeaderPath(&path)
+                .map_err(|error| -> Box<dyn std::error::Error> {
+                    if matches!(&error, SamReaderFactoryError::Reader(SamReaderError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound) {
+                        let absolute = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+                        return format!("htsjdk.samtools.util.RuntimeIOException: java.io.FileNotFoundException: {} (No such file or directory)", absolute.display()).into();
+                    }
+                    error.into()
+                })?;
             Some(h.getSequenceDictionary().clone())
         } else {
             None
@@ -163,12 +186,14 @@ impl MergeVcfs {
             )?);
             let mut header = reader.header().clone();
             if header.getContigLines().is_empty() {
-                header.setSequenceDictionary(dictionary.as_ref().ok_or(SEQ_DICT_REQUIRED)?)?;
+                header.setSequenceDictionary(dictionary.as_ref().ok_or_else(|| {
+                    format!("java.lang.IllegalArgumentException: {SEQ_DICT_REQUIRED}")
+                })?)?;
             }
             if let Some(cmp) = &comparator {
                 if !cmp.isCompatible(header.getContigLines()) {
                     return Err(format!(
-                        "The contig entries in input path {} are not compatible with the others.",
+                        "java.lang.IllegalArgumentException: The contig entries in input path {} are not compatible with the others.",
                         std::path::absolute(path)?.display()
                     )
                     .into());
@@ -184,7 +209,7 @@ impl MergeVcfs {
                 samples.extend_from_slice(names);
             } else if samples != names {
                 return Err(format!(
-                    "Input path {} has sample entries that don't match the other files.",
+                    "java.lang.IllegalArgumentException: Input path {} has sample entries that don't match the other files.",
                     std::path::absolute(path)?.display()
                 )
                 .into());
@@ -217,7 +242,9 @@ impl MergeVcfs {
             .iter()
             .map(|p| p.to_str().ok_or("Non-UTF8 VCF input"))
             .collect::<Result<_, _>>()?;
-        check_files(&names, Some(output))?;
+        // Let the writer report output-open failures, while retaining
+        // inode-based protection for each expanded input.
+        check_output_alias(&names, output)?;
         let mut builder = VariantContextWriterBuilder::new();
         builder
             .setOutputFile(output)?

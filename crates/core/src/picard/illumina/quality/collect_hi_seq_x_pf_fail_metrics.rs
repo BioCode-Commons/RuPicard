@@ -19,6 +19,7 @@ use ruhtsjdk::htsjdk::samtools::{
     util::{FormatValue as Value, IOUtil},
 };
 use rupicard_jdk::java::{
+    io::file::file_name,
     lang::throwable::{JResult, JavaException},
     util::random::Random,
 };
@@ -123,7 +124,7 @@ impl CollectHiSeqXPfFailMetrics {
             Some(Data::Position),
         ];
         let factory = IlluminaDataProviderFactory::new(
-            Some(Path::new(&self.BASECALLS_DIR)),
+            Some(Path::new(&file_name(&self.BASECALLS_DIR))),
             lane,
             Some(&read),
             Some(Arc::new(Strategy::new(
@@ -131,8 +132,10 @@ impl CollectHiSeqXPfFailMetrics {
             ))),
             Some(&requests),
         )?;
-        let summary = format!("{}{}", self.OUTPUT, Self::summaryMetricsExtension);
-        let detailed = format!("{}{}", self.OUTPUT, Self::detailedMetricsExtension);
+        // File(String) normalizes separators before Picard appends the suffix.
+        let output = file_name(&self.OUTPUT);
+        let summary = format!("{output}{}", Self::summaryMetricsExtension);
+        let detailed = format!("{output}{}", Self::detailedMetricsExtension);
         IOUtil::assertFileIsWritable(&summary).map_err(|e| error(e.className(), e.getMessage()))?;
         if self.PROB_EXPLICIT_READS != 0.0 {
             IOUtil::assertFileIsWritable(&detailed)

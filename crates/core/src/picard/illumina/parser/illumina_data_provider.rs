@@ -341,13 +341,35 @@ impl<'a> IlluminaDataProvider<'a> {
 
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> JResult<ClusterData> {
+        self.next_cluster(true)
+    }
+
+    // CollectIlluminaBasecallingMetrics requests position, PF and optional
+    // barcode data. These parsers never populate a ReadData object. Keep
+    // public iteration and any reader with base or quality data unchanged.
+    pub(in crate::picard::illumina) fn next_for_metrics(&mut self) -> JResult<ClusterData> {
+        use IlluminaDataType::{BaseCalls, QualityScores};
+        let reads = self.entries.iter().any(|entry| {
+            entry
+                .data_types
+                .iter()
+                .any(|kind| matches!(kind, Some(BaseCalls | QualityScores)))
+        });
+        self.next_cluster(reads)
+    }
+
+    fn next_cluster(&mut self, reads: bool) -> JResult<ClusterData> {
         if !self.hasNext()? {
             return Err(JavaException {
                 class: "java.util.NoSuchElementException",
                 message: None,
             });
         }
-        let mut cluster = ClusterData::from_types(&self.base.outputReadTypes);
+        let mut cluster = if reads {
+            ClusterData::from_types(&self.base.outputReadTypes)
+        } else {
+            ClusterData::from_reads(None)
+        };
         cluster.set_lane(self.base.lane);
         // Capture the tile before next() moves any parser to another tile.
         cluster.set_tile(self.first()?.borrow_mut().getTileOfNextCluster()?);

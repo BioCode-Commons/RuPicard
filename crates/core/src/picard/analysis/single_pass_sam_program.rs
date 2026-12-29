@@ -278,8 +278,17 @@ use crate::picard::util::sequence_dictionary_utils::SequenceDictionaryUtils;
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader,
     reference::{ReferenceSequence, ReferenceSequenceFileWalker},
-    util::IOUtil,
+    util::{IOUtil, IOUtilError},
 };
+
+// The native I/O wrappers display only the detail string. Preserve
+// the exception class at the same boundary that performs the check.
+pub(super) fn file_error(e: IOUtilError) -> JavaException {
+    JavaException {
+        class: e.className(),
+        message: Some(e.getMessage().into()),
+    }
+}
 
 // N is nibble 15 in the BAM alphabet. An unused low nibble on an
 // odd-length read can request a detailed scan, but it cannot add a cycle.
@@ -479,11 +488,34 @@ impl SinglePassSamProgram<'_> {
         collectors: &mut [&mut dyn SinglePassCollector],
         disposable: bool,
     ) -> NativeResult<()> {
-        IOUtil::assertFileIsReadable(self.input)?;
-        let mut reader = self.io.reader(self.input)?;
+        IOUtil::assertFileIsReadable(self.input).map_err(file_error)?;
+        // CommandLineProgram resolves a local reference to an absolute File.
+        // Keep the argument spelling intact for command and metrics headers.
+        let mut local;
+        let io = match self
+            .io
+            .reference
+            .as_deref()
+            .and_then(std::path::Path::to_str)
+        {
+            Some(raw) if !raw.contains("://") => {
+                let path = crate::picard::cmdline::command_line_program::native_file_name(raw);
+                local = self.io.clone();
+                local.reference = Some(std::env::current_dir()?.join(path));
+                &local
+            }
+            _ => &self.io,
+        };
+        let mut reader = io.reader(self.input).map_err(|e| {
+            if io.reference.is_some() {
+                crate::helpers::hts_records::alignment_error(e, None)
+            } else {
+                e
+            }
+        })?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
-        let mut walker = if let Some(path) = self.io.reference.as_deref() {
-            IOUtil::assertFileIsReadable(path)?;
+        let mut walker = if let Some(path) = io.reference.as_deref() {
+            IOUtil::assertFileIsReadable(path).map_err(file_error)?;
             let ref_reader = ReferenceSequenceFileWalker::fromPath(path)?;
             let dict = header.getSequenceDictionary();
             if !dict.isEmpty() {
@@ -523,7 +555,10 @@ impl SinglePassSamProgram<'_> {
                 reader.iterator()?
             };
             for (index, item) in records.enumerate() {
-                let record = item?;
+                let record = item.map_err(|e| JavaException {
+                    class: e.className(),
+                    message: e.getMessage().map(JStr::from),
+                })?;
                 let reference = if let Some(w) = walker.as_mut() {
                     let i = record.getReferenceIndex()?;
                     if i == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX {

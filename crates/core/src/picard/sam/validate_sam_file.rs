@@ -17,7 +17,7 @@ use rupicard_jdk::java::{
 use std::{
     fs::File,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +58,36 @@ impl ValidateSamFile {
         let policy = &self.index_validation_stringency;
         (check==(policy=="NONE")).then(||vec![format!("VALIDATE_INDEX and INDEX_VALIDATION_STRINGENCY must be consistent: VALIDATE_INDEX is {check} and INDEX_VALIDATION_STRINGENCY is {policy}")])
     }
+    /// Convert enum arguments at parse time, before TMP_DIR is prepared.
+    pub fn check_enum(key: &str, value: &str, legacy: bool) -> NativeResult<()> {
+        let (kind, choices) = match key {
+            "MODE" if !matches!(value, "VERBOSE" | "SUMMARY") => {
+                ("Mode", "VERBOSE, SUMMARY".to_owned())
+            }
+            "INDEX_VALIDATION_STRINGENCY"
+                if !matches!(value, "NONE" | "EXHAUSTIVE" | "LESS_EXHAUSTIVE") =>
+            {
+                (
+                    "IndexValidationStringency",
+                    "EXHAUSTIVE, LESS_EXHAUSTIVE, NONE".to_owned(),
+                )
+            }
+            "IGNORE" if SAMValidationErrorType::valueOf(value).is_err() => (
+                "Type",
+                SAMValidationErrorType::values()
+                    .iter()
+                    .map(|v| v.name())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            _ => return Ok(()),
+        };
+        let problem = format!("'{value}' is not a valid value for {kind}.");
+        if legacy {
+            return Err(format!("ERROR: {problem}").into());
+        }
+        Err(format!("Argument {key} has a bad value: {value}. {problem} Allowed values are Possible values: {{{choices}}} ").into())
+    }
     pub fn ignored(names: &[String]) -> NativeResult<Vec<SAMValidationErrorType>> {
         names
             .iter()
@@ -68,7 +98,13 @@ impl ValidateSamFile {
             .collect()
     }
     pub fn doWork(&mut self) -> i32 {
-        match self.validate() {
+        self.do_work_with_mode(Some(self.summary))
+    }
+
+    /// The CLI can explicitly clear Java's boxed MODE. Keep that distinct
+    /// from VERBOSE until the mode switch, after opening the report.
+    pub fn do_work_with_mode(&mut self, summary: Option<bool>) -> i32 {
+        match self.validate(summary) {
             Ok(result) => result.value(),
             Err(e) => {
                 eprintln!("{e}");
@@ -76,8 +112,16 @@ impl ValidateSamFile {
             }
         }
     }
-    fn validate(&mut self) -> NativeResult<ReturnTypes> {
-        IOUtil::assertFileIsReadable(&self.input)?;
+    fn validate(&mut self, summary: Option<bool>) -> NativeResult<ReturnTypes> {
+        if let Err(e) = IOUtil::assertFileIsReadable(&self.input) {
+            // Path.toUri retains the slash of a decoded terminal separator.
+            if self.input.as_os_str().as_encoded_bytes().ends_with(b"/")
+                && !e.getMessage().ends_with('/')
+            {
+                return Err(format!("{}/", e.getMessage()).into());
+            }
+            return Err(e.into());
+        }
         let mut fasta = if let Some(path) = &self.reference {
             IOUtil::assertFileIsReadable(path)?;
             Some(ReferenceSequenceFileFactory::getReferenceSequenceFile(
@@ -87,7 +131,7 @@ impl ValidateSamFile {
             None
         };
         let mut out = Report(match &self.output {
-            Some(p) => Box::new(File::create(p)?),
+            Some(p) => Box::new(open_report(p)?),
             None => Box::new(io::stdout()),
         });
         let mut factory = SamReaderFactory::makeDefault();
@@ -108,17 +152,23 @@ impl ValidateSamFile {
                 self.validate_index,
             )
             .reapplyOptions(&mut reader)?;
-        let mut validator = SamFileValidator::newWithHooks(&mut out, self.max_temp_files, Hooks);
+        let mut validator = SamFileValidator::newWithHooks(
+            &mut out,
+            self.max_temp_files,
+            Hooks { summary: summary == Some(true) },
+        );
         validator.setErrorsToIgnore(self.ignore.iter().copied());
         validator.setSkipMateValidation(self.skip_mate);
         validator.setBisulfiteSequenced(self.bisulfite);
         validator.setIgnoreWarnings(self.ignore_warnings);
-        let limit = if self.summary {
+        let limit = if summary == Some(true) {
             0
         } else {
-            self.max_output.ok_or("MAX_OUTPUT is null")?
+            self.max_output.ok_or(
+                r#"Cannot invoke "java.lang.Integer.intValue()" because "this.MAX_OUTPUT" is null"#,
+            )?
         };
-        validator.setVerbose(!self.summary, limit);
+        validator.setVerbose(summary != Some(true), limit);
         // ValidateSamFile requests EXHAUSTIVE even when LESS_EXHAUSTIVE was specified.
         if self.validate_index {
             validator.setValidateIndex(true);
@@ -129,7 +179,7 @@ impl ValidateSamFile {
         let source = fasta
             .as_mut()
             .map(|r| r.as_mut() as &mut dyn ReferenceSequenceFile);
-        let result = if self.summary {
+        let result = if summary.ok_or(r#"Cannot invoke "picard.sam.ValidateSamFile$Mode.ordinal()" because "this.MODE" is null"#)? {
             validator.validateSamFileSummary(&mut reader, source)?
         } else {
             validator.validateSamFileVerbose(&mut reader, source)?
@@ -147,6 +197,28 @@ impl ValidateSamFile {
         })
     }
 }
+// Files.newOutputStream reports the absolute path. NoSuchFileException and
+// AccessDeniedException carry no additional reason on this Unix provider.
+fn open_report(path: &Path) -> io::Result<File> {
+    File::create(path).map_err(|err| {
+        let absolute = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(path)
+        };
+        let mut message = absolute.display().to_string();
+        if !matches!(
+            err.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+        ) {
+            let details = err.to_string();
+            message.push_str(": ");
+            message.push_str(details.split(" (os error ").next().unwrap_or(&details));
+        }
+        io::Error::new(err.kind(), message)
+    })
+}
+
 // PrintWriter suppresses I/O errors after the initial open. Verbose diagnostics
 // are flushed one at a time, including those preceding an exception.
 struct Report(Box<dyn Write>);
@@ -165,6 +237,10 @@ impl Write for Report {
 // records and the map used while switching references on disk.
 #[derive(Default)]
 struct MateOrder {
+    // Only a verbose report can expose the names of unmatched reads or
+    // stop at a particular name. In summary mode the validator already
+    // stores the pairs. Preserve reference order for cross-contig matches.
+    summary: bool,
     names: StringValueMap<String>,
     // A single pending name has no relative ordering. Materialize its Java
     // map entry only if a second distinct name arrives before the mate.
@@ -194,6 +270,9 @@ impl MateOrder {
 }
 impl PairInfoOrder<String> for MateOrder {
     fn update(&mut self, key: &String, put: bool) -> io::Result<()> {
+        if self.summary {
+            return Ok(());
+        }
         if self.names.is_empty() {
             if !self.occupied {
                 if put {
@@ -227,6 +306,9 @@ impl PairInfoOrder<String> for MateOrder {
         Ok(())
     }
     fn keys(&mut self, clear: bool) -> io::Result<Option<Vec<String>>> {
+        if self.summary {
+            return Ok(None);
+        }
         if self.occupied {
             self.occupied = !clear;
             return Ok(Some(vec![self.single.clone()]));
@@ -271,11 +353,16 @@ impl PairInfoOrder<String> for MateOrder {
         ))
     }
 }
-struct Hooks;
+struct Hooks {
+    summary: bool,
+}
 impl SamValidationHooks for Hooks {
     type Order = MateOrder;
     fn pairOrder(&mut self) -> MateOrder {
-        MateOrder::default()
+        MateOrder {
+            summary: self.summary,
+            ..MateOrder::default()
+        }
     }
     fn versionList(&mut self) -> io::Result<String> {
         let v = SAMFileHeader::ACCEPTABLE_VERSIONS;

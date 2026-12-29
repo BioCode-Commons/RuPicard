@@ -1411,6 +1411,18 @@ impl MarkDuplicates {
     }
     pub fn doWork(&mut self) -> NativeResult<i32> {
         self.execute().map_err(|error| {
+            if error.is::<ruhtsjdk::htsjdk::samtools::SAMWriterError>() {
+                return crate::helpers::hts_records::alignment_error(
+                    error,
+                    self.io.md5.then_some(self.output.as_str()),
+                );
+            }
+            if let Some(e) = error.downcast_ref::<ruhtsjdk::htsjdk::io::HtsPathError>() {
+                return Box::new(JavaException {
+                    class: e.className(),
+                    message: Some(e.to_string().into()),
+                });
+            }
             super::simple_mark_duplicates_with_mate_cigar::with_exception_class(
                 error,
                 self.io.reference.as_deref(),
@@ -1483,6 +1495,15 @@ impl MarkDuplicates {
             output.addComment(comment);
         }
         let programs = self.shared.getChainedPgIds(&mut output)?;
+        // A String input may name a file URL or include a trailing separator.
+        // Check the resolved input before any output or sidecar is opened.
+        for input in &self.shared.inputs {
+            use crate::picard::cmdline::command_line_program::{check_output_alias, local_path};
+            let path = local_path(input)?;
+            let path = path.to_str().ok_or("Non-UTF8 input")?;
+            self.io.check_writer_aliases(path, &self.output)?;
+            check_output_alias(&[path], &self.metrics)?;
+        }
         let writer = self
             .io
             .marked_output(&self.shared.inputs, &self.output, output);

@@ -22,6 +22,7 @@ use ruhtsjdk::htsjdk::{
     samtools::util::{SortingCollection, SortingCollectionCodec, SortingError},
 };
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
+use rupicard_jdk::java::util::comparator_tree::ComparatorTree;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -117,13 +118,16 @@ impl<O> SortingCollectionCodec<O> for CodecPrototype<O> {
 type Compare<O> = Box<dyn Fn(&O, &O) -> i32>;
 type Records<O> = SortingCollection<O, CodecPrototype<O>, Compare<O>>;
 
+type SortKey<O> = fn(&O, &mut Vec<u8>) -> bool;
+
 pub struct SortedBasecallsConverter<O> {
+    pub(super) sort_key: Option<SortKey<O>>,
     pub base: BasecallsConverter<O>,
     outputRecordComparator: Option<OutputComparator<O>>,
     codecPrototype: Option<CodecPrototype<O>>,
     outputRecordClass: Option<&'static str>,
     maxReadsInRamPerTile: i32,
-    tmpDirs: Option<Vec<PathBuf>>,
+    tmpDirs: Option<Rc<RefCell<Vec<PathBuf>>>>,
     completedWork: BTreeMap<i32, Vec<SortedRecordToWriterPump<O>>>,
     tileReadExecutor: Executor,
     numThreads: i32,
@@ -181,16 +185,22 @@ impl<O: Clone + 'static> SortedBasecallsConverter<O> {
         )?;
         Ok(Self {
             base,
+            sort_key: None,
             outputRecordComparator,
             codecPrototype,
             outputRecordClass,
             maxReadsInRamPerTile,
-            tmpDirs,
+            tmpDirs: tmpDirs.map(|dirs| Rc::new(RefCell::new(dirs))),
             completedWork: BTreeMap::new(),
             tileReadExecutor: Executor::new(numThreads)?,
             numThreads,
         })
     }
+    pub(super) fn with_shared_tmp_dirs(mut self, dirs: Rc<RefCell<Vec<PathBuf>>>) -> Self {
+        self.tmpDirs = Some(dirs);
+        self
+    }
+
     pub fn awaitTileProcessingCompletion(&mut self) -> JResult<()> {
         self.tileReadExecutor.shutdown();
         self.awaitExecutor("Tile Read Executor", Some(&self.tileReadExecutor))?;
@@ -198,7 +208,7 @@ impl<O: Clone + 'static> SortedBasecallsConverter<O> {
             let pool = Executor::new(self.numThreads)?;
             let tasks=self.completedWork.get_mut(&n).ok_or_else(||npe(r#"Cannot invoke "java.util.List.forEach(java.util.function.Consumer)" because the return value of "java.util.Map.get(Object)" is null"#))?;
             for t in tasks {
-                if let Err(e) = t.run() {
+                if let Err(e) = t.run(self.outputRecordComparator.as_ref()) {
                     completed_with_error(&pool, e);
                 }
             }
@@ -231,8 +241,13 @@ impl<O: Clone + 'static> TileProcessing for SortedBasecallsConverter<O> {
         // The shared writers, providers and converter are Rc/RefCell handles. Keep
         // their callbacks on the owner thread and retain Java's separate read
         // and write barriers, including delayed exception propagation.
+        // Java shares the common pool across all tiles and destinations.
+        // Snapshot its size once per conversion. Recheck affinity on the next
+        // invocation, independently of the requested number of tile workers.
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let parallelism = cpus.saturating_sub(1).max(1);
         for n in self.base.tiles.clone() {
-            let p = TileProcessor::new(self, n, barcodes)?;
+            let p = TileProcessor::new(self, n, barcodes, parallelism)?;
             if self.tileReadExecutor.isShutdown() {
                 return Err(error(
                     "java.util.concurrent.RejectedExecutionException",
@@ -258,13 +273,55 @@ impl<O: Clone> SortedRecordToWriterPump<O> {
             recordCollection,
         }
     }
-    fn run(&mut self) -> JResult<()> {
-        {
-            let mut records = self.recordCollection.iterator().map_err(sort_error)?;
-            while records.hasNext() {
-                let record = records.nextOrError().map_err(sort_error)?;
-                let w=self.writer.as_ref().ok_or_else(||npe(r#"Cannot invoke "htsjdk.io.Writer.write(Object)" because "this.writer" is null"#))?;
-                w.borrow_mut().write(record).map_err(write_error)?;
+    fn write(writer: &Option<SharedWriter<O>>, record: O) -> JResult<()> {
+        let w = writer.as_ref().ok_or_else(|| {
+            npe(r#"Cannot invoke "htsjdk.io.Writer.write(Object)" because "this.writer" is null"#)
+        })?;
+        w.borrow_mut().write(record).map_err(write_error)
+    }
+
+    // HTSJDK merges peekable run iterators in a TreeSet. In particular,
+    // advancing the selected run and reinserting its head happens before the
+    // writer is called. Callbacks can observe this even if the first write fails.
+    fn write_spilled(&mut self, cmp: Option<&OutputComparator<O>>) -> JResult<bool> {
+        let runs = self
+            .recordCollection
+            .spill_run_iterators()
+            .map_err(sort_error)?;
+        if runs.len() == 0 {
+            return Ok(false);
+        }
+        let cmp = cmp.ok_or_else(|| npe("outputRecordComparator"))?;
+        let compare = |a: &(usize, O), b: &(usize, O)| {
+            let order = cmp(&a.1, &b.1);
+            if order == 0 {
+                a.0.cmp(&b.0) as i32
+            } else {
+                order
+            }
+        };
+        let mut queue = ComparatorTree::new();
+        let mut streams = Vec::with_capacity(runs.len());
+        for (id, run) in runs.enumerate() {
+            let mut stream = run.map_err(sort_error)?;
+            if let Some(record) = stream.next() {
+                queue.insert((id, record.map_err(sort_error)?), compare);
+            }
+            streams.push(stream);
+        }
+        while let Some((id, record)) = queue.poll_first() {
+            if let Some(next) = streams[id].next() {
+                queue.insert((id, next.map_err(sort_error)?), compare);
+            }
+            Self::write(&self.writer, record)?;
+        }
+        Ok(true)
+    }
+
+    fn run(&mut self, cmp: Option<&OutputComparator<O>>) -> JResult<()> {
+        if !self.write_spilled(cmp)? {
+            for record in self.recordCollection.iterator().map_err(sort_error)? {
+                Self::write(&self.writer, record.map_err(sort_error)?)?;
             }
         }
         self.recordCollection.cleanup();
@@ -293,6 +350,7 @@ impl<O: Clone + 'static> TileProcessor<O> {
         owner: &SortedBasecallsConverter<O>,
         tileNum: i32,
         barcodes: Option<&[Option<String>]>,
+        parallelism: usize,
     ) -> JResult<Self> {
         let keys = barcodes.ok_or_else(|| {
             npe(r#"Cannot invoke "java.util.Set.size()" because "barcodes" is null"#)
@@ -312,7 +370,8 @@ impl<O: Clone + 'static> TileProcessor<O> {
         };
         let mut collections = Vec::with_capacity(keys.len());
         for key in keys {
-            collections.push((key.clone(), Self::createSortingCollection(owner)?));
+            let records = Self::createSortingCollection(owner, parallelism)?;
+            collections.push((key.clone(), records));
         }
         let positions = keys
             .iter()
@@ -401,7 +460,10 @@ impl<O: Clone + 'static> TileProcessor<O> {
         }
         Ok(())
     }
-    fn createSortingCollection(owner: &SortedBasecallsConverter<O>) -> JResult<Records<O>> {
+    fn createSortingCollection(
+        owner: &SortedBasecallsConverter<O>,
+        parallelism: usize,
+    ) -> JResult<Records<O>> {
         let count=owner.base.barcodeRecordWriterMap.as_ref().ok_or_else(||npe(r#"Cannot invoke "java.util.Map.size()" because "this.this$0.barcodeRecordWriterMap" is null"#))?.borrow().len()as i32;
         if count == 0 {
             return Err(error("java.lang.ArithmeticException", "/ by zero"));
@@ -410,6 +472,10 @@ impl<O: Clone + 'static> TileProcessor<O> {
         let codec=owner.codecPrototype.clone().ok_or_else(||npe(r#"Cannot invoke "htsjdk.samtools.util.SortingCollection$Codec.clone()" because "this.this$0.codecPrototype" is null"#))?;
         let dirs = owner.tmpDirs.as_deref().ok_or_else(|| {
             npe(r#"Cannot invoke "java.util.Collection.stream()" because "files" is null"#)
+        })?;
+        let dirs = dirs.try_borrow().map_err(|_| JavaException {
+            class: "java.util.ConcurrentModificationException",
+            message: None,
         })?;
         if owner.outputRecordClass.is_none() {
             return Err(JavaException {
@@ -425,8 +491,15 @@ impl<O: Clone + 'static> TileProcessor<O> {
             codec,
             Box::new(move |a: &O, b: &O| cmp(a, b)) as Compare<O>,
             cap,
-            dirs,
+            dirs.iter(),
         )
+        .map(|run| {
+            let run = run.withJava17RunSortForParallelism(parallelism);
+            match owner.sort_key {
+                Some(key) => run.withJava17SortKey(key),
+                None => run,
+            }
+        })
         .map_err(sort_error)
     }
 }

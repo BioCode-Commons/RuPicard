@@ -14,6 +14,49 @@ use ruhtsjdk::htsjdk::{
 };
 use std::{fs::File, io, path::Path};
 
+// Java's main prints the exception class as well as its message. Rust's
+// io::Error displays only the latter, even when it still holds an HTSJDK
+// exception. Preserve the typed error until the command boundary.
+pub(super) fn command_failure(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    use ruhtsjdk::htsjdk::{
+        samtools::util::{IOUtilError, MergingIteratorError, RuntimeIOException, SortingError},
+        tribble::TribbleException,
+        variant::vcf::{VCFEncoderError, VCFHeaderLineError, VCFUtilsError},
+    };
+    let io = error.downcast_ref::<io::Error>();
+    let inner: &dyn std::error::Error = match io.and_then(io::Error::get_ref) {
+        Some(cause) => cause,
+        None => error.as_ref(),
+    };
+    let class = if let Some(e) = inner.downcast_ref::<IOUtilError>() {
+        e.className()
+    } else if let Some(e) = inner.downcast_ref::<RuntimeIOException>() {
+        e.getClassName()
+    } else if let Some(e) = inner.downcast_ref::<TribbleException>() {
+        e.getClassName()
+    } else if let Some(e) = inner.downcast_ref::<VCFEncoderError>() {
+        e.className()
+    } else if let Some(e) = inner.downcast_ref::<VCFHeaderLineError>() {
+        e.className()
+    } else if let Some(e) = inner.downcast_ref::<VCFUtilsError>() {
+        e.className()
+    } else if let Some(e) = inner.downcast_ref::<MergingIteratorError>() {
+        e.className()
+    } else if let Some(e) = inner.downcast_ref::<SortingError>() {
+        e.className()
+    } else if io.is_some_and(|e| e.kind() == io::ErrorKind::InvalidInput)
+        && error
+            .to_string()
+            .starts_with("Cannot invoke \"htsjdk.samtools.SAMSequenceRecord.getSequenceLength()\"")
+    {
+        // The writer currently reports an absent contig as untyped InvalidInput.
+        "java.lang.NullPointerException"
+    } else {
+        return error;
+    };
+    format!("{class}: {error}").into()
+}
+
 pub struct VcfFormatConverter {
     pub create_index: bool,
 }

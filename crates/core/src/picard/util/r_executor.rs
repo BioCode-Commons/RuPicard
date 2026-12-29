@@ -79,7 +79,9 @@ impl ScriptDirectory {
     pub fn for_command(directories: &[String]) -> Self {
         let prepare = |path: PathBuf| {
             // Picard defers failed directory creation to the actual file write.
-            let _ = std::fs::create_dir_all(&path);
+            crate::picard::cmdline::command_line_program::CommandLineProgram::create_tmp_directory(
+                &path,
+            );
             std::path::absolute(&path).unwrap_or(path)
         };
         let path = if directories.is_empty() {

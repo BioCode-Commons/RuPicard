@@ -48,7 +48,8 @@ impl SinglePassCollector for CollectDuplicateMetrics<'_> {
     fn usesNoRefReads(&self) -> bool {
         true
     }
-    fn setup(&mut self, header: &SAMFileHeader, _input: &str) -> NativeResult<()> {
+    fn setup(&mut self, header: &SAMFileHeader, input: &str) -> NativeResult<()> {
+        crate::picard::cmdline::command_line_program::check_output_alias(&[input], self.path)?;
         self.libraries = Some(LibraryIdGenerator::new(header));
         self.header
             .setReadGroups(header.getReadGroups().iter().cloned());

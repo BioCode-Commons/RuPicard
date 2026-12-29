@@ -365,6 +365,37 @@ pub fn parseDouble<'a>(s: impl Into<Option<&'a JStr>>) -> JResult<f64> {
     })
 }
 
+/// Java Float.parseFloat shares Double's literal grammar but rounds directly
+/// to the 24-bit significand, including at subnormal and halfway values.
+pub fn parseFloat<'a>(s: impl Into<Option<&'a JStr>>) -> JResult<f32> {
+    let (neg, magnitude) = match parse_literal(s.into())? {
+        FloatLit::NaN => return Ok(f32::NAN),
+        FloatLit::Infinity { neg } => (neg, f32::INFINITY),
+        FloatLit::Decimal { neg, digits, exp10 } => {
+            let value = if digits.is_empty() || exp10 < -50 {
+                0.0
+            } else if exp10 > 50 {
+                f32::INFINITY
+            } else {
+                decimal_text(&digits, exp10)
+                    .parse::<f32>()
+                    .expect("valid literal")
+            };
+            (neg, value)
+        }
+        FloatLit::Hex {
+            neg,
+            mant,
+            sticky,
+            exp2,
+        } => {
+            let bits = round_binary(mant, sticky, exp2, 24, -149, 127);
+            (neg, f32::from_bits(bits as u32))
+        }
+    };
+    Ok(if neg { -magnitude } else { magnitude })
+}
+
 /// `Double.valueOf(String)`.
 pub fn valueOf<'a>(s: impl Into<Option<&'a JStr>>) -> JResult<f64> {
     parseDouble(s)

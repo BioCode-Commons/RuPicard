@@ -53,7 +53,7 @@ pub(super) fn row(
     )?)
 }
 
-fn sheet_error(e: HeaderError) -> Box<dyn std::error::Error> {
+pub(super) fn sheet_error(e: HeaderError) -> Box<dyn std::error::Error> {
     use crate::picard::util::abstract_input_parser::ParseError;
     match &e {
       HeaderError::Parser(ParseError::Open(file,detail))=>{
@@ -208,11 +208,28 @@ impl ExtractBarcodesProgram {
             .as_ref()
             .ok_or("java.lang.NullPointerException")?;
         file.addMetric(no_match.borrow().to_metric_base());
-        file.writeFile(
-            self.METRICS_FILE
-                .as_deref()
-                .ok_or("java.lang.NullPointerException")?,
-        )?;
+        let path = self
+            .METRICS_FILE
+            .as_deref()
+            .ok_or("java.lang.NullPointerException")?;
+        file.writeFile(path)
+            .map_err(|e| -> Box<dyn std::error::Error> {
+                // MetricsFile.write(File) wraps I/O failures in SAMException.
+                // Retain a more specific Java exception raised by serialization.
+                if let Some(cause) = e
+                    .get_ref()
+                    .and_then(|c| c.downcast_ref::<ruhtsjdk::htsjdk::samtools::SAMException>())
+                {
+                    return Box::new(JavaException {
+                        class: cause.getClassName(),
+                        message: cause.getMessage().map(JStr::from),
+                    });
+                }
+                Box::new(JavaException {
+                    class: "htsjdk.samtools.SAMException",
+                    message: Some(e.to_string().into()),
+                })
+            })?;
         Ok(())
     }
 

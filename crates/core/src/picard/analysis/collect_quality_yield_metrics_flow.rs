@@ -14,7 +14,7 @@ use ruhtsjdk::htsjdk::samtools::{
     reference::ReferenceSequence,
     util::{Histogram, IOUtil},
 };
-use rupicard_jdk::java::lang::math::round_f64;
+use rupicard_jdk::java::lang::{math::round_f64, throwable::JavaException};
 const BEAN: &str = "picard.analysis.CollectQualityYieldMetricsFlow$QualityYieldMetricsFlow";
 const CYCLE_LENGTH: usize = 4;
 #[derive(Default, Debug)]
@@ -167,7 +167,11 @@ impl QualityYieldMetricsCollectorFlow {
             rec,
         )?;
         if !info.is_flow_platform {
-            return Err("Reads should originate from a flow based platform".into());
+            return Err(JavaException {
+                class: "picard.PicardException",
+                message: Some("Reads should originate from a flow based platform".into()),
+            }
+            .into());
         }
         let read = FlowBasedRead::new(rec, info.flow_order.as_deref(), info.max_class, self.args)?;
         m.pf_reads = m.pf_reads.wrapping_add(1);

@@ -13,7 +13,8 @@ use super::{
 use ruhtsjdk::htsjdk::samtools::{SAMFileWriterImpl, util::SortingCollectionCodec};
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{
-    cell::RefCell,
+    borrow::Cow,
+    cell::{Cell, RefCell},
     io::{self, Read, Write},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
@@ -21,16 +22,29 @@ use std::{
     sync::Arc,
 };
 
+enum Lanes {
+    Snapshot(Vec<i32>),
+    Shared(Rc<[Cell<i32>]>),
+}
+impl Lanes {
+    fn current(&self) -> Cow<'_, [i32]> {
+        match self {
+            Self::Snapshot(lanes) => Cow::Borrowed(lanes),
+            Self::Shared(lanes) => Cow::Owned(lanes.iter().map(Cell::get).collect()),
+        }
+    }
+}
+
 pub struct BasecallsConverterBuilder<O> {
     basecallsDir: Option<PathBuf>,
-    lanes: Option<Vec<i32>>,
+    lanes: Option<Lanes>,
     readStructure: Option<ReadStructure>,
     barcodeRecordWriterMap: Option<WriterMap<O>>,
     outputRecordComparator: Option<OutputComparator<O>>,
     codecPrototype: Option<Rc<RefCell<CodecPrototype<O>>>>,
     outputRecordClass: Option<&'static str>,
     maxReadsInRamPerThread: i32,
-    tmpDirs: Option<Vec<PathBuf>>,
+    tmpDirs: Option<Rc<RefCell<Vec<PathBuf>>>>,
     barcodesDir: Option<PathBuf>,
     demultiplex: bool,
     numProcessors: i32,
@@ -111,14 +125,14 @@ impl<O> BasecallsConverterBuilder<O> {
     ) -> Self {
         Self {
             basecallsDir: basecallsDir.map(Path::to_owned),
-            lanes: lanes.map(<[_]>::to_vec),
+            lanes: lanes.map(|v| Lanes::Snapshot(v.to_vec())),
             readStructure: readStructure.cloned(),
             barcodeRecordWriterMap,
             outputRecordComparator: None,
             codecPrototype: None,
             outputRecordClass: None,
             maxReadsInRamPerThread: SAMFileWriterImpl::getDefaultMaxRecordsInRam(),
-            tmpDirs: Some(vec![std::env::temp_dir()]),
+            tmpDirs: Some(Rc::new(RefCell::new(vec![std::env::temp_dir()]))),
             barcodesDir: None,
             demultiplex: false,
             numProcessors: std::thread::available_parallelism().map_or(1, |p| p.get() as i32),
@@ -134,12 +148,45 @@ impl<O> BasecallsConverterBuilder<O> {
             writerPool: None,
         }
     }
+    /// Keep the caller's mutable lane array, as in the Java constructor.
+    /// Each build reads the current lane values. Previously built converters
+    /// keep their own factories. Use `new` for a snapshot of a borrowed slice.
+    pub fn new_with_shared_lanes(
+        basecallsDir: Option<&Path>,
+        lanes: Option<Rc<[Cell<i32>]>>,
+        readStructure: Option<&ReadStructure>,
+        barcodeRecordWriterMap: Option<WriterMap<O>>,
+    ) -> Self {
+        Self {
+            lanes: lanes.map(Lanes::Shared),
+            ..Self::new(basecallsDir, None, readStructure, barcodeRecordWriterMap)
+        }
+    }
+
     pub fn withSorting(
         &mut self,
         outputRecordComparator: Option<OutputComparator<O>>,
         codecPrototype: Option<CodecPrototype<O>>,
         outputRecordClass: Option<&'static str>,
         tmpDirs: Option<Vec<PathBuf>>,
+    ) -> JResult<&mut Self> {
+        self.with_sorting_shared_tmp_dirs(
+            outputRecordComparator,
+            codecPrototype,
+            outputRecordClass,
+            tmpDirs.map(|dirs| Rc::new(RefCell::new(dirs))),
+        )
+    }
+
+    /// Keep the Java list identity across builds and tile processing.
+    /// The list is read when each sorting collection is created, after the
+    /// codec is cloned. Do not hold a mutable borrow while processing tiles.
+    pub fn with_sorting_shared_tmp_dirs(
+        &mut self,
+        outputRecordComparator: Option<OutputComparator<O>>,
+        codecPrototype: Option<CodecPrototype<O>>,
+        outputRecordClass: Option<&'static str>,
+        tmpDirs: Option<Rc<RefCell<Vec<PathBuf>>>>,
     ) -> JResult<&mut Self> {
         if outputRecordComparator.is_none()
             || codecPrototype.is_none()
@@ -157,6 +204,7 @@ impl<O> BasecallsConverterBuilder<O> {
     where
         O: Clone + 'static,
     {
+        let lanes = self.lanes.as_ref().map(Lanes::current);
         if let (Some(cmp), Some(codec), Some(class), Some(dirs)) = (
             &self.outputRecordComparator,
             &self.codecPrototype,
@@ -167,12 +215,12 @@ impl<O> BasecallsConverterBuilder<O> {
                 SortedBasecallsConverter::new(
                     self.basecallsDir.as_deref(),
                     self.barcodesDir.as_deref(),
-                    self.lanes.as_deref(),
+                    lanes.as_deref(),
                     self.readStructure.as_ref(),
                     self.barcodeRecordWriterMap.clone(),
                     self.demultiplex,
                     self.maxReadsInRamPerThread,
-                    Some(dirs.clone()),
+                    None,
                     self.numProcessors,
                     self.firstTile,
                     self.tileLimit,
@@ -185,14 +233,15 @@ impl<O> BasecallsConverterBuilder<O> {
                     self.includeNonPfReads,
                     self.writerPool.clone(),
                     self.barcodeExtractor.clone(),
-                )?,
+                )?
+                .with_shared_tmp_dirs(dirs.clone()),
             )))
         } else {
             Ok(BuiltBasecallsConverter::Unsorted(Box::new(
                 UnsortedBasecallsConverter::new(
                     self.basecallsDir.as_deref(),
                     self.barcodesDir.as_deref(),
-                    self.lanes.as_deref(),
+                    lanes.as_deref(),
                     self.readStructure.as_ref(),
                     self.barcodeRecordWriterMap.clone(),
                     self.demultiplex,

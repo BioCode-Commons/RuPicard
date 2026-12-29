@@ -7,6 +7,7 @@ use ruhtsjdk::htsjdk::samtools::{
     reference::ReferenceSequence,
     util::Histogram,
 };
+use rupicard_jdk::java::lang::throwable::JavaException;
 const BEAN: &str = "picard.analysis.CollectQualityYieldMetricsSNVQ$QualityYieldMetrics";
 
 #[derive(Default)]
@@ -198,7 +199,19 @@ impl Distribution {
 fn tag(rec: &SAMRecord, key: impl SAMAttributeKey) -> NativeResult<&[u8]> {
     rec.getStringAttribute(key)?
         .map(str::as_bytes)
-        .ok_or_else(|| "Missing quality string attribute".into())
+        .ok_or_else(|| {
+            JavaException {
+                class: "java.lang.NullPointerException",
+                message: Some(
+                    concat!(
+                        "Cannot invoke \"String.getBytes()\" because the return value of ",
+                        "\"htsjdk.samtools.SAMRecord.getStringAttribute(String)\" is null"
+                    )
+                    .into(),
+                ),
+            }
+            .into()
+        })
 }
 
 // With histograms off, only totals and three thresholds are observed.

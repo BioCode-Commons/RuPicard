@@ -5,7 +5,7 @@ use super::{
     illumina_basecalling_metrics::IlluminaBasecallingMetrics,
     parser::{
         cluster_data::ClusterData,
-        illumina_data_provider_factory::IlluminaDataProviderFactory,
+        illumina_data_provider_factory::{IlluminaDataProviderFactory, Provider},
         illumina_data_type::IlluminaDataType,
         read_structure::ReadStructure,
         readers::{
@@ -152,7 +152,10 @@ impl CollectIlluminaBasecallingMetrics {
                 .makeDataProviderForTile(tile)
                 .map_err(reader_error)?;
             while provider.hasNext().map_err(reader_error)? {
-                let cluster = provider.next().map_err(reader_error)?;
+                let cluster = match &mut provider {
+                    Provider::Standard(reader) => Some(reader.next_for_metrics()?),
+                    Provider::Cbcl(reader) => reader.next().map_err(reader_error)?,
+                };
                 self.addCluster(cluster.as_ref())?;
             }
             provider.close()?;
