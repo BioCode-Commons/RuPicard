@@ -7011,9 +7011,13 @@ fn run_tool(
                     );
                 }
                 "GatherBamFiles" => GatherBamFiles::doWork(&opts.values["INPUT"], output, &io)?,
-                "ReplaceSamHeader" => {
-                    ReplaceSamHeader::doWork(input, opts.req("HEADER")?, output, &io)?
-                }
+                "ReplaceSamHeader" => ReplaceSamHeader::doWorkWithAsyncWriter(
+                    input,
+                    opts.req("HEADER")?,
+                    output,
+                    &io,
+                    opts.host == Host::Gatk,
+                )?,
                 "SplitSamByNumberOfReads" => {
                     SplitSamByNumberOfReads::doWork(input, output, opts.split_options()?, &io)?;
                 }
