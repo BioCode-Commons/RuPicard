@@ -86,19 +86,14 @@ impl SortSam {
         if !text && !output.ends_with(".bam") {
             return Ok(());
         }
-        // Preserve existing files, including aliases and dangling links. Even
-        // if the destination appears after the check, create_new cannot replace it.
-        if std::fs::symlink_metadata(output)
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        {
-            io.check_writer_aliases(input, output)?;
-            match std::fs::File::create_new(output) {
-                Ok(mut file) if text => file.write_all(header.getSAMString().as_bytes())?,
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.into()),
-            }
+        // The original writer opens/truncates existing destinations too. Keep
+        // input/reference/sidecar alias protection before touching any output.
+        io.check_writer_aliases(input, output)?;
+        let mut file = std::fs::File::create(output)?;
+        if text {
+            file.write_all(header.getSAMString().as_bytes())?;
         }
+        drop(file);
         if text {
             use ruhtsjdk::htsjdk::samtools::SAMFileWriterImpl;
             let limit = io
@@ -198,6 +193,58 @@ impl<T: Transport> Program<T> for SortSam {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn null_log_leaves_partial_header_and_retains_alias_protection() {
+        use std::{
+            fs,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sort-null-log-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let header = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:20\n";
+        let sam = format!("{header}r1\t0\tchr1\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\n");
+        let input = dir.join("input.sam");
+        fs::write(&input, &sam).unwrap();
+        let io = AlignmentIo::default();
+        for existing in [false, true] {
+            for ext in ["sam", "bam"] {
+                let output = dir.join(format!("output-{existing}.{ext}"));
+                if existing {
+                    fs::write(&output, "SENTINEL").unwrap();
+                }
+                SortSam::beforeNullLog(
+                    input.to_str().unwrap(),
+                    output.to_str().unwrap(),
+                    SortOrder::new("coordinate").unwrap(),
+                    &io,
+                )
+                .unwrap();
+                assert_eq!(
+                    fs::read_to_string(output).unwrap(),
+                    if ext == "sam" { header } else { "" }
+                );
+            }
+        }
+        let alias = dir.join("alias.sam");
+        fs::hard_link(&input, &alias).unwrap();
+        assert!(
+            SortSam::beforeNullLog(
+                input.to_str().unwrap(),
+                alias.to_str().unwrap(),
+                SortOrder::new("coordinate").unwrap(),
+                &io
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(input).unwrap(), sam);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn supported_order_names() {
         for name in ["queryname", "coordinate", "duplicate"] {

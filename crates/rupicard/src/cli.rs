@@ -1628,9 +1628,14 @@ impl Options {
                     _ => {}
                 }
             }
-            if host == Host::Picard && alignment_options(tool) {
+            if alignment_options(tool)
+                && (host == Host::Picard
+                    || (matches!(tool, "SortSam" | "CleanSam") && key == "VERBOSITY"))
+            {
                 // These fields are boxed in CommandLineProgram. Java applies their
                 // defaults or unboxes them only after preparing the temp directory.
+                // CleanSam and SortSam also receive a nullable log level through
+                // GATK; their writer/progress calls determine the failure point.
                 if raw == "null" {
                     if matches!(
                         key.as_str(),
@@ -2046,6 +2051,7 @@ impl Options {
                 raw
             } else if field.java_type == "java.lang.Integer"
                 && (sam_sort_fix_or_merge(tool)
+                    || tool == "ReorderSam"
                     || (matches!(tool, MARK_DUPLICATES | "CleanSam" | "BuildBamIndex")
                         && host == Host::Picard)
                     || vcf_order_command(tool)
@@ -2064,7 +2070,6 @@ impl Options {
                                     | "CompareSAMs"
                                     | "FilterVcf"
                                     | "FixVcfHeader"
-                                    | "ReorderSam"
                                     | "SamFormatConverter"
                                     | MARK_DUPLICATES
                             ))))
@@ -7110,6 +7115,133 @@ pub fn run(args: impl Iterator<Item = String>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clean_and_sort_accept_null_verbosity_in_both_hosts() {
+        for tool in ["CleanSam", "SortSam"] {
+            let schema = ArgSchema::embedded_for(tool).unwrap();
+            for host in [Host::Picard, Host::Gatk] {
+                for legacy in [false, true] {
+                    let mut args: Vec<String> = if legacy {
+                        [
+                            "INPUT=in.sam",
+                            "OUTPUT=out.sam",
+                            "QUIET=true",
+                            "VERBOSITY=null",
+                        ]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect()
+                    } else {
+                        [
+                            "--INPUT",
+                            "in.sam",
+                            "--OUTPUT",
+                            "out.sam",
+                            "--QUIET",
+                            "true",
+                            "--VERBOSITY",
+                            "null",
+                        ]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect()
+                    };
+                    if tool == "SortSam" {
+                        if legacy {
+                            args.push("SORT_ORDER=coordinate".to_owned());
+                        } else {
+                            args.extend(["--SORT_ORDER".to_owned(), "coordinate".to_owned()]);
+                        }
+                    }
+                    let opts = Options::parse_for(&schema, tool, &args, legacy, host).unwrap();
+                    assert!(opts.supplied.contains_key("VERBOSITY"));
+                    assert_eq!(opts.opt("VERBOSITY"), None);
+                    assert!(opts.flag("QUIET", false));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reorder_integer_diagnostics_match_both_parser_styles() {
+        let schema = ArgSchema::embedded_for("ReorderSam").unwrap();
+        for host in [Host::Picard, Host::Gatk] {
+            for legacy in [false, true] {
+                for (key, value, legacy_message, modern_message) in [
+                    (
+                        "COMPRESSION_LEVEL",
+                        "2147483648",
+                        "Problem constructing Integer from the string '2147483648'.",
+                        "Argument COMPRESSION_LEVEL has a bad value: 2147483648. Failure constructing 'Integer' from the string '2147483648'.",
+                    ),
+                    (
+                        "MAX_RECORDS_IN_RAM",
+                        "oops",
+                        "Problem constructing Integer from the string 'oops'.",
+                        "Argument MAX_RECORDS_IN_RAM has a bad value: oops. Failure constructing 'Integer' from the string 'oops'.",
+                    ),
+                    (
+                        "MAX_RECORDS_IN_RAM",
+                        "-2147483649",
+                        "Problem constructing Integer from the string '-2147483649'.",
+                        "Argument MAX_RECORDS_IN_RAM has a bad value: -2147483649. Failure constructing 'Integer' from the string '-2147483649'.",
+                    ),
+                ] {
+                    let args = if legacy {
+                        vec![format!("{key}={value}")]
+                    } else {
+                        vec![format!("--{key}"), value.to_owned()]
+                    };
+                    let error = Options::parse_for(&schema, "ReorderSam", &args, legacy, host)
+                        .err()
+                        .expect("invalid integer must be rejected");
+                    assert_eq!(
+                        error.to_string(),
+                        if legacy {
+                            legacy_message
+                        } else {
+                            modern_message
+                        }
+                    );
+                }
+                for value in ["5", "+5", "\u{0665}"] {
+                    let mut args = if legacy {
+                        vec![format!("COMPRESSION_LEVEL={value}")]
+                    } else {
+                        vec!["--COMPRESSION_LEVEL".to_owned(), value.to_owned()]
+                    };
+                    if legacy {
+                        args.extend(
+                            [
+                                "INPUT=in.sam",
+                                "OUTPUT=out.sam",
+                                "SEQUENCE_DICTIONARY=ref.dict",
+                            ]
+                            .iter()
+                            .map(|s| s.to_string()),
+                        );
+                    } else {
+                        args.extend(
+                            [
+                                "--INPUT",
+                                "in.sam",
+                                "--OUTPUT",
+                                "out.sam",
+                                "--SEQUENCE_DICTIONARY",
+                                "ref.dict",
+                            ]
+                            .iter()
+                            .map(|s| s.to_string()),
+                        );
+                    }
+                    let opts =
+                        Options::parse_for(&schema, "ReorderSam", &args, legacy, host).unwrap();
+                    assert_eq!(opts.opt("COMPRESSION_LEVEL"), Some("5"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn embedded_cli_rows_match_the_complete_schema() {
         let full = ArgSchema::parse(ARG_SCHEMA).unwrap();

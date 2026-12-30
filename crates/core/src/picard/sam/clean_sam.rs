@@ -34,7 +34,7 @@ impl CleanSam {
         let mut reader = config.reader(input)?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
         if NULL_LOG {
-            check_null_log_output(output, io)?;
+            check_null_log_output(output)?;
         }
         if config.policy == "SILENT"
             && input.ends_with(".bam")
@@ -88,23 +88,113 @@ fn null_log_error() -> JavaException {
     }
 }
 
-fn check_null_log_output(output: &str, io: &AlignmentIo) -> NativeResult<()> {
-    // BlockCompressedOutputStream logs before writing any BAM data.
-    // Never replace a pre-existing destination on this failure path.
+fn check_null_log_output(output: &str) -> NativeResult<()> {
+    // The BAM writer opens/truncates the destination before the block stream
+    // logs. check_conversion has already protected input/reference aliases.
     if output.ends_with(".bam") {
-        match std::fs::File::create_new(output) {
-            Ok(_) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(e.into()),
-        }
+        std::fs::File::create(output)?;
         return Err(null_log_error().into());
     }
-    let fresh = |name: &str| {
-        std::fs::symlink_metadata(name).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    };
-    if !output.ends_with(".sam") || !fresh(output) || (io.md5 && !fresh(&format!("{output}.md5"))) {
+    // A SAM writer does not log merely because a destination or MD5 already
+    // exists. Its ordinary writer owns overwrites, sidecars and close errors.
+    // Unknown extensions warn before opening their fallback BAM writer.
+    if !output.ends_with(".sam") {
         return Err(null_log_error().into());
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    const SAM: &str = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:20\nr1\t0\tchr1\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\n";
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "clean-null-log-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("input.sam"), SAM).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn null_log_overwrites_sam_and_md5_but_opens_bam_before_failure() {
+        let f = Fixture::new();
+        let input = f.0.join("input.sam");
+        for existing in [false, true] {
+            let output = f.0.join(format!("output-{existing}.sam"));
+            let md5 = PathBuf::from(format!("{}.md5", output.display()));
+            if existing {
+                fs::write(&output, "SENTINEL").unwrap();
+                fs::write(&md5, "OLD_MD5").unwrap();
+            }
+            let io = AlignmentIo {
+                md5: true,
+                ..AlignmentIo::default()
+            };
+            CleanSam::doWorkWithNullLog(input.to_str().unwrap(), output.to_str().unwrap(), &io)
+                .unwrap();
+            assert_eq!(fs::read_to_string(&output).unwrap(), SAM);
+            let digest = fs::read_to_string(md5).unwrap();
+            assert_eq!(digest.len(), 32);
+            assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+            let bam = f.0.join(format!("output-{existing}.bam"));
+            if existing {
+                fs::write(&bam, "SENTINEL").unwrap();
+            }
+            let error =
+                CleanSam::doWorkWithNullLog(input.to_str().unwrap(), bam.to_str().unwrap(), &io)
+                    .unwrap_err();
+            assert_eq!(error.to_string(), null_log_error().to_string());
+            assert_eq!(fs::metadata(&bam).unwrap().len(), 0);
+            assert!(!PathBuf::from(format!("{}.md5", bam.display())).exists());
+        }
+        assert_eq!(fs::read_to_string(input).unwrap(), SAM);
+    }
+
+    #[test]
+    fn null_log_keeps_input_and_sidecar_alias_protection() {
+        let f = Fixture::new();
+        let input = f.0.join("input.sam");
+        let output = f.0.join("alias.sam");
+        fs::hard_link(&input, &output).unwrap();
+        assert!(
+            CleanSam::doWorkWithNullLog(
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                &AlignmentIo::default()
+            )
+            .is_err()
+        );
+        let output = f.0.join("new.sam");
+        fs::hard_link(&input, format!("{}.md5", output.display())).unwrap();
+        let io = AlignmentIo {
+            md5: true,
+            ..AlignmentIo::default()
+        };
+        assert!(
+            CleanSam::doWorkWithNullLog(input.to_str().unwrap(), output.to_str().unwrap(), &io)
+                .is_err()
+        );
+        assert!(!output.exists());
+        assert_eq!(fs::read_to_string(input).unwrap(), SAM);
+    }
 }
