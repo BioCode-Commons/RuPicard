@@ -1630,12 +1630,13 @@ impl Options {
             }
             if alignment_options(tool)
                 && (host == Host::Picard
-                    || (matches!(tool, "SortSam" | "CleanSam") && key == "VERBOSITY"))
+                    || (matches!(tool, "SortSam" | "CleanSam" | "BuildBamIndex")
+                        && key == "VERBOSITY"))
             {
                 // These fields are boxed in CommandLineProgram. Java applies their
                 // defaults or unboxes them only after preparing the temp directory.
-                // CleanSam and SortSam also receive a nullable log level through
-                // GATK; their writer/progress calls determine the failure point.
+                // These tools also receive a nullable log level through GATK;
+                // writer, progress, or index-completion logging determines the failure point.
                 if raw == "null" {
                     if matches!(
                         key.as_str(),
@@ -7116,8 +7117,8 @@ pub fn run(args: impl Iterator<Item = String>) -> i32 {
 mod tests {
     use super::*;
     #[test]
-    fn clean_and_sort_accept_null_verbosity_in_both_hosts() {
-        for tool in ["CleanSam", "SortSam"] {
+    fn alignment_tools_accept_null_verbosity_in_both_hosts() {
+        for tool in ["CleanSam", "SortSam", "BuildBamIndex"] {
             let schema = ArgSchema::embedded_for(tool).unwrap();
             for host in [Host::Picard, Host::Gatk] {
                 for legacy in [false, true] {
