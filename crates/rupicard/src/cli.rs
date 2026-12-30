@@ -360,7 +360,10 @@ fn vcf_order_command(tool: &str) -> bool {
 }
 
 fn alignment_options(tool: &str) -> bool {
-    matches!(tool, "SortSam" | MARK_DUPLICATES | "CleanSam")
+    matches!(
+        tool,
+        "SortSam" | MARK_DUPLICATES | "CleanSam" | "BuildBamIndex"
+    )
 }
 
 fn sam_sort_fix_or_merge(tool: &str) -> bool {
@@ -611,6 +614,13 @@ fn legacy_arguments<'a>(
             }
             return Err(format!("Unrecognized option: {name}").into());
         };
+        if field.tool == "BuildBamIndex" && raw == "null" && field.long == "INPUT" {
+            return Err(format!(
+                "non-null value must be provided for '{}'.",
+                name.to_ascii_uppercase()
+            )
+            .into());
+        }
         if field.tool == "ClusterCrosscheckMetrics" && raw == "null" && field.long == "INPUT" {
             return Err(format!("ERROR: non-null value must be provided for '{name}'.").into());
         }
@@ -1631,7 +1641,7 @@ impl Options {
                             | "USE_JDK_INFLATER"
                             | "VALIDATION_STRINGENCY"
                             | "VERBOSITY"
-                    ) || (matches!(tool, "SortSam" | "CleanSam")
+                    ) || (matches!(tool, "SortSam" | "CleanSam" | "BuildBamIndex")
                         && matches!(key.as_str(), "INPUT" | "OUTPUT" | "SORT_ORDER"))
                     {
                         parsed
@@ -1642,7 +1652,7 @@ impl Options {
                     if matches!(key.as_str(), "CREATE_MD5_FILE" | "COMPRESSION_LEVEL") {
                         return Err(mate_null_error(field, legacy).into());
                     }
-                } else if matches!(tool, "SortSam" | "CleanSam")
+                } else if matches!(tool, "SortSam" | "CleanSam" | "BuildBamIndex")
                     && matches!(key.as_str(), "VALIDATION_STRINGENCY" | "VERBOSITY")
                 {
                     check_mate_value(field, &raw, legacy)?;
@@ -2015,6 +2025,7 @@ impl Options {
             } else if (standalone_metrics(tool)
                 || matches!(tool, "CollectDuplicateMetrics" | "CollectMultipleMetrics")
                 || matches!(tool, EXTRACT_COMMAND | BCL_FASTQ | BCL_SAM)
+                || tool == "BuildBamIndex"
                 || (tool == MARK_DUPLICATES && matches!(key.as_str(), "OUTPUT" | "METRICS_FILE")))
                 && field.java_type == "java.io.File"
             {
@@ -2035,7 +2046,8 @@ impl Options {
                 raw
             } else if field.java_type == "java.lang.Integer"
                 && (sam_sort_fix_or_merge(tool)
-                    || (matches!(tool, MARK_DUPLICATES | "CleanSam") && host == Host::Picard)
+                    || (matches!(tool, MARK_DUPLICATES | "CleanSam" | "BuildBamIndex")
+                        && host == Host::Picard)
                     || vcf_order_command(tool)
                     || (tool == "CollectInsertSizeMetrics"
                         && matches!(key.as_str(), "HISTOGRAM_WIDTH" | "MIN_HISTOGRAM_WIDTH"))
@@ -2509,7 +2521,8 @@ impl Options {
             && field.java_type == "java.io.File"
         {
             native_file_name(raw)
-        } else if raw.is_empty() && field.java_type.ends_with("HtsPath") {
+        } else if raw.is_empty() && tool != "BuildBamIndex" && field.java_type.ends_with("HtsPath")
+        {
             String::from(".")
         } else if tool == "CollectAlignmentSummaryMetrics"
             && field.long == "REFERENCE_SEQUENCE"
@@ -3969,7 +3982,9 @@ impl CliProgram<'_> {
                 }
             }
         }
-        if tool == "ValidateSamFile" && !opts.supplied.contains_key("INPUT") {
+        if matches!(tool, "ValidateSamFile" | "BuildBamIndex")
+            && !opts.supplied.contains_key("INPUT")
+        {
             return Err(if opts.legacy {
                 "Option 'INPUT' is required."
             } else {
@@ -4387,7 +4402,7 @@ fn run_tool(
             );
         }
         if (matches!(tool, "SortSam" | "CleanSam") && is_null("INPUT"))
-            || is_null("OUTPUT")
+            || (tool != "BuildBamIndex" && is_null("OUTPUT"))
             || is_null("METRICS_FILE")
         {
             return Err(
@@ -5744,12 +5759,19 @@ fn run_tool(
             opts.req("REFERENCE_SEQUENCE")?,
             opts.int("LINE_LENGTH", 80)?,
         )?,
-        "BuildBamIndex" => BuildBamIndex::doWork(
-            opts.req("INPUT")?,
-            opts.opt("OUTPUT"),
-            opts.opt("REFERENCE_SEQUENCE"),
-            policy,
-        )?,
+        "BuildBamIndex" => {
+            let raw=opts.opt("INPUT").ok_or(r#"java.lang.NullPointerException: Cannot invoke "picard.nio.PicardHtsPath.toPath()" because "this.INPUT" is null"#)?;
+            BuildBamIndex::doWork(
+                raw,
+                opts.opt("OUTPUT"),
+                opts.opt("REFERENCE_SEQUENCE"),
+                policy,
+            )?;
+            // The success message is logged after BAMIndexer has closed the index.
+            if null_log_level {
+                return Err(log_error.into());
+            }
+        }
         "ScatterIntervalsByNs" => ScatterIntervalsByNs::doWork(
             opts.req("REFERENCE")?,
             opts.req("OUTPUT")?,

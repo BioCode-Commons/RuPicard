@@ -184,19 +184,55 @@ impl BuildBamIndex {
         reference: Option<&str>,
         policy: &str,
     ) -> crate::picard::cmdline::command_line_program::NativeResult<()> {
-        use crate::picard::cmdline::command_line_program::check_files;
-        let base = Path::new(input)
-            .file_name()
-            .and_then(|f| f.to_str())
-            .ok_or("Invalid input name")?;
+        Self::build(input, output, reference, policy)
+            .map_err(|e| hts_records::alignment_error(e, None))
+    }
+    fn build(
+        input: &str,
+        output: Option<&str>,
+        reference: Option<&str>,
+        policy: &str,
+    ) -> crate::picard::cmdline::command_line_program::NativeResult<()> {
+        use crate::picard::cmdline::command_line_program::{check_output_alias, local_path};
+        use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+        use rupicard_jdk::java::io::file::absolute;
+
+        // PicardHtsPath resolves the local URI before getFileName. Keep dot
+        // components for FileInputStream diagnostics, even for an empty path.
+        let local = absolute(&local_path(input)?)?;
+        let input = local.as_str();
+        let base = input.rsplit('/').next().unwrap_or_default();
         let default_name = format!("{}.bai", base.strip_suffix(".bam").unwrap_or(base));
         let dest = output.unwrap_or(&default_name);
-        check_files(&[input], Some(dest))?;
+        // Picard checks the destination before opening the reference or input.
+        IOUtil::assertFileIsWritable(dest)?;
         if let Some(path) = reference {
-            check_files(&[path], Some(dest))?;
+            if !Path::new(path).exists() {
+                return Err(SAMException::withMessage(format!(
+                    "Error opening file: {}",
+                    absolute(Path::new(path))?
+                ))
+                .into());
+            }
+            check_output_alias(&[path], dest)?;
         }
-        let mut factory = crate::helpers::hts_pipeline2::factory();
-        let mut bam = factory
+        let reason = match std::fs::metadata(input) {
+            Ok(m) if m.is_dir() => Some("Is a directory"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Some("No such file or directory"),
+            Err(e) if e.kind() == io::ErrorKind::NotADirectory => Some("Not a directory"),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Some("Permission denied"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Err(format!("htsjdk.samtools.util.RuntimeIOException: java.io.FileNotFoundException: {input} ({reason})").into());
+        }
+        IOUtil::assertFileIsReadable(input)?;
+        check_output_alias(&[input], dest)?;
+        // The checked BAM index projection consumes buffered BGZF frames
+        // from a synchronous reader. Async input materializes every record
+        // before indexing, including rows that pass all projection checks.
+        let mut bam = ruhtsjdk::htsjdk::samtools::SamReaderFactory::makeDefault()
+            .setUseAsyncIo(false)
             .setValidationStringency(ValidationStringency::valueOf(policy)?)
             .referenceSequenceNullable(reference.map(Path::new))?
             .disable([SamReaderFactoryOption::EAGERLY_DECODE])
@@ -206,11 +242,15 @@ impl BuildBamIndex {
             bam.r#type()?,
             SamReaderType::BAM_TYPE | SamReaderType::BAM_CSI_TYPE
         ) {
-            return Err("Input file must be bam file, not sam file.".into());
+            return Err(
+                SAMException::withMessage("Input file must be bam file, not sam file.").into(),
+            );
         }
         let header = bam.getFileHeader().ok_or("Missing BAM header")?;
         if header.getSortOrder() != SortOrder::coordinate {
-            return Err("Input bam file must be sorted by coordinate".into());
+            return Err(
+                SAMException::withMessage("Input bam file must be sorted by coordinate").into(),
+            );
         }
         Self::index_records(&mut bam, dest)?;
         let _ = bam.close();
