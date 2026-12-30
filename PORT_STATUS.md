@@ -658,3 +658,58 @@ in RuGATK and are not part of this RuPicard increment.
 Publication-branch builds and tests must be recorded separately after merging
 with current main. Historical acceptance is context, not a substitute for that
 validation.
+
+## Current-main publication regression
+
+The native cleanup, BaitDesigner and square-left DGESDD implementation in
+commit `835deca46424804a0ef248d6b21940cd1e325291` was rebuilt and tested with
+RuHTSJDK `0df08cb63c6b368ec5c4db59843126cc2a33f71b`. The full source snapshot
+was checked before and after execution. This section records fresh results
+for that commit, separately from the older RuGATK candidate14/15 evidence.
+
+- The locked offline release build for all `rupicard` binary targets passed.
+  All 662 workspace library tests passed. Focused CLI, BaitDesigner and DGESDD
+  runs passed 26, five and two tests respectively; those focused counts overlap
+  the workspace total. Both native entry points passed the 15 smoke checks.
+- Generated layout and correspondence checks passed. Formatting of the changed
+  Rust files passed. Whole-repository formatting still fails on 12 files whose
+  content is unchanged from parent `cd7b7b4a5b989cc4b935fffb0fe7cf56c10c5ef3`.
+  The complete build gate, including clippy and all-configuration artifact
+  reconciliation, is not claimed to have passed.
+- BaitDesigner was compared afresh with the pinned official GATK 4.7.0.0 oracle
+  on Sphere w0 through w7. Each node used its own synthetic reference and target
+  intervals, with eight distinct reference hashes and eight distinct target
+  hashes in each suite. The tests exercised the production `run_gatk` API through
+  a thin native test driver, plus the standalone CLI smoke checks above.
+- Across the eight nodes, 168 nonempty design cases, eight valid empty-design
+  boundaries and 48 controlled rejection cases met their respective assertions.
+  Empty designs and expected failures are separate from positive nonempty work.
+  All 776 complete output-file comparisons passed: 608 were byte-identical;
+  the other 168 matched after replacing only each side's own absolute output
+  directory prefix. Saved file hashes and full synthetic products were checked
+  again independently. Sequence, interval, strand and pool invariants passed.
+- All 224 native differential invocations had clear Java-execution/JAR/JVM
+  trace checks. Input and executable hashes remained unchanged. ELF inspection
+  of all three release executables and the test driver found system libraries
+  only in NEEDED, no Java libraries, and no RPATH or RUNPATH.
+
+The native `rupicard` executable SHA-256 is
+`f8dcbf8acf5fb07ab656cf729eeb05a933a113eaaf1bede20f05e04176529e55`.
+The Bait test driver SHA-256 is
+`d8ae26c6a9084d99d6ad78016bf26f35ebd3ebee951df7efbca15290aed9028a`.
+The isolated Java oracle JAR SHA-256 is
+`882e180707e0e6887885853fc486fa54098620fe9a80bdcdaaa655c7e3861365`;
+that oracle is not a production dependency.
+
+Java-free does not mean Rust-only. The preserved upstream dependency graph
+includes `libdeflate-sys` 1.27.1 and `ring` 0.17.14, built with `cc` 1.14.0.
+Their static native archives contribute 20 and 114 matching global symbols,
+respectively, to the production executable. These C/assembly dependencies were
+not introduced by this increment. Dynamic-library inspection alone would not
+have revealed them.
+
+These are bounded regression results, not complete Picard or RuGATK functional
+acceptance. In particular, the separately reproduced ReorderSam dictionary
+rejection status difference remains tracked in
+[issue #4](https://github.com/BioCode-Commons/RuPicard/issues/4); it is not fixed
+by this publication commit.
