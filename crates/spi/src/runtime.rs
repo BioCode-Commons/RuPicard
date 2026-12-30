@@ -1,26 +1,17 @@
-//! Service family 0, Runtime (PLAN-v1 3.3 and 3.4): the handshake, the Java
-//! tally, handles and tokens, and the JDK operations of the command-line
-//! template (properties, dates, host name, memory, formatting), with its
-//! effects (printing, logging through HTSJDK `Log`, system properties and the
-//! HTSJDK and GKL global settings). Java side: `org.rupicard.boot.svc.Family0`.
+//! Runtime operation definitions shared by the Rust service adapters.
+//! Native command entry points use Rust implementations directly. The obsolete
+//! Java Boot handshake and Java-side accounting protocol have been removed.
 
 use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::tally::{JavaTally, SourceCount};
 use rupicard_boundary::token::Token;
 use rupicard_boundary::value::Value;
 use rupicard_boundary::wire::{JavaString, Reader, WireError, Writer};
 
 /// The family number.
 pub const SERVICE: u8 = 0;
-/// The protocol version both sides speak.
-pub const PROTOCOL: i32 = 2;
 
 /// Delivers a parked response (answered by `Boot.call` itself).
 pub const OP_FETCH: u8 = 0;
-/// The handshake.
-pub const OP_HANDSHAKE: u8 = 1;
-/// The Java dispatcher's counters.
-pub const OP_TALLY: u8 = 2;
 /// Runs the effect log.
 pub const OP_REPLAY: u8 = 3;
 /// Resumes a session.
@@ -91,109 +82,6 @@ pub const EFFECT_HTS_GLOBAL: u8 = 4;
 
 fn wire(e: WireError) -> Fault {
     Fault::from(e)
-}
-
-/// What the handshake reports about the JVM the boot jar runs in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Handshake {
-    /// Protocol version.
-    pub protocol: i32,
-    /// The JVM's pid.
-    pub pid: i64,
-    /// True when the test family is enabled.
-    pub self_test: bool,
-    /// `java.runtime.version`.
-    pub runtime_version: Option<String>,
-    /// `java.home`.
-    pub java_home: Option<String>,
-    /// `java.class.path`.
-    pub class_path: Option<String>,
-    /// `rupicard.core`.
-    pub core: Option<String>,
-    /// `rupicard.route`.
-    pub route: Option<String>,
-    /// `rupicard.launcher`.
-    pub launcher: Option<String>,
-    /// `sun.java.command`.
-    pub java_command: Option<String>,
-    /// Where `Boot` was loaded from (a URL).
-    pub boot_location: Option<String>,
-    /// The URL of the `picard/cmdline/PicardCommandLine.class` resource.
-    pub entry_resource: Option<String>,
-    /// The application arguments (tool name first).
-    pub args: Vec<JavaString>,
-}
-
-/// HANDSHAKE.
-pub fn handshake<T: Transport>(ch: &mut Channel<T>) -> Result<Handshake, Fault> {
-    ch.req().i32(PROTOCOL);
-    let mut r = ch.call_ok(SERVICE, OP_HANDSHAKE, 0)?;
-    let h = Handshake {
-        protocol: r.i32()?,
-        pid: r.i64()?,
-        self_test: r.bool()?,
-        runtime_version: r.str_opt()?,
-        java_home: r.str_opt()?,
-        class_path: r.str_opt()?,
-        core: r.str_opt()?,
-        route: r.str_opt()?,
-        launcher: r.str_opt()?,
-        java_command: r.str_opt()?,
-        boot_location: r.str_opt()?,
-        entry_resource: r.str_opt()?,
-        args: {
-            let n = r.count(4)?;
-            let mut v = Vec::with_capacity(n);
-            for _ in 0..n {
-                v.push(r.java()?);
-            }
-            v
-        },
-    };
-    r.end()?;
-    if h.protocol != PROTOCOL {
-        return Err(Fault::Internal(format!(
-            "the boot jar speaks protocol {}",
-            h.protocol
-        )));
-    }
-    Ok(h)
-}
-
-/// TALLY: the Java dispatcher's counters. Call it last: it counts itself, and
-/// calls after it are not in its answer.
-pub fn java_tally<T: Transport>(ch: &mut Channel<T>) -> Result<JavaTally, Fault> {
-    ch.req();
-    let mut r = ch.call_ok(SERVICE, OP_TALLY, 0)?;
-    let mut t = JavaTally {
-        invalid_calls: r.i64()?,
-        ..JavaTally::default()
-    };
-    let n = r.count(10)?;
-    for _ in 0..n {
-        let s = r.u8()?;
-        let o = r.u8()?;
-        let c = r.i64()?;
-        t.calls.insert((s, o), c as u64);
-    }
-    let m = r.count(29)?;
-    for _ in 0..m {
-        t.sources.push(SourceCount {
-            kind: r.str()?,
-            batches: r.i64()? as u64,
-            records: r.i64()? as u64,
-            largest: r.i64()? as u64,
-        });
-    }
-    t.sessions_opened = r.i64()? as u64;
-    t.sessions_closed = r.i64()? as u64;
-    t.peak_handles = r.i32()? as u64;
-    t.live_handles = r.i32()? as u64;
-    t.peak_tokens = r.i32()? as u64;
-    t.live_tokens = r.i32()? as u64;
-    t.undelivered_tickets = r.i32()? as u64;
-    r.end()?;
-    Ok(t)
 }
 
 fn unit<T: Transport>(ch: &mut Channel<T>, op: u8, handle: i64) -> Result<(), Fault> {

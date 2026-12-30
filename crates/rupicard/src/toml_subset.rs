@@ -1,10 +1,10 @@
-//! A strict subset of TOML 1.0 for the launcher's own inputs: the pins file
-//! (`layout/launcher.toml`) and the routing tables (`routing/<Tool>.toml`).
+//! A strict subset of TOML 1.0 for routing tables (`routing/<Tool>.toml`)
+//! and the verification and eligibility records in `layout/`.
 //!
 //! No third-party parser may be used (D-SCOPE, empty allowlist), so this one
 //! accepts only what those files need and refuses everything else with an
 //! error. It never reads a document differently from TOML: whatever it
-//! accepts, a conforming TOML parser reads to the same value (the launcher
+//! accepts, a conforming TOML parser reads to the same value (the parser
 //! tests compare it with Python's `tomllib`).
 //!
 //! Accepted:

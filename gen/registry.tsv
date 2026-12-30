@@ -3,7 +3,7 @@ AccumulateVariantCallingMetrics	vcf/AccumulateVariantCallingMetrics.java	Diagnos
 AddCommentsToBam	sam/AddCommentsToBam.java	Read Data Manipulation	T01	native
 AddOATag	sam/AddOATag.java	Read Data Manipulation	T02	native
 AddOrReplaceReadGroups	sam/AddOrReplaceReadGroups.java	Read Data Manipulation	T02	native
-BaitDesigner	util/BaitDesigner.java	Reference	T06	pending
+BaitDesigner	util/BaitDesigner.java	Reference	T06	native
 BamIndexStats	sam/BamIndexStats.java	Diagnostics and Quality Control	T01	native
 BamToBfq	fastq/BamToBfq.java	Read Data Manipulation	T04	native
 BedToIntervalList	util/BedToIntervalList.java	Intervals Manipulation	T06	native

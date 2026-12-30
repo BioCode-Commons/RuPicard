@@ -81,9 +81,7 @@ use rupicard_core::picard::sam::{
     },
     markduplicates::simple_mark_duplicates_with_mate_cigar::SimpleMarkDuplicatesWithMateCigar,
     markduplicates::umi_aware_mark_duplicates_with_mate_cigar::UmiAwareMarkDuplicatesWithMateCigar,
-    markduplicates::util::abstract_optical_duplicate_finder_command_line_program::{
-        AbstractOpticalDuplicateFinderCommandLineProgram as OpticalCommand,
-    },
+    markduplicates::util::abstract_optical_duplicate_finder_command_line_program::AbstractOpticalDuplicateFinderCommandLineProgram as OpticalCommand,
     position_based_downsample_sam::PositionBasedDownsampleSam,
     reorder_sam::ReorderSam,
     replace_sam_header::ReplaceSamHeader,
@@ -101,6 +99,9 @@ use rupicard_core::picard::sam::{
     view_sam::{Selection, ViewSam},
 };
 use rupicard_core::picard::util::accumulate_quality_yield_metrics::AccumulateQualityYieldMetrics;
+use rupicard_core::picard::util::bait_designer::{
+    BaitDesigner, BaitDesignerOptions, DesignStrategy,
+};
 use rupicard_core::picard::util::{
     interval_list::interval_list_scatter_mode::IntervalListScatterMode,
     interval_list_tools::{Action, IntervalListTools},
@@ -1643,6 +1644,16 @@ impl Options {
                     }
                 }
             }
+            if tool == "BaitDesigner"
+                && raw == "null"
+                && matches!(key.as_str(), "LEFT_PRIMER" | "RIGHT_PRIMER")
+            {
+                parsed.values.remove(key);
+                parsed
+                    .supplied
+                    .insert(key.clone(), if legacy { vec![raw] } else { Vec::new() });
+                continue;
+            }
             if raw == "null" && key != "SAM_FILES" {
                 if vcf_order_command(tool)
                     && matches!(key.as_str(), "CREATE_INDEX" | "MAX_RECORDS_IN_RAM")
@@ -2158,6 +2169,11 @@ impl Options {
     }
 
     fn push_value(&mut self, tool: &str, field: &ArgDef, raw: &str) -> NativeResult<()> {
+        if tool == "BaitDesigner" && field.long == "DESIGN_STRATEGY" {
+            if let Err(error) = DesignStrategy::parse(raw) {
+                return Err(if self.legacy { error } else { format!("Argument DESIGN_STRATEGY has a bad value: {raw}. {error} Allowed values are Possible values: {{CenteredConstrained, FixedOffset, Simple}} ") }.into());
+            }
+        }
         if field.long == "SORT_ORDER" && matches!(tool, "SortSam" | "FixMateInformation") {
             use rupicard_core::picard::sam::merge_bam_alignment::SortOrder as HeaderOrder;
 
@@ -2339,6 +2355,7 @@ impl Options {
                     | "CheckIlluminaDirectory"
                     | ADAPTER_COMMAND
                     | EXTRACT_COMMAND
+                    | "BaitDesigner"
                     | BCL_FASTQ
                     | BCL_SAM
                     | HISEQ_COMMAND
@@ -2556,6 +2573,15 @@ impl Options {
                     continue;
                 }
                 let value = match key {
+                    key if tool == "BaitDesigner"
+                        && BaitDesigner::DEFAULTS.iter().any(|(name, _)| *name == key) =>
+                    {
+                        BaitDesigner::DEFAULTS
+                            .iter()
+                            .find(|(name, _)| *name == key)
+                            .unwrap()
+                            .1
+                    }
                     "ASSUME_SORTED" | "COLLECT_ALIGNMENT_INFORMATION"
                         if tool == "CollectAlignmentSummaryMetrics" =>
                     {
@@ -3185,14 +3211,43 @@ fn command_help_for(
     Ok(out)
 }
 
+fn bait_designer_options(opts: &Options) -> NativeResult<BaitDesignerOptions> {
+    let defaults = BaitDesignerOptions::default();
+    let primer = |key: &str, default: Option<String>| {
+        if opts.supplied.contains_key(key) {
+            opts.opt(key).map(str::to_owned)
+        } else {
+            default
+        }
+    };
+    Ok(BaitDesignerOptions {
+        targets: opts.req("TARGETS")?.to_owned(),
+        reference: opts.req("REFERENCE_SEQUENCE")?.to_owned(),
+        design_name: opts.opt("DESIGN_NAME").map(str::to_owned),
+        output_directory: opts.opt("OUTPUT_DIRECTORY").map(str::to_owned),
+        left_primer: primer("LEFT_PRIMER", defaults.left_primer),
+        right_primer: primer("RIGHT_PRIMER", defaults.right_primer),
+        strategy: DesignStrategy::parse(opts.opt("DESIGN_STRATEGY").unwrap_or("FixedOffset"))?,
+        bait_size: opts.int("BAIT_SIZE", 120)?,
+        minimum_baits: opts.int("MINIMUM_BAITS_PER_TARGET", 2)?,
+        bait_offset: opts.int("BAIT_OFFSET", 80)?,
+        padding: opts.int("PADDING", 0)?,
+        repeat_tolerance: opts.int("REPEAT_TOLERANCE", 50)?,
+        pool_size: opts.int("POOL_SIZE", 55000)?,
+        fill_pools: opts.flag("FILL_POOLS", true),
+        design_on_target_strand: opts.flag("DESIGN_ON_TARGET_STRAND", false),
+        merge_nearby_targets: opts.flag("MERGE_NEARBY_TARGETS", true),
+        output_agilent_files: opts.flag("OUTPUT_AGILENT_FILES", true),
+    })
+}
+
 fn configure_barcodes(opts: &Options, base: &mut ExtractBarcodesProgram) -> NativeResult<()> {
     base.BASECALLS_DIR = opts.opt("BASECALLS_DIR").map(str::to_owned);
     base.METRICS_FILE = opts.opt("METRICS_FILE").map(str::to_owned);
     base.INPUT_PARAMS_FILE = opts.opt("INPUT_PARAMS_FILE").map(str::to_owned);
     base.READ_STRUCTURE = opts.opt("READ_STRUCTURE").map(str::to_owned);
     base.LANE = Some(
-        opts
-            .all("LANE")
+        opts.all("LANE")
             .iter()
             .map(|v| v.parse::<i32>())
             .collect::<Result<Vec<_>, _>>()?,
@@ -3735,6 +3790,7 @@ impl CliProgram<'_> {
         // Validate before opening any file. The legacy parser accepts the
         // two enum defaults in ViewSam. The modern parser requires both.
         let required: &[&str] = match tool {
+            "BaitDesigner" => &["TARGETS", "DESIGN_NAME", "REFERENCE_SEQUENCE"],
             "ViewSam" if !opts.legacy => &["INPUT", "ALIGNMENT_STATUS", "PF_STATUS"],
             "AccumulateVariantCallingMetrics" | "MakeVcfSampleNameMap" => &["INPUT"],
             // The legacy parser permits an empty VCF list for VcfToAdpc.
@@ -3742,6 +3798,9 @@ impl CliProgram<'_> {
             _ => &[],
         };
         for &key in required {
+            if tool == "BaitDesigner" && key == "DESIGN_NAME" && opts.supplied.contains_key(key) {
+                continue;
+            }
             if opts.all(key).is_empty() {
                 if opts.legacy {
                     return Err(
@@ -3842,7 +3901,8 @@ impl NativeProgram for CliProgram<'_> {
             .is_some_and(|opts| opts.flag("USE_JDK_INFLATER", false))
     }
     fn requiresReference(&self) -> bool {
-        self.tool == "ExtractSequences" && ExtractSequences::requiresReference()
+        self.tool == "BaitDesigner"
+            || self.tool == "ExtractSequences" && ExtractSequences::requiresReference()
     }
     fn parse_options(&mut self, parser: ParserKind, args: &[String]) -> NativeResult<ParsedLaunch> {
         let schema = self.schema.as_ref().ok_or("Command has already run")?;
@@ -3853,6 +3913,12 @@ impl NativeProgram for CliProgram<'_> {
         &mut self,
         state: &CommandLineProgram,
     ) -> NativeResult<Option<Vec<String>>> {
+        if self.tool == "BaitDesigner" {
+            return Ok(bait_designer_options(
+                self.options.as_ref().ok_or("Missing parsed arguments")?,
+            )?
+            .custom_command_line_validation());
+        }
         if self.tool == HISEQ_COMMAND {
             let opts = self.options.as_mut().ok_or("Missing parsed arguments")?;
             let mut command = Box::<CollectHiSeqXPfFailMetrics>::default();
@@ -3958,15 +4024,21 @@ where
         if self.cli.tool != "SplitSamByNumberOfReads" {
             return self.cli.customCommandLineValidation(state);
         }
-        let opts = self.cli.options.as_ref().ok_or("Missing parsed arguments")?;
+        let opts = self
+            .cli
+            .options
+            .as_ref()
+            .ok_or("Missing parsed arguments")?;
         if opts.legacy {
             return Ok(None);
         }
         // Picard prints usage and returns 1 for these validation messages.
         // Reader and writer exceptions must still propagate from doWork.
-        Ok(SplitSamByNumberOfReads::customCommandLineValidation(opts.split_options()?)
-            .err()
-            .map(|error| vec![error.to_string()]))
+        Ok(
+            SplitSamByNumberOfReads::customCommandLineValidation(opts.split_options()?)
+                .err()
+                .map(|error| vec![error.to_string()]),
+        )
     }
 
     fn usage(&self) -> NativeResult<String> {
@@ -4074,6 +4146,7 @@ fn run_tool(
         );
     }
     match tool {
+        "BaitDesigner" => return BaitDesigner::doWork(&bait_designer_options(&opts)?),
         "ConvertSequencingArtifactToOxoG" => {
             use rupicard_core::picard::analysis::artifacts::convert_sequencing_artifact_to_oxo_g::ConvertSequencingArtifactToOxoG;
             let arg = |key: &str| opts.opt(key).map(str::to_owned);
@@ -7422,5 +7495,58 @@ mod tests {
         .unwrap();
         assert!(o.flag("TRUNCATE_SEQUENCE_NAMES_AT_WHITESPACE", false));
         assert_eq!(o.int("LINE_LENGTH", 100).unwrap(), -8);
+    }
+}
+
+#[cfg(test)]
+mod bait_designer_tests {
+    use super::*;
+    #[test]
+    fn bait_designer_native_arguments_and_nullable_primers() {
+        let schema = ArgSchema::embedded_for("BaitDesigner").unwrap();
+        let args = [
+            "--TARGETS",
+            "targets.interval_list",
+            "-R",
+            "reference.fasta",
+            "--DESIGN_NAME",
+            "design",
+            "--DESIGN_STRATEGY",
+            "CenteredConstrained",
+            "--LEFT_PRIMER",
+            "null",
+            "--RIGHT_PRIMER",
+            "aCG",
+        ]
+        .map(str::to_owned);
+        let opts = Options::parse_for(&schema, "BaitDesigner", &args, false, Host::Gatk).unwrap();
+        let job = bait_designer_options(&opts).unwrap();
+        assert_eq!(job.strategy, DesignStrategy::CenteredConstrained);
+        assert_eq!(job.left_primer, None);
+        assert_eq!(job.right_primer.as_deref(), Some("aCG"));
+        assert!(job.fill_pools && job.merge_nearby_targets && job.output_agilent_files);
+        assert_eq!(job.bait_size, 120);
+        assert!(
+            command_help_for(&schema, "BaitDesigner", false, Host::Gatk)
+                .unwrap()
+                .contains("CenteredConstrained")
+        );
+        let null_name = [
+            "--TARGETS",
+            "targets.interval_list",
+            "-R",
+            "reference.fasta",
+            "--DESIGN_NAME",
+            "null",
+            "--OUTPUT_DIRECTORY",
+            "design",
+            "--POOL_SIZE",
+            "0",
+        ]
+        .map(str::to_owned);
+        let parsed =
+            Options::parse_for(&schema, "BaitDesigner", &null_name, false, Host::Gatk).unwrap();
+        assert!(parsed.supplied.contains_key("DESIGN_NAME"));
+        assert_eq!(bait_designer_options(&parsed).unwrap().design_name, None);
     }
 }

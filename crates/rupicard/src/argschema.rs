@@ -94,7 +94,7 @@ pub struct ArgSchema {
 
 /// Path of the schema in the checkout this binary was built from.
 pub fn schema_path() -> PathBuf {
-    crate::pins::checkout_root()
+    crate::paths::checkout_root()
         .join("layout")
         .join("args-schema.tsv")
 }

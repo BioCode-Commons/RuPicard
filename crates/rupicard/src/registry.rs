@@ -11,7 +11,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "AddCommentsToBam", java_path: "sam/AddCommentsToBam.java", group: "Read Data Manipulation", package: "T01", route: Route::Native },
     Tool { name: "AddOATag", java_path: "sam/AddOATag.java", group: "Read Data Manipulation", package: "T02", route: Route::Native },
     Tool { name: "AddOrReplaceReadGroups", java_path: "sam/AddOrReplaceReadGroups.java", group: "Read Data Manipulation", package: "T02", route: Route::Native },
-    Tool { name: "BaitDesigner", java_path: "util/BaitDesigner.java", group: "Reference", package: "T06", route: Route::Pending },
+    Tool { name: "BaitDesigner", java_path: "util/BaitDesigner.java", group: "Reference", package: "T06", route: Route::Native },
     Tool { name: "BamIndexStats", java_path: "sam/BamIndexStats.java", group: "Diagnostics and Quality Control", package: "T01", route: Route::Native },
     Tool { name: "BamToBfq", java_path: "fastq/BamToBfq.java", group: "Read Data Manipulation", package: "T04", route: Route::Native },
     Tool { name: "BedToIntervalList", java_path: "util/BedToIntervalList.java", group: "Intervals Manipulation", package: "T06", route: Route::Native },

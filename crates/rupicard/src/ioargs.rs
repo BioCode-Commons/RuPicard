@@ -253,7 +253,7 @@ pub struct IoArgs {
 
 /// Path of the table in the checkout this binary was built from.
 pub fn io_args_path() -> PathBuf {
-    crate::pins::checkout_root()
+    crate::paths::checkout_root()
         .join("layout")
         .join("io-args.tsv")
 }

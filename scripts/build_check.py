@@ -106,7 +106,7 @@ PRODUCTION = "default"  # the configuration whose binaries the gate reports
 # glibc, libm, libgcc_s, the dynamic loader, libpthread and libdl (lead's list),
 # plus librt and libutil, which the pinned std itself requests in
 # native-static-libs ("-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc").
-# libjvm is not here: S0A adds it as a [[native_lib]] entry when the lead approves.
+# libjvm is not permitted by this native-only production configuration.
 NATIVE_BASE = frozenset(("c", "m", "gcc_s", "ld-linux-x86-64", "pthread", "dl", "rt", "util"))
 # Exported APIs of compression and format libraries. Applied to unmangled
 # (non-Rust) symbols only: Rust code is governed by ownership and the crate

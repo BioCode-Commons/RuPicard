@@ -1,7 +1,5 @@
-//! SHA-256 (FIPS 180-4), written here because the dependency allowlist is empty.
-//! The launcher uses it for the pins (jar, java, libjvm) and for the refusal
-//! record (its own executable, the tool arguments). Checked against
-//! `sha256sum` by the launcher tests.
+//! SHA-256 (FIPS 180-4) for native metadata, routing envelopes and file digests.
+//! This implementation does not configure or verify Java runtime artifacts.
 
 use std::io::Read;
 

@@ -11,4 +11,3 @@ pub mod process;
 pub mod pull;
 pub mod reads;
 pub mod runtime;
-pub mod selftest;

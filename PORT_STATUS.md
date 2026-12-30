@@ -1,9 +1,10 @@
 # Rust port verification status
 
 This snapshot targets the production sources of Picard 3.5.0 at
-`a53d7ebd`. Of 497 source files, 496 have Rust mappings covering 3,768
-declarations. The [22 unmapped declarations](#unmapped-declarations)
-all belong to BaitDesigner.
+`a53d7ebd`. The preceding mapping inventory covered 496 of 497 files and
+3,768 declarations. Its [22-declaration BaitDesigner gap](#unmapped-declarations)
+is retained below as historical inventory; the new native implementation is
+described separately and is not a newly verified complete declaration mapping.
 
 Of the 496 mapped files, 492 have passed individual differential checks.
 The remaining 4 are under review. Individual results do not cover every
@@ -14,8 +15,9 @@ defaults used by BasecallsConverter. Existing Rust callers can use
 BTreeSet::new().into() to construct a private set. Retain the returned
 handle to see later updates. A borrowed slice is an immutable snapshot.
 
-The standalone dispatcher exposes 120 of the 121 upstream commands.
-BaitDesigner has no entry point. Some commands have known limitations.
+The standalone dispatcher now exposes all 121 upstream command names, including
+BaitDesigner. Entry-point availability is not complete functional acceptance;
+some commands retain known limitations.
 RuHTSJDK is pinned to `0df08cb63c6b368ec5c4db59843126cc2a33f71b`.
 The RunInfo.xml reader uses roxmltree 0.21.3.
 
@@ -318,6 +320,9 @@ covered existing files, symbolic links, nested paths and failed creation.
 
 ## Unmapped declarations
 
+Historical inventory before the native BaitDesigner increment below. The table
+records the previous mapping status; it is not the current CLI availability list.
+
 Picard 3.5.0 at `a53d7ebd` has 22 declarations without a verified Rust
 counterpart, all in `util/BaitDesigner.java`. The list includes one
 constructor, 20 concrete methods and one abstract method. The Rust file
@@ -615,3 +620,41 @@ that uses these counts or scores can reach a different decision.
 | [sam/util/PrimaryAlignmentKey.java](./crates/core/src/picard/sam/util/primary_alignment_key.rs) | Passed with hash qualification | [Logical key behavior and downstream reports](#primary-alignment-keys) match. Absolute hash values are process-specific. |
 | [util/AdapterMarker.java](./crates/core/src/picard/util/adapter_marker.rs) | Passed with order checks | [Tied adapters](#adapter-selection) can change the XT tag. Results were checked per independent object. |
 | [vcf/filter/FilterVcf.java](./crates/core/src/picard/vcf/filter/filter_vcf.rs) | Passed | JavaScript filtering and index lookups verified. See the performance regression above. |
+
+## Native cleanup, BaitDesigner and DGESDD
+
+This increment removes obsolete Java launcher/pin/provenance and handshake/tally
+interfaces while preserving Rust compatibility libraries and repository tooling.
+It adds the real native BaitDesigner entry point, all three layout strategies,
+nullable primer/design-name handling, complete design/pool outputs, and UTF-16
+eight-unit prefix truncation with the upstream UTF-8 replacement behavior.
+
+The integrated RuGATK candidate14 suite completed 19 cases on each of eight
+Sphere nodes: 13 successful designs and six controlled rejections per node,
+with fresh official GATK4.7 comparisons. Candidate15 separately exercised nine
+additional boundaries per node, including Unicode. The first w0 run retained
+one raw invariant-check failure despite matching products; read-only review
+corrected the checker's ambiguous-base reverse-complement rule and validated
+both existing outputs. That raw record was not replaced. Different synthetic
+references, targets and masks were used per node. These results apply to those
+pinned builds with the older RuHTSJDK revision, not automatically to this
+publication branch, which preserves current main's RuHTSJDK pin.
+
+Five core BaitDesigner tests and one CLI test passed on the Unicode-corrected
+source. Coverage does not establish every integer boundary, filesystem failure,
+Unicode/locale combination or external API. Nonpositive bait sizes/offsets are
+explicitly rejected instead of permitting unbounded iteration.
+
+The square left-vector DGESDD driver now connects real DBDSDC/DLASD0 splitting,
+merging, scaling and sorting above 25 columns. Two Rust tests cover analytical
+Toeplitz spectra/residuals/orthogonality at 25/26/51/52/103 columns and split
+blocks/zero/extreme scales. An independent 62-matrix test-only native LAPACK
+comparison met the recorded residual/orthogonality diagnostics; 33 singular-value
+arrays matched exactly. Complete PON tests retained actual floating-point model
+differences even when public six-decimal denoising tables matched. No bitwise
+identity or all-SVD-mode claim is made. ARPACK routing and PON integration live
+in RuGATK and are not part of this RuPicard increment.
+
+Publication-branch builds and tests must be recorded separately after merging
+with current main. Historical acceptance is context, not a substitute for that
+validation.

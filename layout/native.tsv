@@ -4,6 +4,7 @@ native	AccumulateVariantCallingMetrics	T27
 native	AddCommentsToBam	T01
 native	AddOATag	T02
 native	AddOrReplaceReadGroups	T02
+native	BaitDesigner	T06
 native	BamIndexStats	T01
 native	BamToBfq	T04
 native	BedToIntervalList	T06

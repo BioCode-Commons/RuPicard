@@ -531,16 +531,12 @@ crates/rupicard/src/approvals.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/argschema.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard_precheck.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/bin/rupicard_route.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/cli.rs	module:cli	P0-LAYOUT
 crates/rupicard/src/ioargs.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/launch.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/main.rs	module:cli	P0-LAYOUT
-crates/rupicard/src/pins.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/platform.rs	module:cli	S0A
+crates/rupicard/src/paths.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/precheck.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/preflight.rs	module:cli	P0-LAUNCH
-crates/rupicard/src/provenance.rs	module:cli	S0A
 crates/rupicard/src/routing.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/sha256.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/toml_subset.rs	module:cli	P0-LAUNCH
@@ -554,7 +550,6 @@ crates/spi/src/process.rs	module:spi	B9
 crates/spi/src/pull.rs	module:spi	S0P
 crates/spi/src/reads.rs	module:spi	S0B
 crates/spi/src/runtime.rs	module:spi	S0A
-crates/spi/src/selftest.rs	module:spi	S0A
 third_party/Barclay/src/argparser/command_line_argument_parser.rs	module:barclay	Barclay
 third_party/Barclay/src/argparser/command_line_exception.rs	module:barclay	Barclay
 third_party/Barclay/src/argparser/strict_boolean_converter.rs	module:barclay	Barclay

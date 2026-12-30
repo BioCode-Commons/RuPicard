@@ -9,7 +9,7 @@
 //! - `layout/eligible.toml`, the user's eligibility decisions (only the user
 //!   decides them; the lead commits them verbatim).
 //!
-//! Both are read from the checkout the launcher was built from, never from the
+//! Both are read from the checkout the library was built from, never from the
 //! environment. A missing file means no record.
 //!
 //! Every record names the envelope by `envelope_sha256`, which
@@ -19,7 +19,7 @@
 //! Any change to any of these gives another hash, so the record no longer backs
 //! the claim and the table is refused until the claim is lowered or the record
 //! renewed. Editing another rule, or a name the rule does not reference, leaves
-//! the hash alone. `rupicard-route envelope FILE RULE` prints the hash.
+//! the hash alone. The library's `routing::envelope_sha256` API computes the hash.
 //!
 //! ```toml
 //! # layout/verified.toml
@@ -27,7 +27,7 @@
 //! [[verified]]
 //! tool = "SortSam"
 //! rule = "coord"
-//! envelope_sha256 = "<64 hex>"   # rupicard-route envelope routing/SortSam.toml coord
+//! envelope_sha256 = "<64 hex>"   # routing::envelope_sha256 for this rule
 //! report_sha256 = "<64 hex>"     # sha256 of the gate report that verified this envelope
 //! commit = "<40 hex>"            # the trunk commit the gate ran on
 //! review = "reviews/<file>.md"   # the Astra review, in the verify repository
@@ -98,7 +98,7 @@ pub struct Approvals {
 
 /// Directory of the approval files in the checkout this binary was built from.
 pub fn approvals_dir() -> PathBuf {
-    crate::pins::checkout_root().join("layout")
+    crate::paths::checkout_root().join("layout")
 }
 
 fn is_hex(s: &str, n: usize) -> bool {

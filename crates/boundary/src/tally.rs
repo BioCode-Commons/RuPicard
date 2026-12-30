@@ -1,7 +1,4 @@
-//! The core's own counters, reported in the provenance record next to the
-//! Java dispatcher's (`services`/`java_tally.services`,
-//! `batch.sources`/`java_tally.sources`, `retained`). The harness requires
-//! both sides to agree.
+//! Counters for Rust transport calls, record batches and sessions.
 
 use std::collections::BTreeMap;
 
@@ -56,29 +53,4 @@ impl Tally {
         s.records += records;
         s.largest = s.largest.max(records);
     }
-}
-
-/// The Java dispatcher's counters (family 0, TALLY).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct JavaTally {
-    /// Calls with a service or op outside 0..255.
-    pub invalid_calls: i64,
-    /// Calls per (service, op).
-    pub calls: BTreeMap<(u8, u8), u64>,
-    /// Record sources in first-seen order.
-    pub sources: Vec<SourceCount>,
-    /// Sessions opened.
-    pub sessions_opened: u64,
-    /// Sessions closed.
-    pub sessions_closed: u64,
-    /// Most handles live at once.
-    pub peak_handles: u64,
-    /// Handles live now.
-    pub live_handles: u64,
-    /// Most tokens live at once.
-    pub peak_tokens: u64,
-    /// Tokens live now.
-    pub live_tokens: u64,
-    /// Responses parked under a ticket and never fetched.
-    pub undelivered_tickets: u64,
 }

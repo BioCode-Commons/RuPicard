@@ -1,7 +1,9 @@
-//! The preflight (L62.2): after the token rules admit an invocation, and
-//! before any JVM starts or anything is written, the launcher looks at the
-//! declared input and output files and leaves the invocation to stock when one
-//! is of a kind that no native route covers, or when it cannot tell.
+//! Retained routing preflight (L62.2), available as a library compatibility API.
+//! After the token rules admit an invocation, it checks declared input and
+//! output files before anything is written and refuses a route whose files
+//! are unsupported or whose suitability cannot be established. References to
+//! stock routes below describe the historical routing policy; this module
+//! does not launch a JVM, and the native-only CLI does not dispatch through it.
 //!
 //! Which arguments are inputs and outputs comes from [`crate::ioargs`]; which
 //! checks run, from the rule (`preflight = [...]`), and a rule must ask for
@@ -2067,7 +2069,7 @@ fn installed_utf8(inv: &Invocation<'_>) -> bool {
 }
 
 /// Check the files, the surroundings and every temporary directory before
-/// handing the invocation to the JVM. Repeated entries need no simulation:
+/// returning the accepted targets to the caller. Repeated entries need no simulation:
 /// they can only add the same directories or request the same permissions.
 pub fn run(
     table: &Table,
@@ -2124,10 +2126,13 @@ pub fn run(
     Ok(targets)
 }
 
+// Preserve output-path conflict checks without linking the historical JVM records.
+pub(crate) const PROVENANCE_OUT_ENV: &str = "RUPICARD_PROVENANCE_OUT";
+
 fn record_path<'a>(inv: &'a Invocation<'_>) -> Option<&'a OsStr> {
     inv.env
         .iter()
-        .find(|(k, _)| k == crate::provenance::ENV_OUT)
+        .find(|(k, _)| k == PROVENANCE_OUT_ENV)
         .map(|(_, v)| v.as_os_str())
 }
 
