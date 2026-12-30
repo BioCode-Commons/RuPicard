@@ -18,7 +18,7 @@ handle to see later updates. A borrowed slice is an immutable snapshot.
 The standalone dispatcher now exposes all 121 upstream command names, including
 BaitDesigner. Entry-point availability is not complete functional acceptance;
 some commands retain known limitations.
-RuHTSJDK is pinned to `0df08cb63c6b368ec5c4db59843126cc2a33f71b`.
+RuHTSJDK is pinned to `3d2ede3c53618e4cd50376f623a74749433aa41e`.
 The RunInfo.xml reader uses roxmltree 0.21.3.
 
 PicardHtsPath.isOther uses RuHTSJDK to query GCS attributes. The default

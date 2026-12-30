@@ -208,7 +208,10 @@ pub trait ReferenceArgumentCollection {
             return Ok(None);
         };
         if path.getScheme() == FILE_SCHEME {
-            return local_path(path).map(Some);
+            // UnixPath.toFile constructs a File from the decoded path string.
+            // File normalizes trailing separators even when Path retains one.
+            let local = local_path(path)?;
+            return Ok(Some(PathBuf::from(file_name(&local.to_string_lossy()))));
         }
         let log = log.ok_or_else(|| {
             missing(

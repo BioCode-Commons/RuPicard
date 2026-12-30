@@ -209,19 +209,27 @@ pub(crate) fn map_order_with_capacity<K: GraphKey>(
     keys: &[K],
     initial_capacity: usize,
 ) -> Vec<usize> {
-    ordered_keys(keys, initial_capacity, None)
+    ordered_keys(keys, initial_capacity, None, false)
+}
+
+/// TileProcessor constructs HashMap<>(barcodes.size(), 1.0f). A map
+/// pre-sized for every distinct key never needs a load-based resize.
+/// A heavy collision bucket can still grow or turn into a tree.
+pub(crate) fn full_load_map_order<K: GraphKey>(keys: &[K]) -> Vec<usize> {
+    ordered_keys(keys, keys.len(), None, true)
 }
 
 /// groupingBy calls computeIfAbsent even for a previously grouped item.
 /// It prepends new list entries and checks capacity before each call.
 pub(crate) fn grouping_order(keys: &[i32], last_repeated: bool) -> Vec<usize> {
-    ordered_keys(keys, 16, Some(last_repeated))
+    ordered_keys(keys, 16, Some(last_repeated), false)
 }
 
 fn ordered_keys<K: GraphKey>(
     keys: &[K],
     initial_capacity: usize,
     grouping: Option<bool>,
+    full_load: bool,
 ) -> Vec<usize> {
     let hashes: Vec<i32> = keys
         .iter()
@@ -258,7 +266,8 @@ fn ordered_keys<K: GraphKey>(
             }
             bin.order.len() >= threshold && n < 64
         };
-        let check_load = grouping.is_none_or(|last_repeated| i + 1 < keys.len() || last_repeated);
+        let check_load =
+            !full_load && grouping.is_none_or(|last_repeated| i + 1 < keys.len() || last_repeated);
         if n < (1 << 30) && (grow || (check_load && i + 1 > n * 3 / 4)) {
             let mut next = Vec::new();
             next.resize_with(2 * n, Bin::default);

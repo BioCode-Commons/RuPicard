@@ -174,20 +174,30 @@ impl QueryNameComparator {
         SAMRecordQueryNameComparator::appendSortKey(&record, bytes)
     }
     pub fn compare(&self, a: &SAMRecordsForCluster, b: &SAMRecordsForCluster) -> JResult<i32> {
-        fn first(s: &SAMRecordsForCluster) -> JResult<&MarkerRead> {
-            s.records
-                .first()
-                .ok_or_else(|| {
-                    fail(
-                        "java.lang.ArrayIndexOutOfBoundsException",
-                        "Index 0 out of bounds for length 0",
-                    )
-                })?
-                .as_ref()
-                .ok_or_else(npe)
+        fn first(s: &SAMRecordsForCluster) -> JResult<Option<&MarkerRead>> {
+            s.records.first().map(Option::as_ref).ok_or_else(|| {
+                fail(
+                    "java.lang.ArrayIndexOutOfBoundsException",
+                    "Index 0 out of bounds for length 0",
+                )
+            })
         }
+        // Java evaluates both array accesses before the HTSJDK comparator
+        // dereferences either SAMRecord. An empty right array can fail first.
         let left = first(a)?;
         let right = first(b)?;
+        let left = left.ok_or_else(|| {
+            fail(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadName()" because "samRecord1" is null"#,
+            )
+        })?;
+        let right = right.ok_or_else(|| {
+            fail(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadName()" because "samRecord2" is null"#,
+            )
+        })?;
         // AdapterMarker locks two distinct reads in address order. Always
         // pass the original operand order to HTSJDK, including aliased reads.
         let cmp = SAMRecordQueryNameComparator;
@@ -250,12 +260,18 @@ impl<'a> Codec<'a> {
         }
         Ok(())
     }
+    fn missing_alignment() -> JavaException {
+        fail(
+            "java.lang.NullPointerException",
+            r#"Cannot invoke "htsjdk.samtools.SAMRecord.getReadLength()" because "alignment" is null"#,
+        )
+    }
     pub fn encode(&mut self, val: &SAMRecordsForCluster) -> Result<()> {
         self.check(val)?;
         for r in &val.records {
             let guard = r
                 .as_ref()
-                .ok_or_else(npe)?
+                .ok_or_else(Codec::missing_alignment)?
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             self.bamCodec.encode(&mut guard.borrow_mut())?;
@@ -312,7 +328,7 @@ impl SortingCollectionCodec<SAMRecordsForCluster> for SpillCodec {
         for r in &v.records {
             let guard = r
                 .as_ref()
-                .ok_or_else(npe)
+                .ok_or_else(Codec::missing_alignment)
                 .map_err(io::Error::other)?
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());

@@ -359,6 +359,10 @@ fn vcf_order_command(tool: &str) -> bool {
     matches!(tool, "SortVcf" | "MergeVcfs")
 }
 
+fn alignment_options(tool: &str) -> bool {
+    matches!(tool, "SortSam" | MARK_DUPLICATES | "CleanSam")
+}
+
 fn sam_sort_fix_or_merge(tool: &str) -> bool {
     matches!(tool, "SortSam" | "FixMateInformation" | "MergeSamFiles")
 }
@@ -570,6 +574,8 @@ fn legacy_arguments<'a>(
                     "Strange line in OPTIONS_FILE {}: {token}",
                     files.last().map_or("", String::as_str)
                 )
+            } else if fields.first().is_some_and(|f| alignment_options(&f.tool)) {
+                format!("Invalid argument '{token}'.")
             } else {
                 format!("Expected NAME=value, got {token:?}")
             }
@@ -627,6 +633,16 @@ fn legacy_arguments<'a>(
                 return Err(format!("Option '{name}' cannot be specified more than once.").into());
             }
         }
+        if matches!(field.tool.as_str(), "SortSam" | "CleanSam")
+            && raw == "null"
+            && matches!(field.long.as_str(), "INPUT" | "OUTPUT" | "SORT_ORDER")
+        {
+            return Err(format!(
+                "non-null value must be provided for '{}'.",
+                name.to_ascii_uppercase()
+            )
+            .into());
+        }
         if field.tool == TILE_SAMPLE
             && raw == "null"
             && matches!(field.long.as_str(), "INPUT" | "OUTPUT" | "FRACTION")
@@ -656,12 +672,68 @@ fn legacy_arguments<'a>(
     }
     Ok(result)
 }
+
+// Java Character.isWhitespace excludes non-breaking spaces and includes U+001C..1F.
+fn argument_whitespace(c: char) -> bool {
+    matches!(c, '\u{0009}'..='\u{000d}' | '\u{001c}'..='\u{0020}' | '\u{1680}'
+        | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200a}' | '\u{2028}' | '\u{2029}'
+        | '\u{205f}' | '\u{3000}')
+}
+
+// Barclay propagates modern values through OptionSet.asMap(). The first
+// invalid scalar depends on the option-map bucket, not the argv position.
+// jopt-simple derives each spec key from the sorted names and the optional
+// argument bit. No object identity or process-specific hash is involved.
+fn alignment_option_order(fields: &[&ArgDef], field: &ArgDef) -> (usize, usize, usize) {
+    fn bucket(hash: u32, count: usize) -> usize {
+        let slots = (4 * count).div_ceil(3).max(16).next_power_of_two();
+        (hash ^ (hash >> 16)) as usize & (slots - 1)
+    }
+    let mut names: Vec<_> = field
+        .aliases
+        .iter()
+        .chain(std::iter::once(&field.long))
+        .map(String::as_str)
+        .collect();
+    names.sort_unstable_by_key(|s| (s.len() != 1, *s));
+    // The recognized-name map also contains the non-option argument spec.
+    let n = 1 + fields.iter().map(|f| 1 + f.aliases.len()).sum::<usize>();
+    let mut earliest = usize::MAX;
+    let mut hash = 1_u32;
+    for name in names {
+        let h = name
+            .encode_utf16()
+            .fold(0_u32, |v, c| v.wrapping_mul(31).wrapping_add(u32::from(c)));
+        earliest = earliest.min(bucket(h, n));
+        hash = hash.wrapping_mul(31).wrapping_add(h);
+    }
+    (
+        bucket(hash ^ u32::from(field.flag), fields.len()),
+        earliest,
+        fields
+            .iter()
+            .position(|f| f.long == field.long)
+            .unwrap_or(usize::MAX),
+    )
+}
+
+fn repeated_option(field: &ArgDef) -> String {
+    let key = &field.long;
+    let label = field
+        .aliases
+        .first()
+        .map_or_else(|| key.clone(), |alias| format!("{alias}/{key}"));
+    format!("Illegal argument value: Argument '{label}' cannot be specified more than once.")
+}
+
 fn modern_arguments<'a>(
     tool: &str,
     fields: &[&'a ArgDef],
     args: &[String],
     host: Host,
+    positional_error: &mut Option<String>,
 ) -> NativeResult<Vec<Argument<'a>>> {
+    let ordered_options = host == Host::Picard && (tool == BCL_SAM || alignment_options(tool));
     let mut tokens = args.to_vec();
     let sam_files = fields.iter().copied().find(|f| f.long == "SAM_FILES");
     let mut loaded = HashSet::new();
@@ -671,11 +743,11 @@ fn modern_arguments<'a>(
         let mut implicit = HashSet::new();
         let mut rest = tokens.iter().peekable();
         while let Some(token) = rest.next() {
-            if token == "-" && sam_files.is_some() {
+            if token == "-" && (sam_files.is_some() || ordered_options) {
                 positional.push(token);
                 continue;
             }
-            if token == "--" && sam_files.is_some() {
+            if token == "--" && (sam_files.is_some() || ordered_options) {
                 positional.extend(rest);
                 break;
             }
@@ -691,6 +763,7 @@ fn modern_arguments<'a>(
             let display = if sam_files.is_some()
                 || host == Host::Gatk
                 || ((vcf_order_command(tool)
+                    || alignment_options(tool)
                     || matches!(
                         tool,
                         BCL_FASTQ | BCL_SAM | "CollectInsertSizeMetrics" | "CollectMultipleMetrics"
@@ -703,6 +776,13 @@ fn modern_arguments<'a>(
             };
             let field = lookup(fields, name, false)
                 .ok_or_else(|| format!("{display} is not a recognized option"))?;
+            if alignment_options(tool)
+                && host == Host::Picard
+                && field.flag
+                && rest.peek().is_some_and(|v| v.is_empty())
+            {
+                return Err(format!("joptsimple.OptionArgumentConversionException: Cannot parse argument '' of option {name}").into());
+            }
             // A required value may itself look like an option, including --help.
             let raw = if field.flag
                 && !rest.peek().is_some_and(|v| {
@@ -711,6 +791,7 @@ fn modern_arguments<'a>(
                 // An implicit Boolean switch contributes no argument value to
                 // Barclay. Repeated bare switches therefore still mean true.
                 if (sam_files.is_some()
+                    || ordered_options
                     || field.tool == TILE_SAMPLE
                     || to_fastq(&field.tool)
                     || mate_command(&field.tool))
@@ -723,15 +804,18 @@ fn modern_arguments<'a>(
             } else {
                 rest.next()
                     .ok_or_else(|| {
-                        if host == Host::Gatk {
-                            let label = field
+                        if host == Host::Gatk || ordered_options {
+                            let mut names = field
                                 .aliases
                                 .iter()
                                 .chain(std::iter::once(&field.long))
                                 .map(String::as_str)
-                                .collect::<Vec<_>>()
-                                .join("/");
-                            format!("Option {label} requires an argument")
+                                .collect::<Vec<_>>();
+                            if ordered_options {
+                                // jopt-simple lists one-character options first.
+                                names.sort_unstable_by_key(|name| (name.len() != 1, *name));
+                            }
+                            format!("Option {} requires an argument", names.join("/"))
                         } else if sam_files.is_some() {
                             format!("Option {name} requires an argument")
                         } else {
@@ -774,6 +858,24 @@ fn modern_arguments<'a>(
             if !loaded.insert(item.raw.clone()) {
                 continue;
             }
+            if ordered_options {
+                // Match Barclay loadArgumentsFile. A bare CR ends a comment,
+                // and trimming only tests for an empty line. Splitting uses
+                // Character.isWhitespace on the original text.
+                let data = fs::read(&item.raw)
+                    .map_err(|_| format!("I/O error loading arguments file:{}", item.raw))?;
+                let text = String::from_utf8_lossy(&data);
+                prefix.extend(
+                    text.split(['\r', '\n'])
+                        .filter(|line| {
+                            !line.starts_with('#') && !line.trim_matches(|c| c <= ' ').is_empty()
+                        })
+                        .flat_map(|line| line.split(argument_whitespace))
+                        .filter(|word| !word.is_empty())
+                        .map(str::to_owned),
+                );
+                continue;
+            }
             let file = fs::read_to_string(&item.raw).map_err(|e| match host {
                 Host::Picard => format!("I/O error loading arguments file:{}: {e}", item.raw),
                 Host::Gatk => format!("I/O error loading arguments file:{}", item.raw),
@@ -783,7 +885,8 @@ fn modern_arguments<'a>(
             }
         }
         if prefix.is_empty() {
-            if sam_files.is_some()
+            if ordered_options
+                || sam_files.is_some()
                 || fields.first().is_some_and(|d| {
                     d.tool == TILE_SAMPLE || to_fastq(&d.tool) || mate_command(&d.tool)
                 })
@@ -806,6 +909,17 @@ fn modern_arguments<'a>(
                     raw: raw.clone(),
                     from_file: false,
                 }));
+            } else if ordered_options && !positional.is_empty() {
+                // Named arguments are converted first. Preserve the original
+                // StringJoiner delimiters, including the leading comma.
+                let text = positional
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("{");
+                *positional_error = Some(format!(
+                    "Illegal argument value: Positional arguments were provided ',{text}}}' but no positional argument is defined for this tool."
+                ));
             } else if !positional.is_empty() {
                 if host == Host::Gatk
                     || fields.first().is_some_and(|d| {
@@ -980,18 +1094,35 @@ impl Options {
             }
         }
         let mut unexpanded = Vec::new();
+        let mut positional_error = None;
+        let mut duplicate = None;
         let arguments = if legacy {
             legacy_arguments(&fields, args, &mut parsed.options_files)?
         } else {
-            let mut values = modern_arguments(tool, &fields, args, host)?;
-            if tool == BCL_SAM {
-                // Barclay converts modern arguments in declaration order.
-                // Preserve occurrence order for repeated fields such as LANE.
-                values.sort_by_cached_key(|v| fields.iter().position(|f| f.long == v.field.long));
+            let mut values = modern_arguments(tool, &fields, args, host, &mut positional_error)?;
+            if tool == BCL_SAM || (host == Host::Picard && alignment_options(tool)) {
+                // Stable grouping preserves occurrence order for collections.
+                if alignment_options(tool) {
+                    values.sort_by_cached_key(|v| alignment_option_order(&fields, v.field));
+                } else {
+                    values
+                        .sort_by_cached_key(|v| fields.iter().position(|f| f.long == v.field.long));
+                }
                 // If any occurrence loads a list, Barclay prints every original
                 // value for that option, including nulls and mixed literals.
                 for group in values.chunk_by(|a, b| a.field.long == b.field.long) {
-                    if group.iter().any(|arg| expands_list(arg.field, &arg.raw)) {
+                    // Barclay checks the number of explicit scalar values
+                    // before converting the first one, in declaration order.
+                    let field = group[0].field;
+                    if host == Host::Picard
+                        && group.len() > 1
+                        && !field.collection
+                        && duplicate.is_none()
+                    {
+                        duplicate = Some(&field.long);
+                    }
+                    if tool == BCL_SAM && group.iter().any(|arg| expands_list(arg.field, &arg.raw))
+                    {
                         let raw = group.iter().map(|arg| arg.raw.clone()).collect();
                         unexpanded.push((group[0].field.long.clone(), raw));
                     }
@@ -1007,6 +1138,9 @@ impl Options {
         } in arguments
         {
             let key = &field.long;
+            if duplicate == Some(key) {
+                return Err(repeated_option(field).into());
+            }
             if tool == "CheckIlluminaDirectory" {
                 let label = if legacy {
                     args.iter()
@@ -1358,6 +1492,7 @@ impl Options {
             if !field.collection {
                 if explicit.contains(key) {
                     if (host == Host::Gatk && !legacy)
+                        || alignment_options(tool)
                         || vcf_order_command(tool)
                         || matches!(tool, "CollectInsertSizeMetrics" | "CollectMultipleMetrics")
                         || matches!(
@@ -1380,6 +1515,25 @@ impl Options {
                         || mate_command(tool)
                     {
                         if legacy {
+                            if alignment_options(tool) {
+                                let label = args
+                                    .iter()
+                                    .filter_map(|a| a.split_once('='))
+                                    .filter(|(name, _)| {
+                                        key.eq_ignore_ascii_case(name)
+                                            || field
+                                                .aliases
+                                                .iter()
+                                                .any(|a| a.eq_ignore_ascii_case(name))
+                                    })
+                                    .nth(1)
+                                    .map_or(key.as_str(), |(name, _)| name)
+                                    .to_ascii_uppercase();
+                                return Err(format!(
+                                    "Option '{label}' cannot be specified more than once."
+                                )
+                                .into());
+                            }
                             let key = if tool == SAM_ERROR || vcf_order_command(tool) {
                                 args.iter()
                                     .filter_map(|s| s.split_once('='))
@@ -1400,11 +1554,7 @@ impl Options {
                             )
                             .into());
                         }
-                        let label = field
-                            .aliases
-                            .first()
-                            .map_or_else(|| key.clone(), |alias| format!("{alias}/{key}"));
-                        return Err(format!("Illegal argument value: Argument '{label}' cannot be specified more than once.").into());
+                        return Err(repeated_option(field).into());
                     }
                     return Err(format!("{key} may only be specified once").into());
                 }
@@ -1466,6 +1616,36 @@ impl Options {
                         check_mate_value(field, &raw, false).map_err(|e| format!("{e} "))?;
                     }
                     _ => {}
+                }
+            }
+            if host == Host::Picard && alignment_options(tool) {
+                // These fields are boxed in CommandLineProgram. Java applies their
+                // defaults or unboxes them only after preparing the temp directory.
+                if raw == "null" {
+                    if matches!(
+                        key.as_str(),
+                        "MAX_RECORDS_IN_RAM"
+                            | "CREATE_INDEX"
+                            | "QUIET"
+                            | "USE_JDK_DEFLATER"
+                            | "USE_JDK_INFLATER"
+                            | "VALIDATION_STRINGENCY"
+                            | "VERBOSITY"
+                    ) || (matches!(tool, "SortSam" | "CleanSam")
+                        && matches!(key.as_str(), "INPUT" | "OUTPUT" | "SORT_ORDER"))
+                    {
+                        parsed
+                            .supplied
+                            .insert(key.clone(), if legacy { vec![raw] } else { Vec::new() });
+                        continue;
+                    }
+                    if matches!(key.as_str(), "CREATE_MD5_FILE" | "COMPRESSION_LEVEL") {
+                        return Err(mate_null_error(field, legacy).into());
+                    }
+                } else if matches!(tool, "SortSam" | "CleanSam")
+                    && matches!(key.as_str(), "VALIDATION_STRINGENCY" | "VERBOSITY")
+                {
+                    check_mate_value(field, &raw, legacy)?;
                 }
             }
             let raw = if tool == MARK_DUPLICATES
@@ -1855,6 +2035,7 @@ impl Options {
                 raw
             } else if field.java_type == "java.lang.Integer"
                 && (sam_sort_fix_or_merge(tool)
+                    || (matches!(tool, MARK_DUPLICATES | "CleanSam") && host == Host::Picard)
                     || vcf_order_command(tool)
                     || (tool == "CollectInsertSizeMetrics"
                         && matches!(key.as_str(), "HISTOGRAM_WIDTH" | "MIN_HISTOGRAM_WIDTH"))
@@ -1867,6 +2048,12 @@ impl Options {
                                     | BCL_SAM
                                     | "CollectMultipleMetrics"
                                     | "ValidateSamFile"
+                                    | "AddOrReplaceReadGroups"
+                                    | "CompareSAMs"
+                                    | "FilterVcf"
+                                    | "FixVcfHeader"
+                                    | "ReorderSam"
+                                    | "SamFormatConverter"
                                     | MARK_DUPLICATES
                             ))))
             {
@@ -1908,6 +2095,9 @@ impl Options {
                 parsed.push_value(tool, field, &raw)?;
             }
             parsed.supplied.entry(key.clone()).or_default().push(raw);
+        }
+        if let Some(error) = positional_error {
+            return Err(error.into());
         }
         parsed.supplied.extend(unexpanded);
         if tool == SAM_ERROR && parsed.supplied.contains_key("ERROR_METRICS") {
@@ -2067,6 +2257,13 @@ impl Options {
             for key in required {
                 if parsed.opt(key).is_none() {
                     if parsed.supplied.contains_key(key) {
+                        if tool == MARK_DUPLICATES
+                            && host == Host::Picard
+                            && !legacy
+                            && matches!(key, "OUTPUT" | "METRICS_FILE")
+                        {
+                            continue;
+                        }
                         if tool == ELC && key == "OUTPUT" {
                             // Modern parsing accepts null. MetricsFile.write fails later.
                             continue;
@@ -3755,8 +3952,13 @@ impl CliProgram<'_> {
             });
         }
         // Missing required arguments stop parsing before TMP_DIR is prepared.
-        if standalone_metrics(tool) {
-            for key in ["INPUT", "OUTPUT"] {
+        if standalone_metrics(tool) || matches!(tool, "SortSam" | "CleanSam") {
+            let required = if tool == "SortSam" {
+                &["INPUT", "OUTPUT", "SORT_ORDER"][..]
+            } else {
+                &["INPUT", "OUTPUT"][..]
+            };
+            for &key in required {
                 if !opts.supplied.contains_key(key) {
                     return Err(if opts.legacy {
                         format!("Option '{key}' is required.")
@@ -3816,7 +4018,8 @@ impl CliProgram<'_> {
         if tool != HISEQ_COMMAND && args.iter().any(|arg| arg.contains('\n')) {
             return Err("Supplied String contains illegal character '\n'.".into());
         }
-        if mate_command(tool) || tool == TILE_SAMPLE || to_fastq(tool) {
+        if (mate_command(tool) && tool != MARK_DUPLICATES) || tool == TILE_SAMPLE || to_fastq(tool)
+        {
             if opts.supplied.contains_key("VERBOSITY") && opts.opt("VERBOSITY").is_none() {
                 return Err(r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.util.Log$LogLevel.ordinal()" because "htsjdk.samtools.util.Log.globalLogLevel" is null"#.into());
             }
@@ -3965,12 +4168,42 @@ impl NativeProgram for CliProgram<'_> {
                 }
             };
         }
-        run_tool(
+        let options = self.options.take().ok_or("Missing parsed arguments")?;
+        let empty_input = alignment_options(self.tool) && options.opt("INPUT") == Some("");
+        let empty_output = alignment_options(self.tool) && options.opt("OUTPUT") == Some("");
+        let result = run_tool(
             self.tool,
             self.schema.take().ok_or("Missing argument schema")?,
-            self.options.take().ok_or("Missing parsed arguments")?,
+            options,
             state,
-        )
+        );
+        if (empty_input || empty_output)
+            && let Err(ref cause) = result
+        {
+            // Java's empty Path denotes the current directory. Preserve earlier
+            // validation errors and translate only the failed local path access.
+            let context =
+                if empty_input && cause.to_string().contains("Cannot read non-existent file:") {
+                    "htsjdk.samtools.SAMException: Cannot read file because it is a directory: "
+                } else if empty_output
+                    && cause
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    "htsjdk.samtools.util.RuntimeIOException: Error opening file: "
+                } else {
+                    return result;
+                };
+            if let Ok(path) =
+                rupicard_core::picard::nio::picard_hts_path::PicardHtsPath::from_local_file(Some(
+                    std::path::Path::new(""),
+                ))
+            {
+                let url = path.as_hts().to_string();
+                return Err(format!("{context}{}", url.replacen("file:", "file://", 1)).into());
+            }
+        }
+        result
     }
 }
 
@@ -4132,6 +4365,39 @@ fn run_tool(
     .then(|| {
         rupicard_core::picard::util::r_executor::ScriptDirectory::for_command(opts.all("TMP_DIR"))
     });
+    let null_log_level = alignment_options(tool)
+        && opts.supplied.contains_key("VERBOSITY")
+        && opts.opt("VERBOSITY").is_none();
+    let log_error = r#"java.lang.NullPointerException: Cannot invoke "htsjdk.samtools.util.Log$LogLevel.ordinal()" because "htsjdk.samtools.util.Log.globalLogLevel" is null"#;
+    if alignment_options(tool) {
+        let is_null = |key: &str| opts.supplied.contains_key(key) && opts.opt(key).is_none();
+        for key in [
+            "CREATE_INDEX",
+            "USE_JDK_DEFLATER",
+            "USE_JDK_INFLATER",
+            "QUIET",
+        ] {
+            if is_null(key) {
+                return Err(format!(r#"java.lang.NullPointerException: Cannot invoke "java.lang.Boolean.booleanValue()" because "this.{key}" is null"#).into());
+            }
+        }
+        if is_null("VALIDATION_STRINGENCY") {
+            return Err(
+                "java.lang.IllegalArgumentException: null validationStringency not allowed".into(),
+            );
+        }
+        if (matches!(tool, "SortSam" | "CleanSam") && is_null("INPUT"))
+            || is_null("OUTPUT")
+            || is_null("METRICS_FILE")
+        {
+            return Err(
+                "java.lang.IllegalArgumentException: Cannot check readability of null file.".into(),
+            );
+        }
+        if is_null("SORT_ORDER") {
+            return Err(r#"java.lang.NullPointerException: Cannot invoke "picard.sam.SortSam$SortOrder.getSortOrder()" because "this.SORT_ORDER" is null"#.into());
+        }
+    }
     // CommandLineProgram unboxes CREATE_INDEX after TMP_DIR setup but
     // before either command begins reading its inputs.
     if vcf_order_command(tool)
@@ -4379,6 +4645,10 @@ fn run_tool(
                 )?;
                 job.tmp_dirs = opts.all("TMP_DIR").iter().map(Into::into).collect();
                 job.max_memory = 1 << 30;
+                if null_log_level {
+                    job.checkFilesBeforeLogging()?;
+                    return Err(log_error.into());
+                }
                 return job.doWork();
             }
             let mut simple = SimpleMarkDuplicatesWithMateCigar {
@@ -6746,9 +7016,15 @@ fn run_tool(
                         .collect();
                     AddOrReplaceReadGroups::doWork(input, output, &tags, &io)?;
                 }
+                "CleanSam" if null_log_level => CleanSam::doWorkWithNullLog(input, output, &io)?,
                 "CleanSam" => CleanSam::doWork(input, output, &io)?,
                 "SortSam" => {
-                    SortSam::doWork(input, output, SortOrder::new(opts.req("SORT_ORDER")?)?, &io)?
+                    let order = SortOrder::new(opts.req("SORT_ORDER")?)?;
+                    if null_log_level {
+                        SortSam::beforeNullLog(input, output, order, &io)?;
+                        return Err(log_error.into());
+                    }
+                    SortSam::doWork(input, output, order, &io)?
                 }
                 _ => SamFormatConverter::doWork(input, output, &io)?,
             }

@@ -107,16 +107,21 @@ impl PicardIOUtils {
         IOUtil::recursiveDelete(path).map_err(|error| {
             let detail = error.getMessage();
             let cause = error.getCause().map(|_| {
-                if let Some(missing) = detail.strip_prefix("java.nio.file.NoSuchFileException: ") {
-                    message("java.nio.file.NoSuchFileException", missing)
-                } else {
-                    message(
-                        "java.io.IOException",
-                        detail
-                            .strip_prefix("java.io.IOException: ")
-                            .unwrap_or(detail),
-                    )
+                for class in [
+                    "java.nio.file.NoSuchFileException",
+                    "java.nio.file.AccessDeniedException",
+                    "java.nio.file.DirectoryNotEmptyException",
+                    "java.nio.file.FileSystemException",
+                    "java.io.IOException",
+                ] {
+                    if let Some(text) = detail
+                        .strip_prefix(class)
+                        .and_then(|s| s.strip_prefix(": "))
+                    {
+                        return message(class, text);
+                    }
                 }
+                message("java.io.IOException", detail)
             });
             ThrowableRef::with_cause(error.className(), Some(Arc::new(JStr::from(detail))), cause)
         })

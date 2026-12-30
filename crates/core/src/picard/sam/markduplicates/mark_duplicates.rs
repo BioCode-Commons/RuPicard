@@ -1429,10 +1429,21 @@ impl MarkDuplicates {
             )
         })
     }
-    fn execute(&mut self) -> NativeResult<i32> {
+    // MarkDuplicates.doWork checks the three paths before reportMemoryStats
+    // reaches the first log statement. Never open or truncate an output here.
+    #[doc(hidden)]
+    pub fn checkFilesBeforeLogging(&self) -> NativeResult<()> {
+        self.check_files()
+            .map_err(|e| crate::helpers::hts_records::alignment_error(e, None))
+    }
+    fn check_files(&self) -> NativeResult<()> {
         IOUtil::assertInputsAreValid(&self.shared.inputs)?;
         IOUtil::assertFileIsWritable(&self.output)?;
         IOUtil::assertFileIsWritable(&self.metrics)?;
+        Ok(())
+    }
+    fn execute(&mut self) -> NativeResult<i32> {
+        self.check_files()?;
         let barcodes = self.barcode_tag.is_some()
             || self.read_one_barcode_tag.is_some()
             || self.read_two_barcode_tag.is_some();

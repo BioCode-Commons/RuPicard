@@ -55,11 +55,74 @@ impl SortSam {
         Self::sort(input, output, order, io)
             .map_err(|e| hts::alignment_error(e, io.md5.then_some(output)))
     }
+    // A null level fails at the first Log call. The BAM writer logs as it
+    // opens the block stream. For SAM, SortSam logs after reading all records.
+    #[doc(hidden)]
+    pub fn beforeNullLog(
+        input: &str,
+        output: &str,
+        order: SortOrder,
+        io: &AlignmentIo,
+    ) -> NativeResult<()> {
+        Self::before_null_log(input, output, order, io).map_err(|e| hts::alignment_error(e, None))
+    }
+    fn before_null_log(
+        input: &str,
+        output: &str,
+        order: SortOrder,
+        io: &AlignmentIo,
+    ) -> NativeResult<()> {
+        use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+        use std::io::Write;
+        IOUtil::assertFileIsReadable(input)?;
+        IOUtil::assertFileIsWritable(output)?;
+        let mut reader = io.reader(input)?;
+        let mut header = reader
+            .getFileHeader()
+            .ok_or("Missing SAM header")?
+            .tryClone()?;
+        header.setSortOrder(order.getSortOrder());
+        let text = output.ends_with(".sam");
+        if !text && !output.ends_with(".bam") {
+            return Ok(());
+        }
+        // Preserve existing files, including aliases and dangling links. Even
+        // if the destination appears after the check, create_new cannot replace it.
+        if std::fs::symlink_metadata(output)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            io.check_writer_aliases(input, output)?;
+            match std::fs::File::create_new(output) {
+                Ok(mut file) if text => file.write_all(header.getSAMString().as_bytes())?,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if text {
+            use ruhtsjdk::htsjdk::samtools::SAMFileWriterImpl;
+            let limit = io
+                .max_records
+                .unwrap_or_else(SAMFileWriterImpl::getDefaultMaxRecordsInRam);
+            if limit <= 0 {
+                return Err(
+                    "java.lang.IllegalArgumentException: maxRecordsInRam must be > 0".into(),
+                );
+            }
+            // The first spill initializes SnappyLoader, which logs before it
+            // writes a run. Do not read beyond that failure or finish the sort.
+            for record in reader.iterator()?.take(limit as usize + 1) {
+                record?;
+            }
+        }
+        Ok(())
+    }
     fn sort(input: &str, output: &str, order: SortOrder, io: &AlignmentIo) -> NativeResult<()> {
-        // Picard checks the input and output before opening the reference.
-        // The writer opens the index after the BAM and creates the MD5 at
-        // close. Keep alias guards, but let those operations fail in order.
-        crate::picard::cmdline::command_line_program::check_files(&[input], Some(output))?;
+        // Picard validates these paths and reads the header before writer setup.
+        // The writer guard below protects the input, reference and sidecars.
+        use ruhtsjdk::htsjdk::samtools::util::IOUtil;
+        IOUtil::assertFileIsReadable(input)?;
+        IOUtil::assertFileIsWritable(output)?;
         let mut reader = io.reader(input)?;
         io.check_writer_aliases(input, output)?;
         let cpus = if input.ends_with(".bam")

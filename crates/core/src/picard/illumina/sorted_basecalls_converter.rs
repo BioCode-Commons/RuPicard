@@ -416,7 +416,7 @@ impl<O: Clone + 'static> TileProcessor<O> {
             })
             .collect();
         let refs: Vec<_> = keys.iter().map(Option::as_ref).collect();
-        let order = crate::picard::util::graph_utils::map_order_with_capacity(&refs, keys.len());
+        let order = crate::picard::util::graph_utils::full_load_map_order(&refs);
         let mut entries: Vec<_> = self
             .barcodeToRecordCollection
             .into_iter()
