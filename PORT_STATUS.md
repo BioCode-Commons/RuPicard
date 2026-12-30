@@ -10,7 +10,7 @@ after testing how changes to shared default values affect later callers.
 Individual results do not cover every combination of commands.
 
 All 121 commands have an entry point. Some have known limitations.
-RuHTSJDK is pinned to `d9abc269bdf15b56344f84e72a1a748fb6935f94`.
+RuHTSJDK is pinned to `971403ea06b04e8db40db99204618913ae2a69ab`.
 The RunInfo.xml reader uses roxmltree 0.21.3.
 
 ## Differences of the command line that remain

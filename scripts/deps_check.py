@@ -672,7 +672,7 @@ def target_errors(p, member_dir, real_root, scripts_allow, layout_rows, seen_scr
 
 # RuHTSJDK and everything below it. This is a closed graph, not another registry
 # allowlist. Keep all identities here, including the build-only dependencies.
-RU_REV = "d9abc269bdf15b56344f84e72a1a748fb6935f94"
+RU_REV = "971403ea06b04e8db40db99204618913ae2a69ab"
 RU_GIT = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=" + RU_REV
 RU_SOURCE = RU_GIT + "#" + RU_REV
 # The packages of that repository, with the members that declare them. java-behavior is a leaf

@@ -781,7 +781,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "java-behavior"
 version = "0.1.0"
-source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=d9abc269bdf15b56344f84e72a1a748fb6935f94#d9abc269bdf15b56344f84e72a1a748fb6935f94"
+source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=971403ea06b04e8db40db99204618913ae2a69ab#971403ea06b04e8db40db99204618913ae2a69ab"
 
 [[package]]
 name = "js-sys"
@@ -1179,7 +1179,7 @@ dependencies = [
 [[package]]
 name = "ruhtsjdk"
 version = "0.1.0"
-source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=d9abc269bdf15b56344f84e72a1a748fb6935f94#d9abc269bdf15b56344f84e72a1a748fb6935f94"
+source = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=971403ea06b04e8db40db99204618913ae2a69ab#971403ea06b04e8db40db99204618913ae2a69ab"
 dependencies = [
  "base64 0.22.1",
  "boa_engine",
