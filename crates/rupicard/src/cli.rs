@@ -6694,17 +6694,24 @@ fn run_tool(
             }
             let output = opts.req("OUTPUT")?;
             match tool {
-                "ReorderSam" => ReorderSam {
-                    allow_incomplete_dict_concordance: opts
-                        .flag("ALLOW_INCOMPLETE_DICT_CONCORDANCE", false),
-                    allow_contig_length_discordance: opts
-                        .flag("ALLOW_CONTIG_LENGTH_DISCORDANCE", false),
-                    log_dictionaries: matches!(
-                        opts.opt("VERBOSITY").unwrap_or("INFO"),
-                        "DEBUG" | "INFO"
-                    ),
+                "ReorderSam" => {
+                    return ReorderSam {
+                        allow_incomplete_dict_concordance: opts
+                            .flag("ALLOW_INCOMPLETE_DICT_CONCORDANCE", false),
+                        allow_contig_length_discordance: opts
+                            .flag("ALLOW_CONTIG_LENGTH_DISCORDANCE", false),
+                        log_dictionaries: matches!(
+                            opts.opt("VERBOSITY").unwrap_or("INFO"),
+                            "DEBUG" | "INFO"
+                        ),
+                    }
+                    .doWorkWithStatus(
+                        input,
+                        opts.req("SEQUENCE_DICTIONARY")?,
+                        output,
+                        &io,
+                    );
                 }
-                .doWork(input, opts.req("SEQUENCE_DICTIONARY")?, output, &io)?,
                 "GatherBamFiles" => GatherBamFiles::doWork(&opts.values["INPUT"], output, &io)?,
                 "ReplaceSamHeader" => {
                     ReplaceSamHeader::doWork(input, opts.req("HEADER")?, output, &io)?

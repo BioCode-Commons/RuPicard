@@ -709,7 +709,47 @@ not introduced by this increment. Dynamic-library inspection alone would not
 have revealed them.
 
 These are bounded regression results, not complete Picard or RuGATK functional
-acceptance. In particular, the separately reproduced ReorderSam dictionary
-rejection status difference remains tracked in
-[issue #4](https://github.com/BioCode-Commons/RuPicard/issues/4); it is not fixed
-by this publication commit.
+acceptance. At that publication, the separately reproduced ReorderSam dictionary
+rejection status difference was still open in
+[issue #4](https://github.com/BioCode-Commons/RuPicard/issues/4). The follow-up
+correction and its separate validation are recorded below.
+
+
+## ReorderSam dictionary rejection status
+
+The follow-up correction for [issue #4](https://github.com/BioCode-Commons/RuPicard/issues/4)
+restores Picard's handled nonzero return for an absent extracted dictionary,
+missing target contig or disallowed contig-length mismatch. The GATK adapter
+therefore returns exit 4 for these cases, while unrelated reader/parser/file
+exceptions retain exit 3. The existing public `doWork -> NativeResult<()>`
+contract and diagnostic errors remain available; the native CLI uses the new
+`doWorkWithStatus` method. A private typed rejection distinguishes these cases
+without global message matching or a Java dependency.
+
+The final formatted source preserves RuHTSJDK
+`0df08cb63c6b368ec5c4db59843126cc2a33f71b`. Its focused library/API regression,
+all 26 CLI library tests, changed-file formatting, generated layout and locked
+offline release binary build passed. Fresh current-pin runtime validation used
+ten synthetic cases across four actual product entry points: original GATK,
+original Picard, native `run_gatk`, and the standalone `rupicard` executable.
+All 40 invocations met their expected outcomes; the four positive cases had
+complete canonical output and independent record checks. Both native entry
+points had clear Java/JAR/JVM trace checks, and source hashes stayed unchanged.
+The tested standalone executable SHA-256 is
+`350447f7243bd70d2af7b79594cdfa8baf4bb5247b624fbd3e776a5dbc69c5a2`.
+
+The same compatible correction was also integrated into RuGATK candidate16,
+SHA-256 `7786031075bc36ee07ddd77c2630d55e1a7fb1d3bb63a657b2eca4b05b36812d`,
+which retains its separately pinned older dependency revision. A fresh
+ten-case batch on each of eight Sphere nodes passed 32 nonempty transformations
+and 48 expected rejections. All 32 positive BAM artifacts were byte-identical
+to the official outputs. Each successful transformation conserved 400 records,
+including the explicitly permitted missing-contig case that correctly unmapped
+them. The nodes used eight distinct, nonoverlapping 400-record slices from one
+cohort, with controlled dictionary derivatives; these are not eight independent
+cohorts. All 80 native traces were Java-free and all input hashes stayed unchanged.
+The original candidate15 exit-status failures remain separate evidence.
+
+These checks close the reported dictionary-rejection defect. They do not
+establish complete ReorderSam acceptance for every format, multi-contig
+sorting arrangement or failure mode, and do not complete the full RuGATK goal.
