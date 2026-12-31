@@ -21,6 +21,30 @@ impl SamFormatConverter {
         io.check_conversion(input, output)?;
         let mut reader = io.reader(input)?;
         let header = reader.getSharedFileHeader().ok_or("Missing SAM header")?;
+        // Each alignment is consumed once, in input order. Keep the
+        // ordinary writer for streams, existing paths and index requests.
+        if !create_index
+            && !io.index
+            && input.ends_with(".bam")
+            && output.ends_with(".bam")
+            && std::fs::metadata(input).is_ok_and(|m| m.is_file() && m.len() >= 8 * 1024 * 1024)
+            && std::fs::symlink_metadata(output)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+        {
+            reader.prepare_bam_inflate_ahead(1);
+            let writer = io.stream_output(input, output, header);
+            writer.write(hts::OnInputError::PipelineAbandon, |emit| {
+                // This iterator shares the read-only BAM scan used for
+                // coordinate sorting. It never reorders records itself.
+                for record in reader.coordinate_sort_iterator()? {
+                    emit(record?)?;
+                }
+                Ok(())
+            })?;
+            let _ = reader.close();
+            return Ok(());
+        }
         let mut writer = io.writer(header, true, output)?;
         if create_index
             && writer

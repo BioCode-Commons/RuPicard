@@ -1,7 +1,7 @@
 //! Port of `picard/vcf/FixVcfHeader.java` (owner: T05).
 // Copyright (c) 2016 Nils Homer. See licenses/picard-LICENSE.txt.
 
-use super::vcf_format_converter::{VariantOutput, copy_records, open_variant_reader};
+use super::vcf_format_converter::{CopyInput, VariantOutput, copy_records, open_variant_reader};
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files, local_path};
 use ruhtsjdk::htsjdk::{
     samtools::util::IOUtil,
@@ -11,7 +11,7 @@ use ruhtsjdk::htsjdk::{
             writer::{Options, VariantContextWriterBuilder},
         },
         vcf::{
-            VCFFilterHeaderLine, VCFFormatHeaderLine, VCFHeader, VCFHeaderLineCount,
+            VCFFileReader, VCFFilterHeaderLine, VCFFormatHeaderLine, VCFHeader, VCFHeaderLineCount,
             VCFHeaderLineType, VCFInfoHeaderLine, VCFMetadataLine, VCFReader,
             VCFStandardHeaderLines,
         },
@@ -49,8 +49,15 @@ impl FixVcfHeader {
         }
 
         // The original reader remains untouched until the output pass.
-        let mut reader = open_variant_reader(&input, false)?;
-        let existing = reader.getFileHeader();
+        let mut reader = if header.is_none()
+            && !VCFFileReader::isBCF(&input)
+            && (output.ends_with(".vcf") || output.ends_with(".vcf.gz"))
+        {
+            CopyInput::open_picard_copy(Path::new(&input), false)?
+        } else {
+            CopyInput::Parsed(open_variant_reader(&input, false)?)
+        };
+        let existing = reader.header();
         let out_header = if let Some(path) = &header {
             let mut replacement = open_variant_reader(path, false)?;
             let supplied = replacement.getFileHeader();
@@ -93,7 +100,16 @@ impl FixVcfHeader {
             .setReferenceDictionary(out_header.getSequenceDictionary()?);
         let mut writer = VariantOutput::build(&mut builder, output)?;
         writer.writeHeader(&out_header)?;
-        copy_records(&mut reader, &mut writer)?;
+        match &mut reader {
+            CopyInput::Parsed(input) => copy_records(input, &mut writer)?,
+            CopyInput::Text(input) => {
+                let mut iterator = input.iterator()?;
+                for record in iterator.by_ref() {
+                    writer.add_site_record(record?)?;
+                }
+                iterator.close();
+            }
+        }
         writer.close()?;
         reader.close()?;
         Ok(0)

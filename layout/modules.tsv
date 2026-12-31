@@ -178,3 +178,6 @@ macro	third_party/JDK/src/java/util/formatter.rs	fail	JavaFormatter
 # Native BaitDesigner implementation and focused CLI regression tests.
 module	inline	crates/core/src/picard/util/bait_designer.rs#native	T06
 module	inline	crates/rupicard/src/cli.rs#bait_designer_tests	T06
+
+# Native GATK command-line validation.
+module	inline	crates/rupicard/src/cli.rs#gatk_validation_tests	P0-LAYOUT

@@ -76,7 +76,14 @@ impl SinglePassCollector for CollectRnaSeqMetrics<'_> {
             .getSequenceDictionary()
             .getSequences()
             .iter()
-            .filter_map(|seq| seq.getSequenceName().map(JStr::from))
+            .flat_map(|seq| {
+                // The Java dictionary accepts AN aliases when filtering refFlat.
+                // Preserve the spelling so mixed-contig transcripts are rejected.
+                seq.getSequenceName()
+                    .into_iter()
+                    .chain(seq.getAlternativeSequenceNames())
+                    .map(JStr::from)
+            })
             .collect::<Vec<_>>();
         let genes =
             GeneAnnotationReader::loadRefFlat(Some(Path::new(self.REF_FLAT)), Some(&dictionary))?;

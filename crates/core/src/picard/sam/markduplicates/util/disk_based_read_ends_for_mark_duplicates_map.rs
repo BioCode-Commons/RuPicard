@@ -38,8 +38,9 @@ impl DiskBasedReadEndsForMarkDuplicatesMap {
                 force: c.force_serialization,
             },
         };
-        let pair_info_map =
+        let mut pair_info_map =
             CoordinateSortedPairInfoMap::new(max_open_files, settings).map_err(map_error)?;
+        pair_info_map.enable_marking_name_entries();
         Ok(Self {
             pair_info_map,
             initialized: false,

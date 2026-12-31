@@ -4,8 +4,8 @@
 //! for compression, as do eligible explicit USE_JDK_DEFLATER streams.
 
 use ruhtsjdk::htsjdk::samtools::util::{
-    BlockCompressedOutputStream, BlockCompressedStreamConstants as Bgzf, BlockGunzipper,
-    Md5CalculatingOutputStream, zip::InflaterFactory,
+    BlockCompressedOutputStream, BlockCompressedStreamConstants as Bgzf, BlockGunzipper, IOUtil,
+    Log, Md5CalculatingOutputStream, zip::InflaterFactory,
 };
 use ruhtsjdk::htsjdk::samtools::{
     BAMFileWriter, Defaults, FactorySamReader, SAMRecord, SAMWriterError, SamInputResource,
@@ -541,11 +541,6 @@ impl AlignmentIo {
         output: &str,
     ) -> Result<BAMFileWriter<'static>, Box<dyn std::error::Error + Send + Sync>> {
         let path = Path::new(output);
-        let file = File::create(path)?;
-        let index = self.index
-            && file.metadata()?.is_file()
-            && header.getSortOrder() == SortOrder::coordinate;
-        let blocks = Blocks::new(file, output, self.md5);
         // Match SAMFileWriterFactory's Path overload. The raw File overload
         // would parse spaces and literal percent signs as URI syntax.
         let uri = SamInputResource::ofPath(path)
@@ -553,6 +548,23 @@ impl AlignmentIo {
             .asUrl()
             .map(|url| url.replacen("file:", "file://", 1))
             .ok_or_else(|| io::Error::other("Could not resolve BAM output URI"))?;
+        // SAMFileWriterFactory checks MD5 before opening the output, and
+        // index eligibility after opening it. Streams have no sidecar files.
+        let md5 = self.md5 && IOUtil::isRegularPath(path);
+        if self.md5 && !md5 {
+            Log::getInstance("htsjdk.samtools.SAMFileWriterFactory").warn([format!(
+                "Cannot create MD5 file for BAM because output file is not a regular file: {uri}"
+            )]);
+        }
+        let file = File::create(path)?;
+        let regular_index = self.index && file.metadata()?.is_file();
+        if self.index && !regular_index {
+            Log::getInstance("htsjdk.samtools.SAMFileWriterFactory").warn([format!(
+                "Cannot create index for BAM because output file is not a regular file: {uri}"
+            )]);
+        }
+        let index = regular_index && header.getSortOrder() == SortOrder::coordinate;
+        let blocks = Blocks::new(file, output, md5);
         let mut w = BAMFileWriter::withFilename(
             PendingBam(Some(blocks)),
             Some(&uri),
@@ -846,7 +858,8 @@ impl MarkedOutput {
         {
             let _ = row.getCigar();
         }
-        if row.getVariableBinaryRepresentation().is_none() {
+        if row.getVariableBinaryRepresentation().is_none() && row.pending_bam_ascii_name().is_none()
+        {
             // Leave unexposed sequence and quality arrays packed. The BAM
             // writer checks their original encoding before reusing them.
             row.getReadName();

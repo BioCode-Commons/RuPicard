@@ -68,6 +68,8 @@ pub struct QualityScoreDistribution<'a> {
     pub INCLUDE_NO_CALLS: bool,
     qCounts: [[i64; 128]; 4],
     oqCounts: [i64; 128],
+    paired: Box<[[u16; 4]; 4096]>,
+    words: usize,
     plotSubtitle: String,
 }
 impl<'a> QualityScoreDistribution<'a> {
@@ -77,6 +79,8 @@ impl<'a> QualityScoreDistribution<'a> {
             INCLUDE_NO_CALLS: include_no_calls,
             qCounts: [[0; 128]; 4],
             oqCounts: [0; 128],
+            paired: Box::new([[0; 4]; 4096]),
+            words: 0,
             plotSubtitle: String::new(),
         }
     }
@@ -96,12 +100,42 @@ impl<'a> QualityScoreDistribution<'a> {
             *bin = bin.wrapping_add(1);
         }
     }
+    // A pair contributes once to each marginal, including equal scores.
+    // Fold into the Java long counters before testing their sign.
+    fn flush_pairs(&mut self) {
+        if self.words == 0 {
+            return;
+        }
+        let counts = &mut self.qCounts[0];
+        for (key, lanes) in self.paired.iter_mut().enumerate() {
+            let total = lanes.iter().map(|&n| i64::from(n)).sum::<i64>();
+            counts[key & 63] = counts[key & 63].wrapping_add(total);
+            counts[key >> 6] = counts[key >> 6].wrapping_add(total);
+            *lanes = [0; 4];
+        }
+        self.words = 0;
+    }
+
     fn quality_count(&self, index: usize) -> i64 {
         // Combine the Java long counts before the sign check and conversion
         // to floating point. Repeated calls must not consume pending counts.
-        self.qCounts
+        let mut total = self
+            .qCounts
             .iter()
-            .fold(0_i64, |sum, lane| sum.wrapping_add(lane[index]))
+            .fold(0_i64, |sum, lane| sum.wrapping_add(lane[index]));
+        // A read before finish (including after an invalid quality) must
+        // see both positions of every pending pair. Equal scores count twice.
+        if self.words != 0 && index < 64 {
+            for other in 0..64 {
+                for &value in self.paired[(other << 6) | index]
+                    .iter()
+                    .chain(&self.paired[(index << 6) | other])
+                {
+                    total = total.wrapping_add(i64::from(value));
+                }
+            }
+        }
+        total
     }
     // The sign of each Java byte is its top bit. Validate eight qualities
     // per word before their counter updates. If a sign bit is set, resume
@@ -110,8 +144,28 @@ impl<'a> QualityScoreDistribution<'a> {
     fn count_packed(&mut self, qualities: &[u8]) -> NativeResult<()> {
         const SIGN_BITS: u64 = 0x8080_8080_8080_8080;
         let (words, tail) = qualities.as_chunks::<8>();
+        // Each word increments at most one counter per lane. Reserving
+        // the full batch keeps the bound valid on errors and short tails.
+        const LIMIT: usize = u16::MAX as usize;
+        let batch = words.len() <= LIMIT;
+        if batch {
+            if words.len() > LIMIT - self.words {
+                self.flush_pairs();
+            }
+            self.words += words.len();
+        }
         for word in words {
-            if u64::from_ne_bytes(*word) & SIGN_BITS != 0 {
+            let x = u64::from_le_bytes(*word);
+            if batch && x & 0xc0c0_c0c0_c0c0_c0c0 == 0 {
+                // Four independent 12-bit keys for qualities in 0..64.
+                let keys = (x & 0x003f_003f_003f_003f) | ((x >> 2) & 0x0fc0_0fc0_0fc0_0fc0);
+                for lane in [0, 1, 2, 3] {
+                    let key = ((keys >> (lane * 16)) & 4095) as usize;
+                    self.paired[key][lane] += 1;
+                }
+                continue;
+            }
+            if x & SIGN_BITS != 0 {
                 for &q in word {
                     count(&mut self.qCounts[0], q)?;
                 }
@@ -216,7 +270,12 @@ impl SinglePassCollector for QualityScoreDistribution<'_> {
     }
     fn setup(&mut self, header: &SAMFileHeader, _samFile: &str) -> NativeResult<()> {
         IOUtil::assertFileIsWritable(self.options.output)?;
-        self.plotSubtitle = self.options.subtitle(header)?;
+        // Picard only replaces the subtitle for a single read group.
+        // Recheck chart writability on every setup, including reused collectors.
+        let subtitle = self.options.subtitle(header)?;
+        if header.getReadGroups().len() == 1 {
+            self.plotSubtitle = subtitle;
+        }
         Ok(())
     }
     fn acceptRead(
@@ -252,6 +311,7 @@ impl SinglePassCollector for QualityScoreDistribution<'_> {
         self.accumulate(bases, quals, oq.as_deref())
     }
     fn finish(&mut self) -> NativeResult<()> {
+        self.flush_pairs();
         let mut q = Histogram::withLabels("QUALITY", "COUNT_OF_Q");
         let mut oq = Histogram::withLabels("QUALITY", "COUNT_OF_OQ");
         for i in 0..128 {
@@ -274,7 +334,12 @@ impl SinglePassCollector for QualityScoreDistribution<'_> {
             metrics.addHistogram(oq);
         }
         metrics.writeFile(self.options.output)?;
-        if plot {
+        if self.options.chart.is_some() && !plot {
+            ruhtsjdk::htsjdk::samtools::util::Log::getInstance(
+                "picard.analysis.QualityScoreDistribution",
+            )
+            .warn(["No valid bases found in input file. No plot will be produced."]);
+        } else if plot {
             self.options.plot(
                 &self.plotSubtitle,
                 "qualityScoreDistribution.R",

@@ -519,6 +519,14 @@ impl Program {
             "COMPRESSION_LEVEL" => ("COMPRESSION_LEVEL", false, false),
             "CREATE_INDEX" => ("CREATE_INDEX", false, true),
             "CREATE_MD5_FILE" => ("CREATE_MD5_FILE", false, true),
+            "H" if key == "H"
+                && matches!(
+                    self,
+                    Self::CollectAlignmentSummaryMetrics | Self::CollectInsertSizeMetrics
+                ) =>
+            {
+                ("HISTOGRAM_FILE", false, false)
+            }
             "HELP" | "H" => ("HELP", false, true),
             "INPUT" | "I" => ("INPUT", false, false),
             "MAX_RECORDS_IN_RAM" => ("MAX_RECORDS_IN_RAM", false, false),
@@ -749,6 +757,11 @@ impl Child {
             let (key, val) = token
                 .split_once('=')
                 .map_or((token, None), |(k, v)| (k, Some(v)));
+            let key = if legacy && key.eq_ignore_ascii_case("H") {
+                "H"
+            } else {
+                key
+            };
             let Some((k, collection, boolean)) = self.kind.option(key) else {
                 if legacy {
                     return Err(failed().into());
@@ -770,28 +783,33 @@ impl Child {
             } else {
                 return Err(failed().into());
             };
-            let mut parsed = None;
-            if matches!(
-                selected,
-                Program::RnaSeqMetrics | Program::CollectInsertSizeMetrics
-            ) {
-                use rupicard_jdk::java::lang::{double, integer};
-                let bad = |message: String| {
-                    if legacy {
-                        failed()
-                    } else {
-                        JavaException {
-                            class: "org.broadinstitute.barclay.argparser.CommandLineException$BadArgumentValue",
-                            message: Some(message.into()),
-                        }
+            let bad = |message: String| {
+                if legacy {
+                    failed()
+                } else {
+                    JavaException {
+                        class: "org.broadinstitute.barclay.argparser.CommandLineException$BadArgumentValue",
+                        message: Some(message.into()),
                     }
-                };
-                if !seen.insert(k.clone()) && !collection {
-                    return Err(bad(format!(
-                        "Illegal argument value: Argument '{k}' cannot be specified more than once."
-                    ))
-                    .into());
                 }
+            };
+            if !seen.insert(k.clone()) && !collection {
+                if legacy {
+                    eprintln!("ERROR: Option '{k}' cannot be specified more than once.");
+                }
+                return Err(bad(format!(
+                    "Illegal argument value: Argument '{k}' cannot be specified more than once."
+                ))
+                .into());
+            }
+            let mut parsed = None;
+            if k == "METRIC_ACCUMULATION_LEVEL"
+                || matches!(
+                    selected,
+                    Program::RnaSeqMetrics | Program::CollectInsertSizeMetrics
+                )
+            {
+                use rupicard_jdk::java::lang::{double, integer};
                 if selected == Program::CollectInsertSizeMetrics
                     && k == "INCLUDE_DUPLICATES"
                     && !legacy
@@ -857,6 +875,9 @@ impl Child {
                         _ => None,
                     };
                     if let Some((kind, values)) = invalid {
+                        if legacy {
+                            eprintln!("ERROR: '{value}' is not a valid value for {kind}.");
+                        }
                         return Err(bad(format!("Argument {k} has a bad value: {value}. '{value}' is not a valid value for {kind}. Allowed values are Possible values: {{{values}}} ")).into());
                     }
                 }
@@ -1130,7 +1151,7 @@ impl CollectMultipleMetrics {
                 r#"Cannot invoke "java.util.Set.iterator()" because "this.programsToRun" is null"#,
             )
         })?;
-        let params = Parameters {
+        let mut params = Parameters {
             outbase: self.OUTPUT.clone(),
             outext: self.FILE_EXTENSION.clone().unwrap_or_default(),
             input: self.INPUT.clone(),
@@ -1153,9 +1174,9 @@ impl CollectMultipleMetrics {
             if self.METRIC_ACCUMULATION_LEVEL != [Level::ALL_READS]
                 && !program.supportsMetricAccumulationLevel()
             {
-                eprintln!(
+                ruhtsjdk::htsjdk::samtools::util::Log::getInstance("picard.analysis.CollectMultipleMetrics").warn([format!(
                     "The {program} program does not support a metric accumulation level, but METRIC_ACCUMULATION_LEVEL was overridden in the command line. {program} will be run against the entire input."
-                );
+                )]);
             }
             let mut child = program.makeInstanceWithUnpaired(&params, self.INCLUDE_UNPAIRED)?;
             if let Some(kind) = program.program()
@@ -1163,7 +1184,16 @@ impl CollectMultipleMetrics {
             {
                 let (_, args) = extra.remove(idx);
                 if let Instance::Builtin(job) = &mut child {
-                    job.parse(&args, &mut self.use_legacy_parser)?;
+                    let parsed = job.parse(&args, &mut self.use_legacy_parser);
+                    if job.kind.supportsMetricAccumulationLevel() {
+                        // Picard passes the same mutable set to level-aware children.
+                        // Even an error may follow an earlier successful LEVEL argument.
+                        self.METRIC_ACCUMULATION_LEVEL = job.levels()?;
+                        params
+                            .metricAccumulationLevel
+                            .clone_from(&self.METRIC_ACCUMULATION_LEVEL);
+                    }
+                    parsed?;
                 }
             }
             if let Instance::Custom(job) = &mut child {
@@ -1177,6 +1207,21 @@ impl CollectMultipleMetrics {
                 .map(|(p, x)| format!("{p}::[{}]", x.join(", ")))
                 .collect::<String>();
             return Err(command_error(format!("EXTRA_ARGUMENT values were provided, but corresponding PROGRAM wasn't requested:{suffix}")).into());
+        }
+        // Earlier collectors must also see levels chosen by later programs.
+        for instance in &mut instances {
+            if let Instance::Builtin(job) = instance
+                && job.kind.supportsMetricAccumulationLevel()
+            {
+                job.args.insert(
+                    "METRIC_ACCUMULATION_LEVEL".into(),
+                    params
+                        .metricAccumulationLevel
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                );
+            }
         }
         let mut jobs = Vec::with_capacity(instances.len());
         for child in &mut instances {

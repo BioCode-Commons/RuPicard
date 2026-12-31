@@ -39,6 +39,7 @@ impl<'a> SamHeaderAndIterator<'a> {
 // tables. Retain those owners until the iterator is closed or dropped.
 #[derive(Default)]
 pub struct InputReaders {
+    pub(crate) strict_mark_output: bool,
     readers: Vec<FactorySamReader<'static>>,
     merger: Option<SamFileHeaderMerger>,
 }
@@ -196,8 +197,8 @@ impl AbstractMarkDuplicatesCommandLineProgram {
             0
         };
         let serial = first
-            && cpus < 3
-            && self.stringency == ValidationStringency::SILENT
+            && ((cpus < 3 && self.stringency == ValidationStringency::SILENT)
+                || self.stringency == ValidationStringency::STRICT)
             && self.assume_sort_order.is_none()
             && !self.assume_sorted
             && self.inputs.len() == 1
@@ -249,6 +250,21 @@ impl AbstractMarkDuplicatesCommandLineProgram {
             .assume_sort_order
             .unwrap_or_else(|| first.getSortOrder());
         if headers.len() == 1 {
+            // Enable checked packed validation only for the private output
+            // pass. Overlap inflation with validation on four or more cores.
+            if owners.strict_mark_output
+                && !eagerlyDecode
+                && self.stringency == ValidationStringency::STRICT
+                && order == SortOrder::coordinate
+                && self.assume_sort_order.is_none()
+                && self.inputs[0].ends_with(".bam")
+                && let Ok(meta) = std::fs::metadata(&self.inputs[0])
+                && meta.is_file()
+            {
+                let ahead = meta.len() >= 1024 * 1024
+                    && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4);
+                owners.readers[0].prepare_ordered_bam_scan(usize::from(ahead));
+            }
             let iterator = owners.readers[0].iterator()?;
             if self.assume_sort_order.is_none() {
                 return Ok(SamHeaderAndIterator::new(first.clone(), iterator));

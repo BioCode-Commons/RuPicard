@@ -52,8 +52,8 @@ use crate::{
     },
 };
 use ruhtsjdk::htsjdk::samtools::{
-    BAMProgramEditor, DuplicateScoringStrategy, GroupOrder, ReadEndInput, SAMFileHeader, SAMRecord, SAMRecordError,
-    SAMTag, SAMTagValue, SortOrder,
+    BAMProgramEditor, DuplicateScoringStrategy, GroupOrder, ReadEndInput, SAMFileHeader, SAMRecord,
+    SAMRecordError, SAMTag, SAMTagValue, SortOrder,
     metrics::MetricsFile,
     util::{
         IOUtil, Log, LogLevel, SortingCollection, SortingCollectionCodec, SortingError,
@@ -471,8 +471,15 @@ impl EndSorter {
                 compare_ends(a, b)
             }
         });
-        let standard =
+        let mut standard =
             StandardSort::newInstanceFromPaths(codec.for_write(), compare, limit, paths)?;
+        // Full runs can spill during add, before iterator() is reached.
+        // Equal keys retain input order, including during overflow replay.
+        standard.parallel_stable_runs();
+        #[cfg(target_pointer_width = "64")]
+        if !codec.barcoded {
+            standard.set_checked_run_order(Some(Self::coordinate_order));
+        }
         Ok(Self {
             standard,
             replay,
@@ -483,6 +490,42 @@ impl EndSorter {
             codec,
         })
     }
+    // Only the checked, non-wrapping sorter registers this projection.
+    // Keep library and reference constant, then sort signed coordinates
+    // with source positions in one word. Compare the remaining fields only
+    // inside ties. The final source position makes the result stable.
+    #[cfg(target_pointer_width = "64")]
+    fn coordinate_order(rows: &[Record]) -> Option<Vec<usize>> {
+        if rows.len() < 32768 || rows.len() > u32::MAX as usize {
+            return None;
+        }
+        let first = base_end(&rows[0]);
+        let prefix = (first.library_id, first.read1_reference_index);
+        let mut order = Vec::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let Record::Plain(end) = row else {
+                return None;
+            };
+            if (end.library_id, end.read1_reference_index) != prefix {
+                return None;
+            }
+            let coordinate = (end.read1_coordinate as u32) ^ (1 << 31);
+            order.push(((coordinate as usize) << 32) | i);
+        }
+        order.sort_unstable();
+        for group in order.chunk_by_mut(|a, b| *a >> 32 == *b >> 32) {
+            for i in group.iter_mut() {
+                *i &= u32::MAX as usize;
+            }
+            if group.len() > 1 {
+                group.sort_unstable_by(|&a, &b| {
+                    compare_ends(&rows[a], &rows[b]).cmp(&0).then(a.cmp(&b))
+                });
+            }
+        }
+        Some(order)
+    }
+
     fn add(&mut self, item: Record) -> JResult<()> {
         if let Some(sort) = &mut self.overflow {
             return sort.add(item);
@@ -506,6 +549,7 @@ impl EndSorter {
         }
         // Equal comparisons recover the unsorted tail in insertion order.
         // Earlier complete runs were safe and remain in creation order.
+        self.standard.set_checked_run_order(None);
         self.replay.store(true, AtomicOrdering::Relaxed);
         let mut runs = Box::new(WrappingRuns {
             limit: self.limit,
@@ -695,6 +739,7 @@ impl SpillEnds {
             EndCodec::Barcoded(c)
         } else {
             let mut c = PlainCodec::default();
+            c.batch_io = true;
             if self.force {
                 c.setForceSerialization();
             }
@@ -1043,6 +1088,7 @@ impl MarkDuplicates {
                     )
                     .with_fragments()
                     .with_program_ids()
+                    .with_checked_mark_pairs()
             };
         let mut index = 0i64;
         let mut duplicate_index = i64::MAX;
@@ -1477,14 +1523,30 @@ impl MarkDuplicates {
             self.generateDuplicateIndexes(barcodes, optical)?;
         }
         self.reportMemoryStats("After generateDuplicateIndexes");
-        LOG.infoLazy(|| format!("Marking {} records as duplicates.", self.num_duplicate_indices));
-        if self.optical_duplicate_finder.parser.read_name_regex.is_none() {
+        LOG.infoLazy(|| {
+            format!(
+                "Marking {} records as duplicates.",
+                self.num_duplicate_indices
+            )
+        });
+        if self
+            .optical_duplicate_finder
+            .parser
+            .read_name_regex
+            .is_none()
+        {
             LOG.warn(["Skipped optical duplicate cluster discovery; library size estimation may be inaccurate!"]);
         } else if Log::isEnabled(LogLevel::INFO) {
             let clusters = self.numOpticalDuplicates()?;
             LOG.info([format!("Found {clusters} optical duplicate clusters.")]);
         }
         let mut owners = InputReaders::default();
+        owners.strict_mark_output = !flow
+            && !barcodes
+            && !tag
+            && !self.tag_duplicate_set_members
+            && self.clear_dt
+            && self.output.ends_with(".bam");
         let input = self.shared.open_mark_pass(false, &mut owners)?;
         let header = input.header;
         let mut records = input.iterator;
@@ -1557,8 +1619,25 @@ impl MarkDuplicates {
             records.reserve_output_tags(next.len().saturating_sub(previous.len()));
         }
         writer.write(OnInputError::Close, |emit| {
+            if order == SortOrder::coordinate
+                && self.shared.stringency == ValidationStringency::STRICT
+                && self.shared.assume_sort_order.is_none()
+                && !self.shared.assume_sorted
+                && self.shared.inputs.len() == 1
+                && !flow
+                && !barcodes
+                && self.shared.inputs[0].ends_with(".bam")
+                && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 32)
+                && std::fs::metadata(&self.shared.inputs[0])
+                    .is_ok_and(|m| m.is_file() && m.len() >= 1024 * 1024)
+            {
+                records.start_marking_inflate();
+            }
             let mut scratch = Vec::new();
             let mut program_editor = stage_program.map(BAMProgramEditor::new);
+            let mut xt_scratch = Vec::new();
+            let stage_xt = self.shared.stringency == ValidationStringency::SILENT
+                && (stage_without_dt || stage_program.is_some());
             let mut index = 0i64;
             let mut opt = first_index(self.optical_duplicate_indexes.as_mut())?;
             let mut dup = first_index(self.duplicate_indexes.as_mut())?;
@@ -1595,8 +1674,12 @@ impl MarkDuplicates {
                 let mut rec = row?;
                 // In DontTag mode reuse the RG from the verified program edit.
                 // On a miss all original getters run in their previous order.
-                let staged = if let Some(editor) = &mut program_editor {
-                    editor.stage(&mut rec)
+                let staged = if stage_xt
+                    && let Some(group) = rec.try_stage_bam_with_xt(stage_program, &mut xt_scratch)
+                {
+                    Some(group)
+                } else if let Some(editor) = &mut program_editor {
+                    editor.stage_mark_output(&mut rec)
                 } else if let Some((previous, next)) = replace_program {
                     rec.try_replace_bam_program(previous, next, &mut scratch)
                 } else if stage_without_dt {

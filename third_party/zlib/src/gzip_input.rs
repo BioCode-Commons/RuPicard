@@ -314,7 +314,7 @@ impl<R: Read> GzipReader<R> {
             block: Block::Header,
             last: false,
             pending: None,
-            window: vec![0; WINDOW],
+            window: Vec::new(),
             produced: 0,
             checksum: u32::MAX,
             eof_seen: false,
@@ -404,11 +404,201 @@ impl<R: Read> GzipReader<R> {
     fn emit(&mut self, out: &mut [u8], n: &mut usize, byte: u8) {
         out[*n] = byte;
         *n += 1;
-        self.window[self.produced as usize & MASK] = byte;
         self.produced += 1;
-        self.checksum = crc(self.checksum, byte);
     }
+
+    // During a read, the caller's output is the newest part of the history.
+    // Only the initial prefix of a match can predate this output slice.
+    #[inline]
+    fn copy_match(&mut self, out: &mut [u8], n: &mut usize, distance: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let end = *n + count;
+        if distance > *n {
+            let pos = (self.produced as usize).wrapping_sub(distance) & MASK;
+            let old = (distance - *n).min(count);
+            let first = old.min(WINDOW - pos);
+            out[*n..*n + first].copy_from_slice(&self.window[pos..pos + first]);
+            if old > first {
+                out[*n + first..*n + old].copy_from_slice(&self.window[..old - first]);
+            }
+            *n += old;
+        }
+        Self::expand_copy(out, n, end, distance);
+        self.produced += count as u64;
+    }
+
+    #[inline]
+    fn expand_copy(out: &mut [u8], n: &mut usize, end: usize, distance: usize) {
+        if *n < end {
+            let start = *n - distance;
+            if distance == 1 {
+                let byte = out[start];
+                out[*n..end].fill(byte);
+            } else {
+                // Double the available prefix on overlapping back-references.
+                while *n < end {
+                    let take = (end - *n).min(*n - start);
+                    out.copy_within(start..start + take, *n);
+                    *n += take;
+                }
+            }
+        }
+        *n = end;
+    }
+
+    // Limit this path to complete short codes and copies wholly inside
+    // the current read. Leave the first unhandled token for Trees::token,
+    // including EOB, errors and copies that continue into a later read.
+    #[inline]
+    fn coded_run(&self, trees: &Trees, out: &mut [u8], n: &mut usize) -> usize {
+        const LENGTH: [(u16, u8); 29] = [
+            (3, 0),
+            (4, 0),
+            (5, 0),
+            (6, 0),
+            (7, 0),
+            (8, 0),
+            (9, 0),
+            (10, 0),
+            (11, 1),
+            (13, 1),
+            (15, 1),
+            (17, 1),
+            (19, 2),
+            (23, 2),
+            (27, 2),
+            (31, 2),
+            (35, 3),
+            (43, 3),
+            (51, 3),
+            (59, 3),
+            (67, 4),
+            (83, 4),
+            (99, 4),
+            (115, 4),
+            (131, 5),
+            (163, 5),
+            (195, 5),
+            (227, 5),
+            (258, 0),
+        ];
+        const DISTANCE: [(u16, u8); 30] = [
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (5, 1),
+            (7, 1),
+            (9, 2),
+            (13, 2),
+            (17, 3),
+            (25, 3),
+            (33, 4),
+            (49, 4),
+            (65, 5),
+            (97, 5),
+            (129, 6),
+            (193, 6),
+            (257, 7),
+            (385, 7),
+            (513, 8),
+            (769, 8),
+            (1025, 9),
+            (1537, 9),
+            (2049, 10),
+            (3073, 10),
+            (4097, 11),
+            (6145, 11),
+            (8193, 12),
+            (12289, 12),
+            (16385, 13),
+            (24577, 13),
+        ];
+        const KEY: usize = (1 << FAST_BITS) - 1;
+        // A short match consumes at most 9 + 5 + 9 + 13 bits.
+        const LAST_START: usize = 64 - 2 * FAST_BITS - 5 - 13;
+        let mut at = self.bits.at;
+        let mut written = *n;
+        'run: while written < out.len() {
+            let byte = at / 8;
+            let Some(chunk) = self.bits.bytes[byte..].first_chunk::<8>() else {
+                break;
+            };
+            let bits = u64::from_le_bytes(*chunk);
+            let origin = byte * 8;
+            loop {
+                let word = bits >> (at - origin);
+                let ll = trees.values.fast[word as usize & KEY];
+                if ll == 0 {
+                    break 'run;
+                }
+                let code = usize::from(ll >> 4);
+                let mut used = usize::from(ll & 15);
+                if code < 256 {
+                    out[written] = code as u8;
+                    written += 1;
+                } else {
+                    if !(257..=285).contains(&code) {
+                        break 'run;
+                    }
+                    let (base, extra) = LENGTH[code - 257];
+                    let len = usize::from(base) + ((word >> used) as usize & ((1 << extra) - 1));
+                    used += usize::from(extra);
+                    let dd = trees.distances.fast[(word >> used) as usize & KEY];
+                    if dd == 0 || dd >> 4 >= 30 {
+                        break 'run;
+                    }
+                    used += usize::from(dd & 15);
+                    let (base, extra) = DISTANCE[usize::from(dd >> 4)];
+                    let distance =
+                        usize::from(base) + ((word >> used) as usize & ((1 << extra) - 1));
+                    used += usize::from(extra);
+                    if len > out.len() - written || distance > written {
+                        break 'run;
+                    }
+                    let end = written + len;
+                    Self::expand_copy(out, &mut written, end, distance);
+                }
+                at += used;
+                if written == out.len() {
+                    break 'run;
+                }
+                if at - origin > LAST_START {
+                    break;
+                }
+            }
+        }
+        *n = written;
+        at
+    }
+
     fn decode(&mut self, out: &mut [u8], n: &mut usize) -> Decoded<()> {
+        let result = self.decode_window(out, n);
+        // Commit even a partial prefix on input exhaustion or a bad symbol.
+        // The trailer is consumed by a later read as in GZIPInputStream.
+        if *n != 0 {
+            self.checksum = super::gzip::update_crc(self.checksum, &out[..*n]);
+            // A completed member cannot refer back to its window. Most BGZF
+            // members fit into a single read and never allocate history.
+            if matches!(self.block, Block::Trailer | Block::Done) {
+                return result;
+            }
+            self.window.resize(WINDOW, 0);
+            let keep = (*n).min(WINDOW);
+            let start = (self.produced as usize).wrapping_sub(keep) & MASK;
+            let first = keep.min(WINDOW - start);
+            let tail = &out[*n - keep..*n];
+            self.window[start..start + first].copy_from_slice(&tail[..first]);
+            if keep > first {
+                self.window[..keep - first].copy_from_slice(&tail[first..]);
+            }
+        }
+        result
+    }
+
+    fn decode_window(&mut self, out: &mut [u8], n: &mut usize) -> Decoded<()> {
         loop {
             if let Some(token) = self.pending.take() {
                 match token {
@@ -426,10 +616,7 @@ impl<R: Read> GzipReader<R> {
                             return Err(Invalid("invalid distance too far back"));
                         }
                         let count = length.min(out.len() - *n);
-                        for _ in 0..count {
-                            let byte = self.window[(self.produced as usize - distance) & MASK];
-                            self.emit(out, n, byte);
-                        }
+                        self.copy_match(out, n, distance, count);
                         if count < length {
                             self.pending = Some(Token::Copy(length - count, distance));
                             return Ok(());
@@ -437,6 +624,11 @@ impl<R: Read> GzipReader<R> {
                     }
                 }
                 continue;
+            }
+            if let Block::Coded(trees) = &self.block {
+                let start = *n;
+                self.bits.at = self.coded_run(trees, out, n);
+                self.produced += (*n - start) as u64;
             }
             match &mut self.block {
                 Block::Header => {
@@ -464,9 +656,9 @@ impl<R: Read> GzipReader<R> {
                     *left -= count;
                     let pos = self.bits.at / 8;
                     self.bits.at += count * 8;
-                    for i in pos..pos + count {
-                        self.emit(out, n, self.bits.bytes[i]);
-                    }
+                    out[*n..*n + count].copy_from_slice(&self.bits.bytes[pos..pos + count]);
+                    *n += count;
+                    self.produced += count as u64;
                 }
                 Block::Coded(trees) => {
                     let at = self.bits.at;

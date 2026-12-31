@@ -84,6 +84,12 @@ impl OpticalDuplicateFinder {
         }
         let actual = Self::keeperOrNull(list, keeper);
         let log_progress = list.len() as i64 > i64::from(self.big_duplicate_set_size);
+        if log_progress {
+            ruhtsjdk::htsjdk::samtools::util::Log::getInstance(
+                "picard.sam.markduplicates.util.OpticalDuplicateFinder",
+            )
+            .info([format!("Large duplicate set. size = {}", list.len())]);
+        }
         // This cutoff tests the original keeper argument. An external keeper
         // can select the fast path even when it is absent from the list.
         let cutoff = if keeper.is_none() { 3 } else { 4 };

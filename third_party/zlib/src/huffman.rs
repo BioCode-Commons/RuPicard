@@ -355,6 +355,7 @@ impl Bits {
             self.stored(data, last);
             return;
         }
+        self.bytes.reserve(fixed.min(dynamic) + 8);
         let (lc, dc): (&[Code], &[Code]) = if fixed <= dynamic {
             self.push(2 | u16::from(last), 3);
             (&FIXED, &FIXED_DIST)
@@ -371,9 +372,25 @@ impl Bits {
             }
             (&lengths, &distances)
         };
-        for &token in tokens {
+        let mut pending = tokens;
+        while let Some((&token, tail)) = pending.split_first() {
+            pending = tail;
             match token {
-                Token::Literal(b) => self.code(lc[usize::from(b)]),
+                Token::Literal(a) => {
+                    // Three literal codes and the preceding carry occupy
+                    // at most 3 * 15 + 7 bits in the existing word writer.
+                    if let [Token::Literal(b), Token::Literal(c), rest @ ..] = tail {
+                        self.write_match(
+                            lc[usize::from(a)],
+                            lc[usize::from(*b)],
+                            lc[usize::from(*c)],
+                            Code::default(),
+                        );
+                        pending = rest;
+                    } else {
+                        self.code(lc[usize::from(a)]);
+                    }
+                }
                 Token::Match { len, distance } => {
                     let (l, d) = Symbol::pair(len, distance);
                     self.write_match(lc[l.index], l.extra, dc[d.index], d.extra);

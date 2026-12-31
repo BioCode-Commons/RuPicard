@@ -567,7 +567,6 @@ def plan(model):
                         "pub(crate) use org::hipparchus::special::{Erf as erf, Gamma as gamma};\n"
                         "pub(crate) use org::hipparchus::stat::descriptive::StreamingStatistics as statistics;\n"
                         "pub use org::hipparchus::stat::fitting::EmpiricalDistribution::EmpiricalDistribution;\n"
-                        "pub(crate) use org::hipparchus::util::ContinuedFraction as fraction;\n"
                     )
                 gen[base + "/lib.rs"] = HEADER + doc + root + ("\n" + body if body else "")
             else:

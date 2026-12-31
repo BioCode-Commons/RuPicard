@@ -58,6 +58,9 @@ impl AsciiFeatureCodec for SitesCodec {
     ) -> io::Result<Option<Self::Header>> {
         let header = AsciiFeatureCodec::readActualHeader(&mut self.0, source)?;
         self.1 = header.clone().and_then(VCFProjectedInfo::new);
+        if let Some(plan) = self.1.as_mut() {
+            plan.enable_picard_copy();
+        }
         Ok(header)
     }
 
@@ -226,6 +229,9 @@ impl MakeSitesOnlyVcf {
             .setOutputFile(output)?
             .setReferenceDictionary(dictionary)
             .modifyOption(Options::INDEX_ON_THE_FLY, self.create_index);
+        if !self.create_index && !Path::new(output).try_exists().unwrap_or(true) {
+            builder.prepare_unindexed_bgzf();
+        }
         let mut writer = VariantOutput::build(&mut builder, output)?;
 
         // Picard receives a TreeSet, including requested samples absent from the input.

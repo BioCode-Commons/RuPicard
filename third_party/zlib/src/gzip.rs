@@ -39,7 +39,7 @@ static SLICES: [[u32; 256]; 8] = {
     slices
 };
 
-fn update_crc(mut crc: u32, bytes: &[u8]) -> u32 {
+pub(super) fn update_crc(mut crc: u32, bytes: &[u8]) -> u32 {
     let (blocks, tail) = bytes.as_chunks::<8>();
     for &[a, b, c, d, e, f, g, h] in blocks {
         let [a, b, c, d] = (u32::from_le_bytes([a, b, c, d]) ^ crc).to_le_bytes();

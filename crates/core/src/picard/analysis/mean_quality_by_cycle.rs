@@ -161,7 +161,12 @@ impl SinglePassCollector for MeanQualityByCycle<'_> {
         Some(QualityProjection { collector: self })
     }
     fn setup(&mut self, header: &SAMFileHeader, _samFile: &str) -> NativeResult<()> {
-        self.plotSubtitle = self.options.subtitle(header)?;
+        // Picard only replaces the subtitle for a single read group.
+        // Recheck chart writability on every setup, including reused collectors.
+        let subtitle = self.options.subtitle(header)?;
+        if header.getReadGroups().len() == 1 {
+            self.plotSubtitle = subtitle;
+        }
         Ok(())
     }
     fn acceptRead(
@@ -192,13 +197,19 @@ impl SinglePassCollector for MeanQualityByCycle<'_> {
     }
     fn finish(&mut self) -> NativeResult<()> {
         self.batch.flush(&mut self.q);
+        super::single_pass_sam_program::reset_metrics_file(&mut self.options.headers);
         let metrics = &mut self.options.headers;
         metrics.addHistogram(self.q.getMeanQualityHistogram()?);
         if !self.oq.isEmpty() {
             metrics.addHistogram(self.oq.getMeanQualityHistogram()?);
         }
         metrics.writeFile(self.options.output)?;
-        if !self.q.isEmpty() || !self.oq.isEmpty() {
+        if self.options.chart.is_some() && self.q.isEmpty() && self.oq.isEmpty() {
+            ruhtsjdk::htsjdk::samtools::util::Log::getInstance(
+                "picard.analysis.MeanQualityByCycle",
+            )
+            .warn(["No valid bases found in input file. No plot will be produced."]);
+        } else if !self.q.isEmpty() || !self.oq.isEmpty() {
             self.options.plot(
                 &self.plotSubtitle,
                 "meanQualityByCycle.R",

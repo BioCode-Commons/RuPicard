@@ -86,6 +86,11 @@ impl VcfFormatConverter {
             let reader = BCFCopyReader::open(path, require_index)?;
             check_compressed_header(path)?;
             Input::Binary(reader)
+        } else if output.ends_with(".vcf") || output.ends_with(".vcf.gz") {
+            Input::Ordinary(CopyInput::open_picard_copy(
+                Path::new(input),
+                require_index,
+            )?)
         } else {
             Input::Ordinary(CopyInput::open(
                 Path::new(input),
@@ -146,6 +151,12 @@ pub(super) enum CopyInput {
 impl CopyInput {
     pub(super) fn text_output(path: &str) -> bool {
         path.ends_with(".vcf") || IOUtil::hasBlockCompressedExtensionPath(path)
+    }
+
+    pub(super) fn open_picard_copy(path: &Path, require_index: bool) -> NativeResult<Self> {
+        let reader = VCFFileReader::openPicardCopySitesWithRequirement(path, require_index)?;
+        check_compressed_header(path)?;
+        Ok(Self::Text(reader))
     }
 
     pub(super) fn open(path: &Path, text: bool, require_index: bool) -> NativeResult<Self> {

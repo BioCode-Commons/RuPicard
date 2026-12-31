@@ -74,6 +74,16 @@ impl ReadNameParser {
             return Ok(false);
         };
 
+        // A single field starting with an ASCII letter fails before any
+        // token or location is written. Keep the original first warning.
+        if self.use_optimized_default_parsing
+            && (self.warned_about_regex_not_matching || !self.warn_on_unmatched_names)
+            && name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && !name.as_bytes().contains(&b':')
+        {
+            return Ok(false);
+        }
+
         let mut parse = || -> JResult<bool> {
             if self.use_optimized_default_parsing {
                 let fields =
@@ -136,8 +146,13 @@ impl ReadNameParser {
                 } else {
                     ""
                 };
+                let hint = if self.use_optimized_default_parsing {
+                    "You may need to specify a READ_NAME_REGEX in order to correctly identify optical duplicates."
+                } else {
+                    "Your regex may not be correct."
+                };
                 log.warnLazy(|| format!(
-                    "{prefix}READ_NAME_REGEX '{regex}' did not match read name '{name}'."
+                    "{prefix}READ_NAME_REGEX '{regex}' did not match read name '{name}'.  {hint}  Note that this message will not be emitted again even if other read names do not match the regex."
                 ));
             }
             self.warned_about_regex_not_matching = true;

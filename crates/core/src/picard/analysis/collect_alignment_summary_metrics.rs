@@ -48,7 +48,7 @@ use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SAMRecord,
     metrics::MetricsFile,
     reference::ReferenceSequence,
-    util::{Histogram, IOUtil},
+    util::{Histogram, IOUtil, Log},
 };
 use rupicard_jdk::java::lang::{
     j_str::JStr,
@@ -161,6 +161,13 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
         self.collector.as_ref()?.levels.only_all_reads()?;
         Some(QualityProjection { collector: self })
     }
+    fn warn_if_reference_missing(&self) {
+        if self.COLLECT_ALIGNMENT_INFORMATION {
+            Log::getInstance("picard.analysis.CollectAlignmentSummaryMetrics").warn([
+                "Without a REFERENCE_SEQUENCE, metrics pertaining to mismatch rates will not be collected!",
+            ]);
+        }
+    }
     fn setup(&mut self, header: &SAMFileHeader, _input: &str) -> NativeResult<()> {
         IOUtil::assertFileIsWritable(self.OUTPUT).map_err(file_error)?;
         if let Some(path) = self.HISTOGRAM_FILE {
@@ -168,10 +175,19 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
                 .METRIC_ACCUMULATION_LEVEL
                 .contains(&MetricAccumulationLevel::ALL_READS)
             {
+                Log::getInstance("picard.analysis.CollectAlignmentSummaryMetrics").error([
+                    "ReadLength histogram is calculated on all reads only, but ALL_READS were not included in the Metric Accumulation Levels. Histogram will not be generated.",
+                ]);
                 self.HISTOGRAM_FILE = None;
             } else {
                 IOUtil::assertFileIsWritable(path).map_err(file_error)?
             }
+        }
+        if header.getSequenceDictionary().isEmpty() {
+            Log::getInstance("picard.analysis.CollectAlignmentSummaryMetrics").warn([format!(
+                "{} has no sequence dictionary. If any reads in the file are aligned, then alignment summary metrics collection will fail.",
+                std::path::absolute(self.INPUT)?.display()
+            )]);
         }
         self.collector = Some(AlignmentSummaryMetricsCollector::new(
             &self.METRIC_ACCUMULATION_LEVEL,
@@ -233,6 +249,7 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
             .ok_or("Collector not initialized")?
             .levels;
         levels.finish()?;
+        super::single_pass_sam_program::reset_metrics_file(&mut self.headers);
         let file = &mut self.headers;
         levels.addAllLevelsToFile(Some(file))?;
         if let Some(group) = levels.getAllReadsCollector() {
@@ -259,13 +276,17 @@ impl SinglePassCollector for CollectAlignmentSummaryMetrics<'_> {
             );
         }
         file.writeFile(self.OUTPUT)?;
-        if let Some(path) = self.HISTOGRAM_FILE
-            && file
+        if let Some(path) = self.HISTOGRAM_FILE {
+            if file
                 .getAllHistograms()
                 .iter()
                 .flatten()
-                .any(|h| !h.isEmpty())
-        {
+                .all(|h| h.isEmpty())
+            {
+                Log::getInstance("picard.analysis.CollectAlignmentSummaryMetrics")
+                    .warn(["No Read length histograms to plot."]);
+                return Ok(());
+            }
             let output = std::path::absolute(self.OUTPUT)?;
             let chart = std::path::absolute(path)?;
             let name = Path::new(self.INPUT).file_name().unwrap_or_default();

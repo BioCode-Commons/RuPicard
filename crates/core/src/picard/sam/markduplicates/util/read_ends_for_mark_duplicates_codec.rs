@@ -9,6 +9,8 @@ pub struct ReadEndsForMarkDuplicatesCodec<'a> {
     input: Option<&'a mut dyn Read>,
     output: Option<&'a mut dyn Write>,
     pub(super) force_serialization: bool,
+    // Only the internal plain spill stream can combine field operations.
+    pub(crate) batch_io: bool,
 }
 
 impl Clone for ReadEndsForMarkDuplicatesCodec<'_> {
@@ -47,11 +49,22 @@ impl<'a> ReadEndsForMarkDuplicatesCodec<'a> {
     }
 
     pub fn encode(&mut self, read: &ReadEndsForMarkDuplicates) -> JResult<()> {
+        let batch = self.batch_io;
         let write_mate = read.orientation > ReadEnds::R || self.force_serialization;
         let out = self.getOutputStream().ok_or_else(|| missing_stream(
             r#"Cannot invoke "java.io.DataOutputStream.writeShort(int)" because "this.out" is null"#,
         ))?;
-        let mut put = |bytes: &[u8]| out.write_all(bytes).map_err(io_exception);
+        // 42 bytes per fragment, plus a 4-byte coordinate and 8-byte mate index.
+        let mut row = [0u8; 54];
+        let mut used = 0;
+        let mut put = |bytes: &[u8]| {
+            if !batch {
+                return out.write_all(bytes).map_err(io_exception);
+            }
+            row[used..used + bytes.len()].copy_from_slice(bytes);
+            used += bytes.len();
+            Ok(())
+        };
         put(&read.score.to_be_bytes())?;
         put(&read.library_id.to_be_bytes())?;
         put(&read.orientation.to_be_bytes())?;
@@ -68,10 +81,15 @@ impl<'a> ReadEndsForMarkDuplicatesCodec<'a> {
         put(&read.x.to_be_bytes())?;
         put(&read.y.to_be_bytes())?;
         put(&read.orientation_for_optical_duplicates.to_be_bytes())?;
-        put(&read.duplicate_set_size.to_be_bytes())
+        put(&read.duplicate_set_size.to_be_bytes())?;
+        if batch {
+            out.write_all(&row[..used]).map_err(io_exception)?;
+        }
+        Ok(())
     }
 
     pub fn decode(&mut self) -> JResult<Option<ReadEndsForMarkDuplicates>> {
+        let batch = self.batch_io;
         let force = self.force_serialization;
         let input = self.getInputStream().ok_or_else(|| {
             missing_stream(
@@ -81,27 +99,54 @@ impl<'a> ReadEndsForMarkDuplicatesCodec<'a> {
         let Some(first) = read_first(input)? else {
             return Ok(None);
         };
+        // Keep read_first separate: only its short read counts as normal EOF.
+        // The orientation byte selects the exact remaining record size.
+        if batch {
+            let mut row = [0u8; 52];
+            input.read_exact(&mut row[..3]).map_err(io_exception)?;
+            let mate = row[2] as i8 > ReadEnds::R || force;
+            let n = if mate { 52 } else { 40 };
+            input.read_exact(&mut row[3..n]).map_err(io_exception)?;
+            // Keep the private spill buffer concrete. A dyn Read over the
+            // in-memory slice dispatches once per primitive in the record.
+            return Self::decode_fields(&mut &row[..n], first, force).map(Some);
+        }
+        Self::decode_fields(input, first, force).map(Some)
+    }
+
+    #[inline]
+    fn decode_fields<R: Read + ?Sized>(
+        input: &mut R,
+        first: [u8; 2],
+        force: bool,
+    ) -> JResult<ReadEndsForMarkDuplicates> {
+        #[inline]
+        fn next<const N: usize>(input: &mut (impl Read + ?Sized)) -> JResult<[u8; N]> {
+            let mut bytes = [0; N];
+            input.read_exact(&mut bytes).map_err(io_exception)?;
+            Ok(bytes)
+        }
         let mut value = ReadEndsForMarkDuplicates {
             score: i16::from_be_bytes(first),
             ..Default::default()
         };
-        value.library_id = i16::from_be_bytes(field(input)?);
-        value.orientation = i8::from_be_bytes(field(input)?);
-        value.read1_reference_index = i32::from_be_bytes(field(input)?);
-        value.read1_coordinate = i32::from_be_bytes(field(input)?);
-        value.read1_index_in_file = i64::from_be_bytes(field(input)?);
-        value.read2_reference_index = i32::from_be_bytes(field(input)?);
+        value.library_id = i16::from_be_bytes(next(input)?);
+        value.orientation = i8::from_be_bytes(next(input)?);
+        value.read1_reference_index = i32::from_be_bytes(next(input)?);
+        value.read1_coordinate = i32::from_be_bytes(next(input)?);
+        value.read1_index_in_file = i64::from_be_bytes(next(input)?);
+        value.read2_reference_index = i32::from_be_bytes(next(input)?);
         if value.orientation > ReadEnds::R || force {
-            value.read2_coordinate = i32::from_be_bytes(field(input)?);
-            value.read2_index_in_file = i64::from_be_bytes(field(input)?);
+            value.read2_coordinate = i32::from_be_bytes(next(input)?);
+            value.read2_index_in_file = i64::from_be_bytes(next(input)?);
         }
-        value.read_group = i16::from_be_bytes(field(input)?);
-        value.tile = i16::from_be_bytes(field(input)?);
-        value.x = i32::from_be_bytes(field(input)?);
-        value.y = i32::from_be_bytes(field(input)?);
-        value.orientation_for_optical_duplicates = i8::from_be_bytes(field(input)?);
-        value.duplicate_set_size = i32::from_be_bytes(field(input)?);
-        Ok(Some(value))
+        value.read_group = i16::from_be_bytes(next(input)?);
+        value.tile = i16::from_be_bytes(next(input)?);
+        value.x = i32::from_be_bytes(next(input)?);
+        value.y = i32::from_be_bytes(next(input)?);
+        value.orientation_for_optical_duplicates = i8::from_be_bytes(next(input)?);
+        value.duplicate_set_size = i32::from_be_bytes(next(input)?);
+        Ok(value)
     }
 }
 

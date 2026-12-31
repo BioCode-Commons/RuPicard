@@ -34,7 +34,10 @@ use super::{
 use crate::picard::analysis::single_pass_sam_program::MetricsRead;
 use crate::picard::{cmdline::command_line_program::NativeResult, util::r_executor::RExecutor};
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMRecord, metrics::MetricsFile, reference::ReferenceSequence, util::IOUtil,
+    SAMFileHeader, SAMRecord,
+    metrics::MetricsFile,
+    reference::ReferenceSequence,
+    util::{IOUtil, Log},
 };
 use rupicard_jdk::java::lang::{j_str::JStr, throwable::JavaException};
 use std::path::Path;
@@ -92,6 +95,9 @@ impl CollectInsertSizeMetrics<'_> {
     }
 }
 impl PackedCollector for CollectInsertSizeMetrics<'_> {
+    fn insert_sizes_only(&self) -> bool {
+        true
+    }
     fn needs_alignment(&self) -> bool {
         true
     }
@@ -158,6 +164,18 @@ impl SinglePassCollector for CollectInsertSizeMetrics<'_> {
         collector.levels.addAllLevelsToFile(Some(file))?;
         if file.getNumHistograms() == 0 {
             // Picard does not create or overwrite the output when no orientation qualifies.
+            let log = Log::getInstance("picard.analysis.CollectInsertSizeMetrics");
+            log.warn([format!(
+                "All data categories were discarded because they contained < {} of the total aligned paired data.",
+                Self::minimum_text(self.MINIMUM_PCT)
+            )]);
+            let total = collector.levels.getAllReadsCollector().map_or_else(
+                || "null".to_owned(),
+                |group| {
+                    rupicard_jdk::java::lang::double::toString(group.borrow().getTotalInserts())
+                },
+            );
+            log.warn([format!("Total mapped pairs in all categories: {total}")]);
             return Ok(());
         }
         file.writeFile(self.OUTPUT)?;

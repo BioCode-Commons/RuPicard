@@ -252,6 +252,13 @@ impl BuildBamIndex {
                 SAMException::withMessage("Input bam file must be sorted by coordinate").into(),
             );
         }
+        // Only inflate independent BGZF members ahead. The synchronous
+        // iterator still checks records and computes offsets in input order.
+        if std::fs::metadata(input).is_ok_and(|m| m.is_file() && m.len() >= 8 * 1024 * 1024) {
+            let workers = std::thread::available_parallelism()
+                .map_or(0, |n| n.get().saturating_sub(1).min(3));
+            bam.prepare_bam_inflate_ahead(workers);
+        }
         Self::index_records(&mut bam, dest)?;
         let _ = bam.close();
         Ok(())

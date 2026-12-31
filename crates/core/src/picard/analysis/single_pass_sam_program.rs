@@ -192,6 +192,16 @@ pub struct CycleOutput<'a> {
     pub pf_only: bool,
     pub headers: MetricsFile<i32>,
 }
+// Picard creates a new metrics file from the default headers for
+// every finish, even on a retry or when reusing the collector.
+pub(super) fn reset_metrics_file(file: &mut MetricsFile<i32>) {
+    let mut current = MetricsFile::new();
+    for header in file.getHeaders() {
+        current.addHeader(header.clone());
+    }
+    *file = current;
+}
+
 impl CycleOutput<'_> {
     pub(super) fn validate(&self) -> NativeResult<Option<Vec<String>>> {
         if self.chart.is_none() {
@@ -290,6 +300,15 @@ pub(super) fn file_error(e: IOUtilError) -> JavaException {
     }
 }
 
+// Preserve the SAM exception class as well as its detail on both
+// iterator creation (the first lookahead) and subsequent record reads.
+fn read_error(error: ruhtsjdk::htsjdk::samtools::SamReaderError) -> JavaException {
+    JavaException {
+        class: error.className(),
+        message: error.getMessage().map(JStr::from),
+    }
+}
+
 // N is nibble 15 in the BAM alphabet. An unused low nibble on an
 // odd-length read can request a detailed scan, but it cannot add a cycle.
 pub(super) fn may_have_no_calls(packed: &[u8]) -> bool {
@@ -307,9 +326,10 @@ pub(super) struct PackedQuality<'a> {
     pub second: bool,
     pub duplicate: bool,
     pub alignment: Option<ruhtsjdk::htsjdk::samtools::MetricAlignment>,
+    insert_span: Option<i32>,
 }
 impl PackedQuality<'_> {
-    // Mapped opposite-strand pairs with a checked reference span at both ends.
+    // Mapped opposite-strand pairs. Match SamPairUtil for a missing MC.
     pub fn orientation(
         &self,
         pair: ruhtsjdk::htsjdk::samtools::MetricAlignment,
@@ -318,8 +338,13 @@ impl PackedQuality<'_> {
             (
                 pair.mate_start,
                 pair.start
-                    .wrapping_add(self.qualities.len() as i32)
+                    .wrapping_add(self.insert_span.unwrap_or(self.qualities.len() as i32))
                     .wrapping_sub(1),
+            )
+        } else if pair.mate_length == 0 {
+            (
+                pair.start,
+                pair.start.wrapping_add(pair.insert_size).wrapping_sub(1),
             )
         } else {
             (
@@ -337,6 +362,9 @@ impl PackedQuality<'_> {
     }
 }
 pub(super) trait PackedCollector: SinglePassCollector {
+    fn insert_sizes_only(&self) -> bool {
+        false
+    }
     fn needs_alignment(&self) -> bool {
         false
     }
@@ -358,6 +386,9 @@ pub trait SinglePassCollector {
         true
     }
     fn setup(&mut self, header: &SAMFileHeader, input: &str) -> NativeResult<()>;
+    // The per-contig reference cache is still empty at setup, even with a FASTA.
+    #[doc(hidden)]
+    fn warn_if_reference_missing(&self) {}
     fn acceptRead(
         &mut self,
         record: &SAMRecord,
@@ -406,10 +437,12 @@ impl SinglePassSamProgram<'_> {
             || self.io.reference.is_some()
             || self.io.policy != "SILENT"
             || !self.input.ends_with(".bam")
-            || !std::fs::metadata(self.input).is_ok_and(|m| m.is_file())
         {
             return Ok(false);
         }
+        let Some(file) = std::fs::metadata(self.input).ok().filter(|m| m.is_file()) else {
+            return Ok(false);
+        };
         let Some(mut projected) = collectors
             .iter_mut()
             .map(|c| c.quality_projection())
@@ -418,16 +451,38 @@ impl SinglePassSamProgram<'_> {
             return Ok(false);
         };
         let mut scratch = Vec::new();
-        reader.prepare_packed_bam_scan(0);
-        let records = reader.iterator()?;
         let need_alignment = projected.iter().any(|p| p.collector.needs_alignment());
-        let records = if need_alignment {
-            records.into_alignment_metrics()
+        let inserts = need_alignment && projected.iter().all(|p| p.collector.insert_sizes_only());
+        // Only independent BGZF members are inflated ahead of the consumer.
+        // Insert-size scans may stop at the first record without a reference.
+        // The reader is private and the ordered queue never validates a SAM
+        // record or delivers a later error before the normal lookahead.
+        let workers = if (all_records || inserts)
+            && self.stop_after <= 0
+            && !self.input.contains("://")
+            && file.len() >= 8 * 1024 * 1024
+        {
+            std::thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(1).min(2))
         } else {
-            records.into_metric_qualities()
+            0
+        };
+        reader.prepare_packed_bam_scan(workers);
+        let records = reader.iterator().map_err(read_error)?;
+        let records = if need_alignment {
+            let aligned = records
+                .into_alignment_metrics()
+                .with_missing_mc_projection();
+            let pairs = if inserts {
+                aligned.with_insert_size_projection()
+            } else {
+                aligned
+            };
+            pairs.with_scalar_pair_projection()
+        } else {
+            records.into_metric_qualities().with_bwa_xt_projection()
         };
         for (index, item) in records.enumerate() {
-            let item = item?;
+            let item = item.map_err(read_error)?;
             let full = match item
                 .metric_quality_view()
                 .ok_or("Missing quality projection")?
@@ -443,6 +498,7 @@ impl SinglePassSamProgram<'_> {
                         reverse: flags & 0x10 != 0,
                         second: flags & 0x80 != 0,
                         duplicate: flags & 0x400 != 0,
+                        insert_span: if inserts { item.insert_span() } else { None },
                         alignment: if need_alignment {
                             item.metric_alignment()
                         } else {
@@ -538,9 +594,20 @@ impl SinglePassSamProgram<'_> {
                 message:Some(format!("File {} should be coordinate sorted but the header says the sort order is {order:?}. If you believe the file to be coordinate sorted you may pass ASSUME_SORTED=true",input.display()).into())
             }.into());
         }
+        if order != SortOrder::coordinate {
+            ruhtsjdk::htsjdk::samtools::util::Log::getInstance(
+                "picard.analysis.SinglePassSamProgram",
+            )
+            .warn([format!(
+                "File reports sort order '{order:?}', assuming it's coordinate sorted anyway."
+            )]);
+        }
         let mut all_records = false;
         for collector in collectors.iter_mut() {
             collector.setup(&header, self.input)?;
+            if walker.is_none() {
+                collector.warn_if_reference_missing();
+            }
             all_records |= collector.usesNoRefReads();
         }
         // Preserve the disposable-record path, including its tag iterator.
@@ -555,10 +622,7 @@ impl SinglePassSamProgram<'_> {
                 reader.iterator()?
             };
             for (index, item) in records.enumerate() {
-                let record = item.map_err(|e| JavaException {
-                    class: e.className(),
-                    message: e.getMessage().map(JStr::from),
-                })?;
+                let record = item.map_err(read_error)?;
                 let reference = if let Some(w) = walker.as_mut() {
                     let i = record.getReferenceIndex()?;
                     if i == SAMRecord::NO_ALIGNMENT_REFERENCE_INDEX {

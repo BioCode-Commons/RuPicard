@@ -132,6 +132,9 @@ impl InsertSizeMetricsCollector {
         });
         let groups = samRgRecords.iter().cloned().map(Some).collect::<Vec<_>>();
         levels.setup(Some(accumulationLevels), Some(&groups))?;
+        if let Some(all) = levels.only_all_reads() {
+            all.borrow_mut().fr_counts = Some(Box::new([0.0; 2048]));
+        }
         Ok(Self {
             levels,
             includeDuplicates,
@@ -240,6 +243,8 @@ pub struct PerUnitInsertSizeMetricsCollector {
     library: Option<String>,
     readGroup: Option<String>,
     totalInserts: f64,
+    // Only active until the first report shares histogram values with callers.
+    fr_counts: Option<Box<[f64; 2048]>>,
 }
 impl PerUnitInsertSizeMetricsCollector {
     pub fn new(
@@ -258,6 +263,7 @@ impl PerUnitInsertSizeMetricsCollector {
             library: library.map(str::to_owned),
             readGroup: readGroup.map(str::to_owned),
             totalInserts: 0.0,
+            fr_counts: None,
         }
     }
     pub fn getTotalInserts(&self) -> f64 {
@@ -277,6 +283,13 @@ impl PerUnitInsertSizeMetricsCollector {
 impl PerUnitMetricCollector<InsertSizeCollectorArgs> for PerUnitInsertSizeMetricsCollector {
     type File = MetricsFile<i32>;
     fn acceptRecord(&mut self, args: &InsertSizeCollectorArgs) -> JResult<()> {
+        if args.getPairOrientation() == PairOrientation::FR
+            && let Some(bins) = self.fr_counts.as_mut()
+            && let Some(bin) = bins.get_mut(args.getInsertSize() as usize)
+        {
+            *bin += 1.0;
+            return Ok(());
+        }
         self.histograms[args.getPairOrientation().ordinal() as usize]
             .increment(args.getInsertSize());
         Ok(())
@@ -285,6 +298,14 @@ impl PerUnitMetricCollector<InsertSizeCollectorArgs> for PerUnitInsertSizeMetric
         Ok(())
     }
     fn addMetricsToFile(&mut self, mut file: Option<&mut Self::File>) -> JResult<()> {
+        if let Some(bins) = self.fr_counts.take() {
+            let histogram = &mut self.histograms[PairOrientation::FR.ordinal() as usize];
+            for (size, &count) in bins.iter().enumerate() {
+                if count != 0.0 {
+                    histogram.incrementBy(size as i32, count);
+                }
+            }
+        }
         for h in &self.histograms {
             self.totalInserts += h.getCount();
         }

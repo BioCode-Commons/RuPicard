@@ -31,9 +31,84 @@ use crate::picard::metrics::multilevel_metrics::MetricBean;
 use ruhtsjdk::htsjdk::samtools::metrics::MetricsFile;
 use ruhtsjdk::htsjdk::samtools::{SAMFileHeader, SAMRecord, reference::ReferenceSequence};
 
+// Accumulate two cycles per word. Each byte lane can hold at most
+// 255 observations. Flush before a carry can reach the next lane.
+#[derive(Default)]
+struct PackedCycles {
+    length: usize,
+    rows: u8,
+    counts: Vec<u64>,
+}
+impl PackedCycles {
+    fn push(&mut self, packed: &[u8], length: usize) -> bool {
+        if !(32..=4096).contains(&length) || (self.rows != 0 && self.length != length) {
+            return false;
+        }
+        if self.length != length {
+            self.length = length;
+            self.counts.resize(length.div_ceil(2), 0);
+        }
+        const fn lane(code: usize) -> u64 {
+            match code {
+                1 => 1,
+                2 => 1 << 8,
+                4 => 1 << 16,
+                8 => 1 << 24,
+                _ => 0,
+            }
+        }
+        const PAIRS: [u64; 256] = {
+            let mut table = [0; 256];
+            let mut i = 0;
+            while i < table.len() {
+                table[i] = lane(i >> 4) | (lane(i & 15) << 32);
+                i += 1;
+            }
+            table
+        };
+        for (sum, &byte) in self.counts.iter_mut().zip(packed) {
+            *sum += PAIRS[usize::from(byte)];
+        }
+        self.rows += 1;
+        true
+    }
+
+    fn flush(&mut self, hist: &mut HistogramGenerator, reverse: bool, second: bool) {
+        if self.rows == 0 {
+            return;
+        }
+        hist.ensureArraysBigEnough(self.length + 1);
+        let totals = if second {
+            hist.seenSecondEnd = true;
+            &mut hist.secondReadTotalsByCycle
+        } else {
+            &mut hist.firstReadTotalsByCycle
+        };
+        for (i, word) in self.counts.iter_mut().enumerate() {
+            let bytes = std::mem::take(word).to_le_bytes();
+            for (j, counts) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                let pos = 2 * i + j;
+                if pos == self.length {
+                    break;
+                }
+                let cycle = if reverse { self.length - pos } else { pos + 1 };
+                let bins = &mut totals[cycle];
+                let mut other = i64::from(self.rows);
+                for (bin, &n) in bins[..4].iter_mut().zip(counts) {
+                    *bin = bin.wrapping_add(i64::from(n));
+                    other -= i64::from(n);
+                }
+                bins[4] = bins[4].wrapping_add(other);
+            }
+        }
+        self.rows = 0;
+    }
+}
+
 pub struct CollectBaseDistributionByCycle<'a> {
     pub options: CycleOutput<'a>,
     hist: HistogramGenerator,
+    batches: [PackedCycles; 4],
     plotSubtitle: String,
 }
 impl<'a> CollectBaseDistributionByCycle<'a> {
@@ -41,6 +116,7 @@ impl<'a> CollectBaseDistributionByCycle<'a> {
         Self {
             options,
             hist: HistogramGenerator::default(),
+            batches: Default::default(),
             plotSubtitle: String::new(),
         }
     }
@@ -50,8 +126,14 @@ impl<'a> CollectBaseDistributionByCycle<'a> {
 }
 impl PackedCollector for CollectBaseDistributionByCycle<'_> {
     fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()> {
-        self.hist
-            .add_packed(read.packed, read.qualities.len(), read.reverse, read.second);
+        let index = usize::from(read.reverse) + 2 * usize::from(read.second);
+        let batch = &mut self.batches[index];
+        if !batch.push(read.packed, read.qualities.len()) {
+            self.hist
+                .add_packed(read.packed, read.qualities.len(), read.reverse, read.second);
+        } else if batch.rows == u8::MAX {
+            batch.flush(&mut self.hist, read.reverse, read.second);
+        }
         Ok(())
     }
 }
@@ -60,8 +142,14 @@ impl SinglePassCollector for CollectBaseDistributionByCycle<'_> {
         Some(QualityProjection { collector: self })
     }
     fn setup(&mut self, header: &SAMFileHeader, _samFile: &str) -> NativeResult<()> {
-        self.plotSubtitle = self.options.subtitle(header)?;
+        // Picard only replaces the subtitle for a single read group.
+        // Recheck chart writability on every setup, including reused collectors.
+        let subtitle = self.options.subtitle(header)?;
+        if header.getReadGroups().len() == 1 {
+            self.plotSubtitle = subtitle;
+        }
         self.hist = HistogramGenerator::default();
+        self.batches = Default::default();
         Ok(())
     }
     fn acceptRead(
@@ -88,9 +176,18 @@ impl SinglePassCollector for CollectBaseDistributionByCycle<'_> {
         self.hist.addRecord(read.record)
     }
     fn finish(&mut self) -> NativeResult<()> {
+        for (i, batch) in self.batches.iter_mut().enumerate() {
+            batch.flush(&mut self.hist, i & 1 != 0, i & 2 != 0);
+        }
+        super::single_pass_sam_program::reset_metrics_file(&mut self.options.headers);
         self.hist.addToMetricsFile(&mut self.options.headers);
         self.options.headers.writeFile(self.options.output)?;
-        if !self.hist.isEmpty() {
+        if self.hist.isEmpty() {
+            ruhtsjdk::htsjdk::samtools::util::Log::getInstance(
+                "picard.analysis.CollectBaseDistributionByCycle",
+            )
+            .warn(["No valid bases found in input file. No plot will be produced."]);
+        } else {
             // Picard reports a different name for this script in its exception text.
             self.options.plot(
                 &self.plotSubtitle,
