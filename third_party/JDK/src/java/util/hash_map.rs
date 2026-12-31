@@ -771,7 +771,7 @@ pub struct StringValueMap<V> {
     lookup: std::collections::HashMap<Option<JStr>, usize>,
     slots: Vec<Option<StringSlot<V>>>,
     free: Vec<usize>,
-    bins: Vec<StringBin>,
+    bins: Vec<HashBin>,
 }
 impl<V> Default for StringValueMap<V> {
     fn default() -> Self {
@@ -802,7 +802,7 @@ impl<V> StringValueMap<V> {
         let mut result = Self::default();
         if count != 0 {
             let capacity = tableSizeFor(f2i(count as f32 / LOAD_FACTOR + 1.0));
-            result.bins.resize_with(capacity as usize, StringBin::default);
+            result.bins.resize_with(capacity as usize, HashBin::default);
             result.lookup.reserve(count);
             result.slots.reserve(count);
             for (key, value) in entries {
@@ -874,28 +874,12 @@ impl<V> StringValueMap<V> {
         self.lookup.insert(key.clone(), i);
         self.slots[i] = Some(StringSlot { key, hash, value });
         if self.bins.is_empty() {
-            self.bins.resize_with(16, StringBin::default)
+            self.bins.resize_with(16, HashBin::default)
         }
         let n = self.bins.len();
         let bin = &mut self.bins[(hash as usize) & (n - 1)];
         let compare = |a, b| string_compare(&self.slots, a, b);
-        let mut grow = false;
-        if bin.tree.is_some() {
-            bin.add_to_tree(i, &compare)
-        } else {
-            if compute {
-                bin.order.insert(0, i);
-            } else {
-                bin.order.push(i);
-            }
-            if bin.order.len() >= (if compute { 8 } else { 9 }) {
-                if n < 64 {
-                    grow = true
-                } else {
-                    bin.build_tree(&compare)
-                }
-            }
-        }
+        let grow = bin.insert_distinct(i, compute, n, &compare);
         if grow || (!compute && self.lookup.len() > n / 4 * 3) {
             self.grow_string_table();
         }
@@ -907,7 +891,7 @@ impl<V> StringValueMap<V> {
         if n > 0 && n < (1 << 30) {
             let compare = |a, b| string_compare(&self.slots, a, b);
             let mut next = Vec::new();
-            next.resize_with(n * 2, StringBin::default);
+            next.resize_with(n * 2, HashBin::default);
             for (j, mut bin) in self.bins.drain(..).enumerate() {
                 let Some(&first) = bin.order.first() else {
                     continue;
@@ -943,7 +927,7 @@ impl<V> StringValueMap<V> {
         self.slots.clear();
         self.free.clear();
         for bin in &mut self.bins {
-            *bin = StringBin::default();
+            *bin = HashBin::default();
         }
     }
     pub fn remove_from_iterator(&mut self, key: &Option<JStr>) -> Option<V> {
@@ -1001,7 +985,7 @@ mod comparable_key {
 /// additional links to reproduce the JDK's root changes and iteration order.
 pub struct ComparableHashMap<K, V> {
     table: Table<K, V>,
-    trees: std::collections::BTreeMap<usize, StringBin>,
+    trees: std::collections::BTreeMap<usize, HashBin>,
 }
 
 impl<V> ComparableHashMap<i32, V> {
@@ -1203,7 +1187,7 @@ impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
             if self.table.table.len() < MIN_TREEIFY_CAPACITY {
                 self.grow();
             } else {
-                let mut bin = StringBin::default();
+                let mut bin = HashBin::default();
                 let mut node = self.table.table[b];
                 while node != NIL {
                     bin.order.push(node as usize);
@@ -1227,7 +1211,7 @@ impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
             .then_with(|| left.key.compare_key(&right.key))
     }
 
-    fn relink(table: &mut Table<K, V>, b: usize, bin: &StringBin) {
+    fn relink(table: &mut Table<K, V>, b: usize, bin: &HashBin) {
         let mut next = NIL;
         for &id in bin.order.iter().rev() {
             table.node_mut(id as u32).next = next;
@@ -1236,7 +1220,7 @@ impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
         table.table[b] = next;
     }
 
-    fn install_tree(&mut self, b: usize, mut bin: StringBin) {
+    fn install_tree(&mut self, b: usize, mut bin: HashBin) {
         bin.build_tree(&|a, b| Self::compare(&self.table, a, b));
         Self::relink(&mut self.table, b, &bin);
         self.trees.insert(b, bin);
@@ -1262,7 +1246,7 @@ impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
                 continue;
             }
             for slot in [b, b + old] {
-                let mut next = StringBin::default();
+                let mut next = HashBin::default();
                 let mut node = self.table.table[slot];
                 while node != NIL {
                     next.order.push(node as usize);
@@ -1276,7 +1260,7 @@ impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
     }
 }
 
-impl StringBin {
+impl HashBin {
     fn remove_node(&mut self, i: usize, movable: bool) {
         self.order.retain(|&id| id != i);
         if self.order.is_empty() {
@@ -1297,13 +1281,91 @@ impl StringBin {
     }
 }
 
+/// One JDK hash bucket, storing caller-owned slot indices in iteration order.
+/// The caller chooses the table capacity and compares slots by spread hash,
+/// then by key. The bucket owns all tree links and balancing state.
 #[derive(Default)]
-struct StringBin {
+pub struct HashBin {
     order: Vec<usize>,
     tree: Option<Box<StringTree>>,
 }
 
-impl StringBin {
+impl HashBin {
+    /// Add a distinct slot. Compute-style insertion prepends to a list,
+    /// put-style insertion appends. Return true if the table must grow
+    /// instead of turning this bucket into a tree.
+    #[must_use]
+    pub fn insert_distinct(
+        &mut self,
+        node: usize,
+        compute: bool,
+        capacity: usize,
+        compare: &impl Fn(usize, usize) -> std::cmp::Ordering,
+    ) -> bool {
+        if self.tree.is_some() {
+            self.add_to_tree(node, compare);
+            return false;
+        }
+        let threshold = if compute {
+            self.order.insert(0, node);
+            TREEIFY_EXISTING_COMPUTE
+        } else {
+            self.order.push(node);
+            TREEIFY_EXISTING_PUT
+        };
+        if self.order.len() <= threshold {
+            return false;
+        }
+        if capacity < MIN_TREEIFY_CAPACITY {
+            return true;
+        }
+        self.build_tree(compare);
+        false
+    }
+
+    /// Double an append-only table using each slot's spread hash.
+    /// An unsplit bucket keeps its root. Maps supporting removal handle
+    /// small, unsplit trees separately after iterator removals.
+    pub fn grow_append_only(
+        bins: &mut Vec<Self>,
+        hashes: &[i32],
+        compare: &impl Fn(usize, usize) -> std::cmp::Ordering,
+    ) {
+        let n = bins.len();
+        if n >= MAXIMUM_CAPACITY as usize {
+            return;
+        }
+        let mut next = Vec::new();
+        next.resize_with(2 * n, Self::default);
+        for (j, bin) in bins.drain(..).enumerate() {
+            let Some(&first) = bin.order.first() else {
+                continue;
+            };
+            let side = |k: usize| n & hashes[k] as usize;
+            let bit = side(first);
+            if bin.order.iter().all(|&k| side(k) == bit) {
+                next[j + bit] = bin;
+                continue;
+            }
+            for k in bin.order {
+                next[j + side(k)].order.push(k);
+            }
+            if bin.tree.is_some() {
+                for k in [j, j + n] {
+                    if next[k].order.len() > 6 {
+                        next[k].build_tree(compare);
+                    }
+                }
+            }
+        }
+        *bins = next;
+    }
+
+    /// Consume the bucket in JDK iteration order.
+    pub fn into_order(self) -> Vec<usize> {
+        self.order
+    }
+
     fn promote_root(&mut self) {
         if let Some(tree) = &self.tree {
             let root = tree.links[tree.root].node;
@@ -1346,7 +1408,7 @@ impl StringBin {
     }
 }
 
-// Branch indices are local to this bucket. Only StringLink::node indexes the String slots.
+// Branch indices are local to this bucket. Only StringLink::node indexes caller slots.
 struct StringTree {
     root: usize,
     links: Vec<StringLink>,

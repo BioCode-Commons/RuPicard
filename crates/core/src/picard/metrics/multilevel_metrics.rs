@@ -206,25 +206,7 @@ pub fn write_metrics(
     file: &ruhtsjdk::htsjdk::samtools::metrics::MetricsFile<i32>,
     bytes: &mut Vec<u8>,
 ) -> io::Result<()> {
-    use ruhtsjdk::htsjdk::samtools::metrics::MetricsFile;
-    let mut adjusted = None;
-    for (i, row) in file.getMetrics().iter().enumerate() {
-        let view = metric_view(row);
-        if matches!(view, std::borrow::Cow::Owned(_)) && adjusted.is_none() {
-            let mut copy = MetricsFile::<i32>::new();
-            for h in file.getHeaders() {
-                copy.addHeader(h.clone());
-            }
-            for h in file.getAllHistograms() {
-                copy.addHistogram(h.clone());
-            }
-            copy.addAllMetrics(file.getMetrics()[..i].iter().cloned());
-            adjusted = Some(copy);
-        }
-        if let Some(copy) = &mut adjusted {
-            copy.addMetric(view.into_owned());
-        }
-    }
-    let writer = adjusted.as_ref().unwrap_or(file);
-    rupicard_htsjdk::metrics_file::write_table(bytes, |output| writer.write(output))
+    // MetricsFile formats native values and tracks its own UTF-16 flush
+    // boundaries. A histogram error must not discard a flushed table.
+    file.write(bytes)
 }

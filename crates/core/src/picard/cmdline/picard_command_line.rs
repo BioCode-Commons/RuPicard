@@ -1,6 +1,7 @@
 //! Picard's top-level command discovery, usage and command selection.
 use super::{command_line_defaults::CommandLineDefaults, command_line_program::NativeResult};
 use crate::helpers::h_discover::{Feature, PROGRAMS, ProgramClass, Properties};
+pub use rupicard_barclay::argparser::command_line_argument_parser::is_whitespace as argument_whitespace;
 use ruhtsjdk::htsjdk::samtools::util::StringUtil;
 use std::{
     cmp::Ordering,
@@ -36,8 +37,21 @@ impl PicardCommandLine {
         args: &[String],
         run: impl FnOnce(&str, &[String]) -> NativeResult<i32>,
     ) -> NativeResult<i32> {
-        let (defaults, args) = CommandLineDefaults::from_arguments(args);
-        Self { defaults }.instanceMain(args, run)
+        Self {
+            defaults: CommandLineDefaults::default(),
+        }
+        .instanceMainWithPackages(args, &Self::getPackageList(), COMMAND_LINE_NAME, run)
+    }
+    /// The native launcher accepts JVM-style properties before application arguments.
+    pub fn launch(
+        args: &[String],
+        run: impl FnOnce(&str, &[String]) -> NativeResult<i32>,
+    ) -> NativeResult<i32> {
+        let (defaults, application) = CommandLineDefaults::from_arguments(args);
+        if application.len() == args.len() {
+            return Self::main(args, run);
+        }
+        Self { defaults }.instanceMain(application, run)
     }
     pub fn instanceMain(
         &self,

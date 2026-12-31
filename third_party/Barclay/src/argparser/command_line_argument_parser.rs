@@ -376,8 +376,8 @@ fn is_expansion(value: &str) -> bool {
     value.ends_with(".list") || value.ends_with(".args")
 }
 
-// Java Character.isWhitespace excludes non-breaking spaces and includes U+001C..1F.
-fn is_whitespace(c: char) -> bool {
+/// Java Character.isWhitespace excludes non-breaking spaces and includes U+001C..1F.
+pub fn is_whitespace(c: char) -> bool {
     matches!(c, '\u{0009}'..='\u{000d}' | '\u{001c}'..='\u{0020}' | '\u{1680}'
         | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200a}' | '\u{2028}' | '\u{2029}'
         | '\u{205f}' | '\u{3000}')

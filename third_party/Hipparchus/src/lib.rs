@@ -10,4 +10,3 @@ pub(crate) use org::hipparchus::distribution::continuous::NormalDistribution as 
 pub(crate) use org::hipparchus::special::{Erf as erf, Gamma as gamma};
 pub(crate) use org::hipparchus::stat::descriptive::StreamingStatistics as statistics;
 pub use org::hipparchus::stat::fitting::EmpiricalDistribution::EmpiricalDistribution;
-pub(crate) use org::hipparchus::util::ContinuedFraction as fraction;

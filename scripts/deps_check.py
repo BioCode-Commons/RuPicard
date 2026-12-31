@@ -10,7 +10,8 @@ It runs, offline and without touching the lock file,
   cargo metadata --locked --offline --all-features --format-version 1
   cargo tree --locked --offline --all-features -e all --target all
                                                       (and per-kind views)
-and fails when (the sole exception is the exact private L468 graph below):
+and fails when (apart from the pinned private graph and the canonical names
+of the two in-tree ports checked by local_port_names):
   - any crate name, dependency name or alias, library name or `links` value
     contains a denylisted token (absolute: the allowlist cannot override it);
   - a workspace member or path package is not one of the approved members in
@@ -670,7 +671,7 @@ def target_errors(p, member_dir, real_root, scripts_allow, layout_rows, seen_scr
 
 # L468. This is a closed subgraph, not another registry allowlist. Keep all
 # identities in the pinned checker, including the build-only dependencies.
-RU_REV = "d503df096ea1d17891faf7327d144603645556a0"
+RU_REV = "32fd0552862682f8c532fefd126058d7bf5dd51e"
 RU_GIT = "git+https://github.com/BioCode-Commons/RuHTSJDK.git?rev=" + RU_REV
 RU_SOURCE = RU_GIT + "#" + RU_REV
 RU_CRATES = {
@@ -980,6 +981,31 @@ def ruhtsjdk_closure(root, pkgs, nodes, members, lock):
     return private, []
 
 
+def local_port_names(real_root, pkgs, approved_dirs, ws_ids):
+    """Identify our Rust port libraries by approved manifest and library path.
+
+    These names describe local compatibility code. No registry or Git package,
+    dependency alias, binary target or native link name inherits this identity.
+    """
+    ports = {"rupicard-htsjdk": "HTSJDK", "rupicard-zlib": "zlib"}
+    result = {}
+    for pid in ws_ids.intersection(approved_dirs):
+        p = pkgs[pid]
+        name = p["name"]
+        if name not in ports or p.get("source") is not None:
+            continue
+        directory = os.path.join(real_root, "third_party", ports[name])
+        if approved_dirs[pid] != directory:
+            continue
+        lib = name.replace("-", "_")
+        src = os.path.join(directory, "src", "lib.rs")
+        if any(t.get("kind") == ["lib"] and t["name"] == lib and
+               t.get("src_path") == src and os.path.realpath(src) == src
+               for t in p.get("targets", [])):
+            result[pid] = (name, lib, directory)
+    return result
+
+
 def run(root, env=None, meta=None, trees=None):
     """Return a list of failures for the repository at root. meta and trees are
     test-harness overrides only; the gate entry point never passes them."""
@@ -1040,20 +1066,28 @@ def run(root, env=None, meta=None, trees=None):
     nodes = {n["id"]: n for n in (meta.get("resolve") or {}).get("nodes", [])}
     private, errors = ruhtsjdk_closure(real_root, pkgs, nodes, approved_ids | ws_ids, lock)
     errs += errors
+    ports = local_port_names(real_root, pkgs, approved_dirs, ws_ids)
+    port_paths = {(name, directory) for name, _, directory in ports.values()}
     for pid, p in pkgs.items():
         if pid in private:
             continue
-        names = {p["name"]}
+        names = set() if pid in ports else {p["name"]}
         if pid in ws_ids:
             for d in p.get("dependencies", []):
-                names.add(d["name"])
+                if d.get("source") is not None or (d["name"], d.get("path")) not in port_paths:
+                    names.add(d["name"])
                 if d.get("rename"):
                     names.add(d["rename"])
         for d in nodes.get(pid, {}).get("deps", []):
-            names.add(d["name"])
-            if d["pkg"] in pkgs:
+            local = ports.get(d["pkg"])
+            if not local or d["name"] != local[1]:
+                names.add(d["name"])
+            if not local and d["pkg"] in pkgs:
                 names.add(pkgs[d["pkg"]]["name"])
         for t in p.get("targets", []):
+            if pid in ports and t.get("kind") == ["lib"] and t["name"] == ports[pid][1] and (
+                    t.get("src_path") == os.path.join(ports[pid][2], "src", "lib.rs")):
+                continue
             names.add(t["name"])
         for n in sorted(names):
             r = deny_reason(n)

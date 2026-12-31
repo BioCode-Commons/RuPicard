@@ -14,7 +14,10 @@ use rupicard_jdk::java::{
         j_str::JStr,
         throwable::{JResult, JavaException, JdkUnsupported},
     },
-    util::tree_map::{Comparator, TreeMap},
+    util::{
+        hash_map::HashBin,
+        tree_map::{Comparator, TreeMap},
+    },
 };
 use std::{
     cell::RefCell,
@@ -56,8 +59,6 @@ impl Comparator<Key> for Key {
 }
 // HaplotypeBlock has a value hash and a Java comparator. Unlike arbitrary
 // Object keys it can be ordered in a tree bin without an identity hash.
-// Adapt the existing JDK StringValueMap tree insertion and split logic
-// (third_party/JDK/src/java/util/hash_map.rs) to these comparable keys.
 // The input is already deduplicated by the two source TreeMaps.
 fn block_order(keys: &[Key]) -> JResult<Vec<usize>> {
     let hashes: Vec<_> = keys
@@ -89,213 +90,26 @@ pub(super) fn ordered_slots(
 ) -> Vec<usize> {
     let compare = |i: usize, j: usize| hashes[i].cmp(&hashes[j]).then_with(|| tie(i, j));
     let mut bins = Vec::new();
-    bins.resize_with(16, BlockBin::default);
+    bins.resize_with(16, HashBin::default);
     let mut size = 0;
     for event in events {
         if compute && size > bins.len() / 4 * 3 {
-            grow_bins(&mut bins, hashes, &compare);
+            HashBin::grow_append_only(&mut bins, hashes, &compare);
         }
         let Some(i) = event else { continue };
         debug_assert_eq!(i, size);
         let n = bins.len();
         let bin = &mut bins[hashes[i] as usize & (n - 1)];
-        if bin.tree.is_some() {
-            bin.add_to_tree(i, &compare);
-        } else {
-            if compute {
-                bin.order.insert(0, i);
-            } else {
-                bin.order.push(i);
-            }
-            if bin.order.len() >= (if compute { 8 } else { 9 }) {
-                if n < 64 {
-                    grow_bins(&mut bins, hashes, &compare);
-                } else {
-                    bin.build_tree(&compare);
-                }
-            }
+        if bin.insert_distinct(i, compute, n, &compare) {
+            HashBin::grow_append_only(&mut bins, hashes, &compare);
         }
         size += 1;
         if !compute && size > bins.len() / 4 * 3 {
-            grow_bins(&mut bins, hashes, &compare);
+            HashBin::grow_append_only(&mut bins, hashes, &compare);
         }
     }
     debug_assert_eq!(size, hashes.len());
-    bins.into_iter().flat_map(|bin| bin.order).collect()
-}
-
-fn grow_bins(
-    bins: &mut Vec<BlockBin>,
-    hashes: &[i32],
-    compare: &impl Fn(usize, usize) -> Ordering,
-) {
-    let n = bins.len();
-    if n >= 1 << 30 {
-        return;
-    }
-    let mut next = Vec::new();
-    next.resize_with(2 * n, BlockBin::default);
-    for (j, bin) in bins.drain(..).enumerate() {
-        let Some(&first) = bin.order.first() else {
-            continue;
-        };
-        let side = |k: usize| n & hashes[k] as usize;
-        let bit = side(first);
-        if bin.order.iter().all(|&k| side(k) == bit) {
-            next[j + bit] = bin;
-            continue;
-        }
-        for k in bin.order {
-            next[j + side(k)].order.push(k);
-        }
-        if bin.tree.is_some() {
-            for k in [j, j + n] {
-                if next[k].order.len() > 6 {
-                    next[k].build_tree(compare);
-                }
-            }
-        }
-    }
-    *bins = next;
-}
-
-#[derive(Default)]
-struct BlockBin {
-    order: Vec<usize>,
-    tree: Option<Box<BlockTree>>,
-}
-
-impl BlockBin {
-    fn promote_root(&mut self) {
-        if let Some(tree) = &self.tree {
-            let root = tree.links[tree.root].node;
-            if let Some(at) = self.order.iter().position(|&n| n == root) {
-                self.order[..=at].rotate_right(1);
-            }
-        }
-    }
-
-    fn build_tree(&mut self, compare: &impl Fn(usize, usize) -> std::cmp::Ordering) {
-        let mut tree = BlockTree {
-            root: 0,
-            links: vec![BlockLink {
-                node: self.order[0],
-                parent: None,
-                children: [None; 2],
-                red: false,
-            }],
-        };
-        for &node in &self.order[1..] {
-            tree.insert(node, compare);
-        }
-        self.tree = Some(Box::new(tree));
-        self.promote_root();
-    }
-
-    fn add_to_tree(&mut self, node: usize, compare: &impl Fn(usize, usize) -> std::cmp::Ordering) {
-        if let Some(tree) = &mut self.tree {
-            // In a tree bin a new key enters the iteration chain immediately
-            // after its search parent, then the balanced root moves to front.
-            let parent = tree.insert(node, compare);
-            let at = self
-                .order
-                .iter()
-                .position(|&n| n == parent)
-                .map_or(self.order.len(), |i| i + 1);
-            self.order.insert(at, node);
-            self.promote_root();
-        }
-    }
-}
-
-// Branch indices are local to this bucket. Only BlockLink::node indexes the block slots.
-struct BlockTree {
-    root: usize,
-    links: Vec<BlockLink>,
-}
-
-struct BlockLink {
-    node: usize,
-    parent: Option<usize>,
-    children: [Option<usize>; 2],
-    red: bool,
-}
-
-impl BlockTree {
-    fn insert(
-        &mut self,
-        node: usize,
-        compare: &impl Fn(usize, usize) -> std::cmp::Ordering,
-    ) -> usize {
-        let mut parent = self.root;
-        loop {
-            let side = usize::from(compare(node, self.links[parent].node).is_gt());
-            if let Some(child) = self.links[parent].children[side] {
-                parent = child;
-            } else {
-                let child = self.links.len();
-                self.links.push(BlockLink {
-                    node,
-                    parent: Some(parent),
-                    children: [None; 2],
-                    red: true,
-                });
-                self.links[parent].children[side] = Some(child);
-                self.rebalance(child);
-                return self.links[parent].node;
-            }
-        }
-    }
-
-    /// Rotate so the child on the specified side takes its parent's place.
-    fn raise(&mut self, parent: usize, child: usize, side: usize) {
-        let inner = self.links[child].children[1 - side];
-        self.links[parent].children[side] = inner;
-        if let Some(i) = inner {
-            self.links[i].parent = Some(parent);
-        }
-        let above = self.links[parent].parent;
-        self.links[child].parent = above;
-        if let Some(g) = above {
-            let branch = usize::from(self.links[g].children[1] == Some(parent));
-            self.links[g].children[branch] = Some(child);
-        } else {
-            self.root = child;
-        }
-        self.links[child].children[1 - side] = Some(parent);
-        self.links[parent].parent = Some(child);
-    }
-
-    fn rebalance(&mut self, mut child: usize) {
-        while let Some(parent) = self.links[child].parent
-            && self.links[parent].red
-        {
-            let Some(grand) = self.links[parent].parent else {
-                break;
-            };
-            let side = usize::from(self.links[grand].children[1] == Some(parent));
-            if let Some(uncle) = self.links[grand].children[1 - side]
-                && self.links[uncle].red
-            {
-                self.links[parent].red = false;
-                self.links[uncle].red = false;
-                self.links[grand].red = true;
-                child = grand;
-                continue;
-            }
-            let middle = if self.links[parent].children[side] == Some(child) {
-                parent
-            } else {
-                self.raise(parent, child, 1 - side);
-                child
-            };
-            self.links[middle].red = false;
-            self.links[grand].red = true;
-            self.raise(grand, middle, side);
-            break;
-        }
-        self.links[self.root].red = false;
-    }
+    bins.into_iter().flat_map(HashBin::into_order).collect()
 }
 
 pub struct NativeFingerprint {

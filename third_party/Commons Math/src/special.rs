@@ -290,7 +290,8 @@ fn fraction(initial: f64, coeff: impl Fn(i32) -> (f64, f64)) -> Result<f64, Math
     fraction_with_precision(initial, coeff, EPSILON, i32::MAX)
 }
 
-fn fraction_with_precision(
+/// Modified Lentz iteration with caller-specified coefficients and convergence bounds.
+pub fn fraction_with_precision(
     initial: f64,
     coeff: impl Fn(i32) -> (f64, f64),
     epsilon: f64,
@@ -343,6 +344,12 @@ pub fn chi_square_cdf_35(degrees_of_freedom: usize, statistic: f64) -> Result<f6
         i32::MAX,
         false,
     )
+}
+
+/// P(1/2, x), or its upper complement Q when upper is true.
+/// Commons Math 3.5 and Hipparchus 2.0 use these same bounds for Erf.
+pub fn regularized_gamma_half_35(x: f64, upper: bool) -> Result<f64, MathError> {
+    regularized_gamma_35(0.5, x, 1e-15, 10_000, upper)
 }
 
 // At x = a + 1, the P power series switches to the Q continued
@@ -500,22 +507,7 @@ pub fn erf_35(x: f64) -> Result<f64, MathError> {
     if z == 0. {
         return Ok(0.);
     }
-    let p = if z >= 1.5 {
-        1. - regularized_gamma_q_35(0.5, z, 1e-15, 10_000)?
-    } else {
-        let mut n = 0;
-        let mut term = 2.;
-        let mut sum: f64 = term;
-        while (term / sum).abs() > 1e-15 && n < 10_000 {
-            n += 1;
-            term *= z / (0.5 + f64::from(n));
-            sum += term;
-        }
-        if n >= 10_000 {
-            return Err(MathError::NoConvergence);
-        }
-        fast_exp_35(-z + 0.5 * fast_log_35(z) - log_gamma(0.5)) * sum
-    };
+    let p = regularized_gamma_half_35(z, false)?;
     Ok(if x < 0. { -p } else { p })
 }
 
@@ -792,7 +784,9 @@ pub fn digamma(x: f64) -> f64 {
         return digamma_negative(x);
     }
     if x <= 1e-5 {
-        return -0.5772156649015329 - 1.0 / x;
+        // Preserve the exact Commons Math binary64 constant across Rust toolchains.
+        const EULER_GAMMA: f64 = f64::from_bits(0x3fe2_788c_fc6f_b619);
+        return -EULER_GAMMA - 1.0 / x;
     }
     if x >= 49.0 {
         return digamma_asymptotic(x);

@@ -143,7 +143,7 @@ use rupicard_core::picard::{
 use rupicard_core::picard::{util::liftover_utils::LiftoverUtils, vcf::liftover_vcf::LiftoverVcf};
 use std::{collections::BTreeMap, path::Path};
 
-use rupicard_core::picard::cmdline::picard_command_line::PicardCommandLine;
+use rupicard_core::picard::cmdline::picard_command_line::{PicardCommandLine, argument_whitespace};
 use rupicard_core::picard::{
     analysis::{
         collect_rna_seq_metrics::CollectRnaSeqMetrics,
@@ -681,13 +681,6 @@ fn legacy_arguments<'a>(
         });
     }
     Ok(result)
-}
-
-// Java Character.isWhitespace excludes non-breaking spaces and includes U+001C..1F.
-fn argument_whitespace(c: char) -> bool {
-    matches!(c, '\u{0009}'..='\u{000d}' | '\u{001c}'..='\u{0020}' | '\u{1680}'
-        | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200a}' | '\u{2028}' | '\u{2029}'
-        | '\u{205f}' | '\u{3000}')
 }
 
 // Barclay propagates modern values through OptionSet.asMap(). The first
@@ -7102,7 +7095,7 @@ pub fn run(args: impl Iterator<Item = String>) -> i32 {
         }
         return 0;
     }
-    PicardCommandLine::main(&args, |name, rest| {
+    PicardCommandLine::launch(&args, |name, rest| {
         let tool = crate::tool::find(TOOLS, name)
             .ok_or_else(|| format!("Missing registry entry for {name}"))?;
         if tool.route != crate::tool::Route::Native {

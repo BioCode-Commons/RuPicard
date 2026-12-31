@@ -1,6 +1,7 @@
 //! Port of `picard/util/GraphUtils.java` (owner: U-BASE).
 
 use rupicard_jdk::java::lang::{j_str::JStr, object::JavaHash};
+use rupicard_jdk::java::util::hash_map::HashBin;
 use std::cmp::Ordering;
 
 /// Each node and its cluster number, in the iteration order of stock's map.
@@ -246,194 +247,18 @@ fn ordered_keys<K: GraphKey>(
     };
     let mut bins = Vec::new();
     let initial_size = initial_capacity.clamp(1, 1 << 30).next_power_of_two();
-    bins.resize_with(initial_size, Bin::default);
+    bins.resize_with(initial_size, HashBin::default);
     for (i, &hash) in hashes.iter().enumerate() {
         let n = bins.len();
         let bin = &mut bins[(hash as usize) & (n - 1)];
-        let grow = if bin.tree.is_some() {
-            bin.add_to_tree(i, &compare);
-            false
-        } else {
-            let threshold = if grouping.is_some() {
-                bin.order.insert(0, i);
-                8
-            } else {
-                bin.order.push(i);
-                9
-            };
-            if bin.order.len() >= threshold && n >= 64 {
-                bin.build_tree(&compare);
-            }
-            bin.order.len() >= threshold && n < 64
-        };
+        let grow = bin.insert_distinct(i, grouping.is_some(), n, &compare);
         let check_load =
             !full_load && grouping.is_none_or(|last_repeated| i + 1 < keys.len() || last_repeated);
         if n < (1 << 30) && (grow || (check_load && i + 1 > n * 3 / 4)) {
-            let mut next = Vec::new();
-            next.resize_with(2 * n, Bin::default);
-            for (slot, bucket) in bins.into_iter().enumerate() {
-                let Some(&first) = bucket.order.first() else {
-                    continue;
-                };
-                let bit = |k: usize| (hashes[k] as usize) & n;
-                let side = bit(first);
-                if bucket.order.iter().all(|&k| bit(k) == side) {
-                    // An unsplit tree keeps its existing links and root.
-                    next[slot + side] = bucket;
-                    continue;
-                }
-                for k in bucket.order {
-                    next[slot + bit(k)].order.push(k);
-                }
-                // A split preserves the linked order. A side with at most
-                // six entries reverts to an ordinary list.
-                if bucket.tree.is_some() {
-                    for j in [slot, slot + n] {
-                        if next[j].order.len() > 6 {
-                            next[j].build_tree(&compare);
-                        }
-                    }
-                }
-            }
-            bins = next;
+            HashBin::grow_append_only(&mut bins, &hashes, &compare);
         }
     }
-    bins.into_iter().flat_map(|b| b.order).collect()
-}
-
-#[derive(Default)]
-struct Bin {
-    order: Vec<usize>,
-    tree: Option<Box<Tree>>,
-}
-
-impl Bin {
-    fn promote_root(&mut self) {
-        if let Some(tree) = &self.tree {
-            let root = tree.links[tree.root].node;
-            if let Some(at) = self.order.iter().position(|&n| n == root) {
-                self.order[..=at].rotate_right(1);
-            }
-        }
-    }
-
-    fn build_tree(&mut self, compare: &impl Fn(usize, usize) -> Ordering) {
-        let mut tree = Tree {
-            root: 0,
-            links: vec![Link {
-                node: self.order[0],
-                parent: None,
-                children: [None; 2],
-                red: false,
-            }],
-        };
-        for &node in &self.order[1..] {
-            tree.insert(node, compare);
-        }
-        self.tree = Some(Box::new(tree));
-        self.promote_root();
-    }
-
-    fn add_to_tree(&mut self, node: usize, compare: &impl Fn(usize, usize) -> Ordering) {
-        if let Some(tree) = &mut self.tree {
-            // In a tree bin a new key enters the iteration chain immediately
-            // after its search parent, then the balanced root moves to front.
-            let parent = tree.insert(node, compare);
-            let at = self
-                .order
-                .iter()
-                .position(|&n| n == parent)
-                .map_or(self.order.len(), |i| i + 1);
-            self.order.insert(at, node);
-            self.promote_root();
-        }
-    }
-}
-
-// Branch indices are local to this bucket. Only Link::node indexes the graph.
-struct Tree {
-    root: usize,
-    links: Vec<Link>,
-}
-
-struct Link {
-    node: usize,
-    parent: Option<usize>,
-    children: [Option<usize>; 2],
-    red: bool,
-}
-
-impl Tree {
-    fn insert(&mut self, node: usize, compare: &impl Fn(usize, usize) -> Ordering) -> usize {
-        let mut parent = self.root;
-        loop {
-            let side = usize::from(compare(node, self.links[parent].node).is_gt());
-            if let Some(child) = self.links[parent].children[side] {
-                parent = child;
-            } else {
-                let child = self.links.len();
-                self.links.push(Link {
-                    node,
-                    parent: Some(parent),
-                    children: [None; 2],
-                    red: true,
-                });
-                self.links[parent].children[side] = Some(child);
-                self.rebalance(child);
-                return self.links[parent].node;
-            }
-        }
-    }
-
-    /// Rotate so the child on the specified side takes its parent's place.
-    fn raise(&mut self, parent: usize, child: usize, side: usize) {
-        let inner = self.links[child].children[1 - side];
-        self.links[parent].children[side] = inner;
-        if let Some(i) = inner {
-            self.links[i].parent = Some(parent);
-        }
-        let above = self.links[parent].parent;
-        self.links[child].parent = above;
-        if let Some(g) = above {
-            let branch = usize::from(self.links[g].children[1] == Some(parent));
-            self.links[g].children[branch] = Some(child);
-        } else {
-            self.root = child;
-        }
-        self.links[child].children[1 - side] = Some(parent);
-        self.links[parent].parent = Some(child);
-    }
-
-    fn rebalance(&mut self, mut child: usize) {
-        while let Some(parent) = self.links[child].parent
-            && self.links[parent].red
-        {
-            let Some(grand) = self.links[parent].parent else {
-                break;
-            };
-            let side = usize::from(self.links[grand].children[1] == Some(parent));
-            if let Some(uncle) = self.links[grand].children[1 - side]
-                && self.links[uncle].red
-            {
-                self.links[parent].red = false;
-                self.links[uncle].red = false;
-                self.links[grand].red = true;
-                child = grand;
-                continue;
-            }
-            let middle = if self.links[parent].children[side] == Some(child) {
-                parent
-            } else {
-                self.raise(parent, child, 1 - side);
-                child
-            };
-            self.links[middle].red = false;
-            self.links[grand].red = true;
-            self.raise(grand, middle, side);
-            break;
-        }
-        self.links[self.root].red = false;
-    }
+    bins.into_iter().flat_map(HashBin::into_order).collect()
 }
 
 #[cfg(test)]
