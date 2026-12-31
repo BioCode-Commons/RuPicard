@@ -4311,6 +4311,34 @@ where
     }
 }
 
+/// Validate the modern GATK argument syntax and required Picard options.
+/// This path stops before launch, temporary directory setup or tool work.
+/// A help or version request parses successfully and returns false.
+pub fn validate_gatk_args(tool: &str, args: &[String]) -> Result<bool, String> {
+    let entry = crate::tool::find(TOOLS, tool)
+        .ok_or_else(|| format!("Missing registry entry for {tool}"))?;
+    if entry.route != crate::tool::Route::Native {
+        return Err(format!("{tool}: standalone Rust implementation is pending"));
+    }
+    let schema = ArgSchema::embedded_for(tool).map_err(|e| e.to_string())?;
+    let options = Options::parse_for(&schema, tool, args, false, Host::Gatk)
+        .map_err(|e| e.to_string())?;
+    Ok(!options.flag("help", false) && !options.flag("version", false))
+}
+
+#[cfg(test)]
+mod gatk_validation_tests {
+    use super::validate_gatk_args;
+
+    #[test]
+    fn validation_parses_operands_without_opening_files() {
+        let raw = ["-I", "nonexistent.bam", "-O", "nonexistent-dir/out.bai"].map(str::to_owned);
+        assert_eq!(validate_gatk_args("BuildBamIndex", &raw), Ok(true));
+        assert!(validate_gatk_args("BuildBamIndex", &["--unknown-option".into()]).is_err());
+        assert_eq!(validate_gatk_args("BuildBamIndex", &["--help".into()]), Ok(false));
+    }
+}
+
 /// Run a Picard tool from GATK. Pass just the arguments following the tool name.
 /// GATK reports a nonzero Picard return separately from an uncaught exception.
 pub fn run_gatk(tool: &str, args: &[String]) -> Result<i32, String> {
