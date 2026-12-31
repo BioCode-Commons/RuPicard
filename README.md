@@ -56,7 +56,12 @@ Each library has its own source directory and Cargo manifest.
 ## Verification
 
 The source and method maps are in `layout/picard-files.tsv` and
-`layout/picard-methods.tsv`. A mapped method still needs behavioral checks.
+`layout/picard-methods.tsv`. Run
+`python3 scripts/check_correspondence.py --require-references --locations`
+to locate every declaration. The stricter `--complete` check requires a
+distinct Rust function for each Java declaration. It excludes
+[tagged references](PORT_STATUS.md#declaration-references).
+A mapped method still needs behavioral checks.
 We compare records, fields, decompressed content, index lookups, exit status
 and failure behavior against the same inputs. Compression may change the
 physical block offsets. We record elapsed time and peak memory separately.

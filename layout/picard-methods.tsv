@@ -3143,28 +3143,28 @@ util/AsyncIterator.java	AsyncIterator	checkAndRethrow		void	127	134	true	AsyncIt
 util/AsyncIterator.java	AsyncIterator$ReaderRunnable	isDone		boolean	142	142	true	ReaderRunnable::isDone
 util/AsyncIterator.java	AsyncIterator$ReaderRunnable	run		void	144	168	true	ReaderRunnable::run
 util/AtomicIterator.java	AtomicIterator	next		Optional<T>	11	11	false	AtomicIterator::next
-util/BaitDesigner.java	BaitDesigner$Bait	<init>	String,int,int,boolean,String	null	78	80	true	-
-util/BaitDesigner.java	BaitDesigner$Bait	addBases	ReferenceSequence,boolean	void	83	92	true	-
-util/BaitDesigner.java	BaitDesigner$Bait	getMaskedBaseCount		int	94	96	true	-
-util/BaitDesigner.java	BaitDesigner$Bait	toString		String	98	104	true	-
-util/BaitDesigner.java	BaitDesigner$Bait	setBases	byte[]	void	106	106	true	-
-util/BaitDesigner.java	BaitDesigner$Bait	getBases		byte[]	108	108	true	-
-util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous1_L116	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	117	161	true	-
-util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous2_L168	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	169	237	true	-
-util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous3_L244	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	245	264	true	-
-util/BaitDesigner.java	BaitDesigner$DesignStrategy	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	268	268	false	-
-util/BaitDesigner.java	BaitDesigner	requiresReference		boolean	339	342	true	-
-util/BaitDesigner.java	BaitDesigner	makeBaitName	String,int,int	String	345	353	true	-
-util/BaitDesigner.java	BaitDesigner	getMaskedBaseCount	byte[],int,int	int	356	364	true	-
-util/BaitDesigner.java	BaitDesigner	customCommandLineValidation		String[]	366	381	true	-
-util/BaitDesigner.java	BaitDesigner	estimateBaits	int,int	int	383	386	true	-
-util/BaitDesigner.java	BaitDesigner	doWork		int	388	498	true	-
-util/BaitDesigner.java	BaitDesigner	calculateStatistics	IntervalList,IntervalList	void	501	525	true	-
-util/BaitDesigner.java	BaitDesigner	writeParametersFile	File	void	528	551	true	-
-util/BaitDesigner.java	BaitDesigner	writeDesignFastaFile	File,IntervalList	void	553	559	true	-
-util/BaitDesigner.java	BaitDesigner	writeBaitFasta	BufferedWriter,Interval,boolean	void	562	575	true	-
-util/BaitDesigner.java	BaitDesigner	getBaitSequence	Bait,boolean	String	578	585	true	-
-util/BaitDesigner.java	BaitDesigner	writePoolFiles	File,String,IntervalList	void	594	640	true	-
+util/BaitDesigner.java	BaitDesigner$Bait	<init>	String,int,int,boolean,String	null	78	80	true	@owner:Bait
+util/BaitDesigner.java	BaitDesigner$Bait	addBases	ReferenceSequence,boolean	void	83	92	true	@context:native::Design::native_baits
+util/BaitDesigner.java	BaitDesigner$Bait	getMaskedBaseCount		int	94	96	true	@shared:masked
+util/BaitDesigner.java	BaitDesigner$Bait	toString		String	98	104	true	@owner:Bait
+util/BaitDesigner.java	BaitDesigner$Bait	setBases	byte[]	void	106	106	true	@field:Bait.sequence
+util/BaitDesigner.java	BaitDesigner$Bait	getBases		byte[]	108	108	true	@field:Bait.sequence
+util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous1_L116	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	117	161	true	@shared:Design::positions
+util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous2_L168	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	169	237	true	@shared:Design::positions
+util/BaitDesigner.java	BaitDesigner$DesignStrategy$anonymous3_L244	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	245	264	true	@shared:Design::positions
+util/BaitDesigner.java	BaitDesigner$DesignStrategy	design	BaitDesigner,Interval,ReferenceSequence	List<Bait>	268	268	false	@owner:native::DesignStrategy
+util/BaitDesigner.java	BaitDesigner	requiresReference		boolean	339	342	true	@field:native::BaitDesignerOptions.reference
+util/BaitDesigner.java	BaitDesigner	makeBaitName	String,int,int	String	345	353	true	native::bait_name
+util/BaitDesigner.java	BaitDesigner	getMaskedBaseCount	byte[],int,int	int	356	364	true	@shared:masked
+util/BaitDesigner.java	BaitDesigner	customCommandLineValidation		String[]	366	381	true	native::BaitDesignerOptions::custom_command_line_validation
+util/BaitDesigner.java	BaitDesigner	estimateBaits	int,int	int	383	386	true	@context:Design::targets
+util/BaitDesigner.java	BaitDesigner	doWork		int	388	498	true	native::BaitDesigner::doWork
+util/BaitDesigner.java	BaitDesigner	calculateStatistics	IntervalList,IntervalList	void	501	525	true	statistics
+util/BaitDesigner.java	BaitDesigner	writeParametersFile	File	void	528	551	true	native::write_parameters
+util/BaitDesigner.java	BaitDesigner	writeDesignFastaFile	File,IntervalList	void	553	559	true	@context:native::BaitDesigner::doWork
+util/BaitDesigner.java	BaitDesigner	writeBaitFasta	BufferedWriter,Interval,boolean	void	562	575	true	write_bait
+util/BaitDesigner.java	BaitDesigner	getBaitSequence	Bait,boolean	String	578	585	true	@field:Bait.sequence
+util/BaitDesigner.java	BaitDesigner	writePoolFiles	File,String,IntervalList	void	594	640	true	native::Design::native_pools
 util/BarcodeEditDistanceQuery.java	BarcodeEditDistanceQuery	<init>	byte[][],byte[][],byte[][],int,int	null	46	56	true	BarcodeEditDistanceQuery::new
 util/BarcodeEditDistanceQuery.java	BarcodeEditDistanceQuery	getSingleBarcodeDistanceQuery	int,int	SingleBarcodeDistanceMetric	58	64	true	BarcodeEditDistanceQuery::get_single_barcode_distance_query
 util/BasicInputParser.java	BasicInputParser	<init>	boolean,InputStream[]	null	58	65	true	BasicInputParser::streams

@@ -1,12 +1,11 @@
 # Rust port verification status
 
-This snapshot targets the production sources of Picard 3.5.0 at
-`a53d7ebd`. The preceding mapping inventory covered 496 of 497 files and
-3,768 declarations. Its [22-declaration BaitDesigner gap](#unmapped-declarations)
-is retained below as historical inventory; the new native implementation is
-described separately and is not a newly verified complete declaration mapping.
+The source inventory covers all 497 production files and 3,790 declarations
+in Picard 3.5.0 at `a53d7ebd`. It links 3,775 declarations to distinct Rust
+functions and 15 to [other source locations](#declaration-references).
+Behavioral verification is tracked separately.
 
-Of the 496 mapped files, 492 have passed individual differential checks.
+Of the 496 files in the earlier differential review, 492 have passed individual differential checks.
 The remaining 4 are under review. Individual results do not cover every
 combination of commands.
 
@@ -318,47 +317,24 @@ The tests ran under private parents. With umask 077, all 2,304 observed
 temporary subdirectories had mode 0766 in both programs. The tests also
 covered existing files, symbolic links, nested paths and failed creation.
 
-## Unmapped declarations
+## Declaration references
 
-Historical inventory before the native BaitDesigner increment below. The table
-records the previous mapping status; it is not the current CLI availability list.
+The 22 declarations in `util/BaitDesigner.java` have entries in
+[the method inventory](layout/picard-methods.tsv). Seven link to distinct
+functions. The other 15 use the following reference kinds.
 
-Picard 3.5.0 at `a53d7ebd` has 22 declarations without a verified Rust
-counterpart, all in `util/BaitDesigner.java`. The list includes one
-constructor, 20 concrete methods and one abstract method. The Rust file
-`crates/core/src/picard/util/bait_designer.rs` exists. Its presence
-does not establish a verified mapping or a standalone command.
+| Tag | Count | What the location identifies |
+| --- | ---: | --- |
+| `@shared` | 5 | A function used for multiple declarations |
+| `@context` | 3 | An enclosing function for review |
+| `@field` | 4 | A stored field |
+| `@owner` | 3 | Only a corresponding type |
 
-**Scope** — The synthetic probe design feature is excluded from this porting
-pass. Supporting methods are listed with the excluded feature, including
-ordinary accessors. No mapping or test result is claimed for them. A row
-marked *Abstract* is a declaration with no Java implementation body.
-Methods in other files with unresolved behavior are tracked separately.
-
-| Java lines | Declaring type | Member | Kind | Rust mapping |
-| ---: | --- | --- | --- | --- |
-| 78–80 | `BaitDesigner.Bait` | `Bait` | Constructor | Unmapped |
-| 83–92 | `BaitDesigner.Bait` | `addBases` | Method | Unmapped |
-| 94–96 | `BaitDesigner.Bait` | `getMaskedBaseCount` | Method | Unmapped |
-| 98–104 | `BaitDesigner.Bait` | `toString` | Method | Unmapped |
-| 106 | `BaitDesigner.Bait` | `setBases` | Method | Unmapped |
-| 108 | `BaitDesigner.Bait` | `getBases` | Method | Unmapped |
-| 117–161 | `BaitDesigner.DesignStrategy (anonymous class 1)` | `design` | Method | Unmapped |
-| 169–237 | `BaitDesigner.DesignStrategy (anonymous class 2)` | `design` | Method | Unmapped |
-| 245–264 | `BaitDesigner.DesignStrategy (anonymous class 3)` | `design` | Method | Unmapped |
-| 268 | `BaitDesigner.DesignStrategy` | `design` | Abstract | Unmapped |
-| 339–342 | `BaitDesigner` | `requiresReference` | Method | Unmapped |
-| 345–353 | `BaitDesigner` | `makeBaitName` | Method | Unmapped |
-| 356–364 | `BaitDesigner` | `getMaskedBaseCount` | Method | Unmapped |
-| 366–381 | `BaitDesigner` | `customCommandLineValidation` | Method | Unmapped |
-| 383–386 | `BaitDesigner` | `estimateBaits` | Method | Unmapped |
-| 388–498 | `BaitDesigner` | `doWork` | Method | Unmapped |
-| 501–525 | `BaitDesigner` | `calculateStatistics` | Method | Unmapped |
-| 528–551 | `BaitDesigner` | `writeParametersFile` | Method | Unmapped |
-| 553–559 | `BaitDesigner` | `writeDesignFastaFile` | Method | Unmapped |
-| 562–575 | `BaitDesigner` | `writeBaitFasta` | Method | Unmapped |
-| 578–585 | `BaitDesigner` | `getBaitSequence` | Method | Unmapped |
-| 594–640 | `BaitDesigner` | `writePoolFiles` | Method | Unmapped |
+The last two columns of `--locations` give the Rust file and line, then the
+reference. A type or field reference alone says nothing about accessor
+semantics. A shared or enclosing function does not establish an independent
+call boundary. The strict `--complete` check still reports 15 declarations
+without distinct Rust functions.
 
 ## Default alignment filtering and sparse cycle lookup
 
