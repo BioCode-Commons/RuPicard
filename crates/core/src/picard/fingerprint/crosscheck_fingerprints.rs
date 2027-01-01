@@ -63,9 +63,9 @@ fn merge_error(e: MergeError) -> Box<dyn std::error::Error> {
         MergeError::Unsupported(e) => format!("Unsupported JDK operation: {e:?}").into(),
     }
 }
-fn string_order(keys: &[Key], group: bool) -> Vec<usize> {
+fn string_order(keys: &[Key]) -> Vec<usize> {
     let hashes = keys.iter().map(hash).collect::<Vec<_>>();
-    ordered_slots(&hashes, (0..keys.len()).map(Some), group, |i, j| {
+    ordered_slots(&hashes, (0..keys.len()).map(Some), false, |i, j| {
         keys[i].cmp(&keys[j])
     })
 }
@@ -75,7 +75,7 @@ fn unique(keys: impl IntoIterator<Item = Key>) -> Vec<Key> {
         .into_iter()
         .filter(|k| used.insert(k.clone()))
         .collect();
-    string_order(&values, false)
+    string_order(&values)
         .into_iter()
         .map(|i| values[i].clone())
         .collect()
@@ -649,7 +649,7 @@ impl CrosscheckFingerprints {
                 }
                 keys.push(k);
             }
-            for i in string_order(&keys, false) {
+            for i in string_order(&keys) {
                 if seen.insert(keys[i].clone()) {
                     names.push(keys[i].clone());
                 }

@@ -281,7 +281,6 @@ enum Phase {
 struct State {
     phase: Phase,
     core: i32,
-    keep_alive: i64,
     queue: VecDeque<PendingTask>,
     workers: Vec<WorkerThread>,
     largest: i32,
@@ -339,7 +338,6 @@ impl ThreadPoolExecutorWithExceptions {
         let state = State {
             phase: Phase::Running,
             core: threads,
-            keep_alive: 0,
             queue: VecDeque::new(),
             workers: Vec::new(),
             largest: 0,
@@ -404,7 +402,6 @@ impl ThreadPoolExecutorWithExceptions {
         self.shutdownNow();
         let mut state = self.state();
         state.core = 0;
-        state.keep_alive = 60;
     }
     pub fn exception(&self) -> Option<Throwable> {
         lock(&self.exception).clone()

@@ -28,7 +28,6 @@ pub struct ByteBuffer {
     position: i32,
     limit: i32,
     mark: Option<i32>,
-    order: ByteOrder,
 }
 
 impl Deref for ByteBuffer {
@@ -69,7 +68,6 @@ impl ByteBuffer {
             bytes,
             position: 0,
             mark: None,
-            order: ByteOrder::LittleEndian,
         }
     }
 
@@ -125,9 +123,6 @@ impl ByteBuffer {
         let offset = self.checked_index(index, N as i32)?;
         let mut bytes = [0; N];
         bytes.copy_from_slice(&self.bytes[offset..offset + N]);
-        if self.order == ByteOrder::BigEndian {
-            bytes.reverse();
-        }
         Ok(bytes)
     }
     fn read_next<const N: usize>(&mut self) -> JResult<[u8; N]> {
@@ -138,11 +133,8 @@ impl ByteBuffer {
         self.position += N as i32;
         Ok(value)
     }
-    fn write_at<const N: usize>(&mut self, index: i32, mut bytes: [u8; N]) -> JResult<()> {
+    fn write_at<const N: usize>(&mut self, index: i32, bytes: [u8; N]) -> JResult<()> {
         let offset = self.checked_index(index, N as i32)?;
-        if self.order == ByteOrder::BigEndian {
-            bytes.reverse();
-        }
         self.bytes[offset..offset + N].copy_from_slice(&bytes);
         Ok(())
     }

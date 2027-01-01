@@ -230,18 +230,10 @@ impl PairedReadSequence {
 fn location() -> End {
     End {
         library: 0,
-        barcode: [0; 3],
-        first: (-1, -1),
-        orientation: 0,
-        second: (-1, -1),
         tile: -1,
         x: -1,
         y: -1,
-        index: 0,
-        mate_index: -1,
         rg: -1,
-        optical_orientation: 0,
-        score: 0,
     }
 }
 

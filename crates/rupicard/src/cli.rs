@@ -4323,11 +4323,7 @@ where
 /// This path stops before launch, temporary directory setup or tool work.
 /// A help or version request parses successfully and returns false.
 pub fn validate_gatk_args(tool: &str, args: &[String]) -> Result<bool, String> {
-    let entry = crate::tool::find(TOOLS, tool)
-        .ok_or_else(|| format!("Missing registry entry for {tool}"))?;
-    if entry.route != crate::tool::Route::Native {
-        return Err(format!("{tool}: standalone Rust implementation is pending"));
-    }
+    crate::tool::find(TOOLS, tool).ok_or_else(|| format!("Missing registry entry for {tool}"))?;
     let schema = ArgSchema::embedded_for(tool).map_err(|e| e.to_string())?;
     let options =
         Options::parse_for(&schema, tool, args, false, Host::Gatk).map_err(|e| e.to_string())?;
@@ -4357,11 +4353,7 @@ pub fn run_gatk_with_encoder(
     args: &[String],
     encoder: impl FnOnce(bool, &mut dyn FnMut() -> Result<i32, String>) -> Result<i32, String>,
 ) -> Result<i32, String> {
-    let entry = crate::tool::find(TOOLS, tool)
-        .ok_or_else(|| format!("Missing registry entry for {tool}"))?;
-    if entry.route != crate::tool::Route::Native {
-        return Err(format!("{tool}: standalone Rust implementation is pending"));
-    }
+    crate::tool::find(TOOLS, tool).ok_or_else(|| format!("Missing registry entry for {tool}"))?;
     let mut program = GatkProgram {
         cli: CliProgram {
             tool,
@@ -7129,12 +7121,8 @@ pub fn run(args: impl Iterator<Item = String>) -> i32 {
         return 0;
     }
     PicardCommandLine::launch(&args, |name, rest| {
-        let tool = crate::tool::find(TOOLS, name)
+        crate::tool::find(TOOLS, name)
             .ok_or_else(|| format!("Missing registry entry for {name}"))?;
-        if tool.route != crate::tool::Route::Native {
-            eprintln!("{name}: standalone Rust implementation is pending");
-            return Ok(69);
-        }
         execute(name, rest).map_err(|err| format!("{name}: {err}").into())
     })
     .unwrap_or_else(|e| {
@@ -7546,10 +7534,7 @@ mod tests {
     #[test]
     fn native_help_documents_every_argument_once() {
         let schema = ArgSchema::parse(ARG_SCHEMA).unwrap();
-        for t in TOOLS
-            .iter()
-            .filter(|t| t.route == crate::tool::Route::Native)
-        {
+        for t in TOOLS {
             let all = command_help(&schema, t.name, true).unwrap();
             let visible = command_help(&schema, t.name, false).unwrap();
             assert!(visible.contains(&format!("USAGE: {} [arguments]", t.name)));
@@ -7603,25 +7588,25 @@ mod tests {
         for p in PROGRAMS {
             let tool = crate::tool::find(TOOLS, p.name).unwrap();
             assert_eq!(tool.group, p.properties.unwrap().group);
-            if tool.route == crate::tool::Route::Native {
-                // FifoBuffer accepts no arguments and then waits on stdin. Exercise its
-                // registered dispatch through a deterministic constructor error instead.
-                let args = match tool.name {
-                    "FifoBuffer" => vec!["BUFFER_SIZE=-1".to_string()],
-                    _ => Vec::new(),
-                };
-                let result = execute(tool.name, &args).unwrap_err();
-                if tool.name == "FifoBuffer" {
-                    assert!(result.to_string().contains("NegativeArraySizeException"));
-                }
-                assert!(
-                    !result
-                        .to_string()
-                        .contains("Unsupported standalone command"),
-                    "{}",
-                    tool.name
-                );
+            // Dispatch relies on every registered tool having a native route.
+            assert!(tool.route == crate::tool::Route::Native, "{}", tool.name);
+            // FifoBuffer accepts no arguments and then waits on stdin. Exercise its
+            // registered dispatch through a deterministic constructor error instead.
+            let args = match tool.name {
+                "FifoBuffer" => vec!["BUFFER_SIZE=-1".to_string()],
+                _ => Vec::new(),
+            };
+            let result = execute(tool.name, &args).unwrap_err();
+            if tool.name == "FifoBuffer" {
+                assert!(result.to_string().contains("NegativeArraySizeException"));
             }
+            assert!(
+                !result
+                    .to_string()
+                    .contains("Unsupported standalone command"),
+                "{}",
+                tool.name
+            );
         }
     }
     fn options(tool: &str, args: &[&str]) -> NativeResult<Options> {

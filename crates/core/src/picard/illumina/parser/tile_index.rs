@@ -142,7 +142,6 @@ impl TileIndex {
             records: Rc::clone(&self.records),
             expected_mod_count: self.records.borrow().mod_count,
             cursor: 0,
-            last_returned: None,
         }
     }
 
@@ -207,7 +206,6 @@ pub struct TileIndexIterator {
     records: Rc<RefCell<TileRecords>>,
     expected_mod_count: i32,
     cursor: usize,
-    last_returned: Option<usize>,
 }
 
 impl TileIndexIterator {
@@ -232,7 +230,6 @@ impl TileIndexIterator {
             class: "java.util.NoSuchElementException",
             message: None,
         })?;
-        self.last_returned = Some(self.cursor);
         self.cursor += 1;
         Ok(Rc::clone(record))
     }
