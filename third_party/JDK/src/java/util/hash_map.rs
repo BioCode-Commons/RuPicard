@@ -909,16 +909,12 @@ impl<V> StringValueMap<V> {
         }
     }
     /// Ordinary key removal can promote the new tree root to the front.
-    /// Iterator removal must keep the remaining traversal in its original order.
     pub fn remove(&mut self, key: &Option<JStr>) -> Option<V> {
-        self.remove_entry(key, true)
-    }
-    fn remove_entry(&mut self, key: &Option<JStr>, movable: bool) -> Option<V> {
         let i = self.lookup.remove(key)?;
         let mask = self.bins.len() - 1;
         let slot = self.slots[i].take().unwrap();
         self.free.push(i);
-        self.bins[(slot.hash as usize) & mask].remove_node(i, movable);
+        self.bins[(slot.hash as usize) & mask].remove_node(i, true);
         Some(slot.value)
     }
 }
@@ -1119,10 +1115,6 @@ impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
     }
 
     pub fn put(&mut self, key: K, value: V) -> Option<V> {
-        self.update(key, value, false)
-    }
-
-    fn update(&mut self, key: K, value: V, remove_if_present: bool) -> Option<V> {
         let hash = key.java_hash();
         if self.table.table.is_empty() {
             self.table.resize();
@@ -1130,11 +1122,10 @@ impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
         let f = self.table.find(hash, &key).expect("table allocated above");
         let b = f.bucket;
         if f.node != NIL {
-            return Some(if remove_if_present {
-                self.unlink(&f, true)
-            } else {
-                std::mem::replace(&mut self.table.node_mut(f.node).value, value)
-            });
+            return Some(std::mem::replace(
+                &mut self.table.node_mut(f.node).value,
+                value,
+            ));
         }
         let id = self.table.insertTail(&f, hash, key, value);
         if let Some(bin) = self.trees.get_mut(&b) {
