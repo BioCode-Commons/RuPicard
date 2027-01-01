@@ -6,7 +6,23 @@ use super::read_ends::ReadEnds;
 use crate::picard::sam::util::physical_location::DelegatesLocation;
 use std::ops::{Deref, DerefMut};
 
-pub(crate) use rupicard_spi::markdup_sort::End;
+/// Compact sort row for duplicate marking read-end comparisons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct End {
+    pub library: i16,
+    pub barcode: [i32; 3],
+    pub first: (i32, i32),
+    pub orientation: u8,
+    pub second: (i32, i32),
+    pub tile: i16,
+    pub x: i32,
+    pub y: i32,
+    pub index: i64,
+    pub mate_index: i64,
+    pub rg: i16,
+    pub optical_orientation: u8,
+    pub score: i16,
+}
 /// Read-end state for duplicate scoring and spill records. The two file
 /// indices are signed 64-bit offsets, even when the coordinates fit in i32.
 #[derive(Debug)]

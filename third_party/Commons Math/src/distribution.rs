@@ -11,14 +11,20 @@ pub struct NormalDistribution {
 
 impl NormalDistribution {
     pub const fn standard() -> Self {
-        Self { mean: 0.0, standard_deviation: 1.0 }
+        Self {
+            mean: 0.0,
+            standard_deviation: 1.0,
+        }
     }
 
     pub fn new(mean: f64, standard_deviation: f64) -> Result<Self, &'static str> {
         if standard_deviation <= 0.0 {
             return Err("Standard deviation must be positive.");
         }
-        Ok(Self { mean, standard_deviation })
+        Ok(Self {
+            mean,
+            standard_deviation,
+        })
     }
 
     pub fn inverse_cumulative_probability(&self, p: f64) -> Result<f64, MathError> {
@@ -27,7 +33,8 @@ impl NormalDistribution {
             return Err(MathError::Probability);
         }
         Ok(self.mean
-            + self.standard_deviation * std::f64::consts::SQRT_2
+            + self.standard_deviation
+                * std::f64::consts::SQRT_2
                 * crate::special::erf_inv(2.0 * p - 1.0))
     }
 }
@@ -140,9 +147,11 @@ impl BinomialDistribution {
         }
         // In getDeviancePart a zero mean or overflowing x/mu produces
         // +infinity. Keep those cases out of the normal-number log table.
-        if k > 0 && k < self.n && (self.p == 1.0
-            || (self.p < f64::MIN_POSITIVE
-                && (f64::from(k) / (f64::from(self.n) * self.p)).is_infinite()))
+        if k > 0
+            && k < self.n
+            && (self.p == 1.0
+                || (self.p < f64::MIN_POSITIVE
+                    && (f64::from(k) / (f64::from(self.n) * self.p)).is_infinite()))
         {
             return f64::NEG_INFINITY;
         }
@@ -233,7 +242,10 @@ impl PoissonDistribution35 {
             ..=-1 => Ok(0.0),
             i32::MAX => Ok(1.0),
             _ => crate::special::regularized_gamma_q_35(
-                f64::from(k) + 1.0, self.mean, 1e-12, 10_000_000,
+                f64::from(k) + 1.0,
+                self.mean,
+                1e-12,
+                10_000_000,
             ),
         }
     }
@@ -244,8 +256,12 @@ impl PoissonDistribution35 {
         if q < 0.0 || q > 1.0 {
             return Err(MathError::Probability);
         }
-        if q == 0.0 { return Ok(0); }
-        if q == 1.0 { return Ok(i32::MAX); }
+        if q == 0.0 {
+            return Ok(0);
+        }
+        if q == 1.0 {
+            return Ok(i32::MAX);
+        }
         let mut lo = -1;
         let mut hi = i32::MAX;
         let sd = self.mean.sqrt();
@@ -266,7 +282,9 @@ impl PoissonDistribution35 {
                 mid = lo + (hi - lo) / 2;
             }
             let p = self.cumulative_probability(mid)?;
-            if p.is_nan() { return Err(MathError::NonFinite); }
+            if p.is_nan() {
+                return Err(MathError::NonFinite);
+            }
             if p >= q {
                 hi = mid;
             } else {

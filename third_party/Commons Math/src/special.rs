@@ -201,8 +201,7 @@ pub fn log_beta_35(p: f64, q: f64) -> f64 {
                 a -= 1.;
                 pa *= a / (1. + a / b);
             }
-            return (ln(pa) - f64::from(n) * ln(b))
-                + (log_gamma(a) + log_gamma_ratio(a, b));
+            return (ln(pa) - f64::from(n) * ln(b)) + (log_gamma(a) + log_gamma_ratio(a, b));
         }
         while a > 2. {
             a -= 1.;
@@ -394,7 +393,11 @@ fn regularized_gamma_35(
     if n >= max_iterations {
         return Err(MathError::NoConvergence);
     }
-    let p = if sum.is_infinite() { 1.0 } else { factor() * sum };
+    let p = if sum.is_infinite() {
+        1.0
+    } else {
+        factor() * sum
+    };
     Ok(if upper { 1.0 - p } else { p })
 }
 
@@ -647,7 +650,9 @@ pub(crate) fn expm1_nonnegative_35(x: f64) -> f64 {
     let e = x - k as f64 / 1024.;
     let mut z = 0.008336750013465571;
     for coefficient in [
-        0.041666663879186654, 0.16666666666745392, 0.49999999999999994,
+        0.041666663879186654,
+        0.16666666666745392,
+        0.49999999999999994,
     ] {
         z = z * e + coefficient;
     }

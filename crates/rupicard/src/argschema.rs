@@ -25,8 +25,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::sha256;
-
 /// Schema tag of the file.
 pub const SCHEMA: &str = "rupicard-args/3";
 
@@ -39,16 +37,7 @@ pub fn is_path_type(java_type: &str) -> bool {
     simple.ends_with("File") || simple.ends_with("Path")
 }
 
-/// True if a value of this Java type may name a file: a path type, or a
-/// `String`. Picard opens some String arguments as paths (`INPUT` of
-/// MarkDuplicates), and the schema cannot tell those from free text.
-pub fn may_hold_path(java_type: &str) -> bool {
-    is_path_type(java_type) || java_type == "java.lang.String"
-}
-
-/// True if no routing rule may admit an argument of this Java type: its
-/// values, once parsed, can't be compared with their tokens (L78, L95).
-pub fn is_opaque_type(java_type: &str) -> bool {
+fn is_opaque_type(java_type: &str) -> bool {
     matches!(
         java_type,
         "java.util.Date"
@@ -89,7 +78,6 @@ pub struct ArgSchema {
     pub picard_jar_sha256: String,
     /// Every argument, in file order.
     pub args: Vec<ArgDef>,
-    lines: Vec<(String, String)>,
 }
 
 /// Path of the schema in the checkout this binary was built from.
@@ -99,7 +87,7 @@ pub fn schema_path() -> PathBuf {
         .join("args-schema.tsv")
 }
 
-pub(crate) fn is_hex64(s: &str) -> bool {
+fn is_hex64(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -138,7 +126,6 @@ impl ArgSchema {
         let mut source = None;
         let mut jar = None;
         let mut args: Vec<ArgDef> = Vec::new();
-        let mut lines = Vec::new();
         // every name taken so far, with its tool
         let mut taken: HashSet<(&str, &str)> = HashSet::new();
         for (n, line) in text.split_terminator('\n').enumerate() {
@@ -222,7 +209,6 @@ impl ArgSchema {
                         )));
                     }
                     taken.extend(names());
-                    lines.push((def.tool.clone(), line.to_string()));
                     args.push(def);
                 }
                 _ => return Err(at(format!("unexpected line {line:?}"))),
@@ -235,7 +221,6 @@ impl ArgSchema {
             source_sha256: source.ok_or("source_sha256 is missing")?,
             picard_jar_sha256: jar.ok_or("picard_jar_sha256 is missing")?,
             args,
-            lines,
         })
     }
 
@@ -252,19 +237,5 @@ impl ArgSchema {
     /// The argument whose long name is `long`.
     pub fn arg(&self, tool: &str, long: &str) -> Option<&ArgDef> {
         self.args.iter().find(|a| a.tool == tool && a.long == long)
-    }
-
-    /// sha256 over the rows of these arguments of the tool, as written (each
-    /// row and a newline, in schema order): the part of the schema a rule's
-    /// envelope depends on.
-    pub fn rows_sha256(&self, tool: &str, longs: &[&str]) -> String {
-        let mut h = sha256::Sha256::new();
-        for (t, l) in &self.lines {
-            if t == tool && l.split('\t').nth(2).is_some_and(|n| longs.contains(&n)) {
-                h.update(l.as_bytes());
-                h.update(b"\n");
-            }
-        }
-        h.hex()
     }
 }

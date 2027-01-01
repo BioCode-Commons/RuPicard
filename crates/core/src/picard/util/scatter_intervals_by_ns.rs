@@ -1,26 +1,11 @@
 //! Port of `picard/util/ScatterIntervalsByNs.java` (owner: T06).
 
-use crate::helpers::{
-    hts_fastq::number,
-    hts_intervals::unmapped,
-    hts_records::{field, file},
-};
-use crate::picard::{
-    cmdline::command_line_program::{Clp, NativeResult, Program, check_files},
-    nio::picard_hts_path::PicardHtsPath,
-};
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::samtools::{
     SAMFileHeader, SortOrder,
     reference::ReferenceSequenceFileFactory,
     util::{Interval, IntervalList, SequenceUtil},
 };
-use rupicard_boundary::{
-    channel::{Fault, Transport},
-    value::Value,
-};
-const CLASS: &str = "picard.util.ScatterIntervalsByNs";
-const COLLECTION: &str =
-    "picard.util.ScatterIntervalsByNs$ScatterIntervalsByNReferenceArgumentCollection";
 const BASES: &str = "ACGTmer";
 const NS: &str = "Nmer";
 #[derive(Default)]
@@ -67,28 +52,6 @@ fn add_run(
     Ok(())
 }
 
-impl<T: Transport> Program<T> for ScatterIntervalsByNs {
-    fn reference_hts_path(&mut self, clp: &mut Clp<'_, T>) -> Result<Option<PicardHtsPath>, Fault> {
-        clp.file_reference_hts_path(COLLECTION, "REFERENCE")
-    }
-
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input = clp
-            .reference_sequence
-            .as_ref()
-            .ok_or_else(|| unmapped("REFERENCE"))?
-            .to_string_lossy();
-        let output = file(clp, CLASS, "OUTPUT")?;
-        let limit = number(clp, CLASS, "MAX_TO_MERGE")?.ok_or_else(|| unmapped("MAX_TO_MERGE"))?;
-        let Value::Enum { name: kind, .. } = field(clp, CLASS, "OUTPUT_TYPE")? else {
-            return Err(unmapped("OUTPUT_TYPE"));
-        };
-        let kind = kind.to_string_lossy();
-        Self::doWork(&input, &output, &kind, limit)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
-    }
-}
 struct OutputType {
     accepted_types: &'static [&'static str],
 }

@@ -188,7 +188,6 @@ impl<W: Write> GzipWriter<W> {
         })
     }
     /// Used to observe the exact bytes visible before close in differential tests.
-    #[allow(dead_code)]
     pub fn get_ref(&self) -> &W {
         &self.out
     }

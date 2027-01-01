@@ -44,9 +44,10 @@ pub struct BorrowedStringSet<'a>(super::hash_map::BorrowedStringValueMap<'a, ()>
 
 impl<'a> BorrowedStringSet<'a> {
     pub fn fromCollection(items: impl ExactSizeIterator<Item = &'a str>) -> Self {
-        let mut set = Self(super::hash_map::BorrowedStringValueMap::withCapacity(
-            collectionCapacity(items.len()),
-        ).expect("collection capacity is at least 16"));
+        let mut set = Self(
+            super::hash_map::BorrowedStringValueMap::withCapacity(collectionCapacity(items.len()))
+                .expect("collection capacity is at least 16"),
+        );
         for item in items {
             set.add(item);
         }

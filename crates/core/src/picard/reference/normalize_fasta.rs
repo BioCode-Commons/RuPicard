@@ -1,15 +1,9 @@
 //! Port of picard/reference/NormalizeFasta.java.
-use crate::helpers::{
-    hts_fastq::{flag, number},
-    hts_records::paths,
-};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program, check_files};
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::samtools::reference::ReferenceSequenceFileFactory;
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
-use rupicard_boundary::channel::{Fault, Transport};
 use std::io::Write;
 
-const CLASS: &str = "picard.reference.NormalizeFasta";
 #[derive(Default)]
 pub struct NormalizeFasta;
 
@@ -143,16 +137,6 @@ impl NormalizeFasta {
         writer.flush()?;
         writer.get_mut().close()?;
         Ok(())
-    }
-}
-impl<T: Transport> Program<T> for NormalizeFasta {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let (input, output) = paths(clp, CLASS)?;
-        let trunc = flag(clp, CLASS, "TRUNCATE_SEQUENCE_NAMES_AT_WHITESPACE")?;
-        let width = number(clp, CLASS, "LINE_LENGTH")?.unwrap_or(100);
-        Self::doWork(&input, &output, trunc, width)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
     }
 }
 #[cfg(test)]

@@ -1,10 +1,6 @@
 //! Port of picard/util/IntervalListToBed.java.
-use crate::helpers::{
-    hts_fastq::{flag, number},
-    hts_intervals::open_features,
-    hts_records::paths,
-};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program, check_files};
+use crate::helpers::hts_intervals::open_features;
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMFileHeader,
@@ -16,9 +12,7 @@ use ruhtsjdk::htsjdk::{
         readers::{LineIteratorImpl, SynchronousLineReader},
     },
 };
-use rupicard_boundary::channel::{Fault, Transport};
 use std::{io::Write, path::PathBuf};
-const CLASS: &str = "picard.util.IntervalListToBed";
 #[derive(Default)]
 pub struct IntervalListToBed;
 #[allow(non_snake_case)]
@@ -98,21 +92,6 @@ impl IntervalListToBed {
             i.getEnd(),
             i.getName().unwrap_or("null")
         )
-    }
-}
-impl<T: Transport> Program<T> for IntervalListToBed {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let (input, output) = paths(clp, CLASS)?;
-        let sort = flag(clp, CLASS, "SORT")?;
-        let score = number(clp, CLASS, "SCORE")?.unwrap_or(500);
-        let tmp: Vec<_> = clp
-            .tmp_dir
-            .iter()
-            .map(|p| PathBuf::from(p.to_string_lossy()))
-            .collect();
-        Self::doWork(&input, &output, sort, score, &tmp)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
     }
 }
 #[cfg(test)]

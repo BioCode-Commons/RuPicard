@@ -1,16 +1,12 @@
 //! Port of `picard/sam/AddOrReplaceReadGroups.java` (owner: T02).
 
-use crate::helpers::hts_records::{self as hts, AlignmentIo};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program};
+use crate::helpers::hts_records::AlignmentIo;
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
     SAMReadGroupRecord, SAMTag, SAMTagValue, SamReader, SortOrder, util::Iso8601Date,
 };
-use rupicard_boundary::channel::{Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
 use std::collections::BTreeMap;
 
-const CLASS: &str = "picard.sam.AddOrReplaceReadGroups";
 const STRING_TAGS: [&str; 11] = [
     "RGID", "RGLB", "RGPL", "RGPU", "RGSM", "RGCN", "RGDS", "RGKS", "RGFO", "RGPG", "RGPM",
 ];
@@ -104,51 +100,5 @@ fn read_group_validates_printable_ascii_in_picard_order() {
     assert_eq!(errors.len(), 3);
     for (msg, tag) in errors.iter().zip(["RGLB", "RGPL", "RGPM"]) {
         assert!(msg.contains(tag));
-    }
-}
-
-fn text<T: Transport>(clp: &mut Clp<'_, T>, key: &str) -> Result<Option<String>, Fault> {
-    match hts::field(clp, CLASS, key)? {
-        Value::Null => Ok(None),
-        Value::Str(s) => s
-            .to_string_exact()
-            .map(Some)
-            .ok_or_else(|| Fault::Internal(format!("invalid {key}"))),
-        _ => Err(Fault::Internal(format!("expected String for {key}"))),
-    }
-}
-
-fn legacy_tags<T: Transport>(clp: &mut Clp<'_, T>) -> Result<BTreeMap<String, String>, Fault> {
-    let mut tags = BTreeMap::new();
-    for key in STRING_TAGS {
-        if let Some(v) = text(clp, key)? {
-            tags.insert(key.to_owned(), v);
-        }
-    }
-    Ok(tags)
-}
-impl<T: Transport> Program<T> for AddOrReplaceReadGroups {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        let errors = Self::customCommandLineValidation(&legacy_tags(clp)?);
-        Ok((!errors.is_empty()).then(|| errors.iter().map(|s| Some(JavaString::of(s))).collect()))
-    }
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let input =
-            text(clp, "INPUT")?.ok_or_else(|| Fault::InvalidInput("missing INPUT".into()))?;
-        let output = hts::file(clp, CLASS, "OUTPUT")?;
-        let mut tags = legacy_tags(clp)?;
-        if let Value::Int(n) = hts::field(clp, CLASS, "RGPI")? {
-            tags.insert("RGPI".into(), n.to_string());
-        }
-        if let Value::Enum { name, .. } = hts::field(clp, CLASS, "SORT_ORDER")? {
-            tags.insert("SORT_ORDER".into(), name.to_string_lossy());
-        }
-        let io = AlignmentIo::from_clp(clp)?;
-        Self::doWork(&input, &output, &tags, &io)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
     }
 }

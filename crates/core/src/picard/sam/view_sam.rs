@@ -1,25 +1,16 @@
 //! Port of Picard's ViewSam.
-use crate::helpers::{
-    hts_records::{self as hts, AlignmentIo},
-    hts_records2::flag,
-};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program};
+use crate::helpers::hts_records::{self as hts, AlignmentIo};
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
     SAMRecord, SAMTextHeaderCodec, SamInputResource, SamReader, SamReaderError, SamReaderFactory,
     ValidationStringency,
     util::{AsciiWriter, IntervalList, SamRecordIntervalIteratorFactory},
-};
-use rupicard_boundary::{
-    channel::{Fault, Transport},
-    value::Value,
-    wire::JavaString,
 };
 use std::{
     cell::Cell,
     io::{self, Write},
 };
 
-const CLASS: &str = "picard.sam.ViewSam";
 #[derive(Default)]
 pub struct ViewSam;
 #[derive(Default)]
@@ -195,53 +186,6 @@ impl ViewSam {
         drop(scan);
         let _ = reader.close();
         result
-    }
-}
-fn selected<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    key: &str,
-    negative: &str,
-) -> Result<Option<bool>, Fault> {
-    let Value::Enum { name, .. } = hts::field(clp, CLASS, key)? else {
-        return Err(Fault::InvalidInput(format!("missing {key}")));
-    };
-    let name = name.to_string_lossy();
-    Ok((name != "All").then_some(name == negative))
-}
-impl<T: Transport> Program<T> for ViewSam {
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        Ok(Self::customCommandLineValidation(
-            flag(clp, CLASS, "HEADER_ONLY")?,
-            flag(clp, CLASS, "RECORDS_ONLY")?,
-        )
-        .map(|s| vec![Some(JavaString::of(s))]))
-    }
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let Value::Str(input) = hts::field(clp, CLASS, "INPUT")? else {
-            return Err(Fault::InvalidInput("missing INPUT".into()));
-        };
-        let path = match hts::field(clp, CLASS, "INTERVAL_LIST")? {
-            Value::File(f) => Some(f.to_string_lossy()),
-            Value::Null => None,
-            _ => return Err(Fault::InvalidInput("invalid INTERVAL_LIST".into())),
-        };
-        let selection = Selection {
-            header_only: flag(clp, CLASS, "HEADER_ONLY")?,
-            records_only: flag(clp, CLASS, "RECORDS_ONLY")?,
-            unmapped: selected(clp, "ALIGNMENT_STATUS", "Unaligned")?,
-            failed: selected(clp, "PF_STATUS", "NonPF")?,
-            intervals: path.as_deref(),
-        };
-        Self::doWork(
-            &input.to_string_lossy(),
-            &selection,
-            &AlignmentIo::from_clp(clp)?,
-        )
-        .map(|_| 0)
-        .map_err(|e| Fault::InvalidInput(e.to_string()))
     }
 }
 #[cfg(test)]

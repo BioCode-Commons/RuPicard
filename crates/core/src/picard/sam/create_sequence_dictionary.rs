@@ -1,11 +1,5 @@
-use crate::helpers::{
-    hts_fastq::{flag, number, text},
-    hts_intervals::unmapped,
-    hts_records::{common, field},
-};
 use crate::picard::{
-    cmdline::command_line_program::{Clp, NativeResult, Program, check_files},
-    nio::picard_hts_path::PicardHtsPath,
+    cmdline::command_line_program::{NativeResult, check_files},
     util::sequence_dictionary_utils::SamSequenceRecordsIterator,
 };
 use ruhtsjdk::htsjdk::{
@@ -16,29 +10,15 @@ use ruhtsjdk::htsjdk::{
         util::{IOUtil, Md5CalculatingOutputStream, StringUtil},
     },
 };
-use rupicard_boundary::{
-    channel::{Fault, Transport},
-    value::Value,
-    wire::JavaString,
-};
 use rupicard_jdk::java::util::hash_set::HashSet;
-use rupicard_spi::{
-    arguments::{self, Handle, Target},
-    runtime,
-};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{BufWriter, Write},
     path::Path,
 };
-const CLASS: &str = "picard.sam.CreateSequenceDictionary";
-const COLLECTION: &str =
-    "picard.sam.CreateSequenceDictionary$CreateSeqDictReferenceArgumentCollection";
-
 #[derive(Default)]
 pub struct CreateSequenceDictionary {
-    reference: Option<PicardHtsPath>,
     pub input: String,
     pub output: Option<String>,
     pub uri: Option<String>,
@@ -243,79 +223,5 @@ impl CreateSequenceDictionary {
             }
             Ok(())
         })
-    }
-}
-impl<T: Transport> Program<T> for CreateSequenceDictionary {
-    fn reference_hts_path(&mut self, clp: &mut Clp<'_, T>) -> Result<Option<PicardHtsPath>, Fault> {
-        let Value::Object { handle, class } = clp.field("referenceSequence")? else {
-            return Err(unmapped("referenceSequence"));
-        };
-        if !class.eq_str(COLLECTION) {
-            return Err(unmapped(class));
-        }
-        let v = arguments::field_get(
-            clp.ch,
-            Target::Object(Handle(handle)),
-            COLLECTION,
-            "REFERENCE",
-        )?;
-        runtime::release(clp.ch, handle)?;
-        let Value::HtsPath { raw, .. } = v else {
-            return Err(unmapped("REFERENCE"));
-        };
-        self.reference = Some(PicardHtsPath::new(raw));
-        Ok(self.reference.clone())
-    }
-
-    fn custom_command_line_validation(
-        &mut self,
-        clp: &mut Clp<'_, T>,
-    ) -> Result<Option<Vec<Option<JavaString>>>, Fault> {
-        if matches!(field(clp, CLASS, "URI")?, Value::Null) {
-            let uri = self
-                .reference
-                .as_ref()
-                .ok_or_else(|| unmapped("REFERENCE"))?
-                .uri_string(clp.ch)?;
-            arguments::field_set(
-                clp.ch,
-                Target::Object(clp.carrier),
-                CLASS,
-                "URI",
-                &Value::Str(uri),
-            )?;
-        }
-        Ok(None)
-    }
-
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let mut job = Self::new();
-        job.output = match field(clp, CLASS, "OUTPUT")? {
-            Value::Null => None,
-            Value::HtsPath { raw, .. } => {
-                Some(PicardHtsPath::new(raw).to_file(clp.ch)?.to_string_lossy())
-            }
-            _ => return Err(unmapped("OUTPUT")),
-        };
-        job.input = clp
-            .reference_sequence
-            .as_ref()
-            .ok_or_else(|| unmapped("REFERENCE"))?
-            .to_string_lossy();
-        job.md5 = common(clp)?.create_md5_file;
-        job.assembly = text(clp, CLASS, "GENOME_ASSEMBLY")?;
-        job.species = text(clp, CLASS, "SPECIES")?;
-        job.uri = text(clp, CLASS, "URI")?;
-        job.alt_names = match field(clp, CLASS, "ALT_NAMES")? {
-            Value::File(path) => Some(path.to_string_lossy()),
-            Value::Null => None,
-            _ => return Err(unmapped("ALT_NAMES")),
-        };
-        job.limit =
-            number(clp, CLASS, "NUM_SEQUENCES")?.ok_or_else(|| unmapped("NUM_SEQUENCES"))?;
-        job.truncate = flag(clp, CLASS, "TRUNCATE_NAMES_AT_WHITESPACE")?;
-        job.doWork()
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
     }
 }

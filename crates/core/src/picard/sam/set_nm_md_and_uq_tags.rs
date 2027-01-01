@@ -1,18 +1,12 @@
 //! Port of Picard's SetNmMdAndUqTags.
 use super::abstract_alignment_merger::AbstractAlignmentMerger;
-use crate::helpers::{
-    hts_records::{self as hts, AlignmentIo},
-    hts_records2::flag,
-};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program};
+use crate::helpers::hts_records::AlignmentIo;
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::{
     CigarOperator, SAMRecord, SAMTag, SAMTagValue, SamReader, SortOrder,
     reference::ReferenceSequenceFileWalker,
     util::{SequenceUtil, SequenceUtilError},
 };
-use rupicard_boundary::channel::{Fault, Transport};
-
-const CLASS: &str = "picard.sam.SetNmMdAndUqTags";
 #[derive(Default)]
 pub struct SetNmMdAndUqTags;
 
@@ -132,16 +126,5 @@ impl SetNmMdAndUqTags {
         }
         let _ = write!(md, "{matches}");
         Some((md, nm, uq))
-    }
-}
-impl<T: Transport> Program<T> for SetNmMdAndUqTags {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let (input, output) = hts::paths(clp, CLASS)?;
-        let io = AlignmentIo::from_clp(clp)?;
-        let bisulfite = flag(clp, CLASS, "IS_BISULFITE_SEQUENCE")?;
-        let only_uq = flag(clp, CLASS, "SET_ONLY_UQ")?;
-        Self::doWork(&input, &output, &io, bisulfite, only_uq)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
     }
 }

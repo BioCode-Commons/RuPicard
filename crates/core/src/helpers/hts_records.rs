@@ -1,87 +1,18 @@
-//! Shared SAM/BAM plumbing for the record commands. The launcher's
-//! input-cram check has already opened the local input for reading.
-//! Only explicitly scoped traversals may overlap compression. The default uses family 8
-//! for compression, as do eligible explicit USE_JDK_DEFLATER streams.
+//! Shared SAM/BAM plumbing for standalone record commands.
 
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::samtools::util::{
     BlockCompressedOutputStream, BlockCompressedStreamConstants as Bgzf, BlockGunzipper, IOUtil,
     Log, Md5CalculatingOutputStream, zip::InflaterFactory,
 };
 use ruhtsjdk::htsjdk::samtools::{
-    BAMFileWriter, Defaults, FactorySamReader, SAMRecord, SAMWriterError, SamInputResource,
-    SamReaderError, SamReaderFactory, SamReaderFactoryError, SortOrder, ValidationStringency,
+    BAMFileWriter, Defaults, FactorySamReader, SAMFileHeader, SAMFileWriter, SAMFileWriterFactory,
+    SAMRecord, SAMWriterError, SamInputResource, SamReaderError, SamReaderFactory,
+    SamReaderFactoryError, SamReaderType, SortOrder, ValidationStringency,
 };
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-use rupicard_boundary::value::Value;
-use rupicard_boundary::wire::JavaString;
-use rupicard_spi::arguments::{self, Target};
-use rupicard_spi::{bytes, runtime};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
-use std::sync::Mutex;
-
-use crate::picard::cmdline::command_line_program::{Clp, CommonArguments};
-use crate::picard::picard_exception::throwable;
-
-/// Clp has no caps field. Use the same environment and max heap as the
-/// launcher when batching a command's container histories.
-pub(crate) fn order_caps<T: Transport>(
-    ch: &mut Channel<T>,
-) -> Result<rupicard_boundary::batch::Caps, Fault> {
-    use rupicard_boundary::batch;
-    let value = std::env::var_os(batch::ENV);
-    let requested = batch::requested(&value.as_deref().into_iter().collect::<Vec<_>>())
-        .map_err(Fault::Internal)?;
-    Ok(batch::caps(
-        requested,
-        runtime::memory(ch)?.max.max(0) as u64,
-    ))
-}
-
-pub(crate) fn field<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    class: &str,
-    key: &str,
-) -> Result<Value, Fault> {
-    arguments::field_get(clp.ch, Target::Object(clp.carrier), class, key)
-}
-
-pub(crate) fn file<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    class: &str,
-    key: &str,
-) -> Result<String, Fault> {
-    if let Value::File(path) = field(clp, class, key)? {
-        return path
-            .to_string_exact()
-            .ok_or_else(|| Fault::Internal(format!("invalid {key} path")));
-    }
-    Err(Fault::Internal(format!("missing {key} file")))
-}
-
-pub(crate) fn common<T: Transport>(clp: &Clp<'_, T>) -> Result<CommonArguments, Fault> {
-    clp.common
-        .clone()
-        .ok_or_else(|| Fault::Internal("missing common arguments".into()))
-}
-
-// Members that the decoder refused. A reader stops at the first one, so
-// that there is at most one for each open file.
-static REFUSED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
-const REFUSED_MEMBER: &str = "java.util.zip.DataFormatException: rupicard member ";
-
-fn refuse(member: &[u8]) -> String {
-    let mut all = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
-    all.push(member.to_vec());
-    format!("rupicard member {}", all.len() - 1)
-}
-
-fn refused_member(message: &str) -> Option<Vec<u8>> {
-    let i: usize = message.split_once(REFUSED_MEMBER)?.1.parse().ok()?;
-    let all = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
-    all.get(i).cloned()
-}
 
 /// Set the process-wide BGZF inflater for a single native CLI invocation.
 /// Picard installs Intel's factory unless USE_JDK_INFLATER is set. Keep
@@ -103,111 +34,6 @@ pub fn native_inflater(use_jdk: bool) -> NativeResult<impl Drop> {
     Ok(previous)
 }
 
-/// Stock's default inflater for BGZF is the one of the Intel GKL.
-pub(crate) fn use_intel_inflater() -> Result<(), Fault> {
-    BlockGunzipper::setDefaultInflaterFactory(InflaterFactory::new().reportingActualLength(refuse))
-        .map_err(|e| Fault::Internal(e.into()))
-}
-
-pub(crate) fn exception<T: Transport>(
-    ch: &mut Channel<T>,
-    class: &str,
-    message: Option<String>,
-) -> Fault {
-    // Several cursors only expose class and message here. The installed
-    // inflater reads the refused member again and throws its own exception.
-    if let Some(member) = message.as_deref().and_then(refused_member) {
-        return match runtime::bgzf_member(ch, &member) {
-            Err(fault) => fault,
-            Ok(_) => Fault::Internal("only the JVM's inflater reads a BGZF member".into()),
-        };
-    }
-    throwable(
-        ch,
-        class,
-        message.as_deref().map(JavaString::of).as_ref(),
-        None,
-    )
-}
-
-// Opening can traverse several BGZF members before the header is complete.
-pub(crate) fn factory_error<T: Transport>(ch: &mut Channel<T>, e: SamReaderFactoryError) -> Fault {
-    match e {
-        SamReaderFactoryError::Reader(e) => read_error(ch, e),
-        e => exception(ch, e.className(), e.getMessage()),
-    }
-}
-
-pub(crate) fn read_error<T: Transport>(ch: &mut Channel<T>, e: SamReaderError) -> Fault {
-    read_fault(ch, &e)
-}
-
-const RUNTIME_IO: &str = "htsjdk.samtools.util.RuntimeIOException";
-
-pub(crate) fn read_fault<T: Transport>(ch: &mut Channel<T>, e: &SamReaderError) -> Fault {
-    use ruhtsjdk::htsjdk::samtools::util::BlockCompressedInputStream as Stream;
-    // BinaryCodec wraps the BGZF short block. Java propagates the
-    // FileTruncatedException directly (SamFormatConverter/truncated).
-    let mut cause: &dyn std::error::Error = e;
-    while let Some(inner) = cause.source() {
-        if let Some(io) = inner.downcast_ref::<io::Error>()
-            && io.kind() == io::ErrorKind::UnexpectedEof
-            && io.to_string().starts_with(Stream::PREMATURE_END_MSG)
-        {
-            return exception(
-                ch,
-                "htsjdk.samtools.FileTruncatedException",
-                Some(io.to_string()),
-            );
-        }
-        // BlockCompressedInputStream.processNextBlock throws IOException
-        // for a partial header. BinaryCodec keeps its own outer message.
-        // BAMFileReader.advance also wraps a failed BAI seek, using the
-        // IOException's message verbatim in that case.
-        if let Some(io) = inner.downcast_ref::<io::Error>()
-            && matches!(
-                e.className(),
-                RUNTIME_IO | "htsjdk.samtools.util.RuntimeEOFException"
-            )
-        {
-            // The partial header is no end of file for BinaryCodec.
-            let text = io.to_string();
-            let outer = match io.kind() {
-                io::ErrorKind::UnexpectedEof
-                    if text.starts_with(Stream::INCORRECT_HEADER_SIZE_MSG) =>
-                {
-                    e.getMessage()
-                }
-                io::ErrorKind::InvalidInput if text.starts_with("Invalid file pointer: ") => {
-                    Some(text.clone())
-                }
-                _ => {
-                    cause = inner;
-                    continue;
-                }
-            };
-            let message = JavaString::of(&text);
-            let token = match runtime::new_throwable(
-                ch,
-                "java.io.IOException",
-                runtime::Arguments::Message(Some(&message)),
-            ) {
-                Ok(t) => t,
-                Err(f) => return f,
-            };
-            let fault = throwable(
-                ch,
-                RUNTIME_IO,
-                outer.as_deref().map(JavaString::of).as_ref(),
-                Some(&token),
-            );
-            return runtime::token_release(ch, token.id).err().unwrap_or(fault);
-        }
-        cause = inner;
-    }
-    exception(ch, e.className(), e.getMessage())
-}
-
 /// The caller owns the foreground thread. Reserve one more for RuHTSJDK's
 /// two-block BAM reader and at most two for the pinned compressor.
 pub(crate) fn threads() -> u8 {
@@ -217,7 +43,7 @@ pub(crate) fn threads() -> u8 {
 /// Replay HTSJDK BlockCompressedOutputStream.writeGzipBlock's BinaryCodec
 /// calls into the file buffer. An abandoned BAM or VCF can end between any
 /// two calls (see CMD-partial's stock sweep). The terminator is separate.
-pub(super) fn write_bgzf_member(out: &mut impl Write, block: &[u8]) -> io::Result<()> {
+fn write_bgzf_member(out: &mut impl Write, block: &[u8]) -> io::Result<()> {
     if block.len() < Bgzf::BLOCK_HEADER_LENGTH + Bgzf::BLOCK_FOOTER_LENGTH {
         return Err(io::Error::other("incomplete BGZF member"));
     }
@@ -246,7 +72,7 @@ pub(super) fn write_bgzf_member(out: &mut impl Write, block: &[u8]) -> io::Resul
     Ok(())
 }
 
-pub(super) struct Blocks {
+struct Blocks {
     out: BufWriter<File>,
     digest: Option<Md5CalculatingOutputStream<io::Sink>>,
 }
@@ -283,25 +109,6 @@ impl Write for Blocks {
         self.out.flush()
     }
 }
-
-/// Mirror the two checks preceding the reader factory. INPUT readability
-/// is enforced at launch. IOUtil checks OUTPUT even on a bad input header.
-pub(crate) fn paths<T: Transport>(
-    clp: &mut Clp<'_, T>,
-    class: &str,
-) -> Result<(String, String), Fault> {
-    let input = file(clp, class, "INPUT")?;
-    let output = file(clp, class, "OUTPUT")?;
-    bytes::assert_file_is_writable(clp.ch, &JavaString::of(&output))?;
-    Ok((input, output))
-}
-
-// Shared file options for standalone tools. A writer owns its stream and any
-// sorting runs. Request the index on this writer so offsets refer to the output.
-use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
-use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMFileWriter, SAMFileWriterFactory, SamReaderType,
-};
 
 #[derive(Clone, Debug)]
 pub struct AlignmentIo {
@@ -395,21 +202,6 @@ pub(crate) fn alignment_error(
 }
 
 impl AlignmentIo {
-    pub(crate) fn from_clp<T: Transport>(clp: &mut Clp<'_, T>) -> Result<Self, Fault> {
-        let opts = common(clp)?;
-        Ok(Self {
-            reference: clp
-                .reference_sequence
-                .as_ref()
-                .map(|x| x.to_string_lossy().into()),
-            policy: opts.validation_stringency,
-            index: opts.create_index,
-            md5: opts.create_md5_file,
-            compression: opts.compression_level,
-            max_records: opts.max_records_in_ram,
-            tmp: clp.tmp_dir.last().map(|x| x.to_string_lossy().into()),
-        })
-    }
     pub fn check(&self, input: &str, output: &str) -> NativeResult<()> {
         self.check_paths(input, output, OutputCheck::All)
     }

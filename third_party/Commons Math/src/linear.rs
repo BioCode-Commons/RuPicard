@@ -335,8 +335,7 @@ impl SingularValueDecomposition {
         let m = self.cachedU.len();
         let n = self.cachedV.len();
         let rank_bound = self.singularValues.len();
-        let tol = (m.max(n) as f64 * self.singularValues[0] * EPS)
-            .max(f64::MIN_POSITIVE.sqrt());
+        let tol = (m.max(n) as f64 * self.singularValues[0] * EPS).max(f64::MIN_POSITIVE.sqrt());
         let mut scaled = vec![vec![0.0; m]; rank_bound];
         for (k, (&s, row)) in self.singularValues.iter().zip(&mut scaled).enumerate() {
             let inverse = if s > tol { 1.0 / s } else { 0.0 };
@@ -467,19 +466,19 @@ impl JamaMatrix {
                 lu[i][j] = col[i];
             }
             let mut p = j;
-            for i in j+1..n {
+            for i in j + 1..n {
                 if col[i].abs() > col[p].abs() {
                     p = i;
                 }
             }
             if p != j {
-                lu.0.swap(p,j);
-                piv.swap(p,j);
+                lu.0.swap(p, j);
+                piv.swap(p, j);
                 sign = -sign;
             }
             let pivot = lu[j][j];
             if pivot != 0.0 {
-                for i in j+1..n {
+                for i in j + 1..n {
                     lu[i][j] /= pivot;
                 }
             }
@@ -514,7 +513,7 @@ impl JamaLUDecomposition {
             x[i][p] = 1.0;
         }
         for k in 0..n {
-            for i in k+1..n {
+            for i in k + 1..n {
                 for j in 0..n {
                     let z = x[k][j] * self.lu[i][k];
                     x[i][j] -= z;
@@ -522,8 +521,8 @@ impl JamaLUDecomposition {
             }
         }
         for k in (0..n).rev() {
-            for j in 0..n {
-                x[k][j] /= self.lu[k][k];
+            for cell in &mut x[k][..n] {
+                *cell /= self.lu[k][k];
             }
             for i in 0..k {
                 for j in 0..n {

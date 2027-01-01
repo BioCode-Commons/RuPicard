@@ -181,18 +181,29 @@ const GATK_COMPRESSION: &str = "2";
 
 /// Estimate Runtime.maxMemory for the 64-bit G1 defaults used by GATK 4.7.
 /// Only the tool whose constructor uses the heap size requests this value.
+fn jvm_heap_bytes(size: &str) -> Option<u64> {
+    const HEAP_SIZES: [&str; 12] = [
+        "64m", "128m", "256m", "512m", "1g", "2g", "4g", "8g", "16g", "32g", "64g", "128g",
+    ];
+    HEAP_SIZES.contains(&size).then(|| {
+        let (digits, unit) = size.split_at(size.len() - 1);
+        let n: u64 = digits.parse().unwrap_or(0);
+        n << if unit == "m" { 20 } else { 30 }
+    })
+}
+
 fn gatk_max_heap() -> Option<u64> {
-    use crate::routing::{JvmOption, classify_jvm_option};
     let mut initial = 0;
     if let Some(raw) = std::env::var_os("RUGATK_LAUNCHER_JVM_OPTIONS") {
         for token in raw.to_string_lossy().lines().rev() {
-            if token.starts_with("-Xmx") || token.starts_with("-Xms") {
-                match classify_jvm_option(std::ffi::OsStr::new(token)) {
-                    Ok(JvmOption::Class(_, "Xmx", bytes)) => return Some(bytes),
-                    Ok(JvmOption::Class(_, "Xms", bytes)) if initial == 0 => initial = bytes,
-                    Err(_) if token.starts_with("-Xmx") => return None,
-                    _ => {}
-                }
+            if let Some(size) = token.strip_prefix("-Xmx") {
+                return jvm_heap_bytes(size);
+            }
+            if let Some(size) = token.strip_prefix("-Xms")
+                && initial == 0
+                && let Some(bytes) = jvm_heap_bytes(size)
+            {
+                initial = bytes;
             }
         }
     }
@@ -2377,10 +2388,11 @@ impl Options {
     }
 
     fn push_value(&mut self, tool: &str, field: &ArgDef, raw: &str) -> NativeResult<()> {
-        if tool == "BaitDesigner" && field.long == "DESIGN_STRATEGY" {
-            if let Err(error) = DesignStrategy::parse(raw) {
-                return Err(if self.legacy { error } else { format!("Argument DESIGN_STRATEGY has a bad value: {raw}. {error} Allowed values are Possible values: {{CenteredConstrained, FixedOffset, Simple}} ") }.into());
-            }
+        if tool == "BaitDesigner"
+            && field.long == "DESIGN_STRATEGY"
+            && let Err(error) = DesignStrategy::parse(raw)
+        {
+            return Err(if self.legacy { error } else { format!("Argument DESIGN_STRATEGY has a bad value: {raw}. {error} Allowed values are Possible values: {{CenteredConstrained, FixedOffset, Simple}} ") }.into());
         }
         if field.long == "SORT_ORDER" && matches!(tool, "SortSam" | "FixMateInformation") {
             use rupicard_core::picard::sam::merge_bam_alignment::SortOrder as HeaderOrder;
@@ -4321,8 +4333,8 @@ pub fn validate_gatk_args(tool: &str, args: &[String]) -> Result<bool, String> {
         return Err(format!("{tool}: standalone Rust implementation is pending"));
     }
     let schema = ArgSchema::embedded_for(tool).map_err(|e| e.to_string())?;
-    let options = Options::parse_for(&schema, tool, args, false, Host::Gatk)
-        .map_err(|e| e.to_string())?;
+    let options =
+        Options::parse_for(&schema, tool, args, false, Host::Gatk).map_err(|e| e.to_string())?;
     Ok(!options.flag("help", false) && !options.flag("version", false))
 }
 
@@ -4335,7 +4347,10 @@ mod gatk_validation_tests {
         let raw = ["-I", "nonexistent.bam", "-O", "nonexistent-dir/out.bai"].map(str::to_owned);
         assert_eq!(validate_gatk_args("BuildBamIndex", &raw), Ok(true));
         assert!(validate_gatk_args("BuildBamIndex", &["--unknown-option".into()]).is_err());
-        assert_eq!(validate_gatk_args("BuildBamIndex", &["--help".into()]), Ok(false));
+        assert_eq!(
+            validate_gatk_args("BuildBamIndex", &["--help".into()]),
+            Ok(false)
+        );
     }
 }
 

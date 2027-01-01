@@ -10,7 +10,6 @@ use super::{
     picard_io_utils::PicardIOUtils,
 };
 use ruhtsjdk::htsjdk::{io::IOPath, samtools::util::FileExtensions};
-use rupicard_boundary::wire::JavaString;
 use rupicard_jdk::java::{
     io::file::file_name,
     lang::{
@@ -30,20 +29,6 @@ pub const HTTPS_FILESYSTEM_PROVIDER_SCHEME: &str = "https";
 pub const HDFS_SCHEME: &str = "hdfs";
 /// `FILE_SCHEME`.
 pub const FILE_SCHEME: &str = "file";
-
-/// `isGcsUrl(pathSpec)`, from the path's scheme.
-pub fn is_gcs_url(scheme: &JavaString) -> bool {
-    scheme.eq_str(GOOGLE_CLOUD_STORAGE_FILESYSTEM_SCHEME)
-}
-
-/// `isEligibleForPrefetching(...)`, from the path's scheme (None for null).
-pub fn is_eligible_for_prefetching(scheme: Option<&JavaString>) -> bool {
-    scheme.is_some_and(|s| {
-        s.eq_str(GOOGLE_CLOUD_STORAGE_FILESYSTEM_SCHEME)
-            || s.eq_str(HTTP_FILESYSTEM_PROVIDER_SCHEME)
-            || s.eq_str(HTTPS_FILESYSTEM_PROVIDER_SCHEME)
-    })
-}
 
 pub const GCLOUD_PICARD_STAGING_DIRECTORY: &str = "gs://hellbender-test-logs/staging/picard/";
 
@@ -359,23 +344,6 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
     type U = PicardBucketUtils;
 
-    #[test]
-    fn schemes() {
-        let j = JavaString::of;
-        assert!(is_gcs_url(&j("gs")));
-        assert!(!is_gcs_url(&j("GS")));
-        for (s, want) in [
-            ("gs", true),
-            ("http", true),
-            ("https", true),
-            ("hdfs", false),
-            ("file", false),
-            ("", false),
-        ] {
-            assert_eq!(is_eligible_for_prefetching(Some(&j(s))), want, "{s}");
-        }
-        assert!(!is_eligible_for_prefetching(None));
-    }
     #[test]
     fn registration_order_and_identity() {
         let seen = Rc::new(RefCell::new(Vec::new()));

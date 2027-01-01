@@ -233,7 +233,7 @@ impl AbstractAlignmentMerger {
     pub fn isReservedTag(tag: &str) -> bool {
         tag.chars()
             .next()
-            .is_some_and(|c| c.is_lowercase() || matches!(c, 'X' | 'Y' | 'Z'))
+            .is_some_and(|c| c.is_lowercase() || matches!(c, 'X'..='Z'))
     }
     pub fn getHeader(&self) -> &SAMFileHeader {
         &self.header

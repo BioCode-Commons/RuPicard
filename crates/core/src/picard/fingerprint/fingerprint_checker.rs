@@ -67,53 +67,6 @@ pub fn read_group_order(groups: &[SAMReadGroupRecord], file: Option<Text>) -> (V
     (order, tie.get())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn tree_bin_preserves_distinct_ids_and_replaces_equal_keys() {
-        let mut map = IdMap::default();
-        let mut expected = Vec::new();
-        let mut groups = Vec::new();
-        for i in 0..16 {
-            // Each pair has the same String.hashCode(), as do all concatenations.
-            let library = (0..4)
-                .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
-                .collect::<String>();
-            let mut group = SAMReadGroupRecord::new(i.to_string());
-            group.setPlatformUnit(Some("unit.1"));
-            group.setLibrary(Some(&library));
-            let id = Id::from_group(Some(&group), None).unwrap();
-            let fp = Rc::new(FP::new(None, None, None));
-            assert_eq!(map.put(id, fp.clone()), i);
-            expected.push(fp);
-            groups.push(group);
-        }
-        let (order, tie) = read_group_order(&groups, None);
-        assert!(tie);
-        let first = map.entries[0].0.clone();
-        expected[0] = Rc::new(FP::new(None, None, None));
-        assert_eq!(map.put(first.borrow().clone(), expected[0].clone()), 0);
-        let entries = map.values().unwrap();
-        assert_eq!(entries.len(), 16);
-        for (index, (id, fingerprint)) in order.into_iter().zip(entries) {
-            assert!(Rc::ptr_eq(&fingerprint, &expected[index]));
-            if index == 0 {
-                assert!(Rc::ptr_eq(&id, &first));
-            }
-        }
-    }
-
-    #[test]
-    fn order_retains_first_key() {
-        let mut a = SAMReadGroupRecord::new("a");
-        let mut b = SAMReadGroupRecord::new("b");
-        a.setPlatformUnit(Some("unit.1"));
-        b.setPlatformUnit(Some("unit.1"));
-        assert_eq!(read_group_order(&[a, b], None), (vec![0], false));
-    }
-}
-
 use super::{haplotype_block::HaplotypeBlock, snp::NativeSnp};
 use crate::picard::util::graph_utils::map_order_with_capacity;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -1293,5 +1246,52 @@ impl FingerprintChecker {
         // ConcurrentHashMap.putAll also accepts distinct IDs with equal
         // hashes. Its iteration order is not an error condition.
         Ok(order.into_iter().map(|i| out.entries[i].clone()).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tree_bin_preserves_distinct_ids_and_replaces_equal_keys() {
+        let mut map = IdMap::default();
+        let mut expected = Vec::new();
+        let mut groups = Vec::new();
+        for i in 0..16 {
+            // Each pair has the same String.hashCode(), as do all concatenations.
+            let library = (0..4)
+                .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
+                .collect::<String>();
+            let mut group = SAMReadGroupRecord::new(i.to_string());
+            group.setPlatformUnit(Some("unit.1"));
+            group.setLibrary(Some(&library));
+            let id = Id::from_group(Some(&group), None).unwrap();
+            let fp = Rc::new(FP::new(None, None, None));
+            assert_eq!(map.put(id, fp.clone()), i);
+            expected.push(fp);
+            groups.push(group);
+        }
+        let (order, tie) = read_group_order(&groups, None);
+        assert!(tie);
+        let first = map.entries[0].0.clone();
+        expected[0] = Rc::new(FP::new(None, None, None));
+        assert_eq!(map.put(first.borrow().clone(), expected[0].clone()), 0);
+        let entries = map.values().unwrap();
+        assert_eq!(entries.len(), 16);
+        for (index, (id, fingerprint)) in order.into_iter().zip(entries) {
+            assert!(Rc::ptr_eq(&fingerprint, &expected[index]));
+            if index == 0 {
+                assert!(Rc::ptr_eq(&id, &first));
+            }
+        }
+    }
+
+    #[test]
+    fn order_retains_first_key() {
+        let mut a = SAMReadGroupRecord::new("a");
+        let mut b = SAMReadGroupRecord::new("b");
+        a.setPlatformUnit(Some("unit.1"));
+        b.setPlatformUnit(Some("unit.1"));
+        assert_eq!(read_group_order(&[a, b], None), (vec![0], false));
     }
 }

@@ -642,8 +642,8 @@ fn pack_standard_read(bases: &[u8], scores: &[u8], dst: &mut [u8]) -> bool {
     // original no-call handling and stops on the same invalid byte.
     let mut regular = true;
     for (&base, &score) in bases.iter().zip(scores) {
-        regular &= ((base == b'A') | (base == b'C') | (base == b'G') | (base == b'T'))
-            & (score <= 93);
+        regular &=
+            ((base == b'A') | (base == b'C') | (base == b'G') | (base == b'T')) & (score <= 93);
     }
     if regular {
         for ((&base, &score), out) in bases.iter().zip(scores).zip(dst) {

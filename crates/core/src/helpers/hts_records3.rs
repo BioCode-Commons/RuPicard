@@ -9,7 +9,7 @@ use std::sync::Arc;
 // Only private mate and duplicate scans can defer tag and sequence
 // materialization. Other clients still use the eager decoder.
 #[derive(Clone)]
-pub(crate) struct MateSpill(BAMRecordCodec<'static>, Option<Arc<SAMFileHeader>>);
+struct MateSpill(BAMRecordCodec<'static>, Option<Arc<SAMFileHeader>>);
 
 impl SortingCollectionCodec<SAMRecord> for MateSpill {
     fn encode(&mut self, rec: &SAMRecord, out: &mut dyn Write) -> io::Result<()> {
