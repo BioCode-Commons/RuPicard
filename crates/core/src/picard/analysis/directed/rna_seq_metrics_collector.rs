@@ -573,11 +573,6 @@ impl PerUnitMetricCollector<Option<RecordRef>> for PerUnitRnaSeqMetricsCollector
                         overlapsExon = true;
                         &mut metrics.CODING_BASES
                     }
-                    LocusFunction::Ribosomal => {
-                        metrics.RIBOSOMAL_BASES.as_mut().ok_or_else(|| {
-                            failure("java.lang.NullPointerException", "RIBOSOMAL_BASES is null")
-                        })?
-                    }
                 };
                 *counter = counter.wrapping_add(1);
             }

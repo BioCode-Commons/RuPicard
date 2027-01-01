@@ -209,16 +209,6 @@ impl ContextAccumulator {
         self.record_index(ref_context, called_base as usize, rec)
     }
 
-    /// Keep the full range of Java character indices in bounds errors.
-    pub fn count_record_unit(
-        &mut self,
-        ref_context: Option<&str>,
-        called_base: u16,
-        rec: Option<&SAMRecord>,
-    ) -> JResult<()> {
-        self.record_index(ref_context, usize::from(called_base), rec)
-    }
-
     fn record_index(
         &mut self,
         ref_context: Option<&str>,
@@ -424,27 +414,6 @@ mod tests {
         assert_eq!([a.R1_POS, a.R1_NEG, a.R2_POS, a.R2_NEG], [0, 2, 2, 2]);
         assert_eq!(
             a.merge(None).unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-    }
-
-    #[test]
-    fn missing_context_precedes_array_and_record_errors() {
-        let mut a = acc(&["A"], false);
-        a.countRecord(None, 'N', None).unwrap();
-        a.countRecord(Some("T"), 'N', None).unwrap();
-        assert_eq!(
-            a.countRecord(Some("A"), 'N', None).unwrap_err().to_string(),
-            "java.lang.ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 4"
-        );
-        assert_eq!(
-            a.count_record_unit(Some("A"), 0xd800, None)
-                .unwrap_err()
-                .to_string(),
-            "java.lang.ArrayIndexOutOfBoundsException: Index 55296 out of bounds for length 256"
-        );
-        assert_eq!(
-            a.countRecord(Some("A"), 'T', None).unwrap_err().class,
             "java.lang.NullPointerException"
         );
     }

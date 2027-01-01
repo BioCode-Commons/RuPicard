@@ -172,12 +172,6 @@ pub struct MultilevelMetrics {
     pub READ_GROUP: Option<String>,
 }
 
-impl MultilevelMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 impl MetricBean for MultilevelMetrics {
     const CLASS: &'static str = "picard.metrics.MultilevelMetrics";
     metric_fields!(SAMPLE, LIBRARY, READ_GROUP,);

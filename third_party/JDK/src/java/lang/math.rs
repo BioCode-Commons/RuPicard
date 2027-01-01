@@ -18,36 +18,10 @@ pub use super::math_log10::{
     log_with_reciprocal, log10_with_reciprocal, pow_negative_halves_with_reciprocal,
 };
 
-/// `Math.abs(int)`: `abs(Integer.MIN_VALUE)` is `Integer.MIN_VALUE`.
-#[inline]
-pub fn abs_i32(a: i32) -> i32 {
-    a.wrapping_abs()
-}
 /// `Math.abs(double)`: clears the sign bit.
 #[inline]
 pub fn abs_f64(a: f64) -> f64 {
     f64::from_bits(a.to_bits() & 0x7fff_ffff_ffff_ffff)
-}
-
-/// `Math.max(int, int)`.
-#[inline]
-pub fn max_i32(a: i32, b: i32) -> i32 {
-    a.max(b)
-}
-/// `Math.min(int, int)`.
-#[inline]
-pub fn min_i32(a: i32, b: i32) -> i32 {
-    a.min(b)
-}
-/// `Math.max(long, long)`.
-#[inline]
-pub fn max_i64(a: i64, b: i64) -> i64 {
-    a.max(b)
-}
-/// `Math.min(long, long)`.
-#[inline]
-pub fn min_i64(a: i64, b: i64) -> i64 {
-    a.min(b)
 }
 
 /// `Math.max(double, double)`: NaN if either argument is NaN (the first NaN argument is

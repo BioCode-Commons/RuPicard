@@ -18,12 +18,6 @@ pub struct FingerprintingDetailMetrics {
     pub OBS_B: i32,
 }
 
-impl FingerprintingDetailMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 impl MetricBean for FingerprintingDetailMetrics {
     const CLASS: &'static str = "picard.analysis.FingerprintingDetailMetrics";
     metric_fields!(

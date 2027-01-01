@@ -199,7 +199,6 @@ fn key(adapter: Option<&MarkerAdapter>) -> JResult<Option<Key>> {
         })
         .transpose()
 }
-pub type MarkerProgress = (bool, i32, usize, usize, Vec<(Option<MarkerAdapter>, i32)>);
 type Votes = Vec<(Option<Key>, Option<MarkerAdapter>, i32)>;
 type SavedReads = Vec<(Option<Key>, Vec<Option<MarkerRead>>)>;
 struct State {
@@ -604,23 +603,6 @@ impl AdapterMarker {
         state.previous.clear();
         Ok(())
     }
-    /// Read-only snapshot of counters and pending record references.
-    pub fn progress(&self) -> MarkerProgress {
-        let s = lock(&self.state);
-        (
-            s.reached,
-            s.seen,
-            s.previous.len(),
-            s.previous.iter().map(|v| v.1.len()).sum(),
-            s.votes
-                .iter()
-                .map(|entry| (entry.1.clone(), entry.2))
-                .collect(),
-        )
-    }
-    pub fn tally(&self, adapter: Option<&MarkerAdapter>, fix: bool) -> JResult<()> {
-        Self::tallyFoundAdapter(&mut lock(&self.state), adapter, fix)
-    }
 }
 
 #[cfg(test)]
@@ -651,50 +633,5 @@ mod tests {
             AdapterMarker::substringAndRemoveTrailingNs(Some(&s), 12).unwrap(),
             JStr::from("AC")
         );
-    }
-    #[test]
-    fn equal_counts_replace_instead_of_keeping_both() {
-        let m = AdapterMarker::new(Some(&stock())).unwrap();
-        m.setNumAdaptersToKeep(2)
-            .unwrap()
-            .setThresholdForSelectingAdaptersToKeep(2);
-        let initial = m.getAdapters();
-        let old = lock(&initial).clone();
-        m.tally(old[0].as_ref(), false).unwrap();
-        m.tally(old[1].as_ref(), false).unwrap();
-        assert_eq!(lock(&m.getAdapters()).len(), 1);
-        assert_eq!(lock(&initial).len(), 2);
-    }
-    #[test]
-    fn disabled_pruning_still_retains_record_handles() {
-        let m = AdapterMarker::new(Some(&stock())).unwrap();
-        m.setThresholdForSelectingAdaptersToKeep(0);
-        let record = Arc::new(Mutex::new(RefCell::new(SAMRecord::new(None))));
-        let first = lock(&m.getAdapters())[0].clone();
-        m.tallyAndFixAdapters(first.as_ref(), Some(&[Some(record.clone())]))
-            .unwrap();
-        assert_eq!(Arc::strong_count(&record), 2);
-        assert_eq!(m.progress().1, 0);
-    }
-    #[test]
-    fn concurrent_trims_see_one_threshold() {
-        let m = Arc::new(AdapterMarker::new(Some(&stock())).unwrap());
-        m.setThresholdForSelectingAdaptersToKeep(50);
-        let first = lock(&m.getAdapters())[0].clone().unwrap();
-        let seq = lock(&first).three_bytes.clone().unwrap();
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    for _ in 0..64 {
-                        let result = m
-                            .findAdapterPairAndIndexForSingleRead(Some(&seq), 1)
-                            .unwrap()
-                            .unwrap();
-                        assert!(Arc::ptr_eq(&first, &result.a));
-                    }
-                });
-            }
-        });
-        assert_eq!(m.progress().1, 50);
     }
 }

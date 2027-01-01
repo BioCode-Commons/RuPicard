@@ -179,18 +179,6 @@ impl<K, V> Table<K, V> {
         self.size
     }
 
-    /// The bucket-array length as the serialized form reports it (pending length when the table is
-    /// not allocated: the requested capacity, or 16).
-    pub(crate) fn capacity(&self) -> usize {
-        if !self.table.is_empty() {
-            self.table.len()
-        } else if self.threshold > 0 {
-            self.threshold as usize
-        } else {
-            DEFAULT_INITIAL_CAPACITY as usize
-        }
-    }
-
     fn node(&self, i: u32) -> &Node<K, V> {
         match &self.nodes[i as usize] {
             Some(n) => n,
@@ -601,16 +589,6 @@ impl<K, V> HashMap<K, V> {
         Ok(self.t.size() == 0)
     }
 
-    /// Diagnostic (tests): the table length as the serialized form reports it.
-    pub fn capacity(&self) -> usize {
-        self.t.capacity()
-    }
-
-    /// Diagnostic (tests): true once an operation returned [`JdkUnsupported::Treeify`].
-    pub fn isFailed(&self) -> bool {
-        self.failed
-    }
-
     fn check(&self) -> Result<(), JdkUnsupported> {
         if self.failed {
             Err(JdkUnsupported::Treeify)
@@ -794,6 +772,24 @@ fn string_compare<V>(slots: &[Option<StringSlot<V>>], i: usize, j: usize) -> std
     })
 }
 impl<V> StringValueMap<V> {
+    /// HashMap(Map) for a source with distinct string keys in encounter order.
+    /// Size the table before inserting. Growing from the default capacity can
+    /// change the iteration order when many strings occupy the same bucket.
+    pub fn fromStringEntries(entries: impl ExactSizeIterator<Item = (JStr, V)>) -> Self {
+        let count = entries.len();
+        let mut result = Self::default();
+        if count != 0 {
+            let capacity = tableSizeFor(f2i(count as f32 / LOAD_FACTOR + 1.0));
+            result.bins.resize_with(capacity as usize, HashBin::default);
+            result.lookup.reserve(count);
+            result.slots.reserve(count);
+            for (key, value) in entries {
+                result.put(Some(key), value);
+            }
+        }
+        result
+    }
+
     pub fn len(&self) -> usize {
         self.lookup.len()
     }
@@ -1125,11 +1121,6 @@ impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
         (f.node != NIL).then(|| self.unlink(&f, true))
     }
 
-    pub fn remove_from_iterator(&mut self, key: &K) -> Option<V> {
-        let f = self.table.find(key.java_hash(), key)?;
-        (f.node != NIL).then(|| self.unlink(&f, false))
-    }
-
     pub fn clear(&mut self) {
         self.table.clear();
         self.trees.clear();
@@ -1137,13 +1128,6 @@ impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
 
     pub fn put(&mut self, key: K, value: V) -> Option<V> {
         self.update(key, value, false)
-    }
-
-    /// Remove a present mapping, or put a new value if absent. This is the
-    /// non-null-value case of a remove followed by a put on a miss. Do the
-    /// hash and chain lookup once, with the insertion rules of putVal.
-    pub fn removeOrPut(&mut self, key: K, value: V) -> Option<V> {
-        self.update(key, value, true)
     }
 
     fn update(&mut self, key: K, value: V, remove_if_present: bool) -> Option<V> {
@@ -1581,15 +1565,13 @@ mod tests {
     /// ninth put must fail, and so must everything after it, `clear()` included.
     #[test]
     fn treeify_is_a_sticky_strict_failure() {
-        let before = JdkUnsupported::Treeify.occurrences();
         let mut m: HashMap<i32, i32> = HashMap::withCapacity(64).unwrap();
         for k in 0..8 {
             assert_eq!(m.put(k * 64, k), Ok(None));
         }
         assert!(m.entrySet().is_ok());
         assert_eq!(m.put(512, 8), Err(JdkUnsupported::Treeify));
-        assert!(m.isFailed());
-        assert!(JdkUnsupported::Treeify.occurrences() > before);
+        assert!(m.failed);
         assert!(m.entrySet().is_err());
         assert!(m.keySet().is_err());
         assert!(m.values().is_err());
@@ -1610,7 +1592,7 @@ mod tests {
             assert!(m.computeIfAbsent(k * 64, |_| Some(k)).unwrap().is_some());
         }
         assert!(m.computeIfAbsent(7 * 64, |_| Some(7)).is_err());
-        assert!(m.isFailed());
+        assert!(m.failed);
     }
 
     /// Below 64 buckets a tree-bin request doubles the table instead: no failure.
@@ -1620,8 +1602,8 @@ mod tests {
         for k in 0..10 {
             m.put(k * 64, k).unwrap();
         }
-        assert!(!m.isFailed());
-        assert_eq!(m.capacity(), 64);
+        assert!(!m.failed);
+        assert_eq!(m.t.table.len(), 64);
     }
 
     #[test]

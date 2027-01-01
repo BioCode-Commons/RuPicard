@@ -37,7 +37,6 @@ use std::rc::Rc;
 /// Natural sorted sets also preserve the order of a sorted bulk build.
 pub enum LocusCollection<'a> {
     Values(&'a [Option<Rc<LocusResult>>]),
-    Sorted(&'a TreeSet<LocusResult>),
 }
 
 pub struct MatchResults {
@@ -84,7 +83,6 @@ impl MatchResults {
                 }
                 Some(set)
             }
-            Some(LocusCollection::Sorted(set)) => Some(set.copy_sorted()),
         };
         Ok(Self {
             fingerprint_file,
@@ -181,24 +179,5 @@ mod native_match_tests {
         assert_eq!(a.getLOD().to_bits(), (-0.0f64).to_bits());
         assert_eq!(a.getLodNT(), -3.);
         assert_eq!(a.getLodTN(), 1.);
-    }
-    #[test]
-    fn empty_locus_collection_has_an_independent_live_set() {
-        let set = TreeSet::new();
-        let m = MatchResults::new(
-            None,
-            None,
-            1.,
-            2.,
-            0.,
-            0.,
-            Some(LocusCollection::Sorted(&set)),
-        )
-        .unwrap();
-        let view = m.getLocusResults().unwrap();
-        assert!(!view.same_instance(&set));
-        assert!(view.same_instance(&m.getLocusResults().unwrap()));
-        assert!(view.add(None).is_err());
-        assert!(view.isEmpty());
     }
 }

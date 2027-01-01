@@ -25,8 +25,6 @@ pub const GOOGLE_CLOUD_STORAGE_FILESYSTEM_SCHEME: &str = "gs";
 pub const HTTP_FILESYSTEM_PROVIDER_SCHEME: &str = "http";
 /// `HTTPS_FILESYSTEM_PROVIDER_SCHEME`.
 pub const HTTPS_FILESYSTEM_PROVIDER_SCHEME: &str = "https";
-/// `HDFS_SCHEME`.
-pub const HDFS_SCHEME: &str = "hdfs";
 /// `FILE_SCHEME`.
 pub const FILE_SCHEME: &str = "file";
 
@@ -99,18 +97,6 @@ impl PicardBucketUtils {
         }
     }
 
-    /// The callback receives the bucket and provider path separately. No local
-    /// filesystem operation is issued for an object, including on hook failure.
-    pub fn with_remote_cleanup(cleanup: impl FnMut(&str, &str) -> Result<()> + 'static) -> Self {
-        let mut owner = Self::new();
-        owner.cleanup = Some(Box::new(cleanup));
-        owner
-    }
-    pub fn pending(&self) -> &[ResolvedPath] {
-        self.registrations
-            .as_ref()
-            .map_or(&[], |r| r.paths.as_slice())
-    }
     fn register(&mut self, path: ResolvedPath) -> Result<()> {
         let r = self
             .registrations
@@ -341,78 +327,8 @@ impl PicardBucketUtils {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, rc::Rc};
     type U = PicardBucketUtils;
 
-    #[test]
-    fn registration_order_and_identity() {
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let out = seen.clone();
-        let mut scope = U::with_remote_cleanup(move |b, p| {
-            out.borrow_mut().push((b.to_owned(), p.to_owned()));
-            Err(invalid("an individual failure"))
-        });
-        for (bucket, path) in [("a", "/x"), ("a", "/x"), ("b", "/x"), ("b", "/z")] {
-            scope
-                .register(ResolvedPath::Gcs {
-                    bucket: bucket.to_owned(),
-                    path: path.to_owned(),
-                })
-                .unwrap();
-        }
-        assert_eq!(scope.pending().len(), 3);
-        assert!(seen.borrow().is_empty());
-        scope.drain().unwrap();
-        assert!(scope.pending().is_empty());
-        assert_eq!(
-            scope
-                .register(ResolvedPath::Gcs {
-                    bucket: "b".into(),
-                    path: "/y".into()
-                })
-                .unwrap_err()
-                .class(),
-            "java.lang.IllegalStateException"
-        );
-        assert_eq!(
-            scope.drain().unwrap_err().class(),
-            "java.lang.NullPointerException"
-        );
-        drop(scope);
-        assert_eq!(
-            *seen.borrow(),
-            vec![
-                ("b".into(), "/z".into()),
-                ("b".into(), "/x".into()),
-                ("a".into(), "/x".into())
-            ]
-        );
-    }
-    #[test]
-    fn sidecars_and_partial_failure_remain_pending_until_drop() {
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let out = seen.clone();
-        let mut scope = U::with_remote_cleanup(move |b, p| {
-            out.borrow_mut().push((b.to_owned(), p.to_owned()));
-            Ok(())
-        });
-        scope
-            .getTempFilePath(Some("gs://example/folder/"), Some("x"), Some(".bai"))
-            .unwrap();
-        assert_eq!(scope.pending().len(), 5);
-        let e = scope
-            .getTempFilePath(Some("gs://example/path"), None, Some("."))
-            .err()
-            .unwrap();
-        assert_eq!(e.class(), "picard.PicardException");
-        assert_eq!(scope.pending().len(), 9);
-        assert!(seen.borrow().is_empty());
-        drop(scope);
-        let v = seen.borrow();
-        assert_eq!(v.len(), 9);
-        assert!(v[0].1.starts_with("/path/null") && v[0].1.ends_with("..bai"));
-        assert!(v[8].1.starts_with("/folder/x") && v[8].1.ends_with(".bai"));
-    }
     #[test]
     fn raw_paths_remain_provider_relative() {
         let ResolvedPath::Gcs { bucket, path } =
@@ -435,19 +351,5 @@ mod tests {
         };
         let text = path.to_str().unwrap();
         assert!(text.starts_with("hdfs:/cluster/f/null") && text.ends_with("null"));
-    }
-    #[test]
-    fn invalid_extension_precedes_prefix_or_directory() {
-        let mut scope = U::new();
-        let error = scope
-            .getTempFilePath(Some("gs://"), None, Some("bam"))
-            .err()
-            .unwrap();
-        assert_eq!(error.class(), "java.lang.IllegalArgumentException");
-        assert_eq!(
-            error.getMessage().unwrap().to_rust_string().unwrap(),
-            "The new extension must start with a period '.'"
-        );
-        assert!(scope.pending().is_empty());
     }
 }

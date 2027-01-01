@@ -509,12 +509,6 @@ impl DuplicationMetricsFile {
             self.histograms.push(h);
         }
     }
-    pub fn getHistogram(&self) -> Option<std::cell::Ref<'_, Histogram<f64>>> {
-        self.histograms.first()?.as_ref().map(|v| v.borrow())
-    }
-    pub fn getNumHistograms(&self) -> i32 {
-        self.histograms.len() as i32
-    }
     pub fn getAllHistograms(&self) -> Vec<Option<Histogram<f64>>> {
         self.histograms
             .iter()
@@ -594,38 +588,5 @@ mod tests {
             file.getMetrics()[0].fields()[2].value,
             FormatValue::Long(5)
         ));
-    }
-
-    #[test]
-    fn prior_histogram_sees_new_bins_and_ignores_replacement() {
-        let mut libs = LibraryIdGenerator::new(&SAMFileHeader::new());
-        let mut file = DuplicationMetricsFile::new();
-        file.histograms.push(Some(libs.sets.clone()));
-        AbstractMarkDuplicatesCommandLineProgram::trackDuplicateCounts(8, 3, &mut libs);
-        assert_eq!(
-            file.getHistogram().unwrap().get(&8.).unwrap().getValue(),
-            1.
-        );
-        assert_eq!(
-            libs.getOpticalDuplicateCountHist()
-                .get(&4.)
-                .unwrap()
-                .getValue(),
-            1.
-        );
-        assert_eq!(
-            libs.getNonOpticalDuplicateCountHist()
-                .get(&5.)
-                .unwrap()
-                .getValue(),
-            1.
-        );
-        file.setHistogram(None);
-        assert_eq!(file.getNumHistograms(), 1);
-        assert!(file.getHistogram().is_none());
-        assert_eq!(
-            libs.getDuplicateCountHist().get(&8.).unwrap().getValue(),
-            1.
-        );
     }
 }

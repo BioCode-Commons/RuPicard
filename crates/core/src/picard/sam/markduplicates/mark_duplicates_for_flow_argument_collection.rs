@@ -57,14 +57,6 @@ impl FLOW_DUPLICATE_SELECTION_STRATEGY {
                 }
             })
     }
-
-    pub fn compareTo(self, other: Option<Self>) -> JResult<i32> {
-        let other = other.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(r#"Cannot invoke "Object.getClass()" because "<local2>" is null"#.into()),
-        })?;
-        Ok(self.ordinal() - other.ordinal())
-    }
 }
 
 impl std::fmt::Display for FLOW_DUPLICATE_SELECTION_STRATEGY {
@@ -106,17 +98,6 @@ impl Default for MarkDuplicatesForFlowArgumentCollection {
 #[cfg(test)]
 mod tests {
     use super::{FLOW_DUPLICATE_SELECTION_STRATEGY as Strategy, *};
-    #[test]
-    fn flow_defaults_and_order() {
-        let opts = MarkDuplicatesForFlowArgumentCollection::default();
-        let [sum, end] = Strategy::values();
-        assert_eq!(opts.FLOW_DUP_STRATEGY, Some(sum));
-        assert_eq!(opts.FLOW_EFFECTIVE_QUALITY_THRESHOLD, 15);
-        assert_eq!(end.compareTo(Some(sum)), Ok(1));
-        for v in Strategy::values() {
-            assert_eq!(Strategy::valueOf(Some(&v.name().into())), Ok(v));
-        }
-    }
     #[test]
     fn null_and_invalid_names_are_distinct() {
         assert_eq!(

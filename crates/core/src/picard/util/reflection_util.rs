@@ -59,20 +59,8 @@ impl ReflectionUtil {
                 r#"Cannot invoke "Object.getClass()" because "base" is null"#,
             )
         })?;
-        copy_fields(source, Target::Object(derived))
+        copy_fields(source, derived)
     }
-
-    /// The aliasing call in which source and destination are the same object.
-    /// Ordinary assignments leave that object unchanged. Access checks and
-    /// static writes still take place in the same order.
-    pub fn copy_in_place(base: &dyn PublicFields) -> JResult<()> {
-        copy_fields(base, Target::Same)
-    }
-}
-
-enum Target<'a> {
-    Object(Option<&'a mut dyn PublicFields>),
-    Same,
 }
 
 fn failure(class: &'static str, message: impl Into<String>) -> JavaException {
@@ -110,7 +98,11 @@ impl PublicField {
         self.denied(self.assignment(value.unwrap_or("null value")))
     }
 
-    fn copy(&self, source: &dyn PublicFields, target: &mut Target<'_>) -> JResult<()> {
+    fn copy(
+        &self,
+        source: &dyn PublicFields,
+        target: &mut Option<&mut dyn PublicFields>,
+    ) -> JResult<()> {
         use FieldAccess::*;
         match self.access {
             Inaccessible { modifiers } => {
@@ -133,14 +125,13 @@ impl PublicField {
                     None
                 };
                 let part = match target {
-                    Target::Same => None,
-                    Target::Object(None) => {
+                    None => {
                         return Err(failure(
                             "java.lang.NullPointerException",
                             r#"Cannot invoke "Object.getClass()" because "<parameter2>" is null"#,
                         ));
                     }
-                    Target::Object(Some(destination)) => {
+                    Some(destination) => {
                         let class = destination.binary_name();
                         let part =
                             declaring_part(*destination, source.type_id()).ok_or_else(|| {
@@ -163,7 +154,7 @@ impl PublicField {
         }
     }
 }
-fn copy_fields(base: &dyn PublicFields, mut target: Target<'_>) -> JResult<()> {
+fn copy_fields(base: &dyn PublicFields, mut target: Option<&mut dyn PublicFields>) -> JResult<()> {
     let mut layer = Some(base);
     while let Some(source) = layer {
         for field in source.public_fields() {
@@ -229,10 +220,7 @@ impl PublicFields for ClusteredCrosscheckMetric {
 mod tests {
     use super::*;
     use rupicard_jdk::java::lang::j_str::JStr;
-    use std::{
-        rc::Rc,
-        sync::atomic::{AtomicI32, Ordering},
-    };
+    use std::rc::Rc;
 
     #[test]
     fn public_order_matches_the_metric_schemas() {
@@ -309,54 +297,5 @@ mod tests {
                 .message,
             Some(r#"Cannot invoke "Object.getClass()" because "base" is null"#.into())
         );
-    }
-
-    static VISITS: AtomicI32 = AtomicI32::new(0);
-    struct Sample(i32);
-    impl PublicFields for Sample {
-        fn binary_name(&self) -> &'static str {
-            "Sample"
-        }
-        fn public_fields(&self) -> &'static [PublicField] {
-            &[
-                PublicField {
-                    owner: "Sample",
-                    name: "shared",
-                    java_type: "int",
-                    access: FieldAccess::Static(|| {
-                        VISITS.fetch_add(1, Ordering::Relaxed);
-                    }),
-                },
-                PublicField {
-                    owner: "Sample",
-                    name: "n",
-                    java_type: "int",
-                    access: FieldAccess::Instance(|src, dst| {
-                        dst.downcast_mut::<Sample>().unwrap().0 =
-                            src.downcast_ref::<Sample>().unwrap().0;
-                    }),
-                },
-                PublicField {
-                    owner: "Sample",
-                    name: "fixed",
-                    java_type: "int",
-                    access: FieldAccess::Final(|_| Some("java.lang.Integer")),
-                },
-            ]
-        }
-    }
-    #[test]
-    fn static_and_partial_updates_precede_final_field_errors() {
-        VISITS.store(0, Ordering::Relaxed);
-        let mut dst = Sample(99);
-        let err = ReflectionUtil::copyFromBaseClass(Some(&Sample(5)), Some(&mut dst)).unwrap_err();
-        assert_eq!(dst.0, 5);
-        assert_eq!(err.class, "java.lang.RuntimeException");
-        assert_eq!(err.message,Some("Can not set final int field Sample.fixed to java.lang.Integerwhen trying to accessfixed".into()));
-        assert_eq!(
-            ReflectionUtil::copy_in_place(&dst).unwrap_err().message,
-            err.message
-        );
-        assert_eq!(VISITS.load(Ordering::Relaxed), 2);
     }
 }

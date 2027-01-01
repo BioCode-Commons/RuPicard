@@ -113,9 +113,6 @@ impl Base {
     pub fn value_of_nullable(name: Option<&str>) -> JResult<Self> {
         lookup("Transition.Base", Self::values(), Self::name, name)
     }
-    pub fn toString(self) -> String {
-        self.name().into()
-    }
 }
 
 impl fmt::Display for Base {

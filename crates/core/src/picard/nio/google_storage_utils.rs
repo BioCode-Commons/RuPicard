@@ -74,9 +74,6 @@ impl GoogleStorageUtils {
         let options = provider.build(Self::setGenerousTimeouts(Some(&mut builder))?)?;
         provider.setStorageOptions(options)
     }
-    pub fn settings() -> ProviderSettings {
-        SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
     pub fn getCloudStorageConfiguration(
         maxReopens: i32,
         requesterProject: Option<Arc<[u16]>>,

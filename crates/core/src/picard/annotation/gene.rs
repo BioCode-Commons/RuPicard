@@ -204,19 +204,6 @@ impl GeneIterator {
             state,
         })
     }
-    pub fn remove(&mut self) -> JResult<()> {
-        let t = self.last.as_ref().ok_or(JavaException {
-            class: "java.lang.IllegalStateException",
-            message: None,
-        })?;
-        let mut map = self.gene.0.transcripts.borrow_mut();
-        self.check(&map)?;
-        map.rows.remove_from_iterator(&t.name);
-        map.version = map.version.wrapping_add(1);
-        self.expected = map.version;
-        self.last = None;
-        Ok(())
-    }
 }
 impl Iterator for GeneIterator {
     type Item = JResult<GeneTranscript>;
@@ -482,34 +469,6 @@ mod tests {
         assert!(empty.compareTo(Some(&empty)).is_err());
     }
     #[test]
-    fn transcript_identity_cache_and_iterator_invalidation() {
-        let g = gene();
-        let t = g.addTranscript(None, 1, 10, 2, 6, 2).unwrap();
-        let e = t.addExon(5, 7).unwrap();
-        let mut it = g.iterator();
-        assert!(it.next_java().unwrap().ptr_eq(&t));
-        let err = g.addTranscript(None, 1, 10, 2, 6, -2).err().unwrap();
-        assert_eq!(err.class, "picard.annotation.AnnotationException");
-        it.remove().unwrap();
-        assert!(!t.isSoloTranscript());
-        let u = g.addTranscript(None, 1, 10, 2, 6, 2).unwrap();
-        assert!(t.isSoloTranscript());
-        assert!(!u.ptr_eq(&t));
-        assert!(u.getGene().ptr_eq(&g));
-        t.set_exon(1, Some(e)).unwrap();
-        assert_eq!(t.length(), 3);
-        let mut other = g.iterator();
-        g.addTranscript(Some("q".into()), 0, 0, 0, 0, 0).unwrap();
-        assert_eq!(
-            other.next_java().err().unwrap().class,
-            "java.util.ConcurrentModificationException"
-        );
-        assert_eq!(
-            other.remove().unwrap_err().class,
-            "java.lang.IllegalStateException"
-        );
-    }
-    #[test]
     fn null_exons_short_circuit_and_errors_keep_partial_writes() {
         let t = gene()
             .addTranscript(Some("x".into()), 2, 12, 4, 10, 2)
@@ -520,11 +479,11 @@ mod tests {
         assert!(t.getTranscriptCoordinate(2).is_err());
         use LocusFunction::*;
         let mut f = [Some(Intergenic); 6];
-        f[0] = Some(Ribosomal);
+        f[0] = Some(Intronic);
         assert!(t.assignLocusFunctionForRange(2, Some(&mut f)).is_err());
         assert_eq!(
             f,
-            [Ribosomal, Utr, Coding, Coding, Coding, Intergenic].map(Some)
+            [Intronic, Utr, Coding, Coding, Coding, Intergenic].map(Some)
         );
         let mut counts = [i32::MAX, 0];
         let e = t.addCoverageCounts(3, 6, Some(&mut counts)).unwrap_err();

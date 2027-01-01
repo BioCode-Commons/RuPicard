@@ -1227,6 +1227,12 @@ impl Pattern {
         Self::compile_with_flags(expr, 0)
     }
 
+    /// Pattern.compile(expr, Pattern.CASE_INSENSITIVE). Set the parser
+    /// flag directly so syntax errors retain the original source and index.
+    pub fn compile_case_insensitive(expr: &str) -> JResult<Self> {
+        Self::compile_with_flags(expr, I)
+    }
+
     fn compile_with_flags(expr: &str, flags: u8) -> JResult<Self> {
         if expr
             .bytes()

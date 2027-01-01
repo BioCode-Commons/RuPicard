@@ -17,11 +17,6 @@ impl JavaString {
         &self.0
     }
 
-    /// True for the empty string.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// The string as Rust text, with U+FFFD for unpaired surrogates.
     pub fn to_string_lossy(&self) -> String {
         String::from_utf16_lossy(&self.0)
@@ -47,7 +42,7 @@ mod tests {
     #[test]
     fn preserves_utf16_code_units_and_unpaired_surrogates() {
         let plain = JavaString::of("abc\u{e9}\u{4e2d}");
-        assert!(!plain.is_empty());
+        assert_eq!(plain.to_string_lossy(), "abc\u{e9}\u{4e2d}");
 
         let unpaired = JavaString(vec![0xD800, 0x0041]);
         assert_eq!(unpaired.units(), &[0xD800, 0x0041]);

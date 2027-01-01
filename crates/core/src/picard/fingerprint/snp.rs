@@ -27,12 +27,9 @@
 use crate::picard::fingerprint::{
     diploid_genotype::DiploidGenotype, diploid_haplotype::DiploidHaplotype,
 };
-use ruhtsjdk::htsjdk::{
-    samtools::util::{Interval, StringUtil},
-    variant::variantcontext::Allele,
-};
+use ruhtsjdk::htsjdk::{samtools::util::StringUtil, variant::variantcontext::Allele};
 use rupicard_jdk::java::lang::{
-    j_str::{JStr, LoneSurrogate},
+    j_str::JStr,
     throwable::{JResult, JavaException},
 };
 use std::{any::Any, cell::RefCell, rc::Rc, sync::OnceLock};
@@ -224,21 +221,6 @@ impl NativeSnp {
     pub fn getEnd(&self) -> i32 {
         self.pos
     }
-
-    /// Produce a RuHTSJDK Locatable for contigs expressible as a UTF-8 string.
-    /// The getters above also preserve unmatched Java UTF-16 units.
-    pub fn to_interval(&self) -> Result<Interval, LoneSurrogate> {
-        let contig = self
-            .chrom
-            .as_deref()
-            .map(JStr::to_rust_string)
-            .transpose()?;
-        Ok(Interval::new(
-            contig.as_deref(),
-            self.getStart(),
-            self.getEnd(),
-        ))
-    }
 }
 
 #[cfg(test)]
@@ -271,27 +253,5 @@ mod native_snp_tests {
             "java.lang.IllegalArgumentException"
         );
         assert_eq!(snp.toString(), "null:0");
-    }
-    #[test]
-    fn compare_uses_raw_java_units_and_wrapping_subtraction() {
-        let snp = |ch: u16, p| {
-            NativeSnp::new(
-                None,
-                Some(Rc::new(JStr::from_units(vec![ch]))),
-                p,
-                b'A',
-                b'T',
-                0.5,
-                None,
-            )
-            .unwrap()
-        };
-        let a = snp(0xd800, i32::MAX);
-        let b = snp(0xd800, i32::MIN);
-        assert_eq!(a.compareTo(Some(&b)).unwrap(), -1);
-        assert_eq!(a.compareTo(Some(&snp(65, 0))).unwrap(), 0xd800 - 65);
-        assert!(a.to_interval().is_err());
-        assert_eq!(a.toString().as_units()[0], 0xd800);
-        assert_eq!(snp(97, -1).to_interval().unwrap().getStart(), -1);
     }
 }

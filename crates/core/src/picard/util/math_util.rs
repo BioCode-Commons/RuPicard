@@ -607,11 +607,6 @@ pub struct LogMath {
     log_of_base: f64,
     kind: LogKind,
 }
-pub const LOG_2_MATH: LogMath = LogMath {
-    base: 2.0,
-    log_of_base: std::f64::consts::LN_2,
-    kind: LogKind::Generic,
-};
 pub const NATURAL_LOG_MATH: LogMath = LogMath {
     base: std::f64::consts::E,
     log_of_base: 1.0,

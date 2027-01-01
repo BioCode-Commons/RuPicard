@@ -14,11 +14,7 @@ use super::{
 use crate::picard::util::graph_utils::map_order;
 use ruhtsjdk::htsjdk::samtools::SAMRecord;
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 pub type MetricList<T> = Rc<RefCell<Vec<Option<Rc<RefCell<T>>>>>>;
 pub type SummaryMap = BTreeMap<Transition, SummaryPair>;
@@ -52,7 +48,6 @@ pub struct ArtifactCounter {
     sample_alias: Option<String>,
     library: Option<String>,
     context_size: i32,
-    context_map: HashMap<String, RefContext>,
     leading_contexts: HashSet<String>,
     trailing_contexts: HashSet<String>,
     full: ContextAccumulator,
@@ -97,7 +92,6 @@ impl ArtifactCounter {
             .collect::<Vec<_>>();
         let pad = padding(size)?;
         let i = size as usize;
-        let mut context_map = HashMap::new();
         let mut leading_contexts = HashSet::new();
         let mut trailing_contexts = HashSet::new();
         let mut zero_contexts = HashSet::new();
@@ -112,10 +106,6 @@ impl ArtifactCounter {
             let leading = format!("{}{pad}", &context[..=i]);
             let trailing = format!("{pad}{}", &context[i..]);
             let zero = format!("{pad}{}{pad}", &context[i..=i]);
-            context_map.insert(
-                context.clone(),
-                RefContext::new(Some(context), Some(&leading), Some(&trailing), Some(&zero)),
-            );
             if leading_contexts.insert(leading.clone()) {
                 leading_order.push(leading);
             }
@@ -153,7 +143,6 @@ impl ArtifactCounter {
             sample_alias: sample_alias.map(str::to_owned),
             library: library.map(str::to_owned),
             context_size: size,
-            context_map,
             leading_contexts,
             trailing_contexts,
             full,
@@ -164,10 +153,6 @@ impl ArtifactCounter {
             bait_bias_summary: Default::default(),
             bait_bias_details: Default::default(),
         })
-    }
-
-    pub fn context_map(&self) -> &HashMap<String, RefContext> {
-        &self.context_map
     }
 
     pub fn countRecord(
@@ -446,11 +431,6 @@ mod tests {
     #[test]
     fn empty_input_uses_lexical_context_ties_in_transition_order() {
         let mut a = ArtifactCounter::new(None, None, 1, false).unwrap();
-        assert_eq!(a.context_map().len(), 64);
-        let keys = &a.context_map()["ACG"];
-        assert_eq!(keys.leading.as_deref(), Some("ACN"));
-        assert_eq!(keys.trailing.as_deref(), Some("NCG"));
-        assert_eq!(keys.zero.as_deref(), Some("NCN"));
         a.finish().unwrap();
         assert_eq!(a.getPreAdapterDetailMetrics().borrow().len(), 192);
         let rows = a.getBaitBiasSummaryMetrics();

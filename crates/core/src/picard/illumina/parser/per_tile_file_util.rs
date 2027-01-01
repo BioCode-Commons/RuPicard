@@ -97,19 +97,6 @@ impl PerTileFileUtil {
         self.fileMap.borrow().keep(tiles)
     }
 
-    /// Java List.add on the live list returned by getTiles.
-    pub fn append_tile(&self, tile: Option<i32>) -> JResult<bool> {
-        let list = self.tiles.as_ref().ok_or_else(no_value)?;
-        if immutable(list) {
-            return Err(JavaException {
-                class: "java.lang.UnsupportedOperationException",
-                message: None,
-            });
-        }
-        list.borrow_mut().push(tile);
-        Ok(true)
-    }
-
     pub fn verifyPerTile(
         &self,
         dir: Option<&Path>,
@@ -233,19 +220,6 @@ mod tests {
             inner: Base::new(true, Some(".filter"), Some(Path::new(".")), None, 1).unwrap(),
             fileMap: Rc::new(RefCell::new(IlluminaFileMap::new())),
         }
-    }
-    #[test]
-    fn immutable_empty_and_caller_empty_have_different_add_semantics() {
-        let mut x = empty();
-        x.setTiles(Some(EMPTY.with(Rc::clone)));
-        assert_eq!(
-            x.append_tile(Some(7)).unwrap_err().class,
-            "java.lang.UnsupportedOperationException"
-        );
-        let tiles = Rc::new(RefCell::new(vec![]));
-        x.setTiles(Some(tiles.clone()));
-        assert!(x.append_tile(Some(7)).unwrap());
-        assert_eq!(&*tiles.borrow(), &[Some(7)]);
     }
     #[test]
     fn missing_tiles_keep_duplicates_and_nulls() {

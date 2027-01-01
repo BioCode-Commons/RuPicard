@@ -325,9 +325,6 @@ impl SingularValueDecomposition {
     pub fn getU(&self) -> &[Vec<f64>] {
         &self.cachedU
     }
-    pub fn getV(&self) -> &[Vec<f64>] {
-        &self.cachedV
-    }
 
     /// Commons Math solves by scaling the rows of U^T before multiplication.
     /// Retain that evaluation order even for very small singular values.

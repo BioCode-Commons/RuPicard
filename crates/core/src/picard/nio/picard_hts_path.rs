@@ -20,7 +20,6 @@ use std::{
     sync::Arc,
 };
 
-pub const CLASS: &str = "picard.nio.PicardHtsPath";
 const IO: &str = "htsjdk.samtools.util.RuntimeIOException";
 type Result<T> = std::result::Result<T, ThrowableRef>;
 

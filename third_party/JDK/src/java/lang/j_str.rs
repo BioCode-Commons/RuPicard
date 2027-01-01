@@ -144,11 +144,6 @@ impl JStr {
         JStr::from(i.to_string())
     }
 
-    /// Whether every code unit is <= U+00FF (the JVM stores it Latin-1 coded).
-    fn is_latin1(&self) -> bool {
-        self.v.iter().all(|&c| c <= 0xFF)
-    }
-
     // ----------------------------------------------------------------
     // java.lang.String API
     // ----------------------------------------------------------------
@@ -161,22 +156,6 @@ impl JStr {
     #[inline]
     pub fn isEmpty(&self) -> bool {
         self.v.is_empty()
-    }
-
-    /// `charAt(int)`.
-    pub fn charAt(&self, index: i32) -> JResult<u16> {
-        if index >= 0 && (index as usize) < self.v.len() {
-            Ok(self.v[index as usize])
-        } else if self.is_latin1() {
-            Err(sioobe(format!("String index out of range: {}", index)))
-        } else {
-            Err(sioobe(format!("index {}, length {}", index, self.v.len())))
-        }
-    }
-
-    /// `substring(int beginIndex)`.
-    pub fn substring(&self, begin: i32) -> JResult<JStr> {
-        self.substring_range(begin, self.length())
     }
 
     /// `substring(int beginIndex, int endIndex)`.

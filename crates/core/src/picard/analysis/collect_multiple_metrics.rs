@@ -93,13 +93,8 @@ pub trait ProgramInterface: fmt::Display {
         None
     }
 }
-/// External implementations can bind the parent's default headers here.
-pub trait CustomCollector: SinglePassCollector {
-    fn setDefaultHeaders(&mut self, headers: &MetricsFile<i32>);
-}
 pub enum Instance {
     Builtin(Box<Child>),
-    Custom(Box<dyn CustomCollector>),
 }
 trait Metadata: ProgramInterface {
     fn getSummary(&self) -> &'static str;
@@ -1083,18 +1078,7 @@ impl Default for CollectMultipleMetrics {
         }
     }
 }
-enum Active<'a> {
-    Owned(Box<dyn SinglePassCollector + 'a>),
-    Custom(&'a mut dyn SinglePassCollector),
-}
-impl Active<'_> {
-    fn collector(&mut self) -> &mut dyn SinglePassCollector {
-        match self {
-            Self::Owned(v) => v.as_mut(),
-            Self::Custom(v) => *v,
-        }
-    }
-}
+
 impl CollectMultipleMetrics {
     pub fn customCommandLineValidation(&mut self) -> NativeResult<Option<Vec<String>>> {
         let mut errors = vec![];
@@ -1183,21 +1167,17 @@ impl CollectMultipleMetrics {
                 && let Some(idx) = extra.iter().position(|(k, _)| *k == kind)
             {
                 let (_, args) = extra.remove(idx);
-                if let Instance::Builtin(job) = &mut child {
-                    let parsed = job.parse(&args, &mut self.use_legacy_parser);
-                    if job.kind.supportsMetricAccumulationLevel() {
-                        // Picard passes the same mutable set to level-aware children.
-                        // Even an error may follow an earlier successful LEVEL argument.
-                        self.METRIC_ACCUMULATION_LEVEL = job.levels()?;
-                        params
-                            .metricAccumulationLevel
-                            .clone_from(&self.METRIC_ACCUMULATION_LEVEL);
-                    }
-                    parsed?;
+                let Instance::Builtin(job) = &mut child;
+                let parsed = job.parse(&args, &mut self.use_legacy_parser);
+                if job.kind.supportsMetricAccumulationLevel() {
+                    // Picard passes the same mutable set to level-aware children.
+                    // Even an error may follow an earlier successful LEVEL argument.
+                    self.METRIC_ACCUMULATION_LEVEL = job.levels()?;
+                    params
+                        .metricAccumulationLevel
+                        .clone_from(&self.METRIC_ACCUMULATION_LEVEL);
                 }
-            }
-            if let Instance::Custom(job) = &mut child {
-                job.setDefaultHeaders(&self.headers);
+                parsed?;
             }
             instances.push(child);
         }
@@ -1210,9 +1190,8 @@ impl CollectMultipleMetrics {
         }
         // Earlier collectors must also see levels chosen by later programs.
         for instance in &mut instances {
-            if let Instance::Builtin(job) = instance
-                && job.kind.supportsMetricAccumulationLevel()
-            {
+            let Instance::Builtin(job) = instance;
+            if job.kind.supportsMetricAccumulationLevel() {
                 job.args.insert(
                     "METRIC_ACCUMULATION_LEVEL".into(),
                     params
@@ -1223,12 +1202,16 @@ impl CollectMultipleMetrics {
                 );
             }
         }
+        struct Active<'a>(Box<dyn SinglePassCollector + 'a>);
+        impl Active<'_> {
+            fn collector(&mut self) -> &mut dyn SinglePassCollector {
+                self.0.as_mut()
+            }
+        }
         let mut jobs = Vec::with_capacity(instances.len());
         for child in &mut instances {
-            jobs.push(match child {
-                Instance::Builtin(job) => Active::Owned(job.collector(&self.headers)?),
-                Instance::Custom(job) => Active::Custom(job.as_mut()),
-            });
+            let Instance::Builtin(job) = child;
+            jobs.push(Active(job.collector(&self.headers)?));
         }
         let mut scan = SinglePassSamProgram {
             input: &self.INPUT,

@@ -4,12 +4,11 @@ use super::{
     base_calculator::BaseCalculator,
     base_error_calculator::{BaseErrorCalculator, read_base},
     overlapping_error_metric::OverlappingErrorMetric,
-    read_base_stratification::ReadBaseStratification,
 };
 use ruhtsjdk::htsjdk::samtools::{
     SAMRecord, SAMRecordError,
     reference::SAMLocusAndReference,
-    util::{AlignmentType, LocusInfo, RecordAndOffset, SequenceUtil},
+    util::{LocusInfo, RecordAndOffset, SequenceUtil},
 };
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{
@@ -188,34 +187,6 @@ impl OverlappingReadsErrorCalculator {
             && read1.getMateReferenceIndex().map_err(sam_failure)?
                 == read2.getReferenceIndex().map_err(sam_failure)?)
     }
-
-    /// Java accepts nullable arguments. A missing locus fails after updating
-    /// the base count and reading the base, before accessing the name table.
-    pub fn add_base_nullable(
-        &mut self,
-        at: Option<&RecordAndOffset>,
-        locus: Option<&SAMLocusAndReference>,
-    ) -> JResult<()> {
-        let at = at.ok_or_else(|| null_pointer(
-            r#"Cannot invoke "htsjdk.samtools.util.SamLocusIterator$RecordAndOffset.getAlignmentType()" because "recordAndOffset" is null"#
-        ))?;
-        if let Some(locus) = locus {
-            return self.addBase(at, locus);
-        }
-        // The typed superclass requires a locus even though it only reads
-        // the alignment. Preserve the same mutation and exception order.
-        let increment = match at.getAlignmentType() {
-            AlignmentType::Match => i64::from(!SequenceUtil::isNoCall(read_base(at)?)),
-            AlignmentType::Insertion => ReadBaseStratification::getIndelElement(at)?
-                .map_or(0, |element| i64::from(element.getLength())),
-            AlignmentType::Deletion => 0,
-        };
-        self.nBases = self.nBases.wrapping_add(increment);
-        read_base(at)?;
-        Err(null_pointer(
-            r#"Cannot invoke "htsjdk.samtools.reference.SamLocusAndReferenceIterator$SAMLocusAndReference.getLocus()" because "locusAndRef" is null"#,
-        ))
-    }
 }
 
 #[cfg(test)]
@@ -262,28 +233,6 @@ mod tests {
             calc.areReadsMates(&unnamed, &other).unwrap_err().class,
             "java.lang.NullPointerException"
         );
-    }
-
-    #[test]
-    fn null_locus_preserves_partial_count_and_read_failures() {
-        let mut calc = OverlappingReadsErrorCalculator::new();
-        let at = RecordAndOffset::new(record(Some("x"), true, b'C'), 0);
-        assert_eq!(
-            calc.add_base_nullable(None, None).unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-        assert_eq!(calc.nBases, 0);
-        assert_eq!(
-            calc.add_base_nullable(Some(&at), None).unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-        assert_eq!(calc.nBases, 1);
-        let bad = RecordAndOffset::new(record(Some("x"), true, b'C'), -1);
-        assert_eq!(
-            calc.add_base_nullable(Some(&bad), None).unwrap_err().class,
-            "java.lang.ArrayIndexOutOfBoundsException"
-        );
-        assert_eq!(calc.nBases, 1);
     }
 
     #[test]

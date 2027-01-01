@@ -19,7 +19,6 @@ pub trait CloseableSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterError<E> {
     IllegalArgumentException(&'static str),
-    NullPointerException(Option<&'static str>),
     IllegalStateException,
     NoSuchElementException,
     Source(E),
@@ -31,10 +30,6 @@ impl<E: fmt::Display> fmt::Display for FilterError<E> {
             Self::IllegalArgumentException(message) => {
                 write!(f, "java.lang.IllegalArgumentException: {message}")
             }
-            Self::NullPointerException(Some(message)) => {
-                write!(f, "java.lang.NullPointerException: {message}")
-            }
-            Self::NullPointerException(None) => f.write_str("java.lang.NullPointerException"),
             Self::IllegalStateException => f.write_str("java.lang.IllegalStateException"),
             Self::NoSuchElementException => f.write_str("java.util.NoSuchElementException"),
             Self::Source(error) => error.fmt(f),

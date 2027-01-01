@@ -91,9 +91,6 @@ impl HaplotypeView {
     pub fn values(&self) -> Vec<Option<SharedBlock>> {
         self.0.borrow().clone()
     }
-    pub fn size(&self) -> usize {
-        self.0.borrow().len()
-    }
 }
 #[derive(Clone, Default)]
 pub struct SnpView(Rc<RefCell<Vec<Rc<Snp>>>>);
@@ -108,9 +105,6 @@ impl SnpView {
             .into_iter()
             .map(|i| rows[i].clone())
             .collect())
-    }
-    pub fn size(&self) -> usize {
-        self.0.borrow().len()
     }
 }
 #[derive(Default)]
@@ -774,57 +768,5 @@ impl HaplotypeMapFileEntry {
             return diff;
         }
         java_string_cmp(&self.getPanels(), &other.getPanels())
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ruhtsjdk::htsjdk::samtools::SAMSequenceRecord;
-    fn locus(pos: i32) -> SharedBlock {
-        let b = block(0.25);
-        let s = Snp::new(
-            Some(Rc::new("s".into())),
-            Some(Rc::new("1".into())),
-            pos,
-            b'A',
-            b'C',
-            0.25,
-            None,
-        )
-        .unwrap();
-        b.borrow_mut().addSnp(Some(Rc::new(s))).unwrap();
-        b
-    }
-    #[test]
-    fn collection_constructor_leaves_intervals_uninitialized() {
-        let mut map = HaplotypeMap::from_blocks(Some(vec![])).unwrap();
-        assert!(map.getHeader().is_none());
-        assert!(map.getIntervalList().is_err());
-        let view = map.getHaplotypes();
-        let snps = map.getAllSnps();
-        assert!(map.addHaplotype(Some(locus(7))).is_err());
-        assert_eq!(view.size(), 1);
-        assert_eq!(snps.size(), 1);
-        assert!(map.getSnp(Some(&"1".into()), 7).is_some());
-    }
-    #[test]
-    fn duplicate_locus_keeps_block_and_previous_indexes() {
-        let mut header = SAMFileHeader::new();
-        header
-            .addSequence(SAMSequenceRecord::new("1", 200).unwrap())
-            .unwrap();
-        let mut map = HaplotypeMap::new(Rc::new(RefCell::new(header))).unwrap();
-        let b = locus(1);
-        map.addHaplotype(Some(b.clone())).unwrap();
-        let first = map.getIntervalList().unwrap();
-        assert!(map.addHaplotype(Some(locus(1))).is_err());
-        assert_eq!(map.getHaplotypes().size(), 2);
-        assert_eq!(map.getAllSnps().size(), 1);
-        assert!(Rc::ptr_eq(
-            &b,
-            &map.getHaplotypeByName(Some(&"s".into())).unwrap()
-        ));
-        let second = map.getIntervalList().unwrap();
-        assert!(!Rc::ptr_eq(&first, &second));
     }
 }

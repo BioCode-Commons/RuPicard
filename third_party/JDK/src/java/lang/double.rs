@@ -401,11 +401,6 @@ pub fn valueOf<'a>(s: impl Into<Option<&'a JStr>>) -> JResult<f64> {
     parseDouble(s)
 }
 
-#[inline]
-pub fn isNaN(d: f64) -> bool {
-    d.is_nan()
-}
-
 // RuPicard's native implementation for the Java 17 reference runtime.
 pub use rendering::{double_text as toString, float_text as floatToString};
 mod rendering {

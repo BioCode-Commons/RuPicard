@@ -236,10 +236,6 @@ impl LocsFileReader {
 }
 
 impl PositionReader for LocsFileReader {
-    fn base(&self) -> &AbstractIlluminaPositionFileReader {
-        &self.base
-    }
-
     fn unsafe_next_info(&mut self) -> JResult<PositionInfo> {
         let input = self.bb_iterator.as_mut().ok_or_else(|| exception(
             "java.lang.NullPointerException",

@@ -28,9 +28,6 @@ impl SamRecordWithOrdinalAndSetDuplicateReadFlag {
     pub fn getRecord(&self) -> Option<Rc<RefCell<SAMRecord>>> {
         self.record.clone()
     }
-    pub fn setRecord(&mut self, record: Option<Rc<RefCell<SAMRecord>>>) {
-        self.record = record;
-    }
     pub fn getRecordOrdinal(&self) -> i64 {
         self.ordinal
     }
@@ -56,19 +53,5 @@ mod tests {
             "java.lang.NullPointerException"
         );
         assert_eq!(a.getRecordOrdinal(), i64::MIN);
-    }
-    #[test]
-    fn toggling_changes_only_the_shared_records_duplicate_bit() {
-        let r = Rc::new(RefCell::new(SAMRecord::new(None)));
-        r.borrow_mut().setFlags(0x205);
-        let mut a = SamRecordWithOrdinalAndSetDuplicateReadFlag::with_record(Some(r.clone()), 7);
-        assert!(Rc::ptr_eq(&a.getRecord().unwrap(), &r));
-        a.setResultState(true).unwrap();
-        assert_eq!(r.borrow().getFlags(), 0x605);
-        a.setResultState(false).unwrap();
-        assert_eq!(r.borrow().getFlags(), 0x205);
-        a.setRecord(None);
-        assert!(a.setResultState(true).is_err());
-        assert_eq!(r.borrow().getFlags(), 0x205);
     }
 }

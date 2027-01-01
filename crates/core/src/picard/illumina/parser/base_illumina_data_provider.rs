@@ -31,10 +31,6 @@ pub struct FileNamePattern;
 pub const FILE_NAME_PATTERN: FileNamePattern = FileNamePattern;
 
 impl FileNamePattern {
-    pub const fn pattern(self) -> &'static str {
-        r"^s_\d+_(\d{1,5}).+"
-    }
-
     /// Return capture group one, retaining its leading zeros.
     pub fn capture(self, name: Option<&str>) -> JResult<Option<&str>> {
         let name = name.ok_or_else(|| {
@@ -63,8 +59,6 @@ impl FileNamePattern {
 
 /// The concrete subclass owns iteration, close and seek state.
 pub trait Provider {
-    fn hasNext(&mut self) -> JResult<bool>;
-    fn next(&mut self) -> JResult<ClusterData>;
     fn close(&mut self);
     fn seekToTile(&mut self, tile: Option<i32>) -> JResult<()>;
 }

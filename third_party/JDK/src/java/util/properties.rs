@@ -49,16 +49,6 @@ impl Properties {
     pub fn getProperty(&self, key: &JStr) -> Option<&JStr> {
         self.values.get(key)
     }
-    pub fn len(&self) -> usize {
-        self.values.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-    /// Entries sorted by UTF-16 key. The properties API has no positional keys.
-    pub fn entries(&self) -> impl Iterator<Item = (&JStr, &JStr)> {
-        self.values.iter()
-    }
 }
 
 fn space(b: u8) -> bool {
@@ -183,7 +173,7 @@ mod tests {
         let mut p = Properties::new();
         p.load(&b" #empty\\\nx\\=y:b\nx\\=y \t:=a \n\\ k\\:ok= \x0c\\ \r"[..])
             .unwrap();
-        assert_eq!(p.len(), 2);
+        assert_eq!(p.values.len(), 2);
         assert_eq!(p.getProperty(&"x=y".into()).unwrap(), "=a ");
         assert_eq!(p.getProperty(&" k:ok".into()).unwrap(), " ");
     }
@@ -198,7 +188,7 @@ mod tests {
         ] {
             let mut p = Properties::new();
             p.load(input).unwrap();
-            assert_eq!(p.len(), n);
+            assert_eq!(p.values.len(), n);
         }
         let mut p = Properties::new();
         p.load(&b"x\\\r\n \x0c!y  =  z\\\n #\\\n q\\"[..]).unwrap();
@@ -211,7 +201,7 @@ mod tests {
             p.load(&b"\x80=\\uD800\\u00fF\xff\\t\\0\nx=\\u3z99\nnext=2"[..]),
             Err(LoadError::MalformedUnicode)
         ));
-        assert_eq!(p.len(), 1);
+        assert_eq!(p.values.len(), 1);
         assert_eq!(
             p.getProperty(&"\u{80}".into()).unwrap().as_units(),
             &[0xd800, 255, 255, 9, 48]

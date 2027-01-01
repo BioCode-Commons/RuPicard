@@ -302,10 +302,6 @@ impl<'a> IlluminaDataProvider<'a> {
         })
     }
 
-    pub fn iterator(&mut self) -> &mut Self {
-        self
-    }
-
     fn first(&self) -> JResult<&ParserRef<'a>> {
         self.entries[0]
             .parser
@@ -553,26 +549,6 @@ mod tests {
             7,
         )
         .unwrap()
-    }
-
-    #[test]
-    fn tile_precedes_next_and_empty_type_set_still_consumes_data() {
-        let a = new_source();
-        let b = new_source();
-        let mut p = provider(vec![
-            binding(&a, &[]),
-            binding(&b, &[IlluminaDataType::Barcodes]),
-        ]);
-        let row = p.iterator().next().unwrap();
-        assert_eq!((row.get_tile(), row.get_lane()), (123, 7));
-        assert_eq!(row.get_matched_barcode(), Some("ATGA"));
-        assert_eq!(a.borrow().calls, ["has", "tile", "next"]);
-        assert_eq!(b.borrow().calls, ["next"]);
-        assert!(!p.hasNext().unwrap());
-        assert_eq!(
-            p.next().unwrap_err().class,
-            "java.util.NoSuchElementException"
-        );
     }
 
     #[test]

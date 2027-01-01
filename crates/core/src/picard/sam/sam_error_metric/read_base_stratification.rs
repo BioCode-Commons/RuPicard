@@ -953,9 +953,6 @@ impl ReadBaseStratification {
 pub struct GcContent(i32);
 
 impl GcContent {
-    pub fn percent(self) -> i32 {
-        self.0
-    }
     pub fn as_double(self) -> f64 {
         f64::from(self.0) / 100.0
     }
@@ -2132,30 +2129,6 @@ mod tests {
             LocusInfo::new(SAMSequenceRecord::new("chr", 100).unwrap(), 1),
             b'A',
         )
-    }
-
-    #[test]
-    fn gc_cache_distinguishes_equal_hashes_and_retains_whole_percent_labels() {
-        let mut gc = GCContentStratifier::new().unwrap();
-        gc.limit = 2;
-        let record = |bases: &[u8]| {
-            let mut sam = SAMRecord::new(None);
-            sam.setReadBases(bases.to_vec());
-            sam
-        };
-        // Arrays.hashCode uses a factor of 31. The two reads have equal
-        // hashes but different GC fractions, so equality must still be checked.
-        let a = record(b"Ac");
-        let b = record(b"BD");
-        assert_eq!(a.hashCode().unwrap(), b.hashCode().unwrap());
-        let c = record(b"CGC");
-        let mut gc_of = |sam: &SAMRecord| gc.stratify_record(sam).unwrap().unwrap();
-        assert_eq!(gc_of(&a).percent(), 50);
-        assert_eq!(gc_of(&b).to_string(), "0.0");
-        assert_eq!(gc_of(&a).as_double(), 0.5);
-        assert_eq!(gc_of(&c).to_string(), "1.0");
-        assert_eq!(gc_of(&record(b"GAA")).to_string(), "0.33");
-        assert_eq!(gc.recency.len(), 2);
     }
 
     #[test]

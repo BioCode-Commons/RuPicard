@@ -31,12 +31,29 @@ impl<K> Default for HashSet<K> {
     }
 }
 
+/// Initial capacity `HashSet(Collection c)` uses for a collection of `size` elements.
+fn collectionCapacity(size: usize) -> i32 {
+    let c = (size as f32 / 0.75f32) as i32;
+    c.wrapping_add(1).max(16)
+}
+
 /// Non-null String keys have a known JDK ordering even when a bucket
 /// becomes a tree. Borrow the source strings for the lifetime of this set.
 #[derive(Default)]
 pub struct BorrowedStringSet<'a>(super::hash_map::BorrowedStringValueMap<'a, ()>);
 
 impl<'a> BorrowedStringSet<'a> {
+    pub fn fromCollection(items: impl ExactSizeIterator<Item = &'a str>) -> Self {
+        let mut set = Self(
+            super::hash_map::BorrowedStringValueMap::withCapacity(collectionCapacity(items.len()))
+                .expect("collection capacity is at least 16"),
+        );
+        for item in items {
+            set.add(item);
+        }
+        set
+    }
+
     pub fn add(&mut self, item: &'a str) -> bool {
         self.0.put(Some(item), ()).is_none()
     }
@@ -75,16 +92,6 @@ impl<K> HashSet<K> {
         Ok(self.t.size() == 0)
     }
 
-    /// Diagnostic (tests): the backing map's table length as its serialized form reports it.
-    pub fn capacity(&self) -> usize {
-        self.t.capacity()
-    }
-
-    /// Diagnostic (tests): true once an operation returned [`JdkUnsupported::Treeify`].
-    pub fn isFailed(&self) -> bool {
-        self.failed
-    }
-
     fn check(&self) -> Result<(), JdkUnsupported> {
         if self.failed {
             Err(JdkUnsupported::Treeify)
@@ -101,6 +108,21 @@ impl<K> HashSet<K> {
 }
 
 impl<K: JavaHash + JavaEq> HashSet<K> {
+    /// `HashSet(Collection c)` with `c` iterated in `items`' order (`items.len()` is `c.size()`).
+    pub fn fromCollection<I>(items: I) -> Result<Self, JdkUnsupported>
+    where
+        I: IntoIterator<Item = K>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let it = items.into_iter();
+        let mut s = match HashSet::withCapacity(collectionCapacity(it.len())) {
+            Ok(s) => s,
+            Err(_) => unreachable!("capacity is at least 16"),
+        };
+        s.addAll(it)?;
+        Ok(s)
+    }
+
     /// `add(e)`: true if it was not present. An insertion that would treeify a bin fails.
     pub fn add(&mut self, e: K) -> Result<bool, JdkUnsupported> {
         self.check()?;
@@ -142,7 +164,7 @@ mod tests {
         let mut s: HashSet<i32> = HashSet::withCapacity(64).unwrap();
         assert_eq!(s.addAll((0..8).map(|k| k * 64)), Ok(true));
         assert_eq!(s.add(512), Err(JdkUnsupported::Treeify));
-        assert!(s.isFailed());
+        assert!(s.failed);
         assert!(s.iter().is_err());
         assert!(s.contains(&0).is_err());
         assert!(s.add(1).is_err());

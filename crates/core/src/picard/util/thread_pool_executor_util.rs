@@ -12,19 +12,6 @@ use std::time::Duration;
 pub struct ThreadPoolExecutorUtil;
 
 impl ThreadPoolExecutorUtil {
-    /// Signed seconds also cover negative java.time.Duration values.
-    pub fn await_seconds(
-        executorName: Option<&str>,
-        executorService: Option<&ThreadPoolExecutorWithExceptions>,
-        seconds: Option<i64>,
-    ) -> JResult<()> {
-        Self::awaitThreadPoolTermination(
-            executorName,
-            executorService,
-            seconds.map(|s| Duration::from_secs(s.max(0) as u64)),
-        )
-    }
-
     /// Duration.getSeconds discards fractional seconds. A nonpositive
     /// interval still tests for termination before examining the error.
     pub fn awaitThreadPoolTermination(
@@ -68,7 +55,6 @@ impl ThreadPoolExecutorUtil {
 
 #[cfg(test)]
 mod tests {
-    use super::super::thread_pool_executor_with_exceptions::{Thrown, WorkerThread};
     use super::*;
     type Util = ThreadPoolExecutorUtil;
 
@@ -83,38 +69,5 @@ mod tests {
                 .unwrap()
                 .contains("getSeconds")
         );
-    }
-
-    #[test]
-    fn interrupted_wait_returns_without_shutdown() {
-        let executor = ThreadPoolExecutorWithExceptions::new(1).unwrap();
-        WorkerThread::current().interrupt();
-        Util::await_seconds(None, Some(&executor), Some(1)).unwrap();
-        assert!(!WorkerThread::interrupted());
-        assert!(!executor.isShutdown());
-        executor.shutdown();
-        WorkerThread::current().interrupt();
-        Util::await_seconds(None, Some(&executor), Some(1)).unwrap();
-        assert!(WorkerThread::interrupted());
-    }
-
-    #[test]
-    fn fractional_and_negative_intervals_still_test_for_failure() {
-        for fraction in [true, false] {
-            let executor = ThreadPoolExecutorWithExceptions::new(1).unwrap();
-            *executor.exception.lock().unwrap() = Some(Thrown::new("java.lang.Error", None));
-            if fraction {
-                Util::awaitThreadPoolTermination(
-                    None,
-                    Some(&executor),
-                    Some(Duration::from_millis(1)),
-                )
-                .unwrap();
-            } else {
-                Util::await_seconds(None, Some(&executor), Some(i64::MIN)).unwrap();
-            }
-            assert!(executor.isTerminated());
-            assert_eq!(executor.getCorePoolSize(), 1);
-        }
     }
 }

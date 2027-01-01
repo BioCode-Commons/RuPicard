@@ -72,12 +72,6 @@ use crate::picard::util::graph_utils::map_order_with_capacity;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 #[derive(Clone, Copy)]
 pub enum TimeUnit {
-    Nanoseconds,
-    Microseconds,
-    Milliseconds,
-    Seconds,
-    Minutes,
-    Hours,
     Days,
 }
 struct Site {

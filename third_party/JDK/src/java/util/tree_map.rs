@@ -137,11 +137,6 @@ impl<K, V, C: Comparator<K>> TreeMap<K, V, C> {
     pub fn containsKey(&self, key: &K) -> bool {
         self.get(key).is_some()
     }
-    /// `remove(key)`: the removed value.
-    pub fn remove(&mut self, key: &K) -> Option<V> {
-        let p = Self::probe(key);
-        self.map.remove(&p as &dyn KeyRef<K, C>)
-    }
     /// `size()`.
     pub fn size(&self) -> usize {
         self.map.len()

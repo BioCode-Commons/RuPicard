@@ -2,10 +2,7 @@
 #![allow(non_snake_case)]
 
 use super::illumina_file_map::FileRef;
-pub use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+pub use rupicard_jdk::java::lang::{j_str::JStr, throwable::JavaException};
 use std::{fmt, sync::Arc};
 
 #[derive(Debug)]

@@ -128,8 +128,6 @@ fn valid_extension(extension: &str) -> bool {
 }
 
 impl AbstractIlluminaPositionFileReader {
-    pub const MAX_POS: f32 = MAX_POS;
-    pub const MIN_POS: f32 = MIN_POS;
     pub const S_LOCS_FILE: &'static str = S_LOCS_FILE;
 
     pub fn new(file: impl AsRef<Path>) -> JResult<Self> {
@@ -209,8 +207,6 @@ impl<F> AbstractIlluminaPositionFileReader<F> {
 }
 
 pub trait PositionReader {
-    fn base(&self) -> &AbstractIlluminaPositionFileReader;
-
     fn next(&mut self) -> JResult<PositionInfo> {
         if !self.has_next()? {
             return Err(JavaException {

@@ -38,6 +38,3 @@ pub struct Tool {
 pub fn find(tools: &'static [Tool], name: &str) -> Option<&'static Tool> {
     tools.iter().find(|t| t.name == name)
 }
-
-/// The module tree mirroring `picard/**`, re-exported for callers of the registry.
-pub use rupicard_core as core_crate;

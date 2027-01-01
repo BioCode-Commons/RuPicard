@@ -12,12 +12,6 @@ pub struct TheoreticalSensitivityMetrics {
     pub SAMPLE_SIZE: i32,
 }
 
-impl TheoreticalSensitivityMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 impl MetricBean for TheoreticalSensitivityMetrics {
     const CLASS: &'static str = "picard.analysis.TheoreticalSensitivityMetrics";
     metric_fields!(

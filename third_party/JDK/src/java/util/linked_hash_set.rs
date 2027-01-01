@@ -23,36 +23,12 @@ impl<K> LinkedHashSet<K> {
             t: Table::withCapacity(c, LinkOrder::Insertion)?,
         })
     }
-
-    /// `size()`.
-    pub fn size(&self) -> usize {
-        self.t.size()
-    }
-
-    /// `isEmpty()`.
-    pub fn isEmpty(&self) -> bool {
-        self.t.size() == 0
-    }
-
-    /// `iterator()`: insertion order.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &K> + '_ {
-        self.t.iter().map(|(k, _)| k)
-    }
 }
 
 impl<K: JavaHash + JavaEq> LinkedHashSet<K> {
     /// `add(e)`: true if it was not present.
     pub fn add(&mut self, e: K) -> bool {
         self.t.put(e, ()).old.is_none()
-    }
-
-    /// `addAll(c)`: true if anything was added.
-    pub fn addAll<I: IntoIterator<Item = K>>(&mut self, items: I) -> bool {
-        let mut changed = false;
-        for k in items {
-            changed |= self.add(k);
-        }
-        changed
     }
 
     /// `contains(o)`.

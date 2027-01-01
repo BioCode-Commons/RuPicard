@@ -47,7 +47,6 @@ impl DerefMut for InfiniumEGTFile {
 }
 
 impl InfiniumEGTFile {
-    pub const EXTENSION: &'static str = "egt";
     const VALID_GENTRAIN_DATA_TYPE: i32 = 9;
     const INVALID_FILE_VERSION: i32 = 2;
 

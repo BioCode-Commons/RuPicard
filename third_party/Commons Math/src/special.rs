@@ -290,7 +290,7 @@ fn fraction(initial: f64, coeff: impl Fn(i32) -> (f64, f64)) -> Result<f64, Math
 }
 
 /// Modified Lentz iteration with caller-specified coefficients and convergence bounds.
-pub fn fraction_with_precision(
+fn fraction_with_precision(
     initial: f64,
     coeff: impl Fn(i32) -> (f64, f64),
     epsilon: f64,

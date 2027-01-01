@@ -165,9 +165,6 @@ impl ByteBuffer {
     pub fn get_short(&mut self) -> JResult<i16> {
         Ok(i16::from_le_bytes(self.read_next()?))
     }
-    pub fn put_short(&mut self, value: i16) -> JResult<()> {
-        self.write_next(value.to_le_bytes())
-    }
 
     pub fn get_int(&mut self) -> JResult<i32> {
         Ok(i32::from_le_bytes(self.read_next()?))

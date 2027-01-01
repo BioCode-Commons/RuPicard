@@ -1,9 +1,6 @@
 //! Port of `picard/cmdline/argumentcollections/EmptyOutputArgumentCollection.java`
 //! (owner: S0C).
 
-/// The class.
-pub const CLASS: &str = "picard.cmdline.argumentcollections.EmptyOutputArgumentCollection";
-
 #[derive(Default)]
 pub struct EmptyOutputArgumentCollection;
 #[allow(non_snake_case)]

@@ -120,10 +120,6 @@ impl PosFileReader {
 }
 
 impl PositionReader for PosFileReader {
-    fn base(&self) -> &AbstractIlluminaPositionFileReader {
-        &self.base
-    }
-
     fn unsafe_next_info(&mut self) -> JResult<PositionInfo> {
         let row = self.parser.next_fields().map_err(parser_error)?;
         if row.len() != 2 {

@@ -76,10 +76,6 @@ impl ClocsFileReader {
 }
 
 impl PositionReader for ClocsFileReader {
-    fn base(&self) -> &AbstractIlluminaPositionFileReader {
-        &self.base
-    }
-
     fn unsafe_next_info(&mut self) -> JResult<PositionInfo> {
         let [x] = self.byte_iterator.read_element()?;
         let [y] = self.byte_iterator.read_element()?;

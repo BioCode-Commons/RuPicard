@@ -28,10 +28,6 @@ impl CappedHaplotypeProbabilities {
         // The Java copy re-applies the cap, even following a merge.
         Self::new(Some(self), self.cap)
     }
-    pub fn merge(&self, other: Option<&dyn HaplotypeProbabilities>) -> JResult<&Self> {
-        self.inner.merge_as(self.model_class(), other)?;
-        Ok(self)
-    }
 }
 impl Deref for CappedHaplotypeProbabilities {
     type Target = Logs;

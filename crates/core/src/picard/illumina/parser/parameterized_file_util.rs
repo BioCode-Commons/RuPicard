@@ -75,7 +75,6 @@ impl Fields {
 }
 
 impl ParameterizedFileUtil {
-    pub const PER_TILE_PATTERN_STRING: &'static str = r"s_(\d+)_(\d{1,5})";
     pub const DefaultSkipEmptyFiles: bool = true;
 
     pub fn with_skip(

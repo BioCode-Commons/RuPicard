@@ -389,7 +389,6 @@ pub struct MultiLevelCollector<F: CollectorFactory> {
     ordered: Option<Vec<Route<F::Child>>>,
 }
 impl<F: CollectorFactory> MultiLevelCollector<F> {
-    pub const UNKNOWN: &'static str = UNKNOWN;
     pub fn new(factory: F) -> Self {
         Self {
             factory,

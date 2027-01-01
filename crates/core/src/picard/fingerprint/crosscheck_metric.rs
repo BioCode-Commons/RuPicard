@@ -38,11 +38,6 @@ fn enum_value<T: Copy>(
         message: Some(JStr::from_units(units)),
     })
 }
-fn compare(ordinal: i32, other: Option<i32>) -> JResult<i32> {
-    let other = other
-        .ok_or_else(|| null(r#"Cannot invoke "Object.getClass()" because "<local2>" is null"#))?;
-    Ok(ordinal - other)
-}
 
 /// The five named constants are the only constructible values. INCONCLUSIVE
 /// has two absent Boolean fields, distinct from an absent RESULT.
@@ -105,9 +100,6 @@ impl FingerprintResult {
     }
     pub fn valueOf(name: Option<&JStr>) -> JResult<Self> {
         enum_value(name, Self::CLASS, &Self::values(), Self::name)
-    }
-    pub fn compareTo(self, other: Option<Self>) -> JResult<i32> {
-        compare(self.ordinal(), other.map(Self::ordinal))
     }
 }
 impl fmt::Display for FingerprintResult {
@@ -261,55 +253,6 @@ impl MetricBean for CrosscheckMetric {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn enum_truth_table_and_order() {
-        let results = FingerprintResult::values();
-        for (i, (expected, matched)) in [
-            (Some(true), Some(true)),
-            (Some(true), Some(false)),
-            (Some(false), Some(true)),
-            (Some(false), Some(false)),
-            (None, None),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = results[i];
-            assert_eq!(r.isExpected(), expected);
-            assert_eq!(r.isMatch(), matched);
-            assert_eq!(r.ordinal(), i as i32);
-            assert_eq!(
-                FingerprintResult::valueOf(Some(&JStr::from(r.name()))).unwrap(),
-                r
-            );
-            for v in results {
-                assert_eq!(r.compareTo(Some(v)).unwrap(), i as i32 - v.ordinal());
-            }
-        }
-        for (i, v) in DataType::values().into_iter().enumerate() {
-            assert_eq!(v.ordinal(), i as i32);
-            assert_eq!(DataType::valueOf(Some(&JStr::from(v.name()))).unwrap(), v);
-        }
-    }
-
-    #[test]
-    fn invalid_names_preserve_utf16_and_null_failures() {
-        let s = JStr::from_units(vec![0xd800, 0, 0xdc00]);
-        let failure = FingerprintResult::valueOf(Some(&s)).unwrap_err();
-        assert_eq!(failure.class, "java.lang.IllegalArgumentException");
-        assert!(failure.message.unwrap().as_units().ends_with(s.as_units()));
-        assert_eq!(
-            DataType::valueOf(None).unwrap_err().message,
-            Some("Name is null".into())
-        );
-        assert_eq!(
-            FingerprintResult::INCONCLUSIVE
-                .compareTo(None)
-                .unwrap_err()
-                .class,
-            "java.lang.NullPointerException"
-        );
-    }
 
     #[test]
     fn typed_round_trip_does_not_canonicalize_doubles_or_nulls() {

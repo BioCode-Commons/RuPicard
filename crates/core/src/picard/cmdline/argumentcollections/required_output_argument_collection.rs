@@ -1,9 +1,6 @@
 //! Port of `picard/cmdline/argumentcollections/RequiredOutputArgumentCollection.java`
 //! (owner: S0C).
 
-/// The class, which declares `OUTPUT`.
-pub const CLASS: &str = "picard.cmdline.argumentcollections.RequiredOutputArgumentCollection";
-
 #[derive(Default)]
 pub struct RequiredOutputArgumentCollection<'a> {
     pub output: Option<&'a str>,

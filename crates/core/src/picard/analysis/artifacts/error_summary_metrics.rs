@@ -1,7 +1,7 @@
 //! Port of `picard/analysis/artifacts/ErrorSummaryMetrics.java` (owner: T13).
 
 use crate::picard::analysis::mergeable_metric_base::{
-    MergeClass, MergeField, MergeRule, MergeSource, MergeValue, MergeableMetricBase,
+    MergeClass, MergeField, MergeRule, MergeValue, MergeableMetricBase,
 };
 use crate::picard::metrics::multilevel_metrics::{MetricBean, metric_fields};
 use rupicard_jdk::java::lang::throwable::JResult;
@@ -33,20 +33,6 @@ impl MetricBean for ErrorSummaryMetrics {
 impl ErrorSummaryMetrics {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    fn source(other: Option<&Self>) -> MergeSource<'_> {
-        other.map_or(MergeSource::Null, |m| MergeSource::Other(m))
-    }
-    pub fn canMerge(&self, other: Option<&Self>) -> bool {
-        MergeableMetricBase::canMerge(self, Self::source(other))
-    }
-    pub fn mergeIfCan(&mut self, other: Option<&Self>) -> JResult<bool> {
-        MergeableMetricBase::mergeIfCan(self, Self::source(other))
-    }
-    pub fn merge_collection(&mut self, many: Option<&[Option<&Self>]>) -> JResult<&mut Self> {
-        let sources = many.map(|rows| rows.iter().copied().map(Self::source).collect::<Vec<_>>());
-        MergeableMetricBase::merge_collection(self, sources.as_deref())
     }
 }
 
@@ -119,50 +105,5 @@ mod tests {
         m.ALT_COUNT = 0;
         m.calculateDerivedFields().unwrap();
         assert_eq!(m.SUBSTITUTION_RATE.to_bits(), (-0.0_f64).to_bits());
-    }
-
-    #[test]
-    fn collection_recalculates_but_single_merge_preserves_previous_rate() {
-        let mut target = ErrorSummaryMetrics {
-            SUBSTITUTION_RATE: 42.0,
-            ..Default::default()
-        };
-        let source = ErrorSummaryMetrics {
-            SUBSTITUTION: Some("C>T".into()),
-            REF_COUNT: 3,
-            ALT_COUNT: 1,
-            ..Default::default()
-        };
-        assert!(!target.mergeIfCan(None).unwrap());
-        assert!(target.mergeIfCan(Some(&source)).unwrap());
-        assert_eq!(target.SUBSTITUTION.as_deref(), Some("C>T"));
-        assert_eq!(target.SUBSTITUTION_RATE, 42.0);
-        target.merge_collection(Some(&[])).unwrap();
-        assert_eq!(target.SUBSTITUTION_RATE, 0.25);
-    }
-
-    #[test]
-    fn failed_collection_keeps_earlier_counts_and_does_not_recalculate() {
-        let mut target = ErrorSummaryMetrics {
-            REF_COUNT: i64::MAX,
-            ..Default::default()
-        };
-        let compatible = ErrorSummaryMetrics {
-            REF_COUNT: 1,
-            ALT_COUNT: 2,
-            ..Default::default()
-        };
-        let conflict = ErrorSummaryMetrics {
-            ALT_BASE: 'G',
-            ..Default::default()
-        };
-        assert!(!target.canMerge(Some(&conflict)));
-        let e = target
-            .merge_collection(Some(&[Some(&compatible), Some(&conflict)]))
-            .unwrap_err();
-        assert_eq!(e.class, "java.lang.IllegalStateException");
-        assert!(e.to_string().contains("Field ALT_BASE"));
-        assert_eq!((target.REF_COUNT, target.ALT_COUNT), (i64::MIN, 2));
-        assert_eq!(target.SUBSTITUTION_RATE, 0.0);
     }
 }

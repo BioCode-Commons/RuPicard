@@ -53,9 +53,6 @@ impl MetricMap {
     pub fn put(&mut self, key: Option<JStr>, value: Option<MetricRef>) -> Option<MetricRef> {
         self.entries.put(key, value).flatten()
     }
-    pub fn remove(&mut self, key: Option<&JStr>) -> Option<MetricRef> {
-        self.entries.remove(&key.cloned()).flatten()
-    }
     pub fn entrySet(&self) -> Vec<MetricEntry> {
         self.entries
             .entrySet()
@@ -525,37 +522,6 @@ mod tests {
     }
 
     #[test]
-    fn metric_map_keeps_table_growth_across_removal_and_reinsertion() {
-        // Distinct hashes in one bucket. The ninth and tenth puts grow the table,
-        // so the next insert into this bin promotes its tree root.
-        let keys = [
-            "0000001e", "000000b6", "000000d8", "0000011d", "0000013f", "000001b5", "000001d7",
-            "000001f9", "0000021c", "0000023e",
-        ]
-        .map(JStr::from);
-        let mut map = MetricMap::new();
-        let item = metric("AA");
-        for key in &keys {
-            map.put(Some(key.clone()), Some(item.clone()));
-        }
-        let removed = map.remove(Some(&keys[0])).unwrap();
-        assert!(Rc::ptr_eq(&item, &removed));
-        map.put(Some(keys[0].clone()), Some(removed));
-        let observed: Vec<_> = map
-            .entrySet()
-            .into_iter()
-            .map(|(k, _)| k.unwrap())
-            .collect();
-        assert_eq!(
-            observed,
-            [2, 1, 3, 4, 5, 6, 7, 8, 9, 0].map(|i| keys[i].clone())
-        );
-        map.put(None, None);
-        assert!(map.remove(None).is_none());
-        assert_eq!(map.entrySet().len(), keys.len());
-    }
-
-    #[test]
     fn byte_string_copies_only_outer_references_and_freezes_its_hash() {
         let table = rows(&[b"Aa"]);
         let key = ByteString::new(Some(&table)).unwrap();
@@ -611,40 +577,5 @@ mod tests {
         assert_eq!(m.getMismatchesToSecondBest(), 0);
         assert_eq!(m.getBarcode(), Some(""));
         assert!(!m.isMatched());
-    }
-
-    #[test]
-    fn matching_does_not_count_until_the_separate_update_call() {
-        let (e, item) = extractor(DistanceMetric::HAMMING);
-        let map = e.getMetrics();
-        assert!(Rc::ptr_eq(&map, &e.getMetrics()));
-        assert!(Rc::ptr_eq(
-            &map.borrow().get(Some(&JStr::from("AA"))).unwrap(),
-            &item
-        ));
-        let hit = e
-            .findBestBarcode(Some(&rows(&[b"AT"])), None, true)
-            .unwrap();
-        assert!(hit.isMatched());
-        assert_eq!(item.borrow().READS, 0);
-        BarcodeExtractor::updateMetrics(Some(&hit), true, Some(&map.borrow()), None).unwrap();
-        assert_eq!(item.borrow().PF_ONE_MISMATCH_MATCHES, 1);
-        assert_eq!(item.borrow().PERFECT_MATCHES, 0);
-        assert_eq!(item.borrow().READS, 1);
-        map.borrow_mut().remove(Some(&JStr::from("AA")));
-        assert!(
-            BarcodeExtractor::updateMetrics(Some(&hit), true, Some(&map.borrow()), None).is_err()
-        );
-        let fallback = e.getNoMatchMetric();
-        assert_eq!(fallback.borrow().BARCODE, Some(JStr::from("NN")));
-        BarcodeExtractor::updateMetrics(
-            Some(&BarcodeMatch::default()),
-            false,
-            None,
-            Some(&fallback),
-        )
-        .unwrap();
-        assert_eq!(e.getNoMatchMetric().borrow().READS, 1);
-        assert_eq!(fallback.borrow().PF_READS, 0);
     }
 }

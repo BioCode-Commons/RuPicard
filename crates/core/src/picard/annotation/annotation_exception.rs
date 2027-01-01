@@ -38,19 +38,4 @@ mod tests {
         assert!(Arc::ptr_eq(&text, &parent.getMessage().unwrap()));
         assert!(error.toString().as_units().ends_with(text.as_units()));
     }
-    #[test]
-    fn cause_reference_remains_live_across_subclasses() {
-        let parent = PicardException::new(None);
-        let wrapper = AnnotationException::with_cause(None, Some(parent.as_throwable().clone()));
-        let root = ThrowableRef::message("java.io.IOException", None);
-        parent.initCause(Some(root.clone())).unwrap();
-        assert!(
-            wrapper
-                .getCause()
-                .unwrap()
-                .getCause()
-                .unwrap()
-                .ptr_eq(&root)
-        );
-    }
 }

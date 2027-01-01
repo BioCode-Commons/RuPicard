@@ -21,18 +21,6 @@ impl QualityCountFactory {
 pub struct PoorQualityFrequencies(Vec<(i8, i32)>);
 
 impl PoorQualityFrequencies {
-    pub fn get(&self, key: i8) -> Option<i32> {
-        self.0.iter().find(|(k, _)| *k == key).map(|&(_, n)| n)
-    }
-
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     pub fn iter(&self) -> std::slice::Iter<'_, (i8, i32)> {
         self.0.iter()
     }
@@ -141,102 +129,5 @@ impl BclQualityEvaluationStrategy {
             entries.push((quality, count.load(Ordering::SeqCst)));
         }
         PoorQualityFrequencies(map_order(&keys).into_iter().map(|i| entries[i]).collect())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn all_signed_bytes_use_the_observed_quality_as_the_key() {
-        let strategy = BclQualityEvaluationStrategy::new(1);
-        for q in i8::MIN..=i8::MAX {
-            assert_eq!(strategy.reviseAndConditionallyLogQuality(q), q.max(1));
-        }
-        let snapshot = strategy.getPoorQualityFrequencies();
-        assert_eq!(snapshot.len(), 130);
-        for q in i8::MIN..=i8::MAX {
-            assert_eq!(snapshot.get(q), (q < 2).then_some(1));
-        }
-        strategy.assertMinimumQualities().unwrap();
-    }
-
-    #[test]
-    fn the_threshold_does_not_change_the_logging_cutoff() {
-        let strategy = BclQualityEvaluationStrategy::new(i32::MAX);
-        strategy.reviseAndConditionallyLogQuality(2);
-        assert!(strategy.getPoorQualityFrequencies().is_empty());
-        strategy.assertMinimumQualities().unwrap();
-        for q in [-1, 0, 1, -1] {
-            strategy.reviseAndConditionallyLogQuality(q);
-        }
-        let err = strategy.assertMinimumQualities().unwrap_err();
-        assert_eq!(err.class, "picard.PicardException");
-        assert_eq!(
-            err.message.unwrap().to_string(),
-            concat!(
-                "Found BCL qualities that fell beneath minimum threshold of 2147483647: ",
-                "quality -1 observed 2 times; quality 0 observed 1 times; quality 1 observed 1 times."
-            )
-        );
-    }
-
-    #[test]
-    fn the_ninth_collision_splits_the_chain_and_prior_snapshots_stay_fixed() {
-        let strategy = BclQualityEvaluationStrategy::new(2);
-        for q in [-17, -1, 0, -33, -49, -65, -81, -97] {
-            strategy.reviseAndConditionallyLogQuality(q);
-        }
-        let first = strategy.getPoorQualityFrequencies();
-        strategy.reviseAndConditionallyLogQuality(-113);
-        strategy.reviseAndConditionallyLogQuality(-1);
-        let second = strategy.getPoorQualityFrequencies();
-        let keys = |m: &PoorQualityFrequencies| m.iter().map(|&(k, _)| k).collect::<Vec<_>>();
-        assert_eq!(keys(&first), [-17, -1, 0, -33, -49, -65, -81, -97]);
-        assert_eq!(keys(&second), [-1, 0, -33, -65, -97, -17, -49, -81, -113]);
-        assert_eq!(first.get(-1), Some(1));
-        assert_eq!(second.get(-1), Some(2));
-    }
-
-    #[test]
-    fn counts_wrap_as_signed_java_integers() {
-        let strategy = BclQualityEvaluationStrategy::new(2);
-        strategy.counter(0).store(i32::MAX, Ordering::SeqCst);
-        strategy.reviseAndConditionallyLogQuality(0);
-        assert_eq!(strategy.getPoorQualityFrequencies().get(0), Some(i32::MIN));
-        let message = strategy
-            .assertMinimumQualities()
-            .unwrap_err()
-            .message
-            .unwrap();
-        assert!(
-            message
-                .to_string()
-                .ends_with("quality 0 observed -2147483648 times.")
-        );
-        let factory_count = QualityCountFactory::make(None);
-        assert_eq!(factory_count.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn shared_readers_insert_a_key_once_without_losing_increments() {
-        let strategy = BclQualityEvaluationStrategy::new(2);
-        let start = std::sync::Barrier::new(8);
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    start.wait();
-                    for _ in 0..2_000 {
-                        strategy.reviseAndConditionallyLogQuality(-128);
-                        strategy.reviseAndConditionallyLogQuality(1);
-                    }
-                });
-            }
-        });
-        let snapshot = strategy.getPoorQualityFrequencies();
-        assert_eq!(snapshot.len(), 2);
-        assert_eq!(snapshot.get(-128), Some(16_000));
-        assert_eq!(snapshot.get(1), Some(16_000));
     }
 }

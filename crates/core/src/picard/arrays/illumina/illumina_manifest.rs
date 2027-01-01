@@ -74,18 +74,6 @@ pub struct IlluminaManifest {
     extended: bool,
 }
 impl IlluminaManifest {
-    pub const HG17: &'static str = "HG17";
-    pub const HG18: &'static str = "HG18";
-    pub const HG19: &'static str = "HG19";
-    pub const NCBI_35: &'static str = "35";
-    pub const NCBI_36: &'static str = "36";
-    pub const NCBI_37: &'static str = "37";
-    pub const HG_TO_NCBI: [(&'static str, &'static str); 3] = [
-        (Self::HG17, Self::NCBI_35),
-        (Self::HG18, Self::NCBI_36),
-        (Self::HG19, Self::NCBI_37),
-    ];
-    pub const VALID_ALLELES: [&'static str; 6] = ["A", "C", "G", "T", "I", "D"];
     pub const ILLUMINA_ID_HEADER_NAME: &'static str = "IlmnID";
     pub const NAME_HEADER_NAME: &'static str = "Name";
     pub const ILLUMINA_STRAND_HEADER_NAME: &'static str = "IlmnStrand";

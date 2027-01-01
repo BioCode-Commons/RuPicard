@@ -71,11 +71,6 @@ impl MultiTileBclParser {
         parser.initialize()?;
         Ok(parser)
     }
-
-    #[doc(hidden)]
-    pub fn cycle_file_parser(&self) -> Option<MultiTileBclDataCycleFileParser> {
-        self.factory.cycleFileParser.clone()
-    }
 }
 
 pub struct MultiTileFactory {
@@ -280,10 +275,6 @@ impl CycleFilesParser for MultiTileBclDataCycleFileParser {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        illumina_file_map::{IlluminaFileMap, integer},
-        read_structure::ReadStructure,
-    };
     use super::*;
 
     #[test]
@@ -306,42 +297,5 @@ mod tests {
                 .class,
             "java.lang.NullPointerException"
         );
-    }
-
-    #[test]
-    fn null_tile_index_defers_construction_and_retains_failed_child() {
-        let mut files = IlluminaFileMap::new();
-        files.insert(integer(4), None);
-        let mut cycles = CycleIlluminaFileMap::new();
-        cycles.insert(integer(1), Some(Rc::new(RefCell::new(files))));
-        let mapping = OutputMapping::new(Some(&ReadStructure::parse(Some("1T")).unwrap())).unwrap();
-        let mut parser = MultiTileBclParser::new(
-            None,
-            1,
-            Some(Rc::new(RefCell::new(cycles))),
-            Some(Rc::new(mapping)),
-            true,
-            None,
-            None,
-        )
-        .unwrap();
-        assert!(parser.cycle_file_parser().is_none());
-        assert_eq!(
-            parser.hasNext().unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-        parser.seekToTile(4).unwrap();
-        let mut original = parser.cycle_file_parser().unwrap();
-        assert!(!original.hasNext().unwrap());
-        assert_eq!(original.next().unwrap_err(), exhausted());
-        original.setCurrentTile(5);
-        assert_eq!(parser.cycle_file_parser().unwrap().getCurrentTile(), 5);
-        assert_eq!(parser.currentTile, 4);
-        assert_eq!(
-            parser.seekToTile(9).unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-        assert_eq!(parser.currentTile, 9);
-        assert_eq!(parser.cycle_file_parser().unwrap().getCurrentTile(), 5);
     }
 }
