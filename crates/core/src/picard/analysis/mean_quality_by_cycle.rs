@@ -157,6 +157,9 @@ impl PackedCollector for MeanQualityByCycle<'_> {
     }
 }
 impl SinglePassCollector for MeanQualityByCycle<'_> {
+    fn accepts_ordered_bam(&self) -> bool {
+        true
+    }
     fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
         Some(QualityProjection { collector: self })
     }
@@ -185,13 +188,36 @@ impl SinglePassCollector for MeanQualityByCycle<'_> {
         if self.options.skip(rec) {
             return Ok(());
         }
-        self.batch.reads = self.batch.reads.saturating_add(1);
-        self.batch.flush(&mut self.q);
         let tags = read.tags();
-        self.q
-            .record_qualities::<true>(rec, tags.and_then(|t| t.qualities))?;
-        if tags.is_none() {
-            self.oq.record_qualities::<true>(rec, None)?;
+        let borrowed = tags.and_then(|t| t.qualities);
+        // Only reader-owned records may share the packed path. Resize,
+        // empty reads and public records keep the checked call order.
+        let batch = if read.is_fresh() {
+            borrowed
+                .or_else(|| rec.getBaseQualities())
+                .filter(|q| !q.is_empty() && q.len() < self.q.maxLengthSoFar as usize)
+        } else {
+            None
+        };
+        if let Some(quals) = batch
+            && let Ok(second) = if rec.getReadPairedFlag() {
+                rec.getSecondOfPairFlag()
+            } else {
+                Ok(false)
+            }
+        {
+            self.batch
+                .push(&mut self.q, quals, rec.getReadNegativeStrandFlag(), second)?;
+        } else {
+            self.batch.reads = self.batch.reads.saturating_add(1);
+            self.batch.flush(&mut self.q);
+            self.q.record_qualities::<true>(rec, borrowed)?;
+        }
+        if tags.is_none()
+            && let Err(error) = self.oq.record_qualities::<true>(rec, None)
+        {
+            self.batch.flush(&mut self.q);
+            return Err(error.into());
         }
         Ok(())
     }

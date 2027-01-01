@@ -489,31 +489,52 @@ impl EndSorter {
         })
     }
     // Only the checked, non-wrapping sorter registers this projection.
-    // Keep library and reference constant, then sort signed coordinates
-    // with source positions in one word. Compare the remaining fields only
-    // inside ties. The final source position makes the result stable.
+    // Pack the library, reference, signed coordinate and original position
+    // into one word. The remaining fields matter only inside coordinate ties.
     #[cfg(target_pointer_width = "64")]
     fn coordinate_order(rows: &[Record]) -> Option<Vec<usize>> {
         if rows.len() < 32768 || rows.len() > u32::MAX as usize {
             return None;
         }
+        let bits = rows.len().next_power_of_two().trailing_zeros();
+        let mask = (1usize << bits) - 1;
+        let space = 1usize << (32 - bits);
+        // Endpoints only estimate a useful range. Check every row below:
+        // a run may be unsorted or contain mates on other references.
         let first = base_end(&rows[0]);
-        let prefix = (first.library_id, first.read1_reference_index);
+        let a = i64::from(first.read1_reference_index);
+        let b = i64::from(base_end(rows.last()?).read1_reference_index);
+        let span = (a.max(b) - a.min(b) + 1) as usize;
+        if span > space {
+            return None;
+        }
+        let refs = span.max(32).min(space);
+        let ref_base = a.min(b) - i64::from(refs > span);
+        let libraries = space / refs;
+        let lib = i64::from(first.library_id);
+        let lib_base = if (1..=libraries as i64).contains(&lib) {
+            1
+        } else {
+            lib
+        };
         let mut order = Vec::with_capacity(rows.len());
         for (i, row) in rows.iter().enumerate() {
             let Record::Plain(end) = row else {
                 return None;
             };
-            if (end.library_id, end.read1_reference_index) != prefix {
+            let library = (i64::from(end.library_id) - lib_base) as usize;
+            let reference = (i64::from(end.read1_reference_index) - ref_base) as usize;
+            if library >= libraries || reference >= refs {
                 return None;
             }
-            let coordinate = (end.read1_coordinate as u32) ^ (1 << 31);
-            order.push(((coordinate as usize) << 32) | i);
+            let prefix = library * refs + reference;
+            let coordinate = ((end.read1_coordinate as u32) ^ (1 << 31)) as usize;
+            order.push((((prefix << 32) | coordinate) << bits) | i);
         }
         order.sort_unstable();
-        for group in order.chunk_by_mut(|a, b| *a >> 32 == *b >> 32) {
+        for group in order.chunk_by_mut(|a, b| *a >> bits == *b >> bits) {
             for i in group.iter_mut() {
-                *i &= u32::MAX as usize;
+                *i &= mask;
             }
             if group.len() > 1 {
                 group.sort_unstable_by(|&a, &b| {
@@ -550,6 +571,7 @@ impl EndSorter {
         self.standard.set_checked_run_order(None);
         self.replay.store(true, AtomicOrdering::Relaxed);
         let mut runs = Box::new(WrappingRuns {
+            parallelism: 1,
             limit: self.limit,
             paths: self.paths.clone(),
             codec: self.codec.for_write(),
@@ -560,6 +582,11 @@ impl EndSorter {
             runs.add(rec.map_err(sorting_error)?)?;
         }
         self.standard.cleanup();
+        // Replay restored the original run boundaries. Only the current
+        // and subsequent runs can contain a wrapping comparison. Match
+        // Arrays.parallelSort's default common pool for those runs.
+        runs.parallelism =
+            std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
         runs.add(item)?;
         self.overflow = Some(runs);
         Ok(())
@@ -616,8 +643,7 @@ impl EndSorter {
         if let Some(runs) = &mut self.overflow {
             runs.stream()
         } else {
-            // All checked coordinate differences fit in i32. Overflow
-            // replay and the fallible Java comparison path stay sequential.
+            // All checked coordinate differences fit in i32.
             self.standard.parallel_stable_runs();
             Ok(Box::new(self.standard.iterator().map_err(sorting_error)?))
         }
@@ -633,6 +659,7 @@ impl EndSorter {
 }
 
 struct WrappingRuns {
+    parallelism: usize,
     limit: i32,
     paths: Vec<PathBuf>,
     codec: SpillEnds,
@@ -659,20 +686,35 @@ impl WrappingRuns {
         self.buffer.push(item);
         Ok(())
     }
-    fn spill(&mut self) -> JResult<()> {
-        tim_sort::sort_by(&mut self.buffer, compare_ends)?;
-        // Write one already ordered run with the original codec. Comparing
-        // every key equal prevents another sort from changing its order.
-        let mut run = DiskRun::newInstanceFromPaths(
-            self.codec.for_write(),
-            |_, _| 0,
-            self.limit,
-            &self.paths,
-        )
-        .map_err(sorting_error)?;
+    fn parallel_run(&self) -> bool {
+        self.parallelism > 1 && self.buffer.len() > 8192
+    }
+
+    fn make_run(&mut self) -> JResult<DiskRun> {
+        // Wrapping subtraction can be non-transitive. Sorting the buffer
+        // before partitioning it would change the representative chosen
+        // for equal scores. Preserve the JDK comparison sequence instead.
+        let parallel = self.parallel_run();
+        let compare: fn(&Record, &Record) -> i32 = if parallel {
+            compare_ends
+        } else {
+            tim_sort::sort_by(&mut self.buffer, compare_ends)?;
+            |_, _| 0
+        };
+        let mut run =
+            DiskRun::newInstanceFromPaths(self.codec.for_write(), compare, self.limit, &self.paths)
+                .map_err(sorting_error)?;
+        if parallel {
+            run = run.withJava17RunSortForParallelism(self.parallelism);
+        }
         for item in std::mem::take(&mut self.buffer) {
             run.add(item).map_err(sorting_error)?
         }
+        Ok(run)
+    }
+
+    fn spill(&mut self) -> JResult<()> {
+        let mut run = self.make_run()?;
         run.spillToDisk().map_err(sorting_error)?;
         run.doneAdding().map_err(sorting_error)?;
         self.runs.push(run);
@@ -680,6 +722,11 @@ impl WrappingRuns {
     }
     fn stream(&mut self) -> JResult<EndStream<'_>> {
         if self.runs.is_empty() {
+            if self.parallel_run() {
+                let run = self.make_run()?;
+                self.runs.push(run);
+                return Ok(Box::new(self.runs[0].iterator().map_err(sorting_error)?));
+            }
             tim_sort::sort_by(&mut self.buffer, compare_ends)?;
             return Ok(Box::new(self.buffer.drain(..).map(Ok)));
         }

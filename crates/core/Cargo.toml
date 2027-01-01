@@ -20,4 +20,4 @@ rupicard-jdk = { path = "../../third_party/JDK" }
 rupicard-zlib = { path = "../../third_party/zlib" }
 rupicard-spi = { path = "../spi" }
 roxmltree = "=0.21.3"
-ruhtsjdk = { git = "https://github.com/BioCode-Commons/RuHTSJDK.git", rev = "3f77b1484b9905c7ddbf124c9984e0c34495674b" }
+ruhtsjdk = { git = "https://github.com/BioCode-Commons/RuHTSJDK.git", rev = "a47b4c6b50d23353f4bbda307cfa820dfb0eeb0c" }

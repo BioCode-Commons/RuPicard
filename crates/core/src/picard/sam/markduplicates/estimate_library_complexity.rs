@@ -141,13 +141,23 @@ impl EstimateLibraryComplexity {
         } else {
             bases.len().min(self.max_read_length as usize)
         };
-        let mut total = 0i32;
-        for i in 0..len {
-            total = total.wrapping_add(i32::from(byte_at(quals, i as i32)?));
-        }
         if len == 0 {
             return Err(exception("java.lang.ArithmeticException", "/ by zero"));
         }
+        // A complete prefix needs only one bounds check. Use Java signed
+        // bytes and wrapping int arithmetic even for long quality arrays.
+        let total = if let Some(q) = quals.and_then(|q| q.get(..len))
+            && len <= i32::MAX as usize
+        {
+            q.iter()
+                .fold(0i32, |sum, &b| sum.wrapping_add(i32::from(b as i8)))
+        } else {
+            let mut sum = 0i32;
+            for i in 0..len {
+                sum = sum.wrapping_add(i32::from(byte_at(quals, i as i32)?));
+            }
+            sum
+        };
         Ok(total / len as i32 >= min_quality)
     }
 }
@@ -304,8 +314,27 @@ pub struct PairedReadComparator {
     pub bases: i32,
 }
 impl PairedReadComparator {
+    #[inline]
+    fn five_base_prefix(read: Option<&[u8]>) -> Option<u64> {
+        let &[a, b, c, d, e] = read?.first_chunk::<5>()?;
+        Some(u64::from_le_bytes([a, b, c, d, e, 0, 0, 0]))
+    }
+
     pub fn compare(&self, lhs: &PairedReadSequence, rhs: &PairedReadSequence) -> JResult<i32> {
         for side in 0..2 {
+            // A complete default prefix fits in one word. Extract the first
+            // unequal byte, retaining the exact signed difference from Java.
+            // Short or missing reads require the original early return order.
+            if self.bases == 5
+                && let Some(a) = Self::five_base_prefix(lhs.bases[side].as_deref())
+                && let Some(b) = Self::five_base_prefix(rhs.bases[side].as_deref())
+            {
+                if a != b {
+                    let shift = (a ^ b).trailing_zeros() & !7;
+                    return Ok(i32::from((a >> shift) as i8) - i32::from((b >> shift) as i8));
+                }
+                continue;
+            }
             for i in 0..self.bases {
                 let delta = i32::from(byte_at(lhs.bases[side].as_deref(), i)?)
                     - i32::from(byte_at(rhs.bases[side].as_deref(), i)?);
@@ -640,6 +669,18 @@ impl EstimateLibraryComplexity {
         for file in &self.inputs {
             let mut pending: HashMap<String, PairedReadSequence> = HashMap::new();
             let mut reader = self.io.reader(file)?;
+            // This reader is private and consumed once. Keep validation and
+            // pairing in order, including errors from the next record.
+            if matches!(self.io.policy.as_str(), "STRICT" | "SILENT")
+                && self.io.reference.is_none()
+                && file.ends_with(".bam")
+                && !file.contains("://")
+                && std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() >= 8 * 1024 * 1024)
+            {
+                let workers = std::thread::available_parallelism()
+                    .map_or(0, |n| n.get().saturating_sub(1).min(2));
+                reader.prepare_ordered_bam_scan(workers);
+            }
             let header = reader.getSharedFileHeader().ok_or_else(null)?;
             groups.extend_from_slice(header.getReadGroups());
             for row in reader.iterator()? {

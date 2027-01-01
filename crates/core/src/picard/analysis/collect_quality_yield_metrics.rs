@@ -4,7 +4,7 @@ use super::single_pass_sam_program::{PackedCollector, PackedQuality, QualityProj
 use crate::picard::analysis::single_pass_sam_program::MetricsRead;
 use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMRecord,
+    SAMFileHeader, SAMRecord, SAMRecordError,
     metrics::{MetricBase, MetricField, MetricsFile, StringHeader},
     reference::ReferenceSequence,
     util::{DateParser, FormatValue},
@@ -150,21 +150,56 @@ impl QualityYieldMetricsCollector {
         }
         let length = i64::from(record.getReadLength());
         let passes = !record.getReadFailsVendorQualityCheckFlag();
+        // Picard updates the counts even if decoding OQ or reading QUAL
+        // fails. API callers may catch that error and inspect the metrics.
+        self.count_read(length, passes);
+        // Only a final, unshared BAM record may skip the getter caches.
+        // If OQ could override QUAL, keep Picard's decoding and error order.
+        if read.final_quality_scan
+            && read.is_fresh()
+            && let Some(quals) = record.pending_bam_qualities()
+            && (!self.metrics.original
+                || record.pending_bam_tags_absent(&[i16::from_le_bytes(*b"OQ")]))
+        {
+            self.accumulate_qualities(passes, quals);
+            return Ok(());
+        }
         let tags = read.tags();
         let oq = if self.metrics.original && tags.is_none() {
-            record.getOriginalBaseQualities()?
+            record
+                .getOriginalBaseQualities()
+                .map_err(super::histogram_generator::record_error)?
         } else {
             None
         };
-        let quals = oq
-            .as_deref()
-            .or_else(|| tags.and_then(|t| t.qualities))
-            .or_else(|| record.getBaseQualities())
-            .unwrap_or_default();
-        self.accumulate(length, passes, quals);
+        let quals = match oq.as_deref().or_else(|| tags.and_then(|t| t.qualities)) {
+            Some(q) => q,
+            // Missing qualities in a BAM are an empty array. Only an
+            // explicit null array fails in the Java enhanced for loop.
+            None => record.tryGetBaseQualities()?.ok_or_else(|| {
+                SAMRecordError::NullPointer(
+                    r#"Cannot read the array length because "<local6>" is null"#.into(),
+                )
+            })?,
+        };
+        self.accumulate_qualities(passes, quals);
         Ok(())
     }
     fn accumulate(&mut self, length: i64, passes: bool, quals: &[u8]) {
+        self.count_read(length, passes);
+        self.accumulate_qualities(passes, quals);
+    }
+    fn count_read(&mut self, length: i64, passes: bool) {
+        // SEQ determines read length even if QUAL is absent or OQ differs in length.
+        let values = &mut self.metrics.values;
+        values[0] = values[0].wrapping_add(1);
+        values[3] = values[3].wrapping_add(length);
+        if passes {
+            values[1] = values[1].wrapping_add(1);
+            values[4] = values[4].wrapping_add(length);
+        }
+    }
+    fn accumulate_qualities(&mut self, passes: bool, quals: &[u8]) {
         let (mut q20, mut q30, mut sum) = (0i64, 0i64, 0i64);
         // Even all -128 or all 127 scores fit in an i16 over 255
         // positions. Both threshold counters fit in a u8 over this span.
@@ -180,9 +215,8 @@ impl QualityYieldMetricsCollector {
             q20 += i64::from(high20);
             q30 += i64::from(high30);
         }
-        // SEQ determines read length even if QUAL is missing or OQ has a different length.
         let values = &mut self.metrics.values;
-        for (i, delta) in [(0, 1), (3, length), (5, q20), (7, q30), (9, sum)] {
+        for (i, delta) in [(5, q20), (7, q30), (9, sum)] {
             values[i] = values[i].wrapping_add(delta);
             if passes {
                 values[i + 1] = values[i + 1].wrapping_add(delta);
@@ -219,6 +253,12 @@ impl PackedCollector for CollectQualityYieldMetrics<'_> {
 }
 #[allow(non_snake_case)]
 impl SinglePassCollector for CollectQualityYieldMetrics<'_> {
+    fn accepts_final_qualities(&self) -> bool {
+        true
+    }
+    fn accepts_ordered_bam(&self) -> bool {
+        true
+    }
     fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
         Some(QualityProjection { collector: self })
     }

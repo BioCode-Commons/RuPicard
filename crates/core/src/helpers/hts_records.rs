@@ -722,7 +722,11 @@ impl MarkedOutput {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         let width = cores.saturating_sub(2).min(6);
         let deep_queue = indexed && matches!(on_error, OnInputError::Close) && width >= 2;
-        let batch = if deep_queue {
+        let batch = if deep_queue && cores == 4 {
+            // Feed the indexed writer across more than one block window
+            // without increasing the number of in-flight BGZF members.
+            cores * 448
+        } else if deep_queue {
             // Supply roughly 170 ordinary records for each of the writer's
             // two blocks per core. Also cap rows independently of bytes.
             cores.saturating_mul(340).min(65536)
@@ -773,7 +777,15 @@ impl MarkedOutput {
                             Ok(false)
                         };
                     let result = if indexed && regular && width >= 2 {
-                        writer.write_indexed_batches(width, pump)
+                        // The writer mostly waits for ordered BGZF members here.
+                        // Share its core with a third compressor without increasing
+                        // the number of blocks allowed in flight.
+                        let encoders = if deep_queue && cores == 4 && self.io.policy == "SILENT" {
+                            3
+                        } else {
+                            width
+                        };
+                        writer.write_indexed_batches(encoders, pump)
                     } else {
                         let workers = if regular && !self.io.index {
                             std::thread::available_parallelism()

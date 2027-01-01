@@ -4937,8 +4937,8 @@ fn run_tool(
                 stop_after: opts.opt("STOP_AFTER").unwrap_or("0").parse()?,
             };
             let file = state.getMetricsFile();
-            let mut collector = CollectDuplicateMetrics::new(opts.req("METRICS_FILE")?, &file);
-            scan.doWork(&mut collector)?;
+            let collector = CollectDuplicateMetrics::new(opts.req("METRICS_FILE")?, &file);
+            collector.run_standalone(&scan)?;
         }
         "CollectUmiPrevalenceMetrics" => {
             let input = local_path(opts.req("INPUT")?)?;

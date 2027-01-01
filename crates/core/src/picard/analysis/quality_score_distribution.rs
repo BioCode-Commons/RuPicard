@@ -181,6 +181,22 @@ impl<'a> QualityScoreDistribution<'a> {
         }
         Ok(())
     }
+    // The reader already checked the scalar tag list. A pending quality
+    // slice also proves the packed bases have not been exposed or edited.
+    // An OQ tag, a missing quality array or an uncertain layout falls back
+    // to the ordinary getters, including their original error order.
+    fn final_qualities(rec: &SAMRecord) -> Option<(&[u8], &[u8])> {
+        let quals = rec.pending_bam_qualities()?;
+        if quals.is_empty() || !rec.pending_bam_tags_absent(&[i16::from_le_bytes(*b"OQ")]) {
+            return None;
+        }
+        let raw = rec.getVariableBinaryRepresentation()?;
+        let tags = usize::try_from(rec.getAttributesBinarySize()).ok()?;
+        let end = raw.len().checked_sub(tags)?.checked_sub(quals.len())?;
+        let start = end.checked_sub(quals.len().div_ceil(2))?;
+        Some((raw.get(start..end)?, quals))
+    }
+
     // In packed BAM the only no-call is nibble 15. A nonzero unused
     // tail nibble can enter the checked loop but never contributes a base.
     fn accumulate_packed(&mut self, packed: &[u8], quals: &[u8]) -> NativeResult<()> {
@@ -265,6 +281,12 @@ impl PackedCollector for QualityScoreDistribution<'_> {
     }
 }
 impl SinglePassCollector for QualityScoreDistribution<'_> {
+    fn accepts_final_qualities(&self) -> bool {
+        true
+    }
+    fn accepts_ordered_bam(&self) -> bool {
+        true
+    }
     fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
         Some(QualityProjection { collector: self })
     }
@@ -294,6 +316,12 @@ impl SinglePassCollector for QualityScoreDistribution<'_> {
         if self.options.skip(rec) {
             return Ok(());
         }
+        if read.final_quality_scan
+            && read.is_fresh()
+            && let Some((bases, quals)) = Self::final_qualities(rec)
+        {
+            return self.accumulate_packed(bases, quals);
+        }
         let tags = read.tags_with_bases();
         let bases = tags
             .and_then(|t| t.bases)
@@ -304,7 +332,8 @@ impl SinglePassCollector for QualityScoreDistribution<'_> {
             .or_else(|| rec.getBaseQualities())
             .unwrap_or_default();
         let oq = if tags.is_none() {
-            rec.getOriginalBaseQualities()?
+            rec.getOriginalBaseQualities()
+                .map_err(super::histogram_generator::record_error)?
         } else {
             None
         };

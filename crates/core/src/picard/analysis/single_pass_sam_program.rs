@@ -12,6 +12,7 @@ pub struct MetricsRead<'a> {
     pub(super) record: &'a SAMRecord,
     tags: std::cell::OnceCell<Option<PendingMetrics<'a>>>,
     fresh: std::cell::Cell<bool>,
+    pub(super) final_quality_scan: bool,
     scratch: std::cell::Cell<Option<&'a mut Vec<[u8; 2]>>>,
 }
 
@@ -21,6 +22,7 @@ impl<'a> MetricsRead<'a> {
             record,
             tags: std::cell::OnceCell::new(),
             fresh: std::cell::Cell::new(false),
+            final_quality_scan: false,
             scratch: std::cell::Cell::new(None),
         }
     }
@@ -33,6 +35,10 @@ impl<'a> MetricsRead<'a> {
             scratch: std::cell::Cell::new(Some(scratch)),
             ..Self::new(record)
         }
+    }
+
+    pub(super) fn is_fresh(&self) -> bool {
+        self.fresh.get()
     }
 
     pub(super) fn tags(&self) -> Option<PendingMetrics<'a>> {
@@ -378,6 +384,22 @@ pub struct QualityProjection<'a> {
 /// Each collector receives the same alignment and reference before any early stop.
 #[allow(non_snake_case)]
 pub trait SinglePassCollector {
+    /// Only built-in, read-only collectors that never retain a SAMRecord
+    /// can accept validation without forcing the lazy qualities cache.
+    #[doc(hidden)]
+    fn accepts_ordered_bam(&self) -> bool {
+        false
+    }
+    /// The collector consumes the record without retaining or editing
+    /// it, even when validation leaves the underlying BAM data packed.
+    #[doc(hidden)]
+    fn accepts_final_qualities(&self) -> bool {
+        false
+    }
+    #[doc(hidden)]
+    fn accepts_group_scan(&self) -> bool {
+        false
+    }
     #[doc(hidden)]
     fn quality_projection(&mut self) -> Option<QualityProjection<'_>> {
         None
@@ -613,6 +635,29 @@ impl SinglePassSamProgram<'_> {
             }
             all_records |= collector.usesNoRefReads();
         }
+        // The ordinary iterator still validates records and reports failures
+        // in file order. Only independent BGZF members are inflated ahead.
+        let group_scan = collectors.len() == 1 && collectors[0].accepts_group_scan();
+        let mut final_quality_scan = false;
+        if !disposable
+            && (io.policy == "STRICT" || (group_scan && io.policy == "SILENT"))
+            && walker.is_none()
+            && all_records
+            && self.stop_after <= 0
+            && !collectors.is_empty()
+            && (group_scan || collectors.iter().all(|c| c.accepts_ordered_bam()))
+            && self.input.ends_with(".bam")
+            && !self.input.contains("://")
+            && std::fs::metadata(self.input)
+                .is_ok_and(|m| m.is_file() && m.len() >= 8 * 1024 * 1024)
+        {
+            let workers = std::thread::available_parallelism()
+                .map_or(0, |n| n.get().saturating_sub(1).min(2));
+            final_quality_scan = collectors.len() == 1 && collectors[0].accepts_final_qualities();
+            if workers > 0 || group_scan || final_quality_scan {
+                reader.prepare_ordered_bam_scan(workers);
+            }
+        }
         // Preserve the disposable-record path, including its tag iterator.
         if disposable || !self.scan_qualities(&mut reader, collectors, all_records)? {
             let mut scratch = Vec::new();
@@ -636,7 +681,8 @@ impl SinglePassSamProgram<'_> {
                 } else {
                     None
                 };
-                let read = MetricsRead::from_reader(&record, &mut scratch);
+                let mut read = MetricsRead::from_reader(&record, &mut scratch);
+                read.final_quality_scan = final_quality_scan;
                 for collector in collectors.iter_mut() {
                     collector.accept_cached(&read, reference)?;
                 }

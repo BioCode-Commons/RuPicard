@@ -8,7 +8,7 @@ use ruhtsjdk::htsjdk::samtools::{
     SamReaderFactory, SamReaderFactoryOption, SamReaderType, SamValidationHooks,
     ValidationStringency,
     reference::{ReferenceSequenceFile, ReferenceSequenceFileFactory},
-    util::IOUtil,
+    util::{IOUtil, Log},
 };
 use rupicard_jdk::java::{
     lang::{double::floatToString, j_str::JStr},
@@ -128,6 +128,9 @@ impl ValidateSamFile {
                 path,
             )?)
         } else {
+            Log::getInstance("picard.sam.ValidateSamFile").warn([
+                "NM validation cannot be performed without the reference. All other validations will still occur."
+            ]);
             None
         };
         let mut out = Report(match &self.output {
@@ -155,7 +158,9 @@ impl ValidateSamFile {
         let mut validator = SamFileValidator::newWithHooks(
             &mut out,
             self.max_temp_files,
-            Hooks { summary: summary == Some(true) },
+            Hooks {
+                summary: summary == Some(true),
+            },
         );
         validator.setErrorsToIgnore(self.ignore.iter().copied());
         validator.setSkipMateValidation(self.skip_mate);
@@ -175,6 +180,18 @@ impl ValidateSamFile {
         }
         if IOUtil::isRegularPath(&self.input) {
             validator.validateBamFileTermination(&self.input)?;
+        }
+        // Preserve the synchronous header, termination and first-record
+        // checks. The BGZF reader checks CRCs as each block is consumed.
+        if self.input.extension().is_some_and(|s| s == "bam")
+            && std::fs::metadata(&self.input)
+                .is_ok_and(|m| m.is_file() && m.len() >= 8 * 1024 * 1024)
+        {
+            let workers = std::thread::available_parallelism()
+                .map_or(0, |n| n.get().saturating_sub(1).min(2));
+            if workers > 0 {
+                reader.prepare_ordered_bam_scan(workers);
+            }
         }
         let source = fasta
             .as_mut()
@@ -358,6 +375,9 @@ struct Hooks {
 }
 impl SamValidationHooks for Hooks {
     type Order = MateOrder;
+    fn ignores_progress_record(&self) -> bool {
+        true
+    }
     fn pairOrder(&mut self) -> MateOrder {
         MateOrder {
             summary: self.summary,

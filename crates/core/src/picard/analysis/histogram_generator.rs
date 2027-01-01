@@ -84,7 +84,7 @@ fn probability(score: i32) -> JResult<f64> {
     QualityUtil::getErrorProbabilityFromPhredScore(score)
         .map_err(|s| error("java.lang.ArrayIndexOutOfBoundsException", s))
 }
-fn record_error(e: SAMRecordError) -> JavaException {
+pub(super) fn record_error(e: SAMRecordError) -> JavaException {
     JavaException {
         class: e.className(),
         message: e.getMessageOrNull().map(Into::into),
