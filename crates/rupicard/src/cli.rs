@@ -3247,12 +3247,8 @@ fn merge_bam_alignment(opts: &Options, policy: &str) -> NativeResult<i32> {
 }
 
 fn run_check(path: &str) -> NativeResult<i32> {
-    preflight::check_input(
-        Path::new(path),
-        std::env::current_dir().ok().as_deref(),
-        false,
-    )
-    .map_err(|e| format!("Cannot read input {path:?}: {e}"))?;
+    preflight::check_input(Path::new(path), std::env::current_dir().ok().as_deref())
+        .map_err(|e| format!("Cannot read input {path:?}: {e}"))?;
     let (status, code) = CheckTerminatorBlock::doWork(path).map_err(|err| match err {
         CheckError::Unreadable { message, .. } => message,
         CheckError::Read(e) => format!("Exception reading terminator block of file: {path}: {e}"),
@@ -4352,12 +4348,6 @@ mod gatk_validation_tests {
             Ok(false)
         );
     }
-}
-
-/// Run a Picard tool from GATK. Pass just the arguments following the tool name.
-/// GATK reports a nonzero Picard return separately from an uncaught exception.
-pub fn run_gatk(tool: &str, args: &[String]) -> Result<i32, String> {
-    run_gatk_with_encoder(tool, args, |_, run| run())
 }
 
 /// Scope the caller's encoder around doWork using the parsed USE_JDK_DEFLATER

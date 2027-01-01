@@ -23,16 +23,15 @@
 //! presence bit alone never supplies a value to a rule.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 
 /// Schema tag of the file.
-pub const SCHEMA: &str = "rupicard-args/3";
+const SCHEMA: &str = "rupicard-args/3";
 
 /// True if an argument of this Java type is a path: the simple class name ends
 /// in `File` or `Path` (`java.io.File`, `htsjdk.io.HtsPath`,
 /// `picard.nio.PicardHtsPath`; a `GATKPath` too). Read from the type, never
 /// from the argument's name.
-pub fn is_path_type(java_type: &str) -> bool {
+pub(crate) fn is_path_type(java_type: &str) -> bool {
     let simple = java_type.rsplit(['.', '$']).next().unwrap_or(java_type);
     simple.ends_with("File") || simple.ends_with("Path")
 }
@@ -48,7 +47,7 @@ fn is_opaque_type(java_type: &str) -> bool {
 
 /// One argument of one tool.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArgDef {
+pub(crate) struct ArgDef {
     /// The tool.
     pub tool: String,
     /// Barclay's long name.
@@ -71,20 +70,13 @@ pub struct ArgDef {
 
 /// The parsed schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArgSchema {
+pub(crate) struct ArgSchema {
     /// sha256 of the dump-args file it was generated from.
     pub source_sha256: String,
     /// sha256 of the jar the oracle ran.
     pub picard_jar_sha256: String,
     /// Every argument, in file order.
     pub args: Vec<ArgDef>,
-}
-
-/// Path of the schema in the checkout this binary was built from.
-pub fn schema_path() -> PathBuf {
-    crate::paths::checkout_root()
-        .join("layout")
-        .join("args-schema.tsv")
 }
 
 fn is_hex64(s: &str) -> bool {
@@ -102,15 +94,9 @@ fn bit(s: &str, what: &str) -> Result<bool, String> {
 }
 
 impl ArgSchema {
-    /// Reads and validates the schema file.
-    pub fn load(path: &Path) -> Result<ArgSchema, String> {
-        let bytes =
-            std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        ArgSchema::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
-    }
-
     /// Parses the schema document.
-    pub fn parse(bytes: &[u8]) -> Result<ArgSchema, String> {
+    #[cfg(test)]
+    pub(crate) fn parse(bytes: &[u8]) -> Result<ArgSchema, String> {
         Self::parse_rows(bytes, None)
     }
 
@@ -225,17 +211,7 @@ impl ArgSchema {
     }
 
     /// The arguments of one tool.
-    pub fn tool(&self, tool: &str) -> Vec<&ArgDef> {
+    pub(crate) fn tool(&self, tool: &str) -> Vec<&ArgDef> {
         self.args.iter().filter(|a| a.tool == tool).collect()
-    }
-
-    /// True if the schema lists the tool.
-    pub fn has_tool(&self, tool: &str) -> bool {
-        self.args.iter().any(|a| a.tool == tool)
-    }
-
-    /// The argument whose long name is `long`.
-    pub fn arg(&self, tool: &str, long: &str) -> Option<&ArgDef> {
-        self.args.iter().find(|a| a.tool == tool && a.long == long)
     }
 }

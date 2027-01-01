@@ -6,13 +6,10 @@
 //! reading through that same file descriptor so no other file can be swapped in.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
-
-/// `CramHeader.MAGIC`: what `SamStreams.isCRAMFile` compares the first bytes with.
-const CRAM_MAGIC: [u8; 4] = *b"CRAM";
 
 /// Directories whose entries are never plain file inputs.
 const SPECIAL_ROOTS: [&str; 3] = ["/dev", "/proc", "/sys"];
@@ -134,23 +131,14 @@ fn open_located(f: &File) -> Result<File, String> {
     Ok(r)
 }
 
-/// Validates that `p` resolves to a readable regular file (and optionally is not CRAM).
-pub fn check_input(p: &Path, cwd: Option<&Path>, cram: bool) -> Result<(), String> {
+/// Validates that `p` resolves to a readable regular file.
+pub(crate) fn check_input(p: &Path, cwd: Option<&Path>) -> Result<(), String> {
     let Some(resolved) = resolve(p, cwd)? else {
         return Err("does not exist".to_string());
     };
     let located = locate(p).map_err(unknown)?;
     regular(&located, &resolved)?;
-    let f = open_located(&located)?;
-    if cram {
-        let mut head = Vec::with_capacity(CRAM_MAGIC.len());
-        (&f).take(CRAM_MAGIC.len() as u64)
-            .read_to_end(&mut head)
-            .map_err(|e| format!("cannot be read: {e}"))?;
-        if head == CRAM_MAGIC {
-            return Err("is CRAM".to_string());
-        }
-    }
+    let _f = open_located(&located)?;
     Ok(())
 }
 
