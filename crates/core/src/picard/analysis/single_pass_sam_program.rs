@@ -479,7 +479,10 @@ impl SinglePassSamProgram<'_> {
             };
             pairs.with_scalar_pair_projection()
         } else {
-            records.into_metric_qualities().with_bwa_xt_projection()
+            records
+                .into_metric_qualities()
+                .with_bwa_xt_projection()
+                .with_scalar_quality_projection()
         };
         for (index, item) in records.enumerate() {
             let item = item.map_err(read_error)?;

@@ -337,9 +337,7 @@ impl MarkDuplicates {
         let libraries=self.library_id_generator.as_mut().ok_or_else(||missing(r#"Cannot invoke "picard.sam.markduplicates.util.LibraryIdGenerator.getLibraryId(htsjdk.samtools.SAMRecord)" because "this.libraryIdGenerator" is null"#))?;
         let rg = match group {
             Some(rg) => rg,
-            None => rec
-                .getStringAttribute(SAMTag::RG)
-                .map_err(|e| record_error(e.into()))?,
+            None => rec.read_group_id_cast().map_err(record_error)?,
         };
         end.library_id = libraries.id_for_group(rg);
         let parser = &mut self.optical_duplicate_finder.parser;
@@ -1089,7 +1087,20 @@ impl MarkDuplicates {
                     .with_fragments()
                     .with_program_ids()
                     .with_checked_mark_pairs()
+                    .with_checked_mark_programs()
             };
+        if project
+            && self.shared.stringency == ValidationStringency::STRICT
+            && self.shared.assume_sort_order.is_none()
+            && !self.shared.assume_sorted
+            && self.shared.inputs.len() == 1
+            && self.shared.inputs[0].ends_with(".bam")
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+            && std::fs::metadata(&self.shared.inputs[0])
+                .is_ok_and(|m| m.is_file() && m.len() >= 1024 * 1024)
+        {
+            records = records.with_mark_inflate();
+        }
         let mut index = 0i64;
         let mut duplicate_index = i64::MAX;
         let mut previous = None;
@@ -1185,7 +1196,9 @@ impl MarkDuplicates {
             if self.shared.program_record_id.is_some() {
                 let pg = match ids {
                     Some((_, pg)) => pg,
-                    None => rec.getStringAttribute(SAMTag::PG)?,
+                    None => rec
+                        .getStringAttribute(SAMTag::PG)
+                        .map_err(|e| record_error(e.into()))?,
                 };
                 if self
                     .shared
@@ -1681,7 +1694,8 @@ impl MarkDuplicates {
                 } else if let Some(editor) = &mut program_editor {
                     editor.stage_mark_output(&mut rec)
                 } else if let Some((previous, next)) = replace_program {
-                    rec.try_replace_bam_program(previous, next, &mut scratch)
+                    rec.try_replace_mark_program(previous, next, &mut xt_scratch)
+                        .or_else(|| rec.try_replace_bam_program(previous, next, &mut scratch))
                 } else if stage_without_dt {
                     rec.try_stage_bam_without_dt(&mut scratch)
                 } else {
@@ -1797,7 +1811,9 @@ impl MarkDuplicates {
                     && self.add_pg_tag_to_reads
                     && let Some(pg) = &programs
                 {
-                    let prior = rec.getStringAttribute(SAMTag::PG)?;
+                    let prior = rec
+                        .getStringAttribute(SAMTag::PG)
+                        .map_err(|e| record_error(e.into()))?;
                     let next = if let Some((previous, next)) = singleton_pg {
                         (prior == previous).then_some(next)
                     } else {

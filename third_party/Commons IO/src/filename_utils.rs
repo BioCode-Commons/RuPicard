@@ -2,10 +2,20 @@
 
 /// Remove only the extension after the last separator. Leading dots count.
 pub fn remove_extension(name: Option<&str>) -> Option<&str> {
-    name.map(|s| match s.rsplit_once('.') {
+    try_remove_extension(name).ok().flatten()
+}
+
+/// Check the entire path before discarding its extension, as in FilenameUtils.
+pub fn try_remove_extension(name: Option<&str>) -> Result<Option<&str>, &'static str> {
+    if name.is_some_and(|s| s.contains('\0')) {
+        return Err(
+            "java.lang.IllegalArgumentException: Null character present in file/path name. There are no known legitimate use cases for such data, but several injection attacks may use it",
+        );
+    }
+    Ok(name.map(|s| match s.rsplit_once('.') {
         Some((stem, tail)) if !tail.contains(['/', '\\']) => stem,
         _ => s,
-    })
+    }))
 }
 
 #[cfg(test)]

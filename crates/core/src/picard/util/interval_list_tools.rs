@@ -136,7 +136,7 @@ impl<'a> Action<'a> {
         if self.name == "INTERSECT" {
             Intersection::reduceEach(a, b)
         } else {
-            a.concatenate(b)
+            IntervalList::concatenateAll([a, b])
         }
     }
 }

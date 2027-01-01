@@ -26,7 +26,7 @@ use ruhtsjdk::htsjdk::{
         },
     },
 };
-use rupicard_commons_io::filename_utils::remove_extension;
+use rupicard_commons_io::filename_utils::{remove_extension, try_remove_extension};
 use rupicard_jdk::java::lang::{double, j_str::JStr};
 use std::{
     cell::Cell,
@@ -207,8 +207,9 @@ impl GtcToVcf<'_> {
         gtc: &InfiniumGTCFile,
     ) -> NativeResult<Build37ExtendedIlluminaManifest> {
         let manifest = io_failure(Build37ExtendedIlluminaManifest::new(self.manifest), None)?;
-        let gtc_name=remove_extension(gtc.getSnpManifest()).ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.equalsIgnoreCase(String)" because "gtcManifestName" is null"#)?;
-        let name = remove_extension(manifest.getDescriptorFileName());
+        let gtc_name = try_remove_extension(gtc.getSnpManifest())?;
+        let name = try_remove_extension(manifest.getDescriptorFileName())?;
+        let gtc_name = gtc_name.ok_or(r#"java.lang.NullPointerException: Cannot invoke "String.equalsIgnoreCase(String)" because "gtcManifestName" is null"#)?;
         if !name.is_some_and(|n| same_manifest(gtc_name, n)) {
             return Err(format!("picard.PicardException: The GTC's manifest name {gtc_name} does not match the Illumina manifest name {}",name.unwrap_or("null")).into());
         }

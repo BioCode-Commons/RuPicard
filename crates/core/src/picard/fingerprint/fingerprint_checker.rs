@@ -320,7 +320,7 @@ use ruhtsjdk::htsjdk::samtools::{
 };
 use rupicard_jdk::java::{
     io::file::path_uri,
-    lang::j_str::JStr,
+    lang::{j_str::JStr, throwable::JavaException},
     util::{hash_map::StringValueMap, random::Random},
 };
 use std::{
@@ -568,6 +568,36 @@ impl FingerprintChecker {
             Some(file),
         )
     }
+    // Genotype decoding can be lazy. Its Display implementation may contain
+    // only the message, so match the outer exception type, never its text.
+    fn genotyping_argument_error(
+        error: &(dyn std::error::Error + 'static),
+    ) -> Option<(String, Option<String>)> {
+        use ruhtsjdk::htsjdk::variant::variantcontext::{
+            AlleleError, GenotypeError, GenotypeLikelihoodsError, GenotypesContextError,
+            VariantContextError,
+        };
+        let (class, message) = if let Some(e) = error.downcast_ref::<VariantContextError>() {
+            (e.className(), e.getMessage().map(str::to_owned))
+        } else if let Some(e) = error.downcast_ref::<GenotypesContextError>() {
+            (e.className(), e.getMessage().map(str::to_owned))
+        } else if let Some(e) = error.downcast_ref::<JavaException>() {
+            (e.class, e.message.as_ref().map(|s| s.to_string_lossy()))
+        } else if let Some(e) = error.downcast_ref::<GenotypeLikelihoodsError>() {
+            (e.className(), e.getMessage())
+        } else if let Some(e) = error.downcast_ref::<GenotypeError>() {
+            (e.className(), Some(e.getMessage().to_owned()))
+        } else {
+            let e = error.downcast_ref::<AlleleError>()?;
+            (e.className(), Some(e.getMessage().to_owned()))
+        };
+        matches!(
+            class,
+            "java.lang.IllegalArgumentException" | "java.lang.NumberFormatException"
+        )
+        .then(|| (class.to_owned(), message))
+    }
+
     pub fn loadFingerprintsFromVariantContexts(
         &self,
         iterable: impl IntoIterator<Item = NativeResult<Option<VariantContext>>>,
@@ -596,12 +626,28 @@ impl FingerprintChecker {
                     );
                 }
             }
-            if let Err(e) = self.getFingerprintFromVc(&fps, &vc)
-                && !e
-                    .to_string()
-                    .starts_with("java.lang.IllegalArgumentException:")
-            {
-                return Err(e);
+            if let Err(e) = self.getFingerprintFromVc(&fps, &vc) {
+                let Some((class, message)) = Self::genotyping_argument_error(e.as_ref()) else {
+                    return Err(e);
+                };
+                let path = file.ok_or(
+                    r#"java.lang.NullPointerException: Cannot invoke "java.nio.file.Path.toUri()" because "source" is null"#,
+                )?;
+                let uri = path_uri(path)?;
+                let trace = match message.as_deref() {
+                    Some(m) => format!("{class}: {m}"),
+                    None => class,
+                };
+                ruhtsjdk::htsjdk::samtools::util::Log::getInstance(
+                    "picard.fingerprint.FingerprintChecker",
+                )
+                .warnWithThrowable(
+                    &trace,
+                    [format!(
+                        "There was a genotyping error in File: {uri}\n{}",
+                        message.as_deref().unwrap_or("null")
+                    )],
+                );
             }
         }
         Ok(fps)
@@ -662,17 +708,27 @@ impl FingerprintChecker {
                 );
             }
             if bases.len() > 1 || ![snp.getAllele1(), snp.getAllele2()].contains(&bases[0]) {
-                return Err("java.lang.IllegalArgumentException: Alleles do not match between database and file".into());
+                return Err(JavaException {
+                    class: "java.lang.IllegalArgumentException",
+                    message: Some("Alleles do not match between database and file".into()),
+                }
+                .into());
             }
         }
         for fp in fps.values() {
             let sample = fp.getSample().map(|x| x.to_string_lossy());
-            let g = site.getGenotype(sample.as_deref())?.ok_or_else(|| {
-                format!(
-                    "java.lang.IllegalArgumentException: Cannot find sample {} in provided file. ",
-                    sample.as_deref().unwrap_or("null")
-                )
-            })?;
+            let g = site
+                .getGenotype(sample.as_deref())?
+                .ok_or_else(|| JavaException {
+                    class: "java.lang.IllegalArgumentException",
+                    message: Some(
+                        format!(
+                            "Cannot find sample {} in provided file. ",
+                            sample.as_deref().unwrap_or("null")
+                        )
+                        .into(),
+                    ),
+                })?;
             if let Some(pl) = g.getPL() {
                 let model = Rc::new(GL::new(Some(b.clone())));
                 let alleles = site.getAlleles().iter().map(Some).collect::<Vec<_>>();
