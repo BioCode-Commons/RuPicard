@@ -40,14 +40,8 @@ impl<T> TreeSet<T> {
     pub fn isEmpty(&self) -> bool {
         self.0.borrow().root == END
     }
-    pub fn clear(&self) {
-        *self.0.borrow_mut() = Tree::empty()
-    }
     pub fn first(&self) -> JResult<Rc<T>> {
         self.0.borrow().extreme(0)
-    }
-    pub fn last(&self) -> JResult<Rc<T>> {
-        self.0.borrow().extreme(1)
     }
 
     /// Take a fresh in-order traversal of the current set. Cloning an Rc
@@ -406,9 +400,9 @@ mod tests {
         assert!(!alias.add(Some(Rc::new(Number(7)))).unwrap());
         let other = set.copy_sorted();
         assert!(Rc::ptr_eq(&alias.first().unwrap(), &first));
-        set.clear();
+        assert!(set.remove(Some(&Number(7))).unwrap());
         assert!(alias.isEmpty());
-        assert!(Rc::ptr_eq(&other.last().unwrap(), &first));
+        assert!(Rc::ptr_eq(&other.first().unwrap(), &first));
     }
     #[test]
     fn null_behavior_depends_on_tree_state() {

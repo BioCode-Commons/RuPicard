@@ -31,16 +31,6 @@ impl JavaString {
     pub fn to_string_lossy(&self) -> String {
         String::from_utf16_lossy(&self.0)
     }
-
-    /// The string as Rust text, or None if it holds an unpaired surrogate.
-    pub fn to_string_exact(&self) -> Option<String> {
-        String::from_utf16(&self.0).ok()
-    }
-
-    /// True when it equals the Rust string `s`.
-    pub fn eq_str(&self, s: &str) -> bool {
-        self.0.iter().copied().eq(s.encode_utf16())
-    }
 }
 
 impl fmt::Debug for JavaString {
@@ -64,15 +54,9 @@ mod tests {
         let plain = JavaString::of("abc\u{e9}\u{4e2d}");
         assert_eq!(plain.len(), 5);
         assert!(!plain.is_empty());
-        assert!(plain.eq_str("abc\u{e9}\u{4e2d}"));
-        assert_eq!(
-            plain.to_string_exact().as_deref(),
-            Some("abc\u{e9}\u{4e2d}")
-        );
 
         let unpaired = JavaString(vec![0xD800, 0x0041]);
         assert_eq!(unpaired.units(), &[0xD800, 0x0041]);
-        assert_eq!(unpaired.to_string_exact(), None);
         assert_eq!(unpaired.to_string_lossy(), "\u{FFFD}A");
     }
 }

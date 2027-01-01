@@ -794,24 +794,6 @@ fn string_compare<V>(slots: &[Option<StringSlot<V>>], i: usize, j: usize) -> std
     })
 }
 impl<V> StringValueMap<V> {
-    /// HashMap(Map) for a source with distinct string keys in encounter order.
-    /// Size the table before inserting. Growing from the default capacity can
-    /// change the iteration order when many strings occupy the same bucket.
-    pub fn fromStringEntries(entries: impl ExactSizeIterator<Item = (JStr, V)>) -> Self {
-        let count = entries.len();
-        let mut result = Self::default();
-        if count != 0 {
-            let capacity = tableSizeFor(f2i(count as f32 / LOAD_FACTOR + 1.0));
-            result.bins.resize_with(capacity as usize, HashBin::default);
-            result.lookup.reserve(count);
-            result.slots.reserve(count);
-            for (key, value) in entries {
-                result.put(Some(key), value);
-            }
-        }
-        result
-    }
-
     pub fn len(&self) -> usize {
         self.lookup.len()
     }

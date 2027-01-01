@@ -541,7 +541,6 @@ third_party/Commons Math/src/special.rs	module:math	CommonsMath
 third_party/Google Cloud Storage NIO/src/configuration.rs	module:gcs-nio	CloudStorageNIO
 third_party/Google Cloud Storage NIO/src/path.rs	module:gcs-nio	CloudStorageNIO
 third_party/HTSJDK/src/format_util.rs	module:htsjdk	HTSJDK
-third_party/HTSJDK/src/metrics_file.rs	module:htsjdk	HTSJDK
 third_party/HTSJDK/src/quality_util.rs	module:htsjdk	HTSJDK
 third_party/Hipparchus/src/org/hipparchus/distribution/continuous/NormalDistribution.rs	module:hipparchus	Hipparchus
 third_party/Hipparchus/src/org/hipparchus/special/Erf.rs	module:hipparchus	Hipparchus

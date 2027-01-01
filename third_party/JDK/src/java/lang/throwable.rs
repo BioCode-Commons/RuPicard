@@ -6,7 +6,6 @@
 #![allow(non_snake_case)]
 
 use std::fmt;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::j_str::JStr;
@@ -106,7 +105,6 @@ pub enum JdkUnsupported {
 impl JdkUnsupported {
     /// The process exit status the command layer uses for this error (internal error).
     pub const EXIT_STATUS: i32 = 70;
-    const ALL: [JdkUnsupported; 2] = [JdkUnsupported::Treeify, JdkUnsupported::StringTooLong];
 
     fn slot(self) -> usize {
         match self {
@@ -129,39 +127,14 @@ impl JdkUnsupported {
         OCCURRENCES[self.slot()].load(Ordering::SeqCst)
     }
 
-    /// Every kind with its count, for an evidence record.
-    pub fn all_occurrences() -> Vec<(&'static str, u64)> {
-        Self::ALL
-            .iter()
-            .map(|k| (k.name(), k.occurrences()))
-            .collect()
-    }
-
-    /// Records one event: bumps the counter, calls the evidence hook, returns the error.
+    /// Records one event: bumps the counter and returns the error.
     pub(crate) fn raise(self) -> Self {
         OCCURRENCES[self.slot()].fetch_add(1, Ordering::SeqCst);
-        let hook = match EVIDENCE_HOOK.read() {
-            Ok(h) => *h,
-            Err(p) => *p.into_inner(),
-        };
-        if let Some(h) = hook {
-            h(self);
-        }
         self
     }
 }
 
 static OCCURRENCES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-static EVIDENCE_HOOK: RwLock<Option<fn(JdkUnsupported)>> = RwLock::new(None);
-
-/// Installs (or, with `None`, removes) the function called at every [`JdkUnsupported`] event, so
-/// that the command layer can write evidence before it exits with status 70.
-pub fn set_evidence_hook(hook: Option<fn(JdkUnsupported)>) {
-    match EVIDENCE_HOOK.write() {
-        Ok(mut h) => *h = hook,
-        Err(p) => *p.into_inner() = hook,
-    }
-}
 
 impl fmt::Display for JdkUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

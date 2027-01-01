@@ -20,7 +20,6 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
-use crate::java::lang::j_str::JStr;
 use crate::java::lang::throwable::{JResult, JavaException, NO_SUCH_ELEMENT_EXCEPTION};
 
 /// `java.util.Comparator<K>.compare`.
@@ -143,17 +142,6 @@ impl<K, V, C: Comparator<K>> TreeMap<K, V, C> {
         let p = Self::probe(key);
         self.map.remove(&p as &dyn KeyRef<K, C>)
     }
-    /// `computeIfAbsent(key, f)`; `f` returning `None` inserts nothing.
-    pub fn computeIfAbsent(&mut self, key: K, f: impl FnOnce(&K) -> Option<V>) -> Option<&mut V> {
-        use std::collections::btree_map::Entry;
-        match self.map.entry(Keyed::new(key)) {
-            Entry::Occupied(o) => Some(o.into_mut()),
-            Entry::Vacant(v) => {
-                let val = f(&v.key().key)?;
-                Some(v.insert(val))
-            }
-        }
-    }
     /// `size()`.
     pub fn size(&self) -> usize {
         self.map.len()
@@ -167,14 +155,6 @@ impl<K, V, C: Comparator<K>> TreeMap<K, V, C> {
                 message: None,
             }),
         }
-    }
-    /// `isEmpty()`.
-    pub fn isEmpty(&self) -> bool {
-        self.map.is_empty()
-    }
-    /// `clear()`.
-    pub fn clear(&mut self) {
-        self.map.clear()
     }
     /// `entrySet()` iteration (also `forEach`): ascending by the comparator.
     pub fn entrySet(&self) -> impl ExactSizeIterator<Item = (&K, &V)> + '_ {
@@ -190,19 +170,6 @@ impl<K, V, C: Comparator<K>> TreeMap<K, V, C> {
     }
 }
 
-/// `String.compareTo` (UTF-16 code unit order).
-pub struct NaturalString;
-impl Comparator<String> for NaturalString {
-    fn compare(a: &String, b: &String) -> Ordering {
-        compareString(a, b)
-    }
-}
-impl Comparator<JStr> for NaturalString {
-    fn compare(a: &JStr, b: &JStr) -> Ordering {
-        a.as_units().cmp(b.as_units())
-    }
-}
-
 /// `Double.compareTo`: `-0.0 < 0.0`, and every NaN is the same, above everything else.
 pub struct NaturalDouble;
 impl Comparator<f64> for NaturalDouble {
@@ -210,9 +177,4 @@ impl Comparator<f64> for NaturalDouble {
         let canonical = |d: f64| if d.is_nan() { f64::NAN } else { d };
         canonical(*a).total_cmp(&canonical(*b))
     }
-}
-
-/// `String.compareTo` (UTF-16 code unit order, then length).
-fn compareString(a: &str, b: &str) -> Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
 }

@@ -31,29 +31,12 @@ impl<K> Default for HashSet<K> {
     }
 }
 
-/// Initial capacity `HashSet(Collection c)` uses for a collection of `size` elements.
-fn collectionCapacity(size: usize) -> i32 {
-    let c = (size as f32 / 0.75f32) as i32;
-    c.wrapping_add(1).max(16)
-}
-
 /// Non-null String keys have a known JDK ordering even when a bucket
 /// becomes a tree. Borrow the source strings for the lifetime of this set.
 #[derive(Default)]
 pub struct BorrowedStringSet<'a>(super::hash_map::BorrowedStringValueMap<'a, ()>);
 
 impl<'a> BorrowedStringSet<'a> {
-    pub fn fromCollection(items: impl ExactSizeIterator<Item = &'a str>) -> Self {
-        let mut set = Self(
-            super::hash_map::BorrowedStringValueMap::withCapacity(collectionCapacity(items.len()))
-                .expect("collection capacity is at least 16"),
-        );
-        for item in items {
-            set.add(item);
-        }
-        set
-    }
-
     pub fn add(&mut self, item: &'a str) -> bool {
         self.0.put(Some(item), ()).is_none()
     }
@@ -118,21 +101,6 @@ impl<K> HashSet<K> {
 }
 
 impl<K: JavaHash + JavaEq> HashSet<K> {
-    /// `HashSet(Collection c)` with `c` iterated in `items`' order (`items.len()` is `c.size()`).
-    pub fn fromCollection<I>(items: I) -> Result<Self, JdkUnsupported>
-    where
-        I: IntoIterator<Item = K>,
-        I::IntoIter: ExactSizeIterator,
-    {
-        let it = items.into_iter();
-        let mut s = match HashSet::withCapacity(collectionCapacity(it.len())) {
-            Ok(s) => s,
-            Err(_) => unreachable!("capacity is at least 16"),
-        };
-        s.addAll(it)?;
-        Ok(s)
-    }
-
     /// `add(e)`: true if it was not present. An insertion that would treeify a bin fails.
     pub fn add(&mut self, e: K) -> Result<bool, JdkUnsupported> {
         self.check()?;
@@ -178,7 +146,5 @@ mod tests {
         assert!(s.iter().is_err());
         assert!(s.contains(&0).is_err());
         assert!(s.add(1).is_err());
-        assert!(HashSet::fromCollection((0..9).map(|k| k * 64)).is_ok()); // 16 → 32 → 64, no tree
-        assert!(HashSet::fromCollection((0..100).map(|k| k * 128)).is_err());
     }
 }

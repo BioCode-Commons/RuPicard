@@ -73,7 +73,6 @@ module	zlib-private	third_party/zlib/src/huffman.rs	T04
 module	zlib	third_party/zlib/src/gzip.rs	T04
 module	zlib	third_party/zlib/src/gzip_input.rs	T04
 module	htsjdk	third_party/HTSJDK/src/format_util.rs	HTSJDK
-module	htsjdk	third_party/HTSJDK/src/metrics_file.rs	HTSJDK
 module	htsjdk	third_party/HTSJDK/src/quality_util.rs	HTSJDK
 module	barclay	third_party/Barclay/src/help.rs	Barclay
 module	barclay	third_party/Barclay/src/argparser/command_line_argument_parser.rs	Barclay
