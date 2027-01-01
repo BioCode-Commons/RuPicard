@@ -20,13 +20,9 @@ pub enum GENOTYPE_VALUES {
 
 impl GENOTYPE_VALUES {
     pub const VALUES: [Self; 3] = [Self::AA, Self::AB, Self::BB];
-    const CODES: [i32; 3] = [Self::initCode(0), Self::initCode(1), Self::initCode(2)];
 
-    const fn initCode(v: i32) -> i32 {
+    pub const fn initCode(v: i32) -> i32 {
         v
-    }
-    pub const fn value(self) -> i32 {
-        Self::CODES[self as usize]
     }
     pub const fn ordinal(self) -> i32 {
         self as i32

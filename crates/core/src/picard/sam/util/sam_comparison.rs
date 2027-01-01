@@ -357,12 +357,6 @@ impl SamComparison {
         current.metric.equal &= current.metric.duplicate_markings_differ == 0;
         Ok(current)
     }
-    pub fn metric(&self) -> &SamComparisonMetric {
-        &self.metric
-    }
-    pub fn into_metric(self) -> SamComparisonMetric {
-        self.metric
-    }
 
     fn setupLenientDuplicateChecking(
         &mut self,

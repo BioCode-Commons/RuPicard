@@ -199,14 +199,3 @@ pub fn metric_view(row: &MetricBase) -> std::borrow::Cow<'_, MetricBase> {
     }
     view
 }
-
-/// Serialize a table into a UTF-8 memory sink using Picard's six-place
-/// number format and the Java Writer's partial-output behavior.
-pub fn write_metrics(
-    file: &ruhtsjdk::htsjdk::samtools::metrics::MetricsFile<i32>,
-    bytes: &mut Vec<u8>,
-) -> io::Result<()> {
-    // MetricsFile formats native values and tracks its own UTF-16 flush
-    // boundaries. A histogram error must not discard a flushed table.
-    file.write(bytes)
-}

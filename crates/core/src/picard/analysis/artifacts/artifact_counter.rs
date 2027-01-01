@@ -169,15 +169,6 @@ impl ArtifactCounter {
     pub fn context_map(&self) -> &HashMap<String, RefContext> {
         &self.context_map
     }
-    pub fn full_context_accumulator(&self) -> &ContextAccumulator {
-        &self.full
-    }
-    pub fn half_context_accumulator(&self) -> &ContextAccumulator {
-        &self.half
-    }
-    pub fn zero_context_accumulator(&self) -> &ContextAccumulator {
-        &self.zero
-    }
 
     pub fn countRecord(
         &mut self,

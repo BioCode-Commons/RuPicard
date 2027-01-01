@@ -44,9 +44,6 @@ impl LocusFunction {
     pub const fn ordinal(self) -> i32 {
         self as i32
     }
-    pub const fn compareTo(self, other: Self) -> i32 {
-        self.ordinal() - other.ordinal()
-    }
 
     pub fn valueOf(name: &str) -> JResult<Self> {
         Self::value_of_nullable(Some(name))

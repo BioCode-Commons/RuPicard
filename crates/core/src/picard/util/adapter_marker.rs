@@ -99,10 +99,6 @@ impl TruncatedAdapterPair {
             order_bytes,
         })
     }
-    /// Exact UTF-16 view for the nullable private constructor and setter.
-    pub fn name_units(&self) -> Option<&JStr> {
-        self.name.as_ref()
-    }
     pub fn setName(&mut self, name: Option<JStr>) {
         self.display_name = name
             .as_ref()
@@ -624,9 +620,6 @@ impl AdapterMarker {
     }
     pub fn tally(&self, adapter: Option<&MarkerAdapter>, fix: bool) -> JResult<()> {
         Self::tallyFoundAdapter(&mut lock(&self.state), adapter, fix)
-    }
-    pub fn fix(&self) -> JResult<()> {
-        Self::fixAlreadySeenReads(&mut lock(&self.state))
     }
 }
 

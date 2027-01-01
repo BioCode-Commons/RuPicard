@@ -327,7 +327,4 @@ impl ManifestIterator {
             index,
         )
     }
-    pub fn remove(&self) -> NativeResult<()> {
-        Err("java.lang.UnsupportedOperationException: remove".into())
-    }
 }

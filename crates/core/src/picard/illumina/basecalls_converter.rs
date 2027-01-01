@@ -133,9 +133,6 @@ pub static DATA_TYPES_WITH_BARCODE: DefaultDataTypes = DefaultDataTypes(&WITH_BA
 pub static DATA_TYPES_WITHOUT_BARCODE: DefaultDataTypes = DefaultDataTypes(&WITHOUT_BARCODE);
 
 impl DefaultDataTypes {
-    pub fn insert(self, value: Data) -> bool {
-        self.0.insert(value)
-    }
     pub fn remove(self, value: &Data) -> bool {
         self.0.remove(value)
     }

@@ -14,7 +14,7 @@ use ruhtsjdk::htsjdk::samtools::{SAMFileWriterImpl, util::SortingCollectionCodec
 use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 use std::{
     borrow::Cow,
-    cell::{Cell, RefCell},
+    cell::RefCell,
     io::{self, Read, Write},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
@@ -24,13 +24,11 @@ use std::{
 
 enum Lanes {
     Snapshot(Vec<i32>),
-    Shared(Rc<[Cell<i32>]>),
 }
 impl Lanes {
     fn current(&self) -> Cow<'_, [i32]> {
         match self {
             Self::Snapshot(lanes) => Cow::Borrowed(lanes),
-            Self::Shared(lanes) => Cow::Owned(lanes.iter().map(Cell::get).collect()),
         }
     }
 }
@@ -146,20 +144,6 @@ impl<O> BasecallsConverterBuilder<O> {
             includeNonPfReads: false,
             barcodeExtractor: None,
             writerPool: None,
-        }
-    }
-    /// Keep the caller's mutable lane array, as in the Java constructor.
-    /// Each build reads the current lane values. Previously built converters
-    /// keep their own factories. Use `new` for a snapshot of a borrowed slice.
-    pub fn new_with_shared_lanes(
-        basecallsDir: Option<&Path>,
-        lanes: Option<Rc<[Cell<i32>]>>,
-        readStructure: Option<&ReadStructure>,
-        barcodeRecordWriterMap: Option<WriterMap<O>>,
-    ) -> Self {
-        Self {
-            lanes: lanes.map(Lanes::Shared),
-            ..Self::new(basecallsDir, None, readStructure, barcodeRecordWriterMap)
         }
     }
 

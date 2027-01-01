@@ -300,9 +300,6 @@ impl GeneTranscript {
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.state, &other.state)
     }
-    pub fn exons(&self) -> Vec<Option<Exon>> {
-        self.exons.borrow().clone()
-    }
     /// A write to a public array slot does not recalculate the cached length.
     pub fn set_exon(&self, index: i32, exon: Option<Exon>) -> JResult<()> {
         let mut a = self.exons.borrow_mut();

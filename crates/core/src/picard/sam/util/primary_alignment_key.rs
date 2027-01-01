@@ -56,14 +56,6 @@ impl PrimaryAlignmentKey {
         })
     }
 
-    /// Raw UTF-16 for callers whose Java name cannot be represented by str.
-    pub fn with_name_units(rec: &SAMRecord, name: Option<JStr>) -> JResult<Self> {
-        Ok(Self {
-            pairStatus: Self::status(rec)?,
-            readName: name,
-        })
-    }
-
     fn status(rec: &SAMRecord) -> JResult<PairStatus> {
         if rec.isSecondaryOrSupplementary() {
             return Err(JavaException {

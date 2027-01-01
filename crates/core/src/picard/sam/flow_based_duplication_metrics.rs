@@ -30,9 +30,6 @@ impl FlowBasedDuplicationMetrics {
         ));
         Ok(())
     }
-    pub fn calculateDerivedMetrics(&mut self) -> NativeResult<()> {
-        self.calculateDerivedFields()
-    }
     pub fn calculateRoiHistogram(&mut self) -> Option<Histogram<f64>> {
         if self.base.estimated_library_size.is_none() {
             self.calculateDerivedFields().ok()?;

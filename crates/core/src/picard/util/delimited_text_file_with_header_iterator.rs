@@ -120,26 +120,12 @@ impl LabelMap {
         let bin = Self::spread(label) as usize & (self.bins.len() - 1);
         self.find(bin, label).map(|x| self.nodes[x].index)
     }
-    fn len(&self) -> usize {
-        self.size
-    }
-    fn is_empty(&self) -> bool {
-        self.size == 0
-    }
     fn snapshot(&self) -> Fields {
         self.bins
             .iter()
             .flat_map(|b| &b.order)
             .map(|&x| self.nodes[x].key.clone())
             .collect()
-    }
-    fn clear(&mut self) {
-        self.nodes.clear();
-        for b in &mut self.bins {
-            b.order.clear();
-            b.tree = false;
-        }
-        self.size = 0;
     }
     fn put(&mut self, key: Option<String>, index: usize) {
         let hash = Self::spread(key.as_deref());
@@ -411,15 +397,6 @@ pub struct ColumnLabels {
     writable: bool,
 }
 impl ColumnLabels {
-    pub fn len(&self) -> usize {
-        self.shared.borrow().labels.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.shared.borrow().labels.is_empty()
-    }
-    pub fn contains<'a>(&self, label: impl Into<Option<&'a str>>) -> bool {
-        self.shared.borrow().index(label.into()).is_some()
-    }
     pub fn snapshot(&self) -> Fields {
         self.shared.borrow().labels.snapshot()
     }
@@ -428,13 +405,6 @@ impl ColumnLabels {
             return Err(HeaderError::UnsupportedOperationException);
         }
         Ok(self.shared.borrow_mut().labels.remove(label.into()))
-    }
-    pub fn clear(&self) -> Result<(), HeaderError> {
-        if !self.writable {
-            return Err(HeaderError::UnsupportedOperationException);
-        }
-        self.shared.borrow_mut().labels.clear();
-        Ok(())
     }
 }
 impl IntoIterator for ColumnLabels {

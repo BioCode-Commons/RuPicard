@@ -539,15 +539,6 @@ impl BclInput {
         Ok(if n == 0 { -1 } else { n as i32 })
     }
 
-    pub fn read_byte(&mut self) -> JResult<i32> {
-        let mut byte = [0];
-        Ok(if self.read(&mut byte)? < 0 {
-            -1
-        } else {
-            i32::from(byte[0])
-        })
-    }
-
     pub fn available(&mut self) -> JResult<i32> {
         match &mut *self.0 {
             Stream::Plain(input) => {
@@ -604,14 +595,6 @@ impl BclInput {
                 "java.io.IOException",
                 BlockCompressedInputStream::CANNOT_SEEK_STREAM_MSG,
             )),
-        }
-    }
-
-    /// Check is_bgzf before using the HTSJDK virtual file pointer.
-    pub fn getFilePointer(&self) -> i64 {
-        match &*self.0 {
-            Stream::Bgzf(input) => input.getFilePointer(),
-            _ => -1,
         }
     }
 

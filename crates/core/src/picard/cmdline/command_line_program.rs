@@ -42,11 +42,6 @@ const PACKAGES_WITH_WEB_DOCUMENTATION: [&str; 1] = ["picard"];
 /// Errors from standalone tools carry a cause without a JVM token.
 pub type NativeResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// Common runtime settings applied by Picard before the selected tool runs.
-pub fn configure_native(policy: &str, compression: i32) -> NativeResult<()> {
-    configure_native_options(policy, compression, false)
-}
-
 fn configure_native_options(
     policy: &str,
     compression: i32,

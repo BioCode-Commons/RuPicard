@@ -171,17 +171,10 @@ impl HaplotypeProbabilitiesFromContaminatorSequence {
             .update_dependent_with(|| self.updateLikelihoods())?;
         self.inner.getPosteriorProbabilities()
     }
-    pub fn getPosteriorProbabilities0(&self) -> JResult<Vec<f64>> {
-        self.updateLikelihoods()?;
-        self.inner.getPosteriorProbabilities0()
-    }
     pub fn getLodMostProbableGenotype(&self) -> JResult<f64> {
         self.inner
             .update_dependent_with(|| self.updateLikelihoods())?;
         self.inner.getLodMostProbableGenotype()
-    }
-    pub fn setLogLikelihoods(&self, ll: Option<&[f64]>) -> JResult<()> {
-        self.inner.set_logs_with(ll, || self.updateLikelihoods())
     }
     pub fn hasEvidence(&self) -> JResult<bool> {
         self.updateLikelihoods()?;

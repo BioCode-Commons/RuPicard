@@ -584,14 +584,8 @@ impl InfiniumGTCFile {
     pub fn getAutoCallVersion(&self) -> Option<&str> {
         self.fields.autoCallVersion.as_deref()
     }
-    pub fn getRawControlXIntensitiesMut(&mut self) -> Option<&mut [i32]> {
-        self.fields.rawControlXIntensities.as_deref_mut()
-    }
     pub fn getRawControlXIntensities(&self) -> Option<&[i32]> {
         self.fields.rawControlXIntensities.as_deref()
-    }
-    pub fn getRawControlYIntensitiesMut(&mut self) -> Option<&mut [i32]> {
-        self.fields.rawControlYIntensities.as_deref_mut()
     }
     pub fn getRawControlYIntensities(&self) -> Option<&[i32]> {
         self.fields.rawControlYIntensities.as_deref()
@@ -656,71 +650,38 @@ impl InfiniumGTCFile {
     pub fn getDx(&self) -> i32 {
         self.fields.dx
     }
-    pub fn getBaseCallsMut(&mut self) -> Option<&mut [[i8; 2]]> {
-        self.fields.baseCalls.as_deref_mut()
-    }
     pub fn getBaseCalls(&self) -> Option<&[[i8; 2]]> {
         self.fields.baseCalls.as_deref()
     }
     pub fn getAbCalls(&self) -> i32 {
         self.fields.abCalls
     }
-    pub fn getRawXIntensitiesMut(&mut self) -> Option<&mut [i32]> {
-        self.fields.rawXIntensities.as_deref_mut()
-    }
     pub fn getRawXIntensities(&self) -> Option<&[i32]> {
         self.fields.rawXIntensities.as_deref()
-    }
-    pub fn getRawYIntensitiesMut(&mut self) -> Option<&mut [i32]> {
-        self.fields.rawYIntensities.as_deref_mut()
     }
     pub fn getRawYIntensities(&self) -> Option<&[i32]> {
         self.fields.rawYIntensities.as_deref()
     }
-    pub fn getNormalizedXIntensitiesMut(&mut self) -> Option<&mut [f32]> {
-        Some(&mut self.fields.normalizedXIntensities)
-    }
     pub fn getNormalizedXIntensities(&self) -> Option<&[f32]> {
         Some(&self.fields.normalizedXIntensities)
-    }
-    pub fn getNormalizedYIntensitiesMut(&mut self) -> Option<&mut [f32]> {
-        Some(&mut self.fields.normalizedYIntensities)
     }
     pub fn getNormalizedYIntensities(&self) -> Option<&[f32]> {
         Some(&self.fields.normalizedYIntensities)
     }
-    pub fn getbAlleleFreqsMut(&mut self) -> Option<&mut [f32]> {
-        self.fields.bAlleleFreqs.as_deref_mut()
-    }
     pub fn getbAlleleFreqs(&self) -> Option<&[f32]> {
         self.fields.bAlleleFreqs.as_deref()
-    }
-    pub fn getLogRRatiosMut(&mut self) -> Option<&mut [f32]> {
-        self.fields.logRRatios.as_deref_mut()
     }
     pub fn getLogRRatios(&self) -> Option<&[f32]> {
         self.fields.logRRatios.as_deref()
     }
-    pub fn getRIlmnMut(&mut self) -> Option<&mut [f32]> {
-        Some(&mut self.fields.RIlmn)
-    }
     pub fn getRIlmn(&self) -> Option<&[f32]> {
         Some(&self.fields.RIlmn)
-    }
-    pub fn getThetaIlmnMut(&mut self) -> Option<&mut [f32]> {
-        Some(&mut self.fields.thetaIlmn)
     }
     pub fn getThetaIlmn(&self) -> Option<&[f32]> {
         Some(&self.fields.thetaIlmn)
     }
-    pub fn getGenotypeBytesMut(&mut self) -> Option<&mut [i8]> {
-        self.fields.genotypeBytes.as_deref_mut()
-    }
     pub fn getGenotypeBytes(&self) -> Option<&[i8]> {
         self.fields.genotypeBytes.as_deref()
-    }
-    pub fn getGenotypeScoresMut(&mut self) -> Option<&mut [f32]> {
-        self.fields.genotypeScores.as_deref_mut()
     }
     pub fn getGenotypeScores(&self) -> Option<&[f32]> {
         self.fields.genotypeScores.as_deref()

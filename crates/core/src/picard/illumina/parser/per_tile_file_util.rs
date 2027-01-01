@@ -109,10 +109,6 @@ impl PerTileFileUtil {
         list.borrow_mut().push(tile);
         Ok(true)
     }
-    pub fn setTilesForPerRunFile(&mut self, tiles: Option<SharedTiles>) -> JResult<()> {
-        self.inner.setTilesForPerRunFile(tiles);
-        Ok(())
-    }
 
     pub fn verifyPerTile(
         &self,

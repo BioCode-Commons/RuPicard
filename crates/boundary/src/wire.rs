@@ -17,11 +17,6 @@ impl JavaString {
         &self.0
     }
 
-    /// Number of UTF-16 code units (Java's `length()`).
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
     /// True for the empty string.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -52,7 +47,6 @@ mod tests {
     #[test]
     fn preserves_utf16_code_units_and_unpaired_surrogates() {
         let plain = JavaString::of("abc\u{e9}\u{4e2d}");
-        assert_eq!(plain.len(), 5);
         assert!(!plain.is_empty());
 
         let unpaired = JavaString(vec![0xD800, 0x0041]);

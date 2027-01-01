@@ -154,9 +154,6 @@ impl DataType {
     pub fn valueOf(name: Option<&JStr>) -> JResult<Self> {
         enum_value(name, Self::CLASS, &Self::values(), Self::name)
     }
-    pub fn compareTo(self, other: Option<Self>) -> JResult<i32> {
-        compare(self.ordinal(), other.map(Self::ordinal))
-    }
 }
 impl fmt::Display for DataType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

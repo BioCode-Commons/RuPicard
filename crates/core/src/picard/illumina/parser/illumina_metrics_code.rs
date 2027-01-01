@@ -33,10 +33,6 @@ impl IlluminaMetricsCode {
         self.name
     }
 
-    pub fn ordinal(self) -> i32 {
-        self.ordinal
-    }
-
     pub fn get_phasing_code(
         read_descriptor_index: i32,
         phasing_type: Option<Self>,

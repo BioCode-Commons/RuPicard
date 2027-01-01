@@ -71,13 +71,6 @@ impl TileIndex {
         })
     }
 
-    pub fn try_new(file: Option<&Path>) -> JResult<Self> {
-        Self::new(file.ok_or(JavaException {
-            class: "java.lang.NullPointerException",
-            message: None,
-        })?)
-    }
-
     pub fn get_file(&self) -> &Path {
         &self.tile_index_file
     }
@@ -242,20 +235,5 @@ impl TileIndexIterator {
         self.last_returned = Some(self.cursor);
         self.cursor += 1;
         Ok(Rc::clone(record))
-    }
-
-    pub fn remove(&mut self) -> JResult<()> {
-        let index = self.last_returned.ok_or(JavaException {
-            class: "java.lang.IllegalStateException",
-            message: None,
-        })?;
-        self.check_for_comodification()?;
-        let mut records = self.records.borrow_mut();
-        records.tiles.remove(index);
-        records.mod_count = records.mod_count.wrapping_add(1);
-        self.expected_mod_count = records.mod_count;
-        self.cursor = index;
-        self.last_returned = None;
-        Ok(())
     }
 }

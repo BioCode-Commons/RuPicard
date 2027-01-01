@@ -231,10 +231,6 @@ impl Threadsafe {
         })
     }
 
-    pub fn segments(&self) -> &[VcfPathSegment] {
-        &self.segments
-    }
-
     pub fn iteratorForSegment<'a>(
         &'a self,
         readers: &'a mut Readers,
@@ -495,8 +491,5 @@ impl SegmentIterator<'_> {
     }
     pub fn close(&mut self) -> NativeResult<()> {
         self.inner.close().map_err(filter_error)
-    }
-    pub fn remove(&mut self) -> NativeResult<()> {
-        self.inner.remove().map_err(filter_error)
     }
 }

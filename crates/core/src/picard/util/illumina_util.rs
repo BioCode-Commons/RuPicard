@@ -220,9 +220,6 @@ impl IlluminaAdapterId {
     pub fn name(self) -> &'static str {
         ADAPTERS[self as usize].0
     }
-    pub fn ordinal(self) -> i32 {
-        self as i32
-    }
     /// Repeated lookups see earlier array updates. Drop the guard before
     /// acquiring the same constant again.
     pub fn pair(self) -> MutexGuard<'static, IlluminaAdapterPair> {

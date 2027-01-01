@@ -473,7 +473,6 @@ impl AbstractMarkDuplicatesCommandLineProgram {
 // MetricsFile in HTSJDK retains references to rows and histogram slots.
 // Materialize them only at the point where the Rust serializer needs values.
 enum MetricRow {
-    Owned(MetricBase),
     Library(Rc<RefCell<Metrics>>),
 }
 type SharedHistogram = Rc<RefCell<Histogram<f64>>>;
@@ -492,17 +491,10 @@ impl DuplicationMetricsFile {
     pub fn addHeader(&mut self, h: impl Into<MetricHeader>) {
         self.headers.push(h.into());
     }
-    pub fn getHeaders(&self) -> &[MetricHeader] {
-        &self.headers
-    }
-    pub fn addMetric(&mut self, bean: MetricBase) {
-        self.rows.push(MetricRow::Owned(bean));
-    }
     pub fn getMetrics(&self) -> Vec<MetricBase> {
         self.rows
             .iter()
             .map(|r| match r {
-                MetricRow::Owned(value) => value.clone(),
                 MetricRow::Library(value) => {
                     AbstractMarkDuplicatesCommandLineProgram::bean(&value.borrow())
                 }
@@ -517,15 +509,8 @@ impl DuplicationMetricsFile {
             self.histograms.push(h);
         }
     }
-    pub fn addHistogram(&mut self, h: impl Into<Option<Histogram<f64>>>) {
-        self.histograms
-            .push(h.into().map(|v| Rc::new(RefCell::new(v))));
-    }
     pub fn getHistogram(&self) -> Option<std::cell::Ref<'_, Histogram<f64>>> {
         self.histograms.first()?.as_ref().map(|v| v.borrow())
-    }
-    pub fn getHistogramMut(&self) -> Option<std::cell::RefMut<'_, Histogram<f64>>> {
-        self.histograms.first()?.as_ref().map(|v| v.borrow_mut())
     }
     pub fn getNumHistograms(&self) -> i32 {
         self.histograms.len() as i32

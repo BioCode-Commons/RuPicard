@@ -36,13 +36,6 @@ impl EmpiricalPhasingMetricsOutReader {
         let block = self.bb_iterator.next()?;
         IlluminaPhasingMetrics::new(Some(&mut block.borrow_mut()))
     }
-    /// Inherited java.util.Iterator.remove.
-    pub fn remove(&self) -> JResult<()> {
-        Err(exception(
-            "java.lang.UnsupportedOperationException",
-            "remove",
-        ))
-    }
 }
 
 #[allow(non_snake_case)]

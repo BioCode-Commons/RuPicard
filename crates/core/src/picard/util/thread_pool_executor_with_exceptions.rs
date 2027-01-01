@@ -142,9 +142,6 @@ impl WorkerThread {
         *lock(&self.0.interrupted) = true;
         self.0.wake.notify_all();
     }
-    pub fn isInterrupted(&self) -> bool {
-        *lock(&self.0.interrupted)
-    }
     pub fn interrupted() -> bool {
         CURRENT.with_borrow(|t| std::mem::take(&mut *lock(&t.0.interrupted)))
     }
@@ -254,9 +251,6 @@ impl<T> TaskFuture<T> {
             *lock(&self.0.state),
             Outcome::Cancelled | Outcome::Finished(_)
         )
-    }
-    pub fn isCancelled(&self) -> bool {
-        matches!(*lock(&self.0.state), Outcome::Cancelled)
     }
     pub fn cancel(&self, mayInterruptIfRunning: bool) -> bool {
         let mut state = lock(&self.0.state);
@@ -475,12 +469,6 @@ impl ThreadPoolExecutorWithExceptions {
     pub fn getLargestPoolSize(&self) -> i32 {
         self.state().largest
     }
-    pub fn getActiveCount(&self) -> i32 {
-        self.state().active
-    }
-    pub fn queueSize(&self) -> i32 {
-        self.state().queue.len() as i32
-    }
     pub fn getCompletedTaskCount(&self) -> i64 {
         self.state().completed
     }
@@ -493,10 +481,6 @@ impl ThreadPoolExecutorWithExceptions {
     }
     pub fn isShutdown(&self) -> bool {
         self.state().phase != Phase::Running
-    }
-    pub fn isTerminating(&self) -> bool {
-        let state = self.state();
-        state.phase != Phase::Running && !state.terminated()
     }
     pub fn isTerminated(&self) -> bool {
         self.state().terminated()

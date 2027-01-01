@@ -33,10 +33,6 @@ impl PhysicalLocationForMateCigar {
         })
     }
 
-    pub fn new_nullable<T: PhysicalLocation + ?Sized>(rec: Option<&T>) -> JResult<Self> {
-        Self::new(rec.ok_or_else(Self::null_record)?)
-    }
-
     pub(super) fn null_record() -> JavaException {
         JavaException {
             class: "java.lang.NullPointerException",

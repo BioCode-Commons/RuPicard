@@ -214,17 +214,6 @@ impl<'a> Codec<'a> {
         self.write_record(read_ends)
     }
 
-    /// Preserve arbitrary Java strings, including unpaired UTF-16 surrogates.
-    pub fn decode_units(&mut self) -> JResult<(Vec<u16>, Option<Record>)> {
-        let key = read_utf_units(self.input()?).map_err(loading_error)?;
-        Ok((key, self.read_record()?))
-    }
-
-    pub fn encode_units(&mut self, key: &[u16], read_ends: &Record) -> JResult<()> {
-        write_utf_units(self.output()?, key).map_err(spilling_error)?;
-        self.write_record(read_ends)
-    }
-
     fn read_record(&mut self) -> JResult<Option<Record>> {
         match &mut self.ends {
             EndCodec::Plain(c) => Ok(c.decode()?.map(Record::Plain)),
@@ -328,6 +317,7 @@ fn write_utf(out: &mut dyn Write, key: &str) -> io::Result<()> {
     write_key(out, key.encode_utf16())
 }
 
+#[cfg(test)]
 fn write_utf_units(out: &mut dyn Write, key: &[u16]) -> io::Result<()> {
     write_key(out, key.iter().copied())
 }

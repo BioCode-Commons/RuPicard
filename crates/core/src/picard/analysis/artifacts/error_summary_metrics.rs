@@ -44,9 +44,6 @@ impl ErrorSummaryMetrics {
     pub fn mergeIfCan(&mut self, other: Option<&Self>) -> JResult<bool> {
         MergeableMetricBase::mergeIfCan(self, Self::source(other))
     }
-    pub fn merge(&mut self, other: Option<&Self>) -> JResult<&mut Self> {
-        MergeableMetricBase::merge(self, Self::source(other))
-    }
     pub fn merge_collection(&mut self, many: Option<&[Option<&Self>]>) -> JResult<&mut Self> {
         let sources = many.map(|rows| rows.iter().copied().map(Self::source).collect::<Vec<_>>());
         MergeableMetricBase::merge_collection(self, sources.as_deref())

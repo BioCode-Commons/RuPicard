@@ -48,12 +48,6 @@ pub enum ReferencePath {
     Gcs { bucket: String, path: String },
 }
 
-impl ReferencePath {
-    pub fn display(&self) -> &Self {
-        self
-    }
-}
-
 impl std::fmt::Display for ReferencePath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

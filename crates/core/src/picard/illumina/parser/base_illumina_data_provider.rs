@@ -35,10 +35,6 @@ impl FileNamePattern {
         r"^s_\d+_(\d{1,5}).+"
     }
 
-    pub fn matches(self, name: Option<&str>) -> JResult<bool> {
-        Ok(self.capture(name)?.is_some())
-    }
-
     /// Return capture group one, retaining its leading zeros.
     pub fn capture(self, name: Option<&str>) -> JResult<Option<&str>> {
         let name = name.ok_or_else(|| {

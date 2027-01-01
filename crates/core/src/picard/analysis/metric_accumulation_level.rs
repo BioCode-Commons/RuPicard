@@ -29,9 +29,6 @@ impl MetricAccumulationLevel {
             Self::READ_GROUP => "READ_GROUP",
         }
     }
-    pub const fn ordinal(self) -> i32 {
-        self as i32
-    }
     pub fn valueOf(name: &str) -> JResult<Self> {
         Self::values()
             .iter()
@@ -44,12 +41,6 @@ impl MetricAccumulationLevel {
                         .into(),
                 ),
             })
-    }
-    pub fn value_of_nullable(name: Option<&str>) -> JResult<Self> {
-        Self::valueOf(name.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some("Name is null".into()),
-        })?)
     }
 }
 

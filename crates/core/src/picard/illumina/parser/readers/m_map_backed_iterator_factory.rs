@@ -81,24 +81,8 @@ impl ByteBuffer {
         &mut self.bytes
     }
 
-    pub fn capacity(&self) -> i32 {
-        self.bytes.len() as i32
-    }
-
     pub fn remaining(&self) -> i32 {
         self.limit - self.position
-    }
-
-    pub fn has_remaining(&self) -> bool {
-        self.position < self.limit
-    }
-
-    pub fn order(&self) -> ByteOrder {
-        self.order
-    }
-
-    pub fn set_order(&mut self, order: ByteOrder) {
-        self.order = order;
     }
 
     pub fn position(&self) -> i32 {
@@ -118,37 +102,6 @@ impl ByteBuffer {
         self.limit
     }
 
-    pub fn set_limit(&mut self, limit: i32) -> JResult<()> {
-        if limit > self.capacity() {
-            return Err(exception(
-                "java.lang.IllegalArgumentException",
-                format!("newLimit > capacity: ({limit} > {})", self.capacity()),
-            ));
-        }
-        if limit < 0 {
-            return Err(exception(
-                "java.lang.IllegalArgumentException",
-                format!("newLimit < 0: ({limit} < 0)"),
-            ));
-        }
-        self.limit = limit;
-        if self.position > limit {
-            self.set_position(limit)?;
-        }
-        Ok(())
-    }
-
-    pub fn mark(&mut self) {
-        self.mark = Some(self.position);
-    }
-
-    pub fn reset(&mut self) -> JResult<()> {
-        self.position = self
-            .mark
-            .ok_or_else(|| no_message("java.nio.InvalidMarkException"))?;
-        Ok(())
-    }
-
     pub fn rewind(&mut self) {
         self.position = 0;
         self.mark = None;
@@ -156,11 +109,6 @@ impl ByteBuffer {
 
     pub fn flip(&mut self) {
         self.limit = self.position;
-        self.rewind();
-    }
-
-    pub fn clear(&mut self) {
-        self.limit = self.capacity();
         self.rewind();
     }
 
@@ -210,92 +158,33 @@ impl ByteBuffer {
     pub fn get(&mut self) -> JResult<i8> {
         Ok(i8::from_le_bytes(self.read_next()?))
     }
-    pub fn get_at(&self, index: i32) -> JResult<i8> {
-        Ok(i8::from_le_bytes(self.read_at(index)?))
-    }
     pub fn put(&mut self, value: i8) -> JResult<()> {
         self.write_next(value.to_le_bytes())
-    }
-    pub fn put_at(&mut self, index: i32, value: i8) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
     }
 
     pub fn get_short(&mut self) -> JResult<i16> {
         Ok(i16::from_le_bytes(self.read_next()?))
     }
-    pub fn get_short_at(&self, index: i32) -> JResult<i16> {
-        Ok(i16::from_le_bytes(self.read_at(index)?))
-    }
     pub fn put_short(&mut self, value: i16) -> JResult<()> {
         self.write_next(value.to_le_bytes())
-    }
-    pub fn put_short_at(&mut self, index: i32, value: i16) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
-    }
-
-    pub fn get_char(&mut self) -> JResult<u16> {
-        Ok(u16::from_le_bytes(self.read_next()?))
-    }
-    pub fn get_char_at(&self, index: i32) -> JResult<u16> {
-        Ok(u16::from_le_bytes(self.read_at(index)?))
-    }
-    pub fn put_char(&mut self, value: u16) -> JResult<()> {
-        self.write_next(value.to_le_bytes())
-    }
-    pub fn put_char_at(&mut self, index: i32, value: u16) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
     }
 
     pub fn get_int(&mut self) -> JResult<i32> {
         Ok(i32::from_le_bytes(self.read_next()?))
     }
-    pub fn get_int_at(&self, index: i32) -> JResult<i32> {
-        Ok(i32::from_le_bytes(self.read_at(index)?))
-    }
     pub fn put_int(&mut self, value: i32) -> JResult<()> {
         self.write_next(value.to_le_bytes())
     }
-    pub fn put_int_at(&mut self, index: i32, value: i32) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
-    }
 
-    pub fn get_long(&mut self) -> JResult<i64> {
-        Ok(i64::from_le_bytes(self.read_next()?))
-    }
-    pub fn get_long_at(&self, index: i32) -> JResult<i64> {
-        Ok(i64::from_le_bytes(self.read_at(index)?))
-    }
     pub fn put_long(&mut self, value: i64) -> JResult<()> {
         self.write_next(value.to_le_bytes())
-    }
-    pub fn put_long_at(&mut self, index: i32, value: i64) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
     }
 
     pub fn get_float(&mut self) -> JResult<f32> {
         Ok(f32::from_le_bytes(self.read_next()?))
     }
-    pub fn get_float_at(&self, index: i32) -> JResult<f32> {
-        Ok(f32::from_le_bytes(self.read_at(index)?))
-    }
     pub fn put_float(&mut self, value: f32) -> JResult<()> {
         self.write_next(value.to_le_bytes())
-    }
-    pub fn put_float_at(&mut self, index: i32, value: f32) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
-    }
-
-    pub fn get_double(&mut self) -> JResult<f64> {
-        Ok(f64::from_le_bytes(self.read_next()?))
-    }
-    pub fn get_double_at(&self, index: i32) -> JResult<f64> {
-        Ok(f64::from_le_bytes(self.read_at(index)?))
-    }
-    pub fn put_double(&mut self, value: f64) -> JResult<()> {
-        self.write_next(value.to_le_bytes())
-    }
-    pub fn put_double_at(&mut self, index: i32, value: f64) -> JResult<()> {
-        self.write_at(index, value.to_le_bytes())
     }
 }
 

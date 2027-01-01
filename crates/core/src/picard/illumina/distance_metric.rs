@@ -80,10 +80,6 @@ impl DistanceMetric {
         Self { kind, help_string }
     }
 
-    pub fn ordinal(self) -> i32 {
-        self.kind as i32
-    }
-
     pub fn name(self) -> &'static str {
         match self.kind {
             Kind::Hamming => "HAMMING",

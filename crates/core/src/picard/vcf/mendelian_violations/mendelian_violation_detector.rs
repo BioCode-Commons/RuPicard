@@ -102,10 +102,6 @@ impl MendelianViolation {
         }
     }
 
-    pub const fn ordinal(self) -> i32 {
-        self as i32
-    }
-
     // The Java enum constructor stores one description per ordinal.
     const DESCRIPTIONS: [&'static str; Self::ALL.len()] = [
         Self::initDescription("Parents are both Homozygous Ref and offspring is Heterozygous."),

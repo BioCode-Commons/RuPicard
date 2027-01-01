@@ -106,9 +106,6 @@ impl Base {
     pub fn base(self) -> i8 {
         BASE_BYTES[self as usize].load(Ordering::Relaxed)
     }
-    pub fn set_base(self, value: i8) {
-        BASE_BYTES[self as usize].store(value, Ordering::Relaxed);
-    }
 
     pub fn valueOf(name: &str) -> JResult<Self> {
         Self::value_of_nullable(Some(name))
