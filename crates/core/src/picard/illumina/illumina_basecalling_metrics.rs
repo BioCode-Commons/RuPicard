@@ -24,10 +24,6 @@ pub struct IlluminaBasecallingMetrics {
 }
 
 impl IlluminaBasecallingMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Keep the singular class name, extra STD label and unclosed parenthesis
     /// emitted by the original String.format call. Its %s uses Double.toString.
     #[allow(non_snake_case)]
@@ -106,7 +102,7 @@ mod tests {
 
     #[test]
     fn all_columns_and_default_values_survive_typed_conversion() {
-        let row = IlluminaBasecallingMetrics::new();
+        let row = IlluminaBasecallingMetrics::default();
         let copy = IlluminaBasecallingMetrics::from_metric_base(&row.to_metric_base()).unwrap();
         assert_eq!(IlluminaBasecallingMetrics::FIELD_NAMES.len(), 15);
         assert_eq!(copy.toString(), row.toString());

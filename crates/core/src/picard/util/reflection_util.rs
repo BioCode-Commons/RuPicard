@@ -38,10 +38,6 @@ pub struct PublicField {
 /// An inaccessible declaring class prevents the read itself.
 pub enum FieldAccess {
     Instance(fn(&dyn Any, &mut dyn Any)),
-    Static(fn()),
-    Final(fn(&dyn Any) -> Option<&'static str>),
-    StaticFinal(fn() -> Option<&'static str>),
-    Inaccessible { modifiers: &'static str },
 }
 
 pub struct ReflectionUtil;
@@ -77,25 +73,11 @@ fn declaring_part(object: &mut dyn PublicFields, owner: TypeId) -> Option<&mut d
     }
 }
 impl PublicField {
-    fn denied(&self, reason: String) -> JavaException {
-        failure(
-            "java.lang.RuntimeException",
-            format!("{reason}when trying to access{}", self.name),
-        )
-    }
     fn assignment(&self, value: &str) -> String {
-        let modifiers = match self.access {
-            FieldAccess::Final(_) => "final ",
-            FieldAccess::StaticFinal(_) => "static final ",
-            _ => "",
-        };
         format!(
-            "Can not set {modifiers}{} field {}.{} to {value}",
+            "Can not set {} field {}.{} to {value}",
             self.java_type, self.owner, self.name
         )
-    }
-    fn read_only(&self, value: Option<&'static str>) -> JavaException {
-        self.denied(self.assignment(value.unwrap_or("null value")))
     }
 
     fn copy(
@@ -103,55 +85,18 @@ impl PublicField {
         source: &dyn PublicFields,
         target: &mut Option<&mut dyn PublicFields>,
     ) -> JResult<()> {
-        use FieldAccess::*;
-        match self.access {
-            Inaccessible { modifiers } => {
-                let class = self.owner;
-                let message = format!(
-                    "class picard.util.ReflectionUtil cannot access a member of class {class} with modifiers \"{modifiers}\""
-                );
-                Err(self.denied(message))
-            }
-            Static(reassign) => {
-                reassign();
-                Ok(())
-            }
-            StaticFinal(value) => Err(self.read_only(value())),
-            Instance(_) | Final(_) => {
-                // A final field's value is read before checking the destination.
-                let value = if let Final(read) = self.access {
-                    Some(read(source))
-                } else {
-                    None
-                };
-                let part = match target {
-                    None => {
-                        return Err(failure(
-                            "java.lang.NullPointerException",
-                            r#"Cannot invoke "Object.getClass()" because "<parameter2>" is null"#,
-                        ));
-                    }
-                    Some(destination) => {
-                        let class = destination.binary_name();
-                        let part =
-                            declaring_part(*destination, source.type_id()).ok_or_else(|| {
-                                failure(
-                                    "java.lang.IllegalArgumentException",
-                                    self.assignment(class),
-                                )
-                            })?;
-                        Some(part)
-                    }
-                };
-                if let Some(value) = value {
-                    return Err(self.read_only(value));
-                }
-                if let (Instance(assign), Some(part)) = (&self.access, part) {
-                    assign(source, part);
-                }
-                Ok(())
-            }
-        }
+        let FieldAccess::Instance(assign) = self.access;
+        let Some(destination) = target else {
+            return Err(failure(
+                "java.lang.NullPointerException",
+                r#"Cannot invoke "Object.getClass()" because "<parameter2>" is null"#,
+            ));
+        };
+        let class = destination.binary_name();
+        let part = declaring_part(*destination, source.type_id())
+            .ok_or_else(|| failure("java.lang.IllegalArgumentException", self.assignment(class)))?;
+        assign(source, part);
+        Ok(())
     }
 }
 fn copy_fields(base: &dyn PublicFields, mut target: Option<&mut dyn PublicFields>) -> JResult<()> {
@@ -224,7 +169,7 @@ mod tests {
 
     #[test]
     fn public_order_matches_the_metric_schemas() {
-        let base = CrosscheckMetric::new();
+        let base = CrosscheckMetric::default();
         let child = ClusteredCrosscheckMetric::new();
         let names =
             |x: &dyn PublicFields| x.public_fields().iter().map(|f| f.name).collect::<Vec<_>>();

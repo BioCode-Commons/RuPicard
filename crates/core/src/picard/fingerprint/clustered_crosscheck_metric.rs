@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn fresh_and_null_source_are_distinct() {
-        let row = ClusteredCrosscheckMetric::new();
+        let row = ClusteredCrosscheckMetric::default();
         assert!(row.CLUSTER.is_none() && row.CLUSTER_SIZE.is_none());
         assert!(
             row.to_metric_base()
@@ -150,7 +150,7 @@ mod tests {
             LEFT_GROUP_VALUE: Some(name.clone()),
             RIGHT_GROUP_VALUE: Some(name.clone()),
             LOD_SCORE: Some(raw.clone()),
-            ..CrosscheckMetric::new()
+            ..CrosscheckMetric::default()
         };
         let mut copy = ClusteredCrosscheckMetric::from_metric(Some(&base)).unwrap();
         base.LEFT_GROUP_VALUE = None;
@@ -211,7 +211,7 @@ mod tests {
                 })
             }
         }
-        let e = ClusteredCrosscheckMetric::from_metric(Some(&Hidden(CrosscheckMetric::new())))
+        let e = ClusteredCrosscheckMetric::from_metric(Some(&Hidden(CrosscheckMetric::default())))
             .unwrap_err();
         assert_eq!(e.class, "java.lang.IllegalArgumentException");
         assert_eq!(e.message,Some("Can not set int field Subclasses$Hidden.LEFT_LANE to picard.fingerprint.ClusteredCrosscheckMetric".into()));

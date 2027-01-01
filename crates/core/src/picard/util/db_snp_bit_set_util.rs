@@ -26,7 +26,6 @@ use std::{collections::HashMap, error::Error, path::Path};
 #[derive(Clone, Copy, Debug)]
 pub enum VariantTypes<'a> {
     EnumSet(&'a [VariantType]),
-    Collection(&'a [Option<VariantType>]),
 }
 
 #[derive(Default, Debug)]
@@ -41,19 +40,6 @@ impl Selection {
         match types.ok_or("java.lang.NullPointerException: Cannot invoke \"java.util.Collection.isEmpty()\" because \"<parameter1>\" is null")? {
             VariantTypes::EnumSet(types) => {
                 for &kind in types { selection.include(kind); }
-            }
-            VariantTypes::Collection(types) => {
-                if types.is_empty() {
-                    return Err("java.lang.IllegalArgumentException: Collection is empty".into());
-                }
-                for (i,kind) in types.iter().enumerate() {
-                    let value=kind.ok_or(if i==0 {
-                        "java.lang.NullPointerException: Cannot invoke \"java.lang.Enum.getDeclaringClass()\" because \"<parameter1>\" is null"
-                    } else {
-                        "java.lang.NullPointerException: Cannot invoke \"Object.getClass()\" because \"<parameter1>\" is null"
-                    })?;
-                    selection.include(value);
-                }
             }
         }
         Ok(selection)

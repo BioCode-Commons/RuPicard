@@ -4,33 +4,17 @@ use rupicard_jdk::java::lang::throwable::{JResult, JavaException};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IlluminaMetricsCode {
-    ordinal: i32,
-    name: &'static str,
     metrics_code: i32,
 }
 
 impl IlluminaMetricsCode {
-    pub const DENSITY_ID: Self = Self::new(0, "DENSITY_ID", 100);
-    pub const CLUSTER_ID: Self = Self::new(1, "CLUSTER_ID", 102);
-    pub const PHASING_BASE: Self = Self::new(2, "PHASING_BASE", 200);
-    pub const PREPHASING_BASE: Self = Self::new(3, "PREPHASING_BASE", 201);
-    pub const VALUES: [Self; 4] = [
-        Self::DENSITY_ID,
-        Self::CLUSTER_ID,
-        Self::PHASING_BASE,
-        Self::PREPHASING_BASE,
-    ];
+    pub const DENSITY_ID: Self = Self::new(100);
+    pub const CLUSTER_ID: Self = Self::new(102);
+    pub const PHASING_BASE: Self = Self::new(200);
+    pub const PREPHASING_BASE: Self = Self::new(201);
 
-    const fn new(ordinal: i32, name: &'static str, metrics_code: i32) -> Self {
-        Self {
-            ordinal,
-            name,
-            metrics_code,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        self.name
+    const fn new(metrics_code: i32) -> Self {
+        Self { metrics_code }
     }
 
     pub fn get_phasing_code(

@@ -29,13 +29,6 @@ impl MetricBean for ErrorSummaryMetrics {
     );
 }
 
-#[allow(non_snake_case)]
-impl ErrorSummaryMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 impl MergeableMetricBase for ErrorSummaryMetrics {
     fn merge_class(&self) -> &'static MergeClass {
         static CLASS: MergeClass = MergeClass {

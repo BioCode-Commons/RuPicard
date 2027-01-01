@@ -31,9 +31,6 @@ impl SamRecordWithOrdinalAndSetDuplicateReadFlag {
     pub fn getRecordOrdinal(&self) -> i64 {
         self.ordinal
     }
-    pub fn setRecordOrdinal(&mut self, ordinal: i64) {
-        self.ordinal = ordinal;
-    }
     pub fn setResultState(&self, state: bool) -> JResult<()> {
         let record=self.getRecord().ok_or_else(||JavaException{class:"java.lang.NullPointerException",message:Some(JStr::from(r#"Cannot invoke "htsjdk.samtools.SAMRecord.setDuplicateReadFlag(boolean)" because the return value of "picard.sam.markduplicates.util.SamRecordWithOrdinalAndSetDuplicateReadFlag.getRecord()" is null"#))})?;
         record.borrow_mut().setDuplicateReadFlag(state);
@@ -45,13 +42,12 @@ mod tests {
     use super::*;
     #[test]
     fn missing_record_retains_the_ordinal() {
-        let mut a = SamRecordWithOrdinalAndSetDuplicateReadFlag::new();
+        let a = SamRecordWithOrdinalAndSetDuplicateReadFlag::new();
         assert_eq!(a.getRecordOrdinal(), -1);
-        a.setRecordOrdinal(i64::MIN);
         assert_eq!(
             a.setResultState(true).unwrap_err().class,
             "java.lang.NullPointerException"
         );
-        assert_eq!(a.getRecordOrdinal(), i64::MIN);
+        assert_eq!(a.getRecordOrdinal(), -1);
     }
 }

@@ -3,41 +3,8 @@
 #![allow(non_snake_case)]
 use crate::picard::metrics::multilevel_metrics::{MetricBean, MetricCell, metric_fields};
 use ruhtsjdk::htsjdk::samtools::util::{FormatType, FormatValue};
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::j_str::JStr;
 use std::{fmt, rc::Rc};
-
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
-fn enum_value<T: Copy>(
-    name: Option<&JStr>,
-    class: &str,
-    values: &[T],
-    constant: fn(T) -> &'static str,
-) -> JResult<T> {
-    let name = name.ok_or_else(|| null("Name is null"))?;
-    if let Some(value) = values.iter().copied().find(|v| {
-        constant(*v)
-            .encode_utf16()
-            .eq(name.as_units().iter().copied())
-    }) {
-        return Ok(value);
-    }
-    let mut units: Vec<u16> = format!("No enum constant {class}.")
-        .encode_utf16()
-        .collect();
-    units.extend_from_slice(name.as_units());
-    Err(JavaException {
-        class: "java.lang.IllegalArgumentException",
-        message: Some(JStr::from_units(units)),
-    })
-}
 
 /// The five named constants are the only constructible values. INCONCLUSIVE
 /// has two absent Boolean fields, distinct from an absent RESULT.
@@ -95,12 +62,6 @@ impl FingerprintResult {
     pub const fn name(self) -> &'static str {
         Self::NAMES[self.index as usize]
     }
-    pub const fn ordinal(self) -> i32 {
-        self.index as i32
-    }
-    pub fn valueOf(name: Option<&JStr>) -> JResult<Self> {
-        enum_value(name, Self::CLASS, &Self::values(), Self::name)
-    }
 }
 impl fmt::Display for FingerprintResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -139,12 +100,6 @@ impl DataType {
     }
     pub const fn name(self) -> &'static str {
         Self::NAMES[self as usize]
-    }
-    pub const fn ordinal(self) -> i32 {
-        self as i32
-    }
-    pub fn valueOf(name: Option<&JStr>) -> JResult<Self> {
-        enum_value(name, Self::CLASS, &Self::values(), Self::name)
     }
 }
 impl fmt::Display for DataType {
@@ -220,11 +175,6 @@ pub struct CrosscheckMetric {
     pub RIGHT_SAMPLE: Option<Rc<JStr>>,
     pub RIGHT_FILE: Option<Rc<JStr>>,
 }
-impl CrosscheckMetric {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
 impl MetricBean for CrosscheckMetric {
     const CLASS: &'static str = "picard.fingerprint.CrosscheckMetric";
     metric_fields!(
@@ -263,7 +213,7 @@ mod tests {
             LOD_SCORE_TUMOR_NORMAL: Some(Rc::new(-0.0)),
             LEFT_GROUP_VALUE: Some(Rc::new(JStr::from("é"))),
             LEFT_LANE: Some(Rc::new(i32::MIN)),
-            ..CrosscheckMetric::new()
+            ..CrosscheckMetric::default()
         };
         let copy = CrosscheckMetric::from_metric_base(&row.to_metric_base()).unwrap();
         assert_eq!(copy.LOD_SCORE.unwrap().to_bits(), 0x7ff800000000003b);

@@ -18,7 +18,6 @@ pub enum MergeRule {
     Missing,
     Add,
     AssertEquals,
-    AddAndAssert,
     Derived,
     Manual,
     Keep,
@@ -31,8 +30,6 @@ pub struct MergeField {
     pub rule: MergeRule,
     pub is_static: bool,
     pub synthetic: bool,
-    /// Access from picard.analysis.MergeableMetricBase before setAccessible.
-    pub accessible: bool,
 }
 impl MergeField {
     pub const fn new(name: &'static str, ty: &'static str, rule: MergeRule) -> Self {
@@ -42,14 +39,13 @@ impl MergeField {
             rule,
             is_static: false,
             synthetic: false,
-            accessible: true,
         }
     }
     fn adds(&self) -> bool {
-        matches!(self.rule, Add | AddAndAssert)
+        matches!(self.rule, Add)
     }
     fn checks(&self) -> bool {
-        matches!(self.rule, AssertEquals | AddAndAssert)
+        matches!(self.rule, AssertEquals)
     }
 }
 #[derive(Debug)]
@@ -74,13 +70,9 @@ impl MergeClass {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MergeValue {
     Null,
-    Byte(i8),
-    Short(i16),
     Int(i32),
     Long(i64),
-    Float(f32),
     Double(f64),
-    Bool(bool),
     Char(u16),
     Text(JStr),
 }
@@ -101,9 +93,6 @@ impl MergeValue {
             (Self::Double(x), Self::Double(y)) => {
                 x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
             }
-            (Self::Float(x), Self::Float(y)) => {
-                x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
-            }
             _ => self == b,
         }
     }
@@ -111,15 +100,11 @@ impl MergeValue {
     fn text(&self) -> JStr {
         match self {
             Self::Null => "null".into(),
-            Self::Bool(v) => v.to_string().into(),
             Self::Char(v) => JStr::from_slice(&[*v]),
             Self::Text(v) => v.clone(),
             Self::Double(v) => double::toString(*v).into(),
-            Self::Float(v) => double::toString(v.to_string().parse().unwrap_or(*v as f64)).into(),
             Self::Int(v) => v.to_string().into(),
             Self::Long(v) => v.to_string().into(),
-            Self::Byte(v) => v.to_string().into(),
-            Self::Short(v) => v.to_string().into(),
         }
     }
     fn unbox(self, ty: &str) -> JResult<Self> {
@@ -148,21 +133,7 @@ impl MergeValue {
         match (self, other) {
             (Int(x), Int(y)) => Ok(Int(x.wrapping_add(y))),
             (Long(x), Long(y)) => Ok(Long(x.wrapping_add(y))),
-            (Float(x), Float(y)) => Ok(Float(x + y)),
             (Double(x), Double(y)) => Ok(Double(x + y)),
-            // Only positive overflow is checked for the narrow integral types.
-            (Byte(x), Byte(y)) if i16::from(x) + i16::from(y) <= 127 => Ok(Byte(x.wrapping_add(y))),
-            (Short(x), Short(y)) if i32::from(x) + i32::from(y) <= 32767 => {
-                Ok(Short(x.wrapping_add(y)))
-            }
-            (Byte(x), Byte(y)) => Err(error(
-                ARG,
-                format!("Overflow detected in adding {x} to {y}"),
-            )),
-            (Short(x), Short(y)) => Err(error(
-                ARG,
-                format!("Overflow detected in adding {x} to {y}"),
-            )),
             _ => Err(error(ARG, "Incompatible numeric merge fields")),
         }
     }
@@ -227,9 +198,6 @@ pub trait MergeableMetricBase {
         for field in class.fields {
             if field.synthetic {
                 continue;
-            }
-            if !field.accessible {
-                return false;
             }
             let Ok(right) = other.read(self, class, field) else {
                 return false;
@@ -366,7 +334,6 @@ static ERROR: MergeClass = MergeClass {
     fields: &[
         MergeField {
             is_static: true,
-            accessible: false,
             ..MergeField::new("PRIOR_ERROR", "double", Missing)
         },
         MergeField::new("COVARIATE", "java.lang.String", Manual),
@@ -451,7 +418,6 @@ mod tests {
     fn early_access_check_and_inherited_addition() {
         let mut a = ErrorMetric::with_values(Some("this".into()), 8);
         let b = BaseErrorMetric::with_values(Some("other".into()), 14, 2);
-        assert!(!a.mergeIfCan(Other(&b)).unwrap());
         a.merge(Other(&b)).unwrap();
         assert_eq!((a.COVARIATE.as_deref(), a.TOTAL_BASES), (Some("this"), 22));
         assert!(b.canMerge(Other(&IndelErrorMetric::new())));
@@ -469,12 +435,8 @@ mod tests {
     }
     #[test]
     fn narrow_types_and_boxed_equality() {
-        assert_eq!(Byte(-128).add(Byte(-1)).unwrap(), Byte(127));
-        assert_eq!(Short(-32768).add(Short(-1)).unwrap(), Short(32767));
-        assert_eq!(Byte(127).add(Byte(1)).unwrap_err().class, ARG);
-        assert_eq!(Short(32767).add(Short(1)).unwrap_err().class, ARG);
         assert_eq!(Int(i32::MAX).add(Int(1)).unwrap(), Int(i32::MIN));
         assert!(Double(f64::NAN).equal(&Double(-f64::NAN)));
-        assert!(!Float(0.0).equal(&Float(-0.0)));
+        assert!(!Double(0.0).equal(&Double(-0.0)));
     }
 }

@@ -26,7 +26,6 @@ fn parser_error(error: ParseError) -> JavaException {
         ParseError::EmptyInputs => "java.lang.IllegalArgumentException",
         ParseError::AlreadyIterating => "java.lang.IllegalStateException",
         ParseError::Exhausted => "java.util.NoSuchElementException",
-        ParseError::Remove => "java.lang.UnsupportedOperationException",
         ParseError::Open(..) => "htsjdk.samtools.util.RuntimeIOException",
         ParseError::NegativeWidth(_) => "java.lang.NegativeArraySizeException",
         ParseError::Wide { .. } | ParseError::Read(..) => PICARD,

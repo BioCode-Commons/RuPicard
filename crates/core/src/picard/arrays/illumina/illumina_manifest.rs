@@ -50,7 +50,6 @@ pub(super) type Parser = Rc<RefCell<Option<BasicInputParser>>>;
 pub(super) fn parser_error(error: ParseError) -> Box<dyn std::error::Error> {
     match error {
         ParseError::Exhausted => "java.util.NoSuchElementException".into(),
-        ParseError::Remove => format!("java.lang.UnsupportedOperationException: {error}").into(),
         ParseError::Wide{width,..} => format!("picard.PicardException: {error}\nCaused by: java.lang.ArrayIndexOutOfBoundsException: Index {width} out of bounds for length {width}").into(),
         _=>format!("picard.PicardException: {error}").into(),
     }

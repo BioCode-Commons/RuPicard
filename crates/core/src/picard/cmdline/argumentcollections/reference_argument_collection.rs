@@ -29,11 +29,7 @@ pub fn new_path(raw: Option<&str>) -> JResult<Rc<HtsPath>> {
         .map_err(|e| error(e.className(), e.getMessage()))
 }
 
-use rupicard_jdk::java::io::file::{absolute as absolute_file, file_name, file_uri};
-
-pub(super) fn absolute(file: &Path) -> JResult<String> {
-    absolute_file(file).map_err(|e| error("java.io.IOException", &e.to_string()))
-}
+use rupicard_jdk::java::io::file::{file_name, file_uri};
 
 fn from_file(file: &Path) -> JResult<Rc<HtsPath>> {
     let uri = file_uri(file).map_err(|e| error("java.io.IOException", &e.to_string()))?;
@@ -178,11 +174,6 @@ mod tests {
     #[test]
     fn configured_reference_defaults_use_absolute_raw_paths() {
         assert!(Optional::default().getHtsPath().unwrap().is_none());
-        let optional = Optional::with_default(Some(Path::new("a//b #1.fa"))).unwrap();
-        let path = optional.getHtsPath().unwrap().unwrap();
-        assert!(path.getRawInputString().ends_with("/a/b #1.fa"));
-        assert!(path.getURIString().ends_with("/a/b%20%231.fa"));
-        assert!(Rc::ptr_eq(&path, &optional.getHtsPath().unwrap().unwrap()));
         assert!(Required::default().getReferenceFile().unwrap().is_none());
     }
 

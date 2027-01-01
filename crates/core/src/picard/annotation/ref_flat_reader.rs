@@ -65,9 +65,7 @@ fn read_error(e: HeaderError) -> JavaException {
         HeaderError::Parser(ParseError::Exhausted) | HeaderError::NoSuchElementException(_) => {
             "java.util.NoSuchElementException"
         }
-        HeaderError::Parser(ParseError::Remove) | HeaderError::UnsupportedOperationException => {
-            "java.lang.UnsupportedOperationException"
-        }
+        HeaderError::UnsupportedOperationException => "java.lang.UnsupportedOperationException",
         HeaderError::Parser(_) | HeaderError::PicardException(_) => "picard.PicardException",
         HeaderError::NullPointerException => "java.lang.NullPointerException",
         HeaderError::ArrayIndexOutOfBoundsException { .. } => {

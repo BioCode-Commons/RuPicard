@@ -146,12 +146,6 @@ pub struct ContextAccumulator {
     metric_order: Vec<usize>,
 }
 
-#[derive(Clone, Copy)]
-enum Source<'a> {
-    Other(Option<&'a ContextAccumulator>),
-    Same,
-}
-
 #[allow(non_snake_case)]
 impl ContextAccumulator {
     /// The slice is in the caller's Java Set iteration order.
@@ -222,35 +216,23 @@ impl ContextAccumulator {
     }
 
     pub fn fillHalfRecords(&mut self, full: Option<&Self>, size: i32) -> JResult<()> {
-        self.fill(Source::Other(full), size, true)
+        self.fill(full, size, true)
     }
 
     pub fn fillZeroRecords(&mut self, full: Option<&Self>, size: i32) -> JResult<()> {
-        self.fill(Source::Other(full), size, false)
+        self.fill(full, size, false)
     }
 
-    pub fn fill_self_half_records(&mut self, size: i32) -> JResult<()> {
-        self.fill(Source::Same, size, true)
-    }
-
-    pub fn fill_self_zero_records(&mut self, size: i32) -> JResult<()> {
-        self.fill(Source::Same, size, false)
-    }
-
-    fn fill(&mut self, source: Source<'_>, size: i32, half: bool) -> JResult<()> {
+    fn fill(&mut self, source: Option<&Self>, size: i32, half: bool) -> JResult<()> {
         let pad = padding(size)?;
-        let full = match source {
-            Source::Other(Some(f)) => Some(f),
-            Source::Other(None) => {
-                return Err(null(
-                    r#"Cannot read field "artifactMap" because "fullContextAccumulator" is null"#,
-                ));
-            }
-            Source::Same => None,
+        let Some(full) = source else {
+            return Err(null(
+                r#"Cannot read field "artifactMap" because "fullContextAccumulator" is null"#,
+            ));
         };
         let size = size as usize;
-        for pos in 0..full.unwrap_or(self).fill_order.len() {
-            let source = full.unwrap_or(self);
+        for pos in 0..full.fill_order.len() {
+            let source = full;
             let id = source.fill_order[pos];
             let key = &source.contexts[id].key;
             let chars: Vec<_> = key.encode_utf16().collect();
@@ -294,14 +276,14 @@ impl ContextAccumulator {
                 }
             })?;
             for i in 0..4 {
-                let counts = full.unwrap_or(self).contexts[id].counts[i];
+                let counts = full.contexts[id].counts[i];
                 self.contexts[first].counts[i].merge(Some(&counts))?;
                 if half {
                     // Java merges trailing first for each base. If leading
                     // is absent the trailing A count has already changed.
                     let second =
                         second.ok_or_else(|| missing_array("leadingAlignmentAccumulators"))?;
-                    let counts = full.unwrap_or(self).contexts[id].counts[i];
+                    let counts = full.contexts[id].counts[i];
                     self.contexts[second].counts[i].merge(Some(&counts))?;
                 }
             }
@@ -432,16 +414,6 @@ mod tests {
             half.fillZeroRecords(None, -1).unwrap_err().class,
             "java.lang.NegativeArraySizeException"
         );
-    }
-
-    #[test]
-    fn zero_size_self_fill_reads_the_current_count_at_each_merge() {
-        let mut a = acc(&["A"], false);
-        a.countRecord(Some("A"), 'G', Some(&record(145))).unwrap();
-        a.fill_self_half_records(0).unwrap();
-        assert_eq!(a.counts("A").unwrap()[2].R2_NEG, 4);
-        a.fill_self_zero_records(0).unwrap();
-        assert_eq!(a.counts("A").unwrap()[2].R2_NEG, 8);
     }
 
     #[test]

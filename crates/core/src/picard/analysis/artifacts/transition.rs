@@ -51,28 +51,6 @@ static BASE_BYTES: [AtomicI8; 4] = [
     AtomicI8::new(b'T' as i8),
 ];
 
-fn lookup<T: Copy>(
-    class: &str,
-    values: &[T],
-    name: fn(T) -> &'static str,
-    key: Option<&str>,
-) -> JResult<T> {
-    let key = key.ok_or_else(|| JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some("Name is null".into()),
-    })?;
-    values
-        .iter()
-        .copied()
-        .find(|&v| name(v) == key)
-        .ok_or_else(|| JavaException {
-            class: "java.lang.IllegalArgumentException",
-            message: Some(
-                format!("No enum constant picard.analysis.artifacts.{class}.{key}").into(),
-            ),
-        })
-}
-
 #[allow(non_snake_case)]
 impl Base {
     const fn new(base: char) -> Self {
@@ -105,13 +83,6 @@ impl Base {
 
     pub fn base(self) -> i8 {
         BASE_BYTES[self as usize].load(Ordering::Relaxed)
-    }
-
-    pub fn valueOf(name: &str) -> JResult<Self> {
-        Self::value_of_nullable(Some(name))
-    }
-    pub fn value_of_nullable(name: Option<&str>) -> JResult<Self> {
-        lookup("Transition.Base", Self::values(), Self::name, name)
     }
 }
 
@@ -222,27 +193,6 @@ impl Transition {
         IndexMaps::get().map(|_| ())
     }
 
-    pub fn values() -> JResult<&'static [Self]> {
-        Self::initialize()?;
-        Ok(&Self::ALL)
-    }
-    pub const fn ordinal(self) -> i32 {
-        self as i32
-    }
-    pub const fn name(self) -> &'static str {
-        [
-            "AtoA", "AtoC", "AtoG", "AtoT", "CtoA", "CtoC", "CtoG", "CtoT", "GtoA", "GtoC", "GtoG",
-            "GtoT", "TtoA", "TtoC", "TtoG", "TtoT",
-        ][self as usize]
-    }
-
-    pub fn valueOf(name: &str) -> JResult<Self> {
-        Self::value_of_nullable(Some(name))
-    }
-    pub fn value_of_nullable(name: Option<&str>) -> JResult<Self> {
-        lookup("Transition", Self::values()?, Self::name, name)
-    }
-
     pub fn baseIndexMap() -> JResult<&'static RwLock<[i32; 256]>> {
         Ok(&IndexMaps::get()?.bases)
     }
@@ -309,19 +259,17 @@ impl fmt::Display for Transition {
 
 #[cfg(test)]
 mod tests {
-    use super::{Base, Transition};
+    use super::Transition;
 
     #[test]
     fn all_base_pairs_round_trip_in_declaration_order() {
         let alphabet = ['A', 'C', 'G', 'T'];
-        let transitions = Transition::values().unwrap();
+        let transitions = &Transition::ALL;
         assert_eq!(transitions.len(), 16);
         for (ordinal, &value) in transitions.iter().enumerate() {
-            assert_eq!(value.ordinal(), ordinal as i32);
             let (r, c) = (alphabet[ordinal / 4], alphabet[ordinal % 4]);
             assert_eq!((value.r#ref(), value.call()), (r, c));
             assert_eq!(Transition::transitionOf(r, c).unwrap(), value);
-            assert_eq!(Transition::valueOf(value.name()).unwrap(), value);
             assert_eq!(value.toString(), format!("{r}>{c}"));
             assert_eq!(value.complement().unwrap(), transitions[15 - ordinal]);
         }
@@ -337,8 +285,7 @@ mod tests {
         drop(map);
         let a = Transition::altValues().unwrap();
         assert!(std::ptr::eq(a, Transition::altValues().unwrap()));
-        let expected: Vec<_> = Transition::values()
-            .unwrap()
+        let expected: Vec<_> = Transition::ALL
             .iter()
             .copied()
             .filter(|t| t.r#ref() != t.call())
@@ -349,10 +296,6 @@ mod tests {
 
     #[test]
     fn invalid_names_and_utf16_parameters_are_not_normalized() {
-        assert_eq!(
-            Base::value_of_nullable(None).unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
         assert_eq!(
             Transition::transitionOf('a', 'N').unwrap_err().to_string(),
             "java.lang.IllegalArgumentException: Base params should be one of {A, C, T, G} but ref=a and call=N"

@@ -287,13 +287,6 @@ impl GeneTranscript {
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.state, &other.state)
     }
-    /// A write to a public array slot does not recalculate the cached length.
-    pub fn set_exon(&self, index: i32, exon: Option<Exon>) -> JResult<()> {
-        let mut a = self.exons.borrow_mut();
-        let n = a.len();
-        *a.get_mut(index as usize).ok_or_else(|| bounds(index, n))? = exon;
-        Ok(())
-    }
     pub fn addExon(&self, start: i32, end: i32) -> JResult<Exon> {
         let mut a = self.exons.borrow_mut();
         let slot = a.iter_mut().find(|x| x.is_none()).ok_or_else(|| {

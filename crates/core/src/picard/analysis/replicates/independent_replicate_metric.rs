@@ -41,7 +41,6 @@ macro_rules! replicate_columns {
         };
 
         impl IndependentReplicateMetric{
-            pub fn new()->Self{Self::default()}
             fn field_value(&self,field:&str)->MergeValue{
                 match field {
                     $(stringify!($name)=>self.$name.map_or(MergeValue::Null,MergeValue::Int),)+
@@ -205,7 +204,7 @@ mod tests {
 
     #[test]
     fn fields_and_defaults_are_boxed_and_ordered() {
-        let mut metric = IndependentReplicateMetric::new();
+        let mut metric = IndependentReplicateMetric::default();
         let fields = metric.getAllFields();
         assert_eq!(fields.len(), 35);
         for (i, (class, field)) in fields.iter().enumerate() {

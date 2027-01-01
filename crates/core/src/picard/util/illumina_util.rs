@@ -284,19 +284,6 @@ impl IlluminaAdapterPair {
             Self::ALTERNATIVE_SINGLE_END,
         ]
     }
-    pub fn valueOf(name: Option<&JStr>) -> JResult<IlluminaAdapterId> {
-        let text = name.ok_or_else(|| null("Name is null"))?;
-        Self::values()
-            .into_iter()
-            .find(|id| text.as_units().iter().copied().eq(id.name().encode_utf16()))
-            .ok_or_else(|| {
-                error(
-                    "java.lang.IllegalArgumentException",
-                    JStr::from("No enum constant picard.util.IlluminaUtil.IlluminaAdapterPair.")
-                        .plus(text),
-                )
-            })
-    }
     fn new(identity: IlluminaAdapterId, five_prime: Arc<JStr>, three_prime: Arc<JStr>) -> Self {
         let five = five_prime.to_string_lossy();
         let three_prime_bytes = StringUtil::stringToBytes(&three_prime.to_string_lossy());

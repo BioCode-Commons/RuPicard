@@ -908,9 +908,6 @@ impl<V> StringValueMap<V> {
             *bin = HashBin::default();
         }
     }
-    pub fn remove_from_iterator(&mut self, key: &Option<JStr>) -> Option<V> {
-        self.remove_entry(key, false)
-    }
     /// Ordinary key removal can promote the new tree root to the front.
     /// Iterator removal must keep the remaining traversal in its original order.
     pub fn remove(&mut self, key: &Option<JStr>) -> Option<V> {
@@ -1119,11 +1116,6 @@ impl<K: comparable_key::Key, V> ComparableHashMap<K, V> {
     pub fn remove(&mut self, key: &K) -> Option<V> {
         let f = self.table.find(key.java_hash(), key)?;
         (f.node != NIL).then(|| self.unlink(&f, true))
-    }
-
-    pub fn clear(&mut self) {
-        self.table.clear();
-        self.trees.clear();
     }
 
     pub fn put(&mut self, key: K, value: V) -> Option<V> {

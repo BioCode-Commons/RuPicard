@@ -17,16 +17,6 @@ impl NormalDistribution {
         }
     }
 
-    pub fn new(mean: f64, standard_deviation: f64) -> Result<Self, &'static str> {
-        if standard_deviation <= 0.0 {
-            return Err("Standard deviation must be positive.");
-        }
-        Ok(Self {
-            mean,
-            standard_deviation,
-        })
-    }
-
     pub fn inverse_cumulative_probability(&self, p: f64) -> Result<f64, MathError> {
         // The Java comparisons reject out-of-range numbers but allow NaN.
         if !p.is_nan() && !(0.0..=1.0).contains(&p) {
