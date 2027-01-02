@@ -179,11 +179,9 @@ impl Host {
 // GATK's launcher sets samjdk.compression_level before constructing Picard.
 const GATK_COMPRESSION: &str = "2";
 
-/// Estimate Runtime.maxMemory for the 64-bit G1 defaults used by GATK 4.7.
-/// Only the tool whose constructor uses the heap size requests this value.
 fn jvm_heap_bytes(size: &str) -> Option<u64> {
     const HEAP_SIZES: [&str; 12] = [
-        "64m", "128m", "256m", "512m", "1g", "2g", "4g", "8g", "16g", "32g", "64g", "128g",
+        "256m", "512m", "1g", "2g", "3g", "4g", "6g", "8g", "12g", "16g", "24g", "32g",
     ];
     HEAP_SIZES.contains(&size).then(|| {
         let (digits, unit) = size.split_at(size.len() - 1);
@@ -192,6 +190,8 @@ fn jvm_heap_bytes(size: &str) -> Option<u64> {
     })
 }
 
+/// Estimate Runtime.maxMemory for the 64-bit G1 defaults used by GATK 4.7.
+/// Only the tool whose constructor uses the heap size requests this value.
 fn gatk_max_heap() -> Option<u64> {
     let mut initial = 0;
     if let Some(raw) = std::env::var_os("RUGATK_LAUNCHER_JVM_OPTIONS") {

@@ -514,6 +514,7 @@ crates/rupicard/src/argschema.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/bin/rupicard.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/cli.rs	module:cli	P0-LAYOUT
 crates/rupicard/src/main.rs	module:cli	P0-LAYOUT
+crates/rupicard/src/paths.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/preflight.rs	module:cli	P0-LAUNCH
 crates/rupicard/src/tool.rs	module:registry	P0-LAYOUT
 third_party/Barclay/src/argparser/command_line_argument_parser.rs	module:barclay	Barclay

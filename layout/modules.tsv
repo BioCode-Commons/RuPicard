@@ -38,6 +38,7 @@ module	jdk	third_party/JDK/src/java/util/tree_map.rs	B4J
 module	jdk	third_party/JDK/src/java/util/tree_set.rs	U-FP
 module	cli	crates/rupicard/src/bin/rupicard.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/preflight.rs	P0-LAUNCH
+module	cli	crates/rupicard/src/paths.rs	P0-LAUNCH
 module	cli	crates/rupicard/src/argschema.rs	P0-LAUNCH
 module	boundary	crates/boundary/src/wire.rs	S0A
 module	helpers	crates/core/src/helpers/hts_records.rs	T01

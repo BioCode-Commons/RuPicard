@@ -4,6 +4,7 @@
 
 pub mod argschema;
 pub mod cli;
+pub mod paths;
 pub mod preflight;
 pub mod registry;
 pub mod tool;
