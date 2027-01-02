@@ -65,9 +65,6 @@ pub enum Provider<'a> {
     Cbcl(NewIlluminaDataProvider),
 }
 impl Provider<'_> {
-    pub fn is_cbcl(&self) -> bool {
-        matches!(self, Self::Cbcl(_))
-    }
     pub fn hasNext(&mut self) -> Result<bool, CbclFailure> {
         match self {
             Self::Standard(p) => Ok(p.hasNext()?),
@@ -79,15 +76,6 @@ impl Provider<'_> {
         match self {
             Self::Standard(p) => Ok(Some(p.next()?)),
             Self::Cbcl(p) => p.next(),
-        }
-    }
-    pub fn seekToTile(&mut self, tile: Option<i32>) -> JResult<()> {
-        match self {
-            Self::Standard(p) => p.seekToTile(tile),
-            Self::Cbcl(p) => {
-                p.seekToTile(tile);
-                Ok(())
-            }
         }
     }
     pub fn close(&mut self) -> JResult<()> {

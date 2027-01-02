@@ -16,7 +16,6 @@ pub struct GenotypeConcordanceCounts {
 
 #[allow(non_snake_case)]
 impl GenotypeConcordanceCounts {
-    pub const HOM_REF_TRUTH_STATES: &'static [TruthState] = &[TruthState::HOM_REF];
     pub const HET_TRUTH_STATES: &'static [TruthState] =
         &[TruthState::HET_REF_VAR1, TruthState::HET_VAR1_VAR2];
     pub const HOM_VAR_TRUTH_STATES: &'static [TruthState] = &[TruthState::HOM_VAR1];
@@ -27,7 +26,6 @@ impl GenotypeConcordanceCounts {
         TruthState::HOM_REF,
         TruthState::MISSING,
     ];
-    pub const HOM_REF_CALL_STATES: &'static [CallState] = &[CallState::HOM_REF];
     pub const HET_CALL_STATES: &'static [CallState] = &[
         CallState::HET_REF_VAR1,
         CallState::HET_REF_VAR2,

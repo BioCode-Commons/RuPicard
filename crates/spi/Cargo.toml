@@ -9,5 +9,3 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rupicard-boundary = { path = "../boundary" }
-commons-math = { path = "../../third_party/Commons Math" }

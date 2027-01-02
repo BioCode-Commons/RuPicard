@@ -2,12 +2,4 @@
 //! RuPicard crate `rupicard-boundary`.
 #![forbid(unsafe_code)]
 
-pub mod batch;
-pub mod channel;
-pub mod effects;
-pub mod session;
-pub mod status;
-pub mod tally;
-pub mod token;
-pub mod value;
 pub mod wire;

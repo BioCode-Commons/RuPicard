@@ -15,7 +15,8 @@ use crate::{
     picard::cmdline::command_line_program::NativeResult,
 };
 use ruhtsjdk::htsjdk::samtools::{
-    SAMFileHeader, SAMRecord, SAMTagValue, ScoringStrategy, SortOrder, metrics::MetricsFile,
+    SAMFileHeader, SAMRecord, SAMTagValue, ScoringStrategy, SortOrder,
+    metrics::MetricsFile,
     util::{IOUtil, Log},
 };
 use rupicard_jdk::java::lang::throwable::JavaException;
@@ -139,7 +140,10 @@ impl MarkDuplicatesWithMateCigar {
         log.infoLazy(|| format!("Marking {duplicates} records as duplicates."));
         let libraries = iter.getLibraryIdGenerator()?;
         log.infoLazy(|| {
-            format!("Found {} optical duplicate clusters.", libraries.getNumberOfOpticalDuplicateClusters())
+            format!(
+                "Found {} optical duplicate clusters.",
+                libraries.getNumberOfOpticalDuplicateClusters()
+            )
         });
         let mut file = DuplicationMetricsFile::new();
         for h in self.headers.getHeaders() {

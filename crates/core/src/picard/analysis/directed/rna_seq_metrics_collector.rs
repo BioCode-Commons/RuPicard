@@ -256,15 +256,6 @@ pub struct TranscriptCoverage {
     entries: Vec<(GeneTranscript, Vec<i32>)>,
 }
 impl TranscriptCoverage {
-    pub fn insert(&mut self, tx: GeneTranscript, counts: Vec<i32>) {
-        let next = self.entries.len();
-        let index = *self.slots.entry(key(&tx)).or_insert(next);
-        if index == next {
-            self.entries.push((tx, counts))
-        } else {
-            self.entries[index].1 = counts
-        }
-    }
     fn counts(&mut self, tx: &GeneTranscript) -> JResult<&mut [i32]> {
         let next = self.entries.len();
         let index = *self.slots.entry(key(tx)).or_insert(next);
@@ -581,11 +572,6 @@ impl PerUnitMetricCollector<Option<RecordRef>> for PerUnitRnaSeqMetricsCollector
                     LocusFunction::Coding => {
                         overlapsExon = true;
                         &mut metrics.CODING_BASES
-                    }
-                    LocusFunction::Ribosomal => {
-                        metrics.RIBOSOMAL_BASES.as_mut().ok_or_else(|| {
-                            failure("java.lang.NullPointerException", "RIBOSOMAL_BASES is null")
-                        })?
                     }
                 };
                 *counter = counter.wrapping_add(1);

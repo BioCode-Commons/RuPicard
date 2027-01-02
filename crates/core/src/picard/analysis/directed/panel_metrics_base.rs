@@ -54,12 +54,6 @@ pub struct PanelMetricsBase {
     pub multilevel: MultilevelMetrics,
 }
 
-impl PanelMetricsBase {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 impl std::ops::Deref for PanelMetricsBase {
     type Target = MultilevelMetrics;
     fn deref(&self) -> &Self::Target {

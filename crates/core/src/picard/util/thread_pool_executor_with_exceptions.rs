@@ -142,27 +142,8 @@ impl WorkerThread {
         *lock(&self.0.interrupted) = true;
         self.0.wake.notify_all();
     }
-    pub fn isInterrupted(&self) -> bool {
-        *lock(&self.0.interrupted)
-    }
     pub fn interrupted() -> bool {
         CURRENT.with_borrow(|t| std::mem::take(&mut *lock(&t.0.interrupted)))
-    }
-    pub fn sleep(duration: Duration) -> JResult<()> {
-        let t = Self::current();
-        let flag = lock(&t.0.interrupted);
-        let (mut flag, _) =
-            t.0.wake
-                .wait_timeout_while(flag, duration, |v| !*v)
-                .unwrap_or_else(|e| e.into_inner());
-        if std::mem::take(&mut *flag) {
-            Err(JavaException {
-                class: INTERRUPTED,
-                message: Some(JStr::from("sleep interrupted")),
-            })
-        } else {
-            Ok(())
-        }
     }
 }
 
@@ -211,9 +192,8 @@ pub trait FutureProbe {
 
 enum Outcome<T> {
     Pending,
-    Running(WorkerThread),
+    Running,
     Finished(TaskResult<Arc<T>>),
-    Cancelled,
 }
 
 struct Completion<T> {
@@ -240,46 +220,23 @@ impl<T> TaskFuture<T> {
             if !matches!(*state, Outcome::Pending) {
                 return;
             }
-            *state = Outcome::Running(WorkerThread::current());
+            *state = Outcome::Running;
         }
         let result = invoke(job).map(Arc::new);
         let mut state = lock(&self.0.state);
-        if matches!(*state, Outcome::Running(_)) {
+        if matches!(*state, Outcome::Running) {
             *state = Outcome::Finished(result);
             self.0.changed.notify_all();
         }
     }
     pub fn isDone(&self) -> bool {
-        matches!(
-            *lock(&self.0.state),
-            Outcome::Cancelled | Outcome::Finished(_)
-        )
-    }
-    pub fn isCancelled(&self) -> bool {
-        matches!(*lock(&self.0.state), Outcome::Cancelled)
-    }
-    pub fn cancel(&self, mayInterruptIfRunning: bool) -> bool {
-        let mut state = lock(&self.0.state);
-        match &*state {
-            Outcome::Pending => {}
-            Outcome::Running(t) => {
-                if mayInterruptIfRunning {
-                    t.interrupt();
-                }
-            }
-            _ => return false,
-        }
-        *state = Outcome::Cancelled;
-        self.0.changed.notify_all();
-        true
+        matches!(*lock(&self.0.state), Outcome::Finished(_))
     }
     pub fn get(&self) -> TaskResult<Arc<T>> {
         let mut state = lock(&self.0.state);
         loop {
-            match &*state {
-                Outcome::Cancelled => return Err(Thrown::new(CANCEL, None)),
-                Outcome::Finished(res) => return res.clone().map_err(Thrown::execution),
-                _ => {}
+            if let Outcome::Finished(res) = &*state {
+                return res.clone().map_err(Thrown::execution);
             }
             if WorkerThread::interrupted() {
                 return Err(Thrown::new(INTERRUPTED, None));
@@ -312,9 +269,6 @@ impl PendingTask {
     pub fn is_future(&self) -> bool {
         self.future.is_some()
     }
-    pub fn run(self) -> TaskResult<()> {
-        invoke(self.job)
-    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -327,7 +281,6 @@ enum Phase {
 struct State {
     phase: Phase,
     core: i32,
-    keep_alive: i64,
     queue: VecDeque<PendingTask>,
     workers: Vec<WorkerThread>,
     largest: i32,
@@ -366,7 +319,6 @@ impl State {
 }
 struct Shared {
     pool_number: i32,
-    max: i32,
     state: Mutex<State>,
     // An awaitTermination observer must never consume a queued task signal.
     work_ready: Condvar,
@@ -386,7 +338,6 @@ impl ThreadPoolExecutorWithExceptions {
         let state = State {
             phase: Phase::Running,
             core: threads,
-            keep_alive: 0,
             queue: VecDeque::new(),
             workers: Vec::new(),
             largest: 0,
@@ -397,7 +348,6 @@ impl ThreadPoolExecutorWithExceptions {
         Ok(Self {
             shared: Arc::new(Shared {
                 pool_number,
-                max: threads,
                 state: Mutex::new(state),
                 work_ready: Condvar::new(),
                 termination: Condvar::new(),
@@ -452,7 +402,6 @@ impl ThreadPoolExecutorWithExceptions {
         self.shutdownNow();
         let mut state = self.state();
         state.core = 0;
-        state.keep_alive = 60;
     }
     pub fn exception(&self) -> Option<Throwable> {
         lock(&self.exception).clone()
@@ -460,52 +409,8 @@ impl ThreadPoolExecutorWithExceptions {
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.shared.state)
     }
-    pub fn getCorePoolSize(&self) -> i32 {
-        self.state().core
-    }
-    pub fn getMaximumPoolSize(&self) -> i32 {
-        self.shared.max
-    }
-    pub fn getKeepAliveSeconds(&self) -> i64 {
-        self.state().keep_alive
-    }
-    pub fn getPoolSize(&self) -> i32 {
-        self.state().workers.len() as i32
-    }
-    pub fn getLargestPoolSize(&self) -> i32 {
-        self.state().largest
-    }
-    pub fn getActiveCount(&self) -> i32 {
-        self.state().active
-    }
-    pub fn queueSize(&self) -> i32 {
-        self.state().queue.len() as i32
-    }
-    pub fn getCompletedTaskCount(&self) -> i64 {
-        self.state().completed
-    }
-    pub fn getTaskCount(&self) -> i64 {
-        let state = self.state();
-        state
-            .completed
-            .wrapping_add(i64::from(state.active))
-            .wrapping_add(state.queue.len() as i64)
-    }
     pub fn isShutdown(&self) -> bool {
         self.state().phase != Phase::Running
-    }
-    pub fn isTerminating(&self) -> bool {
-        let state = self.state();
-        state.phase != Phase::Running && !state.terminated()
-    }
-    pub fn isTerminated(&self) -> bool {
-        self.state().terminated()
-    }
-    pub fn execute(&self, job: Option<Job>) -> JResult<()> {
-        self.schedule(PendingTask {
-            job: job.ok_or_else(|| error(NULL))?,
-            future: None,
-        })
     }
     pub fn submit(&self, job: Option<Job>) -> JResult<TaskFuture<()>> {
         self.submitValue(job.ok_or_else(|| error(NULL))?)
@@ -537,17 +442,6 @@ impl ThreadPoolExecutorWithExceptions {
         state.queue.push_back(task);
         self.shared.work_ready.notify_one();
         Ok(())
-    }
-    pub fn prestartAllCoreThreads(&self) -> i32 {
-        let mut state = self.state();
-        let mut count = 0;
-        while state.phase == Phase::Running && state.workers.len() < state.core as usize {
-            if self.spawn(&mut state, None).is_err() {
-                break;
-            }
-            count += 1;
-        }
-        count
     }
     fn spawn(&self, state: &mut State, first: Option<PendingTask>) -> JResult<()> {
         let name = format!(
@@ -682,35 +576,9 @@ impl Drop for ThreadPoolExecutorWithExceptions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
 
     type Pool = ThreadPoolExecutorWithExceptions;
     const LIMIT: Duration = Duration::from_secs(5);
-
-    #[test]
-    fn lazy_size_and_cleanup() {
-        for invalid in [i32::MIN, -1, 0] {
-            let e = Pool::new(invalid).err().unwrap();
-            assert_eq!(e.class, "java.lang.IllegalArgumentException");
-            assert!(e.message.is_none());
-        }
-        let pool = Pool::new(i32::MAX).unwrap();
-        assert_eq!(pool.getPoolSize(), 0);
-        assert_eq!(pool.getCorePoolSize(), i32::MAX);
-        assert_eq!(pool.getKeepAliveSeconds(), 0);
-        pool.cleanUp();
-        pool.cleanUp();
-        assert_eq!(pool.getMaximumPoolSize(), i32::MAX);
-        assert_eq!(pool.getCorePoolSize(), 0);
-        assert_eq!(pool.getKeepAliveSeconds(), 60);
-        assert!(pool.isTerminated());
-        assert_eq!(pool.execute(None).unwrap_err().class, NULL);
-        assert_eq!(pool.submit(None).err().unwrap().class, NULL);
-        assert_eq!(
-            pool.execute(Some(Box::new(|| Ok(())))).unwrap_err().class,
-            "java.util.concurrent.RejectedExecutionException"
-        );
-    }
 
     struct Fault(Throwable);
     impl FutureProbe for Fault {
@@ -763,29 +631,6 @@ mod tests {
     }
 
     #[test]
-    fn raw_failure_replaces_worker_and_keeps_queue() {
-        let pool = Pool::new(1).unwrap();
-        let original = Thrown::new("java.lang.IllegalStateException", Some("failed"));
-        let failure = original.clone();
-        let (send, recv) = mpsc::channel();
-        pool.execute(Some(Box::new(move || {
-            send.send(WorkerThread::current().getName().to_owned())
-                .unwrap();
-            Err(failure)
-        })))
-        .unwrap();
-        let result = pool
-            .submitValue(|| Ok(WorkerThread::current().getName().to_owned()))
-            .unwrap();
-        pool.shutdown();
-        assert!(pool.awaitTermination(LIMIT).unwrap());
-        assert_ne!(recv.recv_timeout(LIMIT).unwrap(), *result.get().unwrap());
-        assert!(Arc::ptr_eq(&pool.exception().unwrap(), &original));
-        assert_eq!(pool.getCompletedTaskCount(), 2);
-        assert_eq!(pool.getLargestPoolSize(), 1);
-    }
-
-    #[test]
     fn submitted_failure_reenters_after_execute() {
         let pool = Pool::new(1).unwrap();
         let original = Thrown::new("java.lang.IllegalStateException", Some("bad"));
@@ -799,78 +644,5 @@ mod tests {
         let saved = pool.exception().unwrap();
         assert_eq!(saved.class, PICARD);
         assert!(Arc::ptr_eq(saved.cause.as_ref().unwrap(), &original));
-    }
-
-    #[test]
-    fn abrupt_stop_interrupts_and_returns_pending_tasks_in_order() {
-        let pool = Pool::new(1).unwrap();
-        let (send, recv) = mpsc::channel();
-        let running = pool
-            .submitValue(move || {
-                send.send(()).unwrap();
-                Ok(WorkerThread::sleep(LIMIT).unwrap_err())
-            })
-            .unwrap();
-        recv.recv_timeout(LIMIT).unwrap();
-        let pending = pool.submitValue(|| Ok(23)).unwrap();
-        pool.execute(Some(Box::new(|| Ok(())))).unwrap();
-        assert_eq!(pool.getTaskCount(), 3);
-        let jobs = pool.shutdownNow();
-        assert_eq!(jobs.len(), 2);
-        assert!(jobs[0].is_future() && !jobs[1].is_future());
-        assert!(pool.awaitTermination(LIMIT).unwrap());
-        assert_eq!(running.get().unwrap().class, INTERRUPTED);
-        assert_eq!(pool.getTaskCount(), 1);
-        assert!(!pending.isDone());
-        for task in jobs {
-            task.run().unwrap();
-        }
-        assert_eq!(*pending.get().unwrap(), 23);
-        assert_eq!(pool.getCompletedTaskCount(), 1);
-    }
-
-    #[test]
-    fn cancelled_queued_future_still_passes_through_hooks() {
-        let pool = Pool::new(1).unwrap();
-        let (send, recv) = mpsc::channel();
-        pool.execute(Some(Box::new(move || {
-            recv.recv_timeout(LIMIT).unwrap();
-            Ok(())
-        })))
-        .unwrap();
-        let cancelled = pool.submitValue(|| Ok(1)).unwrap();
-        assert!(cancelled.cancel(false));
-        assert!(!cancelled.cancel(true));
-        let last = pool.submitValue(|| Ok(42)).unwrap();
-        pool.shutdown();
-        send.send(()).unwrap();
-        assert!(pool.awaitTermination(LIMIT).unwrap());
-        assert_eq!(cancelled.get().unwrap_err().class, CANCEL);
-        assert_eq!(pool.getCompletedTaskCount(), 3);
-        assert_eq!(*last.get().unwrap(), 42);
-        let saved = pool.exception().unwrap();
-        assert_eq!(saved.class, PICARD);
-        assert_eq!(saved.cause.as_ref().unwrap().class, CANCEL);
-    }
-
-    #[test]
-    fn termination_observer_does_not_consume_work_notifications() {
-        let pool = Arc::new(Pool::new(1).unwrap());
-        let other = pool.clone();
-        let observer = thread::spawn(move || other.awaitTermination(LIMIT).unwrap());
-        assert_eq!(pool.prestartAllCoreThreads(), 1);
-        assert_eq!(pool.prestartAllCoreThreads(), 0);
-        for i in 0..64 {
-            let (send, recv) = mpsc::channel();
-            pool.execute(Some(Box::new(move || {
-                send.send(i).unwrap();
-                Ok(())
-            })))
-            .unwrap();
-            assert_eq!(recv.recv_timeout(LIMIT).unwrap(), i);
-        }
-        pool.shutdown();
-        assert!(observer.join().unwrap());
-        assert_eq!(pool.getCompletedTaskCount(), 64);
     }
 }

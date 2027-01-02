@@ -75,9 +75,6 @@ impl Build37ExtendedIlluminaManifestRecordCreator {
     pub const BUILD_37: &'static str = "37";
     pub const IUPAC_NUCLEOTIDE_CODES: &'static str = "ACGTRYSWKMBDHVNacgtryswkmbdhvn";
     pub const ACGT_CODES: &'static str = "ACGTacgt";
-    pub const FIVE_PRIME_SEQUENCE: usize = 1;
-    pub const PRE_INDEL_SEQUENCE: usize = 2;
-    pub const INDEL_SEQUENCE: usize = 3;
     pub const THREE_PRIME_SEQUENCE: usize = 4;
 
     pub fn new(

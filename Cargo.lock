@@ -1245,7 +1245,6 @@ dependencies = [
  "rupicard-gcs-nio",
  "rupicard-htsjdk",
  "rupicard-jdk",
- "rupicard-spi",
  "rupicard-zlib",
 ]
 
@@ -1287,10 +1286,6 @@ version = "0.1.0"
 [[package]]
 name = "rupicard-spi"
 version = "0.0.0"
-dependencies = [
- "commons-math",
- "rupicard-boundary",
-]
 
 [[package]]
 name = "rupicard-zlib"

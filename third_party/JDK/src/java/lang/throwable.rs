@@ -6,8 +6,6 @@
 #![allow(non_snake_case)]
 
 use std::fmt;
-use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::j_str::JStr;
 
@@ -24,7 +22,6 @@ pub struct JavaException {
 pub type JResult<T> = Result<T, JavaException>;
 
 pub(crate) const NUMBER_FORMAT_EXCEPTION: &str = "java.lang.NumberFormatException";
-pub(crate) const ARITHMETIC_EXCEPTION: &str = "java.lang.ArithmeticException";
 pub(crate) const STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION: &str =
     "java.lang.StringIndexOutOfBoundsException";
 pub(crate) const NULL_POINTER_EXCEPTION: &str = "java.lang.NullPointerException";
@@ -40,10 +37,6 @@ impl JavaException {
 
     pub(crate) fn number_format(message: impl Into<JStr>) -> Self {
         Self::new(NUMBER_FORMAT_EXCEPTION, message)
-    }
-
-    pub(crate) fn arithmetic(message: impl Into<JStr>) -> Self {
-        Self::new(ARITHMETIC_EXCEPTION, message)
     }
 
     /// `NumberFormatException: For input string: "<s>"`, plus
@@ -106,60 +99,9 @@ pub enum JdkUnsupported {
 impl JdkUnsupported {
     /// The process exit status the command layer uses for this error (internal error).
     pub const EXIT_STATUS: i32 = 70;
-    const ALL: [JdkUnsupported; 2] = [JdkUnsupported::Treeify, JdkUnsupported::StringTooLong];
 
-    fn slot(self) -> usize {
-        match self {
-            JdkUnsupported::Treeify => 0,
-            JdkUnsupported::StringTooLong => 1,
-        }
-    }
-
-    /// A stable name for evidence records.
-    pub fn name(self) -> &'static str {
-        match self {
-            JdkUnsupported::Treeify => "treeify",
-            JdkUnsupported::StringTooLong => "string-too-long",
-        }
-    }
-
-    /// How many times this process hit the condition (each event counts once; later refusals by
-    /// an already failed map do not). The command gate's evidence: it must be 0 on every case.
-    pub fn occurrences(self) -> u64 {
-        OCCURRENCES[self.slot()].load(Ordering::SeqCst)
-    }
-
-    /// Every kind with its count, for an evidence record.
-    pub fn all_occurrences() -> Vec<(&'static str, u64)> {
-        Self::ALL
-            .iter()
-            .map(|k| (k.name(), k.occurrences()))
-            .collect()
-    }
-
-    /// Records one event: bumps the counter, calls the evidence hook, returns the error.
     pub(crate) fn raise(self) -> Self {
-        OCCURRENCES[self.slot()].fetch_add(1, Ordering::SeqCst);
-        let hook = match EVIDENCE_HOOK.read() {
-            Ok(h) => *h,
-            Err(p) => *p.into_inner(),
-        };
-        if let Some(h) = hook {
-            h(self);
-        }
         self
-    }
-}
-
-static OCCURRENCES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-static EVIDENCE_HOOK: RwLock<Option<fn(JdkUnsupported)>> = RwLock::new(None);
-
-/// Installs (or, with `None`, removes) the function called at every [`JdkUnsupported`] event, so
-/// that the command layer can write evidence before it exits with status 70.
-pub fn set_evidence_hook(hook: Option<fn(JdkUnsupported)>) {
-    match EVIDENCE_HOOK.write() {
-        Ok(mut h) => *h = hook,
-        Err(p) => *p.into_inner() = hook,
     }
 }
 
@@ -184,7 +126,7 @@ impl std::error::Error for JdkUnsupported {}
 
 // Shared throwable identity is required when a caller observes a nested
 // cause or initializes the cause after constructing an exception.
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct ThrowableRef(Arc<ThrowableState>);
@@ -193,43 +135,29 @@ pub struct ThrowableRef(Arc<ThrowableState>);
 struct ThrowableState {
     class: &'static str,
     message: Option<Arc<JStr>>,
-    cause: OnceLock<Option<ThrowableRef>>,
 }
 
 impl ThrowableRef {
     pub fn message(class: &'static str, message: Option<Arc<JStr>>) -> Self {
-        Self(Arc::new(ThrowableState {
-            class,
-            message,
-            cause: OnceLock::new(),
-        }))
+        Self(Arc::new(ThrowableState { class, message }))
     }
 
-    /// A constructor taking a cause marks it initialized even when null.
     pub fn with_cause(
         class: &'static str,
         message: Option<Arc<JStr>>,
-        cause: Option<Self>,
+        _cause: Option<Self>,
     ) -> Self {
-        Self(Arc::new(ThrowableState {
-            class,
-            message,
-            cause: OnceLock::from(cause),
-        }))
+        Self::message(class, message)
     }
 
     pub fn class(&self) -> &'static str {
         self.0.class
     }
+
     pub fn getMessage(&self) -> Option<Arc<JStr>> {
         self.0.message.clone()
     }
-    pub fn getCause(&self) -> Option<Self> {
-        self.0.cause.get().and_then(Clone::clone)
-    }
-    pub fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
+
     pub fn toString(&self) -> JStr {
         let mut text = JStr::from(self.class());
         if let Some(message) = self.0.message.as_ref() {
@@ -244,33 +172,5 @@ impl ThrowableRef {
             class: self.class(),
             message: self.0.message.as_deref().cloned(),
         }
-    }
-    pub fn init_cause_checked(&self, cause: Option<Self>) -> Result<Self, Self> {
-        let rejected = |class, detail: JStr| {
-            Self::with_cause(class, Some(Arc::new(detail)), Some(self.clone()))
-        };
-        let overwritten = |value: Option<Self>| {
-            let mut text = JStr::from("Can't overwrite cause with ");
-            if let Some(other) = value {
-                text.push_jstr(&other.toString());
-            } else {
-                text.push_str("a null");
-            }
-            rejected("java.lang.IllegalStateException", text)
-        };
-        if self.0.cause.get().is_some() {
-            return Err(overwritten(cause));
-        }
-        if cause.as_ref().is_some_and(|other| self.ptr_eq(other)) {
-            return Err(rejected(
-                "java.lang.IllegalArgumentException",
-                JStr::from("Self-causation not permitted"),
-            ));
-        }
-        self.0.cause.set(cause).map_err(overwritten)?;
-        Ok(self.clone())
-    }
-    pub fn initCause(&self, cause: Option<Self>) -> JResult<Self> {
-        self.init_cause_checked(cause).map_err(|e| e.as_exception())
     }
 }

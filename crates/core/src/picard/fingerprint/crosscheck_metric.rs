@@ -3,46 +3,8 @@
 #![allow(non_snake_case)]
 use crate::picard::metrics::multilevel_metrics::{MetricBean, MetricCell, metric_fields};
 use ruhtsjdk::htsjdk::samtools::util::{FormatType, FormatValue};
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
+use rupicard_jdk::java::lang::j_str::JStr;
 use std::{fmt, rc::Rc};
-
-fn null(message: &str) -> JavaException {
-    JavaException {
-        class: "java.lang.NullPointerException",
-        message: Some(message.into()),
-    }
-}
-fn enum_value<T: Copy>(
-    name: Option<&JStr>,
-    class: &str,
-    values: &[T],
-    constant: fn(T) -> &'static str,
-) -> JResult<T> {
-    let name = name.ok_or_else(|| null("Name is null"))?;
-    if let Some(value) = values.iter().copied().find(|v| {
-        constant(*v)
-            .encode_utf16()
-            .eq(name.as_units().iter().copied())
-    }) {
-        return Ok(value);
-    }
-    let mut units: Vec<u16> = format!("No enum constant {class}.")
-        .encode_utf16()
-        .collect();
-    units.extend_from_slice(name.as_units());
-    Err(JavaException {
-        class: "java.lang.IllegalArgumentException",
-        message: Some(JStr::from_units(units)),
-    })
-}
-fn compare(ordinal: i32, other: Option<i32>) -> JResult<i32> {
-    let other = other
-        .ok_or_else(|| null(r#"Cannot invoke "Object.getClass()" because "<local2>" is null"#))?;
-    Ok(ordinal - other)
-}
 
 /// The five named constants are the only constructible values. INCONCLUSIVE
 /// has two absent Boolean fields, distinct from an absent RESULT.
@@ -100,15 +62,6 @@ impl FingerprintResult {
     pub const fn name(self) -> &'static str {
         Self::NAMES[self.index as usize]
     }
-    pub const fn ordinal(self) -> i32 {
-        self.index as i32
-    }
-    pub fn valueOf(name: Option<&JStr>) -> JResult<Self> {
-        enum_value(name, Self::CLASS, &Self::values(), Self::name)
-    }
-    pub fn compareTo(self, other: Option<Self>) -> JResult<i32> {
-        compare(self.ordinal(), other.map(Self::ordinal))
-    }
 }
 impl fmt::Display for FingerprintResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -147,15 +100,6 @@ impl DataType {
     }
     pub const fn name(self) -> &'static str {
         Self::NAMES[self as usize]
-    }
-    pub const fn ordinal(self) -> i32 {
-        self as i32
-    }
-    pub fn valueOf(name: Option<&JStr>) -> JResult<Self> {
-        enum_value(name, Self::CLASS, &Self::values(), Self::name)
-    }
-    pub fn compareTo(self, other: Option<Self>) -> JResult<i32> {
-        compare(self.ordinal(), other.map(Self::ordinal))
     }
 }
 impl fmt::Display for DataType {
@@ -231,11 +175,6 @@ pub struct CrosscheckMetric {
     pub RIGHT_SAMPLE: Option<Rc<JStr>>,
     pub RIGHT_FILE: Option<Rc<JStr>>,
 }
-impl CrosscheckMetric {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
 impl MetricBean for CrosscheckMetric {
     const CLASS: &'static str = "picard.fingerprint.CrosscheckMetric";
     metric_fields!(
@@ -264,55 +203,6 @@ impl MetricBean for CrosscheckMetric {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn enum_truth_table_and_order() {
-        let results = FingerprintResult::values();
-        for (i, (expected, matched)) in [
-            (Some(true), Some(true)),
-            (Some(true), Some(false)),
-            (Some(false), Some(true)),
-            (Some(false), Some(false)),
-            (None, None),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = results[i];
-            assert_eq!(r.isExpected(), expected);
-            assert_eq!(r.isMatch(), matched);
-            assert_eq!(r.ordinal(), i as i32);
-            assert_eq!(
-                FingerprintResult::valueOf(Some(&JStr::from(r.name()))).unwrap(),
-                r
-            );
-            for v in results {
-                assert_eq!(r.compareTo(Some(v)).unwrap(), i as i32 - v.ordinal());
-            }
-        }
-        for (i, v) in DataType::values().into_iter().enumerate() {
-            assert_eq!(v.ordinal(), i as i32);
-            assert_eq!(DataType::valueOf(Some(&JStr::from(v.name()))).unwrap(), v);
-        }
-    }
-
-    #[test]
-    fn invalid_names_preserve_utf16_and_null_failures() {
-        let s = JStr::from_units(vec![0xd800, 0, 0xdc00]);
-        let failure = FingerprintResult::valueOf(Some(&s)).unwrap_err();
-        assert_eq!(failure.class, "java.lang.IllegalArgumentException");
-        assert!(failure.message.unwrap().as_units().ends_with(s.as_units()));
-        assert_eq!(
-            DataType::valueOf(None).unwrap_err().message,
-            Some("Name is null".into())
-        );
-        assert_eq!(
-            FingerprintResult::INCONCLUSIVE
-                .compareTo(None)
-                .unwrap_err()
-                .class,
-            "java.lang.NullPointerException"
-        );
-    }
 
     #[test]
     fn typed_round_trip_does_not_canonicalize_doubles_or_nulls() {
@@ -323,7 +213,7 @@ mod tests {
             LOD_SCORE_TUMOR_NORMAL: Some(Rc::new(-0.0)),
             LEFT_GROUP_VALUE: Some(Rc::new(JStr::from("é"))),
             LEFT_LANE: Some(Rc::new(i32::MIN)),
-            ..CrosscheckMetric::new()
+            ..CrosscheckMetric::default()
         };
         let copy = CrosscheckMetric::from_metric_base(&row.to_metric_base()).unwrap();
         assert_eq!(copy.LOD_SCORE.unwrap().to_bits(), 0x7ff800000000003b);

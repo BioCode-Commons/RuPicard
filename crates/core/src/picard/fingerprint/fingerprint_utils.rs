@@ -44,12 +44,6 @@ impl VariantContextSet {
             Ok(false)
         }
     }
-    pub fn iter(&self) -> impl Iterator<Item = &VariantContext> {
-        self.variants.values()
-    }
-    pub fn size(&self) -> usize {
-        self.variants.len()
-    }
 }
 type ContextStream<'a> = Box<dyn Iterator<Item = NativeResult<VariantContext>> + 'a>;
 

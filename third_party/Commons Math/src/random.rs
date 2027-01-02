@@ -56,9 +56,6 @@ impl Well19937c {
     pub fn from_i64(seed: i64) -> Self {
         Self::init(&[(seed >> 32) as u32, seed as u32])
     }
-    pub fn from_i32(seed: i32) -> Self {
-        Self::init(&[seed as u32])
-    }
     fn init(words: &[u32]) -> Self {
         let mut v = [0; N];
         v[..words.len()].copy_from_slice(words);
@@ -114,31 +111,6 @@ impl MersenneTwister {
         }
         Self { v, index: N }
     }
-    /// A long seed always uses the two-word initialization, even for 42L.
-    pub fn from_i64(seed: i64) -> Self {
-        let words = [(seed >> 32) as u32, seed as u32];
-        let mut mt = Self::from_i32(19650218);
-        let v = &mut mt.v;
-        let mut i = 1;
-        for step in 0..(2 * N - 1) {
-            let x = v[i - 1] ^ (v[i - 1] >> 30);
-            v[i] = if step < N {
-                let j = step % 2;
-                (v[i] ^ x.wrapping_mul(1664525))
-                    .wrapping_add(words[j])
-                    .wrapping_add(j as u32)
-            } else {
-                (v[i] ^ x.wrapping_mul(1566083941)).wrapping_sub(i as u32)
-            };
-            i += 1;
-            if i == N {
-                v[0] = v[N - 1];
-                i = 1;
-            }
-        }
-        v[0] = HIGH;
-        mt
-    }
 }
 impl RandomGenerator for MersenneTwister {
     fn next_u32(&mut self) -> u32 {
@@ -168,17 +140,12 @@ mod tests {
         assert_eq!([w.next_u32(), w.next_u32()], [2678396412, 485812939]);
         assert_eq!(Well19937c::from_i64(51).next_double(), 0.6236127482818385);
         assert_eq!(MersenneTwister::from_i32(42).next_u32(), 1608637542);
-        assert_eq!(MersenneTwister::from_i64(42).next_u32(), 1863668629);
     }
     #[test]
-    fn int_and_long_diverge() {
+    fn permutation_checks_bounds() {
         let mut a = MersenneTwister::from_i32(42);
-        let mut b = MersenneTwister::from_i64(42);
         assert_eq!(a.next_permutation(2, 3), Err(MathError::SampleTooLarge));
-        for rng in [&mut a, &mut b] {
-            assert_eq!(rng.next_permutation(3, 3).unwrap(), [2, 1, 0]);
-        }
+        assert_eq!(a.next_permutation(3, 3).unwrap(), [2, 1, 0]);
         assert_eq!(a.next_permutation(3, 3).unwrap(), [1, 0, 2]);
-        assert_eq!(b.next_permutation(3, 3).unwrap(), [2, 0, 1]);
     }
 }

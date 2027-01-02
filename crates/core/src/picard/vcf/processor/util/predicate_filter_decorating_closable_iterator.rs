@@ -19,7 +19,6 @@ pub trait CloseableSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterError<E> {
     IllegalArgumentException(&'static str),
-    NullPointerException(Option<&'static str>),
     IllegalStateException,
     NoSuchElementException,
     Source(E),
@@ -31,10 +30,6 @@ impl<E: fmt::Display> fmt::Display for FilterError<E> {
             Self::IllegalArgumentException(message) => {
                 write!(f, "java.lang.IllegalArgumentException: {message}")
             }
-            Self::NullPointerException(Some(message)) => {
-                write!(f, "java.lang.NullPointerException: {message}")
-            }
-            Self::NullPointerException(None) => f.write_str("java.lang.NullPointerException"),
             Self::IllegalStateException => f.write_str("java.lang.IllegalStateException"),
             Self::NoSuchElementException => f.write_str("java.util.NoSuchElementException"),
             Self::Source(error) => error.fmt(f),
@@ -82,28 +77,6 @@ where
             predicates,
             state: State::NotReady,
         })
-    }
-
-    /// Explicit nulls at the API boundary, in the same order as the
-    /// collection check and the calls to Guava Iterators.filter.
-    pub fn new_nullable(
-        underlying_iterator: Option<I>,
-        predicates: Option<Vec<Option<P>>>,
-    ) -> Result<Self, FilterError<I::Error>> {
-        let predicates = predicates.ok_or(FilterError::NullPointerException(Some(
-            r#"Cannot invoke "java.util.Collection.isEmpty()" because "predicates" is null"#,
-        )))?;
-        if predicates.is_empty() {
-            return Err(FilterError::IllegalArgumentException(
-                "predicates must not be empty",
-            ));
-        }
-        let source = underlying_iterator.ok_or(FilterError::NullPointerException(None))?;
-        let predicates = predicates
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .ok_or(FilterError::NullPointerException(None))?;
-        Self::new(source, predicates)
     }
 
     pub fn hasNext(&mut self) -> Result<bool, FilterError<I::Error>> {

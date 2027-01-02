@@ -1,9 +1,7 @@
 use crate::helpers::hts_records::{self as hts, AlignmentIo};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program};
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::SamReader;
 use ruhtsjdk::htsjdk::samtools::SortOrder as HeaderOrder;
-use rupicard_boundary::channel::{Fault, Transport};
-const CLASS: &str = "picard.sam.SortSam";
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SortSam;
 
@@ -173,23 +171,6 @@ impl SortSam {
         Ok(())
     }
 }
-impl<T: Transport> Program<T> for SortSam {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let (input, output) = hts::paths(clp, CLASS)?;
-        let io = AlignmentIo::from_clp(clp)?;
-        let rupicard_boundary::value::Value::Enum { name, .. } =
-            hts::field(clp, CLASS, "SORT_ORDER")?
-        else {
-            return Err(Fault::InvalidInput("Missing SORT_ORDER".into()));
-        };
-        let order = SortOrder::new(&name.to_string_lossy())
-            .map_err(|e| Fault::InvalidInput(e.to_string()))?;
-        Self::doWork(&input, &output, order, &io)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

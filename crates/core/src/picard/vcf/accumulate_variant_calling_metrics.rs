@@ -9,7 +9,7 @@ use ruhtsjdk::htsjdk::{
     io::{HtsPath, IOPath},
     samtools::{
         metrics::{MetricBase, MetricsFile},
-        util::{FormatType, FormatValue, IOUtil},
+        util::{FormatValue, IOUtil},
     },
 };
 use rupicard_jdk::java::lang::object::JavaHash;
@@ -179,7 +179,6 @@ fn calling_metric(bean: &MetricBase, detail: bool) -> NativeResult<Detail> {
 
 // The launcher uses this conservative preflight check on the legacy
 // command path. Native metric parsing above accepts the full bean schema.
-const OLD: &str = "SAMPLE_ALIAS\tHET_HOMVAR_RATIO\tTOTAL_HET_DEPTH";
 pub fn suffix(detail: bool) -> &'static str {
     if detail {
         ".variant_calling_detail_metrics"
@@ -187,111 +186,9 @@ pub fn suffix(detail: bool) -> &'static str {
         ".variant_calling_summary_metrics"
     }
 }
-fn bean(detail: bool) -> &'static str {
-    if detail { DETAIL_CLASS } else { SUMMARY_CLASS }
-}
-fn columns(detail: bool) -> String {
-    if detail {
-        Detail::columns()
-    } else {
-        Summary::columns()
-    }
-    .join("\t")
-}
-
-fn kind(name: &str) -> FormatType<'static> {
-    use FormatType::*;
-    match name {
-        "SAMPLE_ALIAS" => String,
-        "PCT_DBSNP" | "PCT_DBSNP_INDELS" => Float,
-        "DBSNP_TITV"
-        | "NOVEL_TITV"
-        | "DBSNP_INS_DEL_RATIO"
-        | "NOVEL_INS_DEL_RATIO"
-        | "TOTAL_MULTIALLELIC_SNPS"
-        | "NUM_IN_DB_SNP_MULTIALLELIC"
-        | "TOTAL_COMPLEX_INDELS"
-        | "NUM_IN_DB_SNP_COMPLEX_INDELS"
-        | "SNP_REFERENCE_BIAS"
-        | "HET_HOMVAR_RATIO"
-        | "PCT_GQ0_VARIANTS" => Double,
-        _ => Long,
-    }
-}
 
 // Check the language before launch. The second accepted detail schema
 // predates the two GQ0 fields. No arbitrary class names or histograms.
-pub fn supports(data: &[u8], detail: bool) -> bool {
-    let Ok(text) = std::str::from_utf8(data) else {
-        return false;
-    };
-    if !text.is_ascii()
-        || text
-            .bytes()
-            .any(|b| b.is_ascii_control() && !matches!(b, b'\n' | b'\t'))
-    {
-        return false;
-    }
-    let mut lines = text.trim_end_matches('\n').lines().peekable();
-    while lines.peek() == Some(&"## htsjdk.samtools.metrics.StringHeader") {
-        lines.next();
-        if !lines
-            .next()
-            .is_some_and(|s| s.starts_with("# ") && s.len() > 2)
-        {
-            return false;
-        }
-    }
-    while lines.peek() == Some(&"") {
-        lines.next();
-    }
-    if lines.next() != Some(format!("## METRICS CLASS\t{}", bean(detail)).as_str()) {
-        return false;
-    }
-    let Some(header) = lines.next() else {
-        return false;
-    };
-    if header != columns(detail) && !(detail && header == format!("{OLD}\t{}", columns(false))) {
-        return false;
-    }
-    let fields: Vec<_> = header.split('\t').collect();
-    for (i, line) in lines.enumerate() {
-        if i >= 128 || line.split('\t').count() != fields.len() {
-            return false;
-        }
-        for (&name, v) in fields.iter().zip(line.split('\t')) {
-            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-            let valid = match kind(name) {
-                FormatType::String => {
-                    !v.is_empty()
-                        && v.len() <= 64
-                        && v.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                }
-                FormatType::Long => digits(v) && v.len() <= 9,
-                _ => {
-                    v == "?"
-                        || v == "NaN"
-                        || v.len() <= 18
-                            && (digits(v)
-                                || v.split_once('.')
-                                    .is_some_and(|(a, b)| digits(a) && digits(b)))
-                            && v.parse::<f64>().is_ok_and(|x| {
-                                x <= if name == "SNP_REFERENCE_BIAS" {
-                                    1.
-                                } else {
-                                    1e9
-                                }
-                            })
-                }
-            };
-            if !valid {
-                return false;
-            }
-        }
-    }
-    true
-}
 
 // Java's get/put and computeIfAbsent disagree both on the placement of
 // a new node in a list bin and on the point at which they resize. These

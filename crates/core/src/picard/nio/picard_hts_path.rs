@@ -20,7 +20,6 @@ use std::{
     sync::Arc,
 };
 
-pub const CLASS: &str = "picard.nio.PicardHtsPath";
 const IO: &str = "htsjdk.samtools.util.RuntimeIOException";
 type Result<T> = std::result::Result<T, ThrowableRef>;
 
@@ -337,67 +336,6 @@ impl PicardHtsPath {
 impl ResolvedPath {
     pub fn resolve(&self, child: &str) -> Result<Self> {
         self.join(child, false)
-    }
-}
-
-// Older callers still accept the boundary's UTF-16 arguments. All path
-// operations are native. Only the caller's error representation needs a token.
-use rupicard_boundary::channel::{Channel, Fault, Transport};
-fn fault<T: Transport>(ch: &mut Channel<T>, e: ThrowableRef) -> Fault {
-    let message = e.getMessage().map(|s| JavaString(s.as_units().to_vec()));
-    let cause = if let Some(cause) = e.getCause() {
-        match fault(ch, cause) {
-            Fault::Thrown(token) => Some(token),
-            other => return other,
-        }
-    } else {
-        None
-    };
-    crate::picard::picard_exception::throwable(ch, e.class(), message.as_ref(), cause.as_ref())
-}
-impl PicardHtsPath {
-    /// For prevalidated legacy arguments only. New callers use from_raw.
-    pub fn new(raw: JavaString) -> Self {
-        let text = raw.to_string_lossy();
-        let path = HtsPath::new(&text).map_err(|e| constructor_error(&text, e));
-        Self { raw, path }
-    }
-    pub fn from_file<T: Transport>(
-        ch: &mut Channel<T>,
-        file: &JavaString,
-    ) -> std::result::Result<Self, Fault> {
-        Self::from_local_file(Some(Path::new(&file.to_string_lossy()))).map_err(|e| fault(ch, e))
-    }
-    pub fn raw_input_string(&self) -> &JavaString {
-        &self.raw
-    }
-    pub fn scheme<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-    ) -> std::result::Result<Option<JavaString>, Fault> {
-        Ok(Some(JavaString::of(
-            self.checked().map_err(|e| fault(ch, e))?.getScheme(),
-        )))
-    }
-    pub fn uri_string<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-    ) -> std::result::Result<JavaString, Fault> {
-        Ok(JavaString::of(
-            self.checked().map_err(|e| fault(ch, e))?.getURIString(),
-        ))
-    }
-    pub fn to_file<T: Transport>(
-        &self,
-        ch: &mut Channel<T>,
-    ) -> std::result::Result<JavaString, Fault> {
-        match self.toPath().map_err(|e| fault(ch, e))? {
-            ResolvedPath::Local(p) => Ok(JavaString::of(&file_name(&p.to_string_lossy()))),
-            ResolvedPath::Gcs { .. } => Err(fault(
-                ch,
-                ThrowableRef::message("java.lang.UnsupportedOperationException", None),
-            )),
-        }
     }
 }
 

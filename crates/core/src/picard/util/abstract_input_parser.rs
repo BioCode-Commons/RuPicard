@@ -137,7 +137,6 @@ pub enum ParseError {
     EmptyInputs,
     AlreadyIterating,
     Exhausted,
-    Remove,
     Wide {
         file: String,
         line: String,
@@ -156,7 +155,6 @@ impl fmt::Display for ParseError {
                 "iterator() method can only be called once, before thefirst call to hasNext()",
             ),
             Self::Exhausted => f.write_str("NoSuchElementException"),
-            Self::Remove => f.write_str("Remove() not supported."),
             Self::Wide {
                 file,
                 line,

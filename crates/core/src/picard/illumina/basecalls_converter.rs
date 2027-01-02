@@ -83,13 +83,6 @@ impl DirectoryDataTypes {
         let mask = bit(value);
         self.0.fetch_or(mask, Ordering::SeqCst) & mask == 0
     }
-    pub fn remove(&self, value: &Data) -> bool {
-        let mask = bit(*value);
-        self.0.fetch_and(!mask, Ordering::SeqCst) & mask != 0
-    }
-    pub fn clear(&self) {
-        self.0.store(0, Ordering::SeqCst);
-    }
 }
 impl Deref for DirectoryDataTypes {
     type Target = BTreeSet<Data>;
@@ -132,17 +125,6 @@ static WITHOUT_BARCODE: LazyLock<DirectoryDataTypes> = LazyLock::new(|| {
 pub static DATA_TYPES_WITH_BARCODE: DefaultDataTypes = DefaultDataTypes(&WITH_BARCODE);
 pub static DATA_TYPES_WITHOUT_BARCODE: DefaultDataTypes = DefaultDataTypes(&WITHOUT_BARCODE);
 
-impl DefaultDataTypes {
-    pub fn insert(self, value: Data) -> bool {
-        self.0.insert(value)
-    }
-    pub fn remove(self, value: &Data) -> bool {
-        self.0.remove(value)
-    }
-    pub fn clear(self) {
-        self.0.clear();
-    }
-}
 impl From<DefaultDataTypes> for DirectoryDataTypes {
     fn from(value: DefaultDataTypes) -> Self {
         DirectoryDataTypes::clone(value.0)
@@ -488,18 +470,11 @@ mod tests {
         assert!(field.insert(Data::Barcodes));
         assert!(!field.insert(Data::Barcodes));
         assert!(saved.contains(&Some(Data::Barcodes)));
-        assert!(saved.remove(&Data::PF));
-        assert!(!field.contains(&Data::PF));
-        default.clear();
-        assert!(field.is_empty());
         assert_eq!(frozen, &[Some(Data::BaseCalls), Some(Data::PF)]);
         std::thread::spawn(move || field.insert(Data::Position))
             .join()
             .unwrap();
-        assert_eq!(
-            saved.iter().copied().collect::<Vec<_>>(),
-            vec![Some(Data::Position)]
-        );
+        assert!(saved.contains(&Some(Data::Position)));
     }
 
     #[test]

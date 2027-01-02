@@ -31,20 +31,12 @@ impl<T> Default for ReadEndSet<T> {
 }
 
 impl<T> ReadEndSet<T> {
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &ReadEndHandle<T>> {
         self.entries.values()
-    }
-
-    pub fn contains(&self, end: &ReadEndHandle<T>) -> bool {
-        self.identity.contains_key(&Rc::as_ptr(end))
     }
 
     pub fn insert(&mut self, end: &ReadEndHandle<T>) -> bool {
@@ -64,11 +56,6 @@ impl<T> ReadEndSet<T> {
         };
         self.entries.remove(&k);
         true
-    }
-
-    pub fn clear(&mut self) {
-        self.identity.clear();
-        self.entries.clear();
     }
 }
 
@@ -149,74 +136,5 @@ impl<T: PhysicalLocation> PhysicalLocationForMateCigarSet<T> {
         // Removing first is observable if constructing the second snapshot fails.
         self.remove(current)?;
         self.add(other)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn end() -> ReadEndHandle<ReadEnds> {
-        Rc::default()
-    }
-
-    #[test]
-    fn remove_same_location_distinct_record_leaves_the_original_member() {
-        let mut s = PhysicalLocationForMateCigarSet::new();
-        let (a, b) = (end(), end());
-        let live = s.getReadEnds();
-        s.add(&a).unwrap();
-        s.add(&b).unwrap();
-        assert_eq!(s.size(), 1);
-        assert_eq!(live.borrow().len(), 1);
-        assert!(!live.borrow().contains(&b));
-        s.remove(&b).unwrap();
-        assert_eq!(s.size(), 0);
-        assert!(live.borrow().contains(&a));
-        assert_eq!(
-            s.replace(&a, &b).unwrap_err().class,
-            "picard.PicardException"
-        );
-    }
-
-    #[test]
-    fn changing_coordinates_and_clearing_the_live_set_preserve_snapshots() {
-        let mut s = PhysicalLocationForMateCigarSet::new();
-        let a = end();
-        s.add(&a).unwrap();
-        a.borrow_mut().setX(9);
-        s.add(&a).unwrap();
-        assert_eq!(s.size(), 2);
-        let live = s.getReadEnds();
-        assert_eq!(live.borrow().len(), 1);
-        live.borrow()
-            .iter()
-            .next()
-            .unwrap()
-            .borrow_mut()
-            .is_optical_duplicate = true;
-        assert!(a.borrow().is_optical_duplicate);
-        live.borrow_mut().clear();
-        assert_eq!(s.size(), 2);
-        s.add(&a).unwrap();
-        assert!(s.getReadEnds().borrow().is_empty());
-    }
-
-    #[test]
-    fn replacement_keeps_the_existing_member_of_an_occupied_location() {
-        let mut s = PhysicalLocationForMateCigarSet::new();
-        let (a, b, c) = (end(), end(), end());
-        a.borrow_mut().setY(42);
-        s.add(&a).unwrap();
-        s.add(&b).unwrap();
-        s.replace(&a, &c).unwrap();
-        let live = s.getReadEnds();
-        assert_eq!(s.size(), 1);
-        assert_eq!(live.borrow().len(), 1);
-        assert!(live.borrow().contains(&b));
-        let err = s.replace(&b, None).unwrap_err();
-        assert_eq!(err.class, "java.lang.NullPointerException");
-        assert_eq!(s.size(), 0);
-        assert!(live.borrow().is_empty());
     }
 }

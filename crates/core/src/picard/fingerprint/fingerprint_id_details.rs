@@ -116,11 +116,6 @@ impl FingerprintIdDetails {
         Ok(self)
     }
 
-    /// A self-merge keeps every reference, including prior conflict markers.
-    pub fn merge_self(&mut self) -> &mut Self {
-        self
-    }
-
     fn equalValueOrElse<T: PartialEq + Clone>(
         lhs: &Option<T>,
         rhs: &Option<T>,

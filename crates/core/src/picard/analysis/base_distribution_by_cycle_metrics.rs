@@ -14,12 +14,6 @@ pub struct BaseDistributionByCycleMetricsRow {
     pub PCT_N: f64,
 }
 
-impl BaseDistributionByCycleMetricsRow {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 impl MetricBean for BaseDistributionByCycleMetricsRow {
     const CLASS: &'static str = "picard.analysis.BaseDistributionByCycleMetrics";
     metric_fields!(READ_END, CYCLE, PCT_A, PCT_C, PCT_G, PCT_T, PCT_N,);

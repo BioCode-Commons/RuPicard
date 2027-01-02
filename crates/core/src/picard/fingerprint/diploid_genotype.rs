@@ -95,22 +95,6 @@ impl DiploidGenotype {
     pub const fn name(self) -> &'static str {
         ["AA", "AC", "AG", "AT", "CC", "CG", "CT", "GG", "GT", "TT"][self.ordinal() as usize]
     }
-    pub fn compareTo(self, other: Option<Self>) -> JResult<i32> {
-        let other = other
-            .ok_or_else(|| null("Cannot invoke \"Object.getClass()\" because \"other\" is null"))?;
-        Ok(self.ordinal() - other.ordinal())
-    }
-    pub fn valueOf(name: Option<&JStr>) -> JResult<Self> {
-        let name = name.ok_or_else(|| null("Name is null"))?;
-        Self::values()
-            .into_iter()
-            .find(|v| name == v.name())
-            .ok_or_else(|| {
-                let mut text = JStr::from("No enum constant picard.fingerprint.DiploidGenotype.");
-                text.push_jstr(name);
-                invalid(text)
-            })
-    }
 
     pub fn fromBases(bases: Option<&[u8]>) -> JResult<Self> {
         let bases =

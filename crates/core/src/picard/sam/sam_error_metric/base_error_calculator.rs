@@ -30,10 +30,6 @@ pub(super) fn read_base(at: &RecordAndOffset) -> JResult<u8> {
 
 #[allow(non_snake_case)]
 impl BaseErrorCalculator {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Subclasses invoke the superclass explicitly. This prevents method
     /// lookup via Deref from bypassing the subclass implementation.
     pub fn addBase(
@@ -69,7 +65,7 @@ mod tests {
             LocusInfo::new(SAMSequenceRecord::new("chr1", 50).unwrap(), 1),
             b'A',
         );
-        let mut base = BaseErrorCalculator::new();
+        let mut base = BaseErrorCalculator::default();
         let mut record = SAMRecord::new(None);
         record.setReadBases(None);
         let missing = RecordAndOffset::new(record, -1);

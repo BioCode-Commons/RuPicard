@@ -179,20 +179,31 @@ impl Host {
 // GATK's launcher sets samjdk.compression_level before constructing Picard.
 const GATK_COMPRESSION: &str = "2";
 
+fn jvm_heap_bytes(size: &str) -> Option<u64> {
+    const HEAP_SIZES: [&str; 12] = [
+        "256m", "512m", "1g", "2g", "3g", "4g", "6g", "8g", "12g", "16g", "24g", "32g",
+    ];
+    HEAP_SIZES.contains(&size).then(|| {
+        let (digits, unit) = size.split_at(size.len() - 1);
+        let n: u64 = digits.parse().unwrap_or(0);
+        n << if unit == "m" { 20 } else { 30 }
+    })
+}
+
 /// Estimate Runtime.maxMemory for the 64-bit G1 defaults used by GATK 4.7.
 /// Only the tool whose constructor uses the heap size requests this value.
 fn gatk_max_heap() -> Option<u64> {
-    use crate::routing::{JvmOption, classify_jvm_option};
     let mut initial = 0;
     if let Some(raw) = std::env::var_os("RUGATK_LAUNCHER_JVM_OPTIONS") {
         for token in raw.to_string_lossy().lines().rev() {
-            if token.starts_with("-Xmx") || token.starts_with("-Xms") {
-                match classify_jvm_option(std::ffi::OsStr::new(token)) {
-                    Ok(JvmOption::Class(_, "Xmx", bytes)) => return Some(bytes),
-                    Ok(JvmOption::Class(_, "Xms", bytes)) if initial == 0 => initial = bytes,
-                    Err(_) if token.starts_with("-Xmx") => return None,
-                    _ => {}
-                }
+            if let Some(size) = token.strip_prefix("-Xmx") {
+                return jvm_heap_bytes(size);
+            }
+            if let Some(size) = token.strip_prefix("-Xms")
+                && initial == 0
+                && let Some(bytes) = jvm_heap_bytes(size)
+            {
+                initial = bytes;
             }
         }
     }
@@ -2377,10 +2388,11 @@ impl Options {
     }
 
     fn push_value(&mut self, tool: &str, field: &ArgDef, raw: &str) -> NativeResult<()> {
-        if tool == "BaitDesigner" && field.long == "DESIGN_STRATEGY" {
-            if let Err(error) = DesignStrategy::parse(raw) {
-                return Err(if self.legacy { error } else { format!("Argument DESIGN_STRATEGY has a bad value: {raw}. {error} Allowed values are Possible values: {{CenteredConstrained, FixedOffset, Simple}} ") }.into());
-            }
+        if tool == "BaitDesigner"
+            && field.long == "DESIGN_STRATEGY"
+            && let Err(error) = DesignStrategy::parse(raw)
+        {
+            return Err(if self.legacy { error } else { format!("Argument DESIGN_STRATEGY has a bad value: {raw}. {error} Allowed values are Possible values: {{CenteredConstrained, FixedOffset, Simple}} ") }.into());
         }
         if field.long == "SORT_ORDER" && matches!(tool, "SortSam" | "FixMateInformation") {
             use rupicard_core::picard::sam::merge_bam_alignment::SortOrder as HeaderOrder;
@@ -3235,12 +3247,8 @@ fn merge_bam_alignment(opts: &Options, policy: &str) -> NativeResult<i32> {
 }
 
 fn run_check(path: &str) -> NativeResult<i32> {
-    preflight::check_input(
-        Path::new(path),
-        std::env::current_dir().ok().as_deref(),
-        false,
-    )
-    .map_err(|e| format!("Cannot read input {path:?}: {e}"))?;
+    preflight::check_input(Path::new(path), std::env::current_dir().ok().as_deref())
+        .map_err(|e| format!("Cannot read input {path:?}: {e}"))?;
     let (status, code) = CheckTerminatorBlock::doWork(path).map_err(|err| match err {
         CheckError::Unreadable { message, .. } => message,
         CheckError::Read(e) => format!("Exception reading terminator block of file: {path}: {e}"),
@@ -4315,14 +4323,10 @@ where
 /// This path stops before launch, temporary directory setup or tool work.
 /// A help or version request parses successfully and returns false.
 pub fn validate_gatk_args(tool: &str, args: &[String]) -> Result<bool, String> {
-    let entry = crate::tool::find(TOOLS, tool)
-        .ok_or_else(|| format!("Missing registry entry for {tool}"))?;
-    if entry.route != crate::tool::Route::Native {
-        return Err(format!("{tool}: standalone Rust implementation is pending"));
-    }
+    crate::tool::find(TOOLS, tool).ok_or_else(|| format!("Missing registry entry for {tool}"))?;
     let schema = ArgSchema::embedded_for(tool).map_err(|e| e.to_string())?;
-    let options = Options::parse_for(&schema, tool, args, false, Host::Gatk)
-        .map_err(|e| e.to_string())?;
+    let options =
+        Options::parse_for(&schema, tool, args, false, Host::Gatk).map_err(|e| e.to_string())?;
     Ok(!options.flag("help", false) && !options.flag("version", false))
 }
 
@@ -4335,14 +4339,11 @@ mod gatk_validation_tests {
         let raw = ["-I", "nonexistent.bam", "-O", "nonexistent-dir/out.bai"].map(str::to_owned);
         assert_eq!(validate_gatk_args("BuildBamIndex", &raw), Ok(true));
         assert!(validate_gatk_args("BuildBamIndex", &["--unknown-option".into()]).is_err());
-        assert_eq!(validate_gatk_args("BuildBamIndex", &["--help".into()]), Ok(false));
+        assert_eq!(
+            validate_gatk_args("BuildBamIndex", &["--help".into()]),
+            Ok(false)
+        );
     }
-}
-
-/// Run a Picard tool from GATK. Pass just the arguments following the tool name.
-/// GATK reports a nonzero Picard return separately from an uncaught exception.
-pub fn run_gatk(tool: &str, args: &[String]) -> Result<i32, String> {
-    run_gatk_with_encoder(tool, args, |_, run| run())
 }
 
 /// Scope the caller's encoder around doWork using the parsed USE_JDK_DEFLATER
@@ -4352,11 +4353,7 @@ pub fn run_gatk_with_encoder(
     args: &[String],
     encoder: impl FnOnce(bool, &mut dyn FnMut() -> Result<i32, String>) -> Result<i32, String>,
 ) -> Result<i32, String> {
-    let entry = crate::tool::find(TOOLS, tool)
-        .ok_or_else(|| format!("Missing registry entry for {tool}"))?;
-    if entry.route != crate::tool::Route::Native {
-        return Err(format!("{tool}: standalone Rust implementation is pending"));
-    }
+    crate::tool::find(TOOLS, tool).ok_or_else(|| format!("Missing registry entry for {tool}"))?;
     let mut program = GatkProgram {
         cli: CliProgram {
             tool,
@@ -7124,12 +7121,8 @@ pub fn run(args: impl Iterator<Item = String>) -> i32 {
         return 0;
     }
     PicardCommandLine::launch(&args, |name, rest| {
-        let tool = crate::tool::find(TOOLS, name)
+        crate::tool::find(TOOLS, name)
             .ok_or_else(|| format!("Missing registry entry for {name}"))?;
-        if tool.route != crate::tool::Route::Native {
-            eprintln!("{name}: standalone Rust implementation is pending");
-            return Ok(69);
-        }
         execute(name, rest).map_err(|err| format!("{name}: {err}").into())
     })
     .unwrap_or_else(|e| {
@@ -7541,10 +7534,7 @@ mod tests {
     #[test]
     fn native_help_documents_every_argument_once() {
         let schema = ArgSchema::parse(ARG_SCHEMA).unwrap();
-        for t in TOOLS
-            .iter()
-            .filter(|t| t.route == crate::tool::Route::Native)
-        {
+        for t in TOOLS {
             let all = command_help(&schema, t.name, true).unwrap();
             let visible = command_help(&schema, t.name, false).unwrap();
             assert!(visible.contains(&format!("USAGE: {} [arguments]", t.name)));
@@ -7598,25 +7588,25 @@ mod tests {
         for p in PROGRAMS {
             let tool = crate::tool::find(TOOLS, p.name).unwrap();
             assert_eq!(tool.group, p.properties.unwrap().group);
-            if tool.route == crate::tool::Route::Native {
-                // FifoBuffer accepts no arguments and then waits on stdin. Exercise its
-                // registered dispatch through a deterministic constructor error instead.
-                let args = match tool.name {
-                    "FifoBuffer" => vec!["BUFFER_SIZE=-1".to_string()],
-                    _ => Vec::new(),
-                };
-                let result = execute(tool.name, &args).unwrap_err();
-                if tool.name == "FifoBuffer" {
-                    assert!(result.to_string().contains("NegativeArraySizeException"));
-                }
-                assert!(
-                    !result
-                        .to_string()
-                        .contains("Unsupported standalone command"),
-                    "{}",
-                    tool.name
-                );
+            // Dispatch relies on every registered tool having a native route.
+            assert!(tool.route == crate::tool::Route::Native, "{}", tool.name);
+            // FifoBuffer accepts no arguments and then waits on stdin. Exercise its
+            // registered dispatch through a deterministic constructor error instead.
+            let args = match tool.name {
+                "FifoBuffer" => vec!["BUFFER_SIZE=-1".to_string()],
+                _ => Vec::new(),
+            };
+            let result = execute(tool.name, &args).unwrap_err();
+            if tool.name == "FifoBuffer" {
+                assert!(result.to_string().contains("NegativeArraySizeException"));
             }
+            assert!(
+                !result
+                    .to_string()
+                    .contains("Unsupported standalone command"),
+                "{}",
+                tool.name
+            );
         }
     }
     fn options(tool: &str, args: &[&str]) -> NativeResult<Options> {

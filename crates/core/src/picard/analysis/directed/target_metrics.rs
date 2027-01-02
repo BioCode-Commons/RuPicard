@@ -19,12 +19,6 @@ pub struct TargetMetrics {
     pub target: TargetMetricsBase,
 }
 
-impl TargetMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 impl std::ops::Deref for TargetMetrics {
     type Target = TargetMetricsBase;
     fn deref(&self) -> &Self::Target {

@@ -1,8 +1,8 @@
 //! Picard's top-level command discovery, usage and command selection.
 use super::{command_line_defaults::CommandLineDefaults, command_line_program::NativeResult};
 use crate::helpers::h_discover::{Feature, PROGRAMS, ProgramClass, Properties};
-pub use rupicard_barclay::argparser::command_line_argument_parser::is_whitespace as argument_whitespace;
 use ruhtsjdk::htsjdk::samtools::util::StringUtil;
+pub use rupicard_barclay::argparser::command_line_argument_parser::is_whitespace as argument_whitespace;
 use std::{
     cmp::Ordering,
     collections::BTreeMap,

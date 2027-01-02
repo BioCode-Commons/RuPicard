@@ -146,12 +146,6 @@ pub struct ContextAccumulator {
     metric_order: Vec<usize>,
 }
 
-#[derive(Clone, Copy)]
-enum Source<'a> {
-    Other(Option<&'a ContextAccumulator>),
-    Same,
-}
-
 #[allow(non_snake_case)]
 impl ContextAccumulator {
     /// The slice is in the caller's Java Set iteration order.
@@ -209,16 +203,6 @@ impl ContextAccumulator {
         self.record_index(ref_context, called_base as usize, rec)
     }
 
-    /// Keep the full range of Java character indices in bounds errors.
-    pub fn count_record_unit(
-        &mut self,
-        ref_context: Option<&str>,
-        called_base: u16,
-        rec: Option<&SAMRecord>,
-    ) -> JResult<()> {
-        self.record_index(ref_context, usize::from(called_base), rec)
-    }
-
     fn record_index(
         &mut self,
         ref_context: Option<&str>,
@@ -232,35 +216,23 @@ impl ContextAccumulator {
     }
 
     pub fn fillHalfRecords(&mut self, full: Option<&Self>, size: i32) -> JResult<()> {
-        self.fill(Source::Other(full), size, true)
+        self.fill(full, size, true)
     }
 
     pub fn fillZeroRecords(&mut self, full: Option<&Self>, size: i32) -> JResult<()> {
-        self.fill(Source::Other(full), size, false)
+        self.fill(full, size, false)
     }
 
-    pub fn fill_self_half_records(&mut self, size: i32) -> JResult<()> {
-        self.fill(Source::Same, size, true)
-    }
-
-    pub fn fill_self_zero_records(&mut self, size: i32) -> JResult<()> {
-        self.fill(Source::Same, size, false)
-    }
-
-    fn fill(&mut self, source: Source<'_>, size: i32, half: bool) -> JResult<()> {
+    fn fill(&mut self, source: Option<&Self>, size: i32, half: bool) -> JResult<()> {
         let pad = padding(size)?;
-        let full = match source {
-            Source::Other(Some(f)) => Some(f),
-            Source::Other(None) => {
-                return Err(null(
-                    r#"Cannot read field "artifactMap" because "fullContextAccumulator" is null"#,
-                ));
-            }
-            Source::Same => None,
+        let Some(full) = source else {
+            return Err(null(
+                r#"Cannot read field "artifactMap" because "fullContextAccumulator" is null"#,
+            ));
         };
         let size = size as usize;
-        for pos in 0..full.unwrap_or(self).fill_order.len() {
-            let source = full.unwrap_or(self);
+        for pos in 0..full.fill_order.len() {
+            let source = full;
             let id = source.fill_order[pos];
             let key = &source.contexts[id].key;
             let chars: Vec<_> = key.encode_utf16().collect();
@@ -304,14 +276,14 @@ impl ContextAccumulator {
                 }
             })?;
             for i in 0..4 {
-                let counts = full.unwrap_or(self).contexts[id].counts[i];
+                let counts = full.contexts[id].counts[i];
                 self.contexts[first].counts[i].merge(Some(&counts))?;
                 if half {
                     // Java merges trailing first for each base. If leading
                     // is absent the trailing A count has already changed.
                     let second =
                         second.ok_or_else(|| missing_array("leadingAlignmentAccumulators"))?;
-                    let counts = full.unwrap_or(self).contexts[id].counts[i];
+                    let counts = full.contexts[id].counts[i];
                     self.contexts[second].counts[i].merge(Some(&counts))?;
                 }
             }
@@ -429,27 +401,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_context_precedes_array_and_record_errors() {
-        let mut a = acc(&["A"], false);
-        a.countRecord(None, 'N', None).unwrap();
-        a.countRecord(Some("T"), 'N', None).unwrap();
-        assert_eq!(
-            a.countRecord(Some("A"), 'N', None).unwrap_err().to_string(),
-            "java.lang.ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 4"
-        );
-        assert_eq!(
-            a.count_record_unit(Some("A"), 0xd800, None)
-                .unwrap_err()
-                .to_string(),
-            "java.lang.ArrayIndexOutOfBoundsException: Index 55296 out of bounds for length 256"
-        );
-        assert_eq!(
-            a.countRecord(Some("A"), 'T', None).unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-    }
-
-    #[test]
     fn a_missing_leading_key_preserves_only_the_first_trailing_slot() {
         let mut full = acc(&["ACG"], false);
         for b in ['A', 'C', 'G', 'T'] {
@@ -463,16 +414,6 @@ mod tests {
             half.fillZeroRecords(None, -1).unwrap_err().class,
             "java.lang.NegativeArraySizeException"
         );
-    }
-
-    #[test]
-    fn zero_size_self_fill_reads_the_current_count_at_each_merge() {
-        let mut a = acc(&["A"], false);
-        a.countRecord(Some("A"), 'G', Some(&record(145))).unwrap();
-        a.fill_self_half_records(0).unwrap();
-        assert_eq!(a.counts("A").unwrap()[2].R2_NEG, 4);
-        a.fill_self_zero_records(0).unwrap();
-        assert_eq!(a.counts("A").unwrap()[2].R2_NEG, 8);
     }
 
     #[test]

@@ -1,11 +1,7 @@
 //! Port of `picard/util/BedToIntervalList.java` (owner: T06).
 
-use crate::helpers::{
-    hts_fastq::flag,
-    hts_intervals::open_features,
-    hts_records::{file, paths},
-};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program, check_files};
+use crate::helpers::hts_intervals::open_features;
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::{
     samtools::{
         SAMFileHeader, SortOrder,
@@ -19,9 +15,6 @@ use ruhtsjdk::htsjdk::{
     },
     variant::utils::SAMSequenceDictionaryExtractor,
 };
-use rupicard_boundary::channel::{Fault, Transport};
-
-const CLASS: &str = "picard.util.BedToIntervalList";
 #[derive(Default)]
 pub struct BedToIntervalList;
 
@@ -49,19 +42,6 @@ fn validate(seq: &str, start: i32, end: i32, len: i32) -> Option<String> {
     }
 }
 
-impl<T: Transport> Program<T> for BedToIntervalList {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let sd = file(clp, CLASS, "SEQUENCE_DICTIONARY")?;
-        let (input, output) = paths(clp, CLASS)?;
-        let drop_missing = flag(clp, CLASS, "DROP_MISSING_CONTIGS")?;
-        let keep = flag(clp, CLASS, "KEEP_LENGTH_ZERO_INTERVALS")?;
-        let sort = flag(clp, CLASS, "SORT")?;
-        let unique = flag(clp, CLASS, "UNIQUE")?;
-        Self::doWork(&input, &output, &sd, sort, unique, drop_missing, keep)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
-    }
-}
 #[allow(non_snake_case)]
 impl BedToIntervalList {
     pub fn doWork(

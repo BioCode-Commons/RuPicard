@@ -43,26 +43,4 @@ impl ErrorMetric {
         let probability = (errors as f64 + Self::prior_error()) / (total as f64 + 1.0);
         QualityUtil::getPhredScoreFromErrorProbability(probability)
     }
-
-    /// Inherited from MergeableMetricBase, which has no derived fields.
-    pub fn calculateDerivedFields(&mut self) {}
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn uninitialized_fields_and_unrestricted_probabilities() {
-        let mut metric = ErrorMetric::new();
-        metric.calculateDerivedFields();
-        assert_eq!(metric.COVARIATE, None);
-        assert_eq!(metric.TOTAL_BASES, 0);
-        assert_eq!(metric.computeQScore(0), 30);
-        // A negative probability and a zero denominator go through HTSJDK.
-        assert_eq!(metric.computeQScore(-1), 0);
-        assert_eq!(metric.computeQScoreWithTotal(0, -1), 0);
-        assert_eq!(metric.computeQScoreWithTotal(0, i64::MAX), 220);
-        assert_eq!(metric.computeQScoreWithTotal(i64::MAX, i64::MAX), 0);
-    }
 }

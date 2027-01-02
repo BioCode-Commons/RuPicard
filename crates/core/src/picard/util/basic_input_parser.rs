@@ -131,9 +131,6 @@ impl BasicInputParser {
     pub fn current_line_number(&self) -> i32 {
         self.getCurrentLineNumber()
     }
-    pub fn begin(&mut self) -> Result<(), ParseError> {
-        self.iterator()
-    }
     pub fn has_next(&mut self) -> Result<bool, ParseError> {
         if !self.iterating {
             self.pending = self.advance()?;
@@ -151,9 +148,6 @@ impl BasicInputParser {
         // Prefetch before replacing the pending row. Failed lookahead leaves it intact.
         let next = self.advance()?;
         std::mem::replace(&mut self.pending, next).ok_or(ParseError::Exhausted)
-    }
-    pub fn remove(&self) -> Result<(), ParseError> {
-        Err(ParseError::Remove)
     }
 }
 impl InputParser for BasicInputParser {

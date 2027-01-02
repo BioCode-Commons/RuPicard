@@ -41,9 +41,6 @@ impl Metrics {
             Self::Flow(m) => m.calculateDerivedFields(),
         }
     }
-    pub fn calculateDerivedMetrics(&mut self) -> NativeResult<()> {
-        self.calculateDerivedFields()
-    }
     pub fn calculateRoiHistogram(&mut self) -> Option<Histogram<f64>> {
         match self {
             Self::Standard(m) => m.calculateRoiHistogram(),

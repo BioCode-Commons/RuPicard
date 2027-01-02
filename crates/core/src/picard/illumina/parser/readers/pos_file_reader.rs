@@ -26,7 +26,6 @@ fn parser_error(error: ParseError) -> JavaException {
         ParseError::EmptyInputs => "java.lang.IllegalArgumentException",
         ParseError::AlreadyIterating => "java.lang.IllegalStateException",
         ParseError::Exhausted => "java.util.NoSuchElementException",
-        ParseError::Remove => "java.lang.UnsupportedOperationException",
         ParseError::Open(..) => "htsjdk.samtools.util.RuntimeIOException",
         ParseError::NegativeWidth(_) => "java.lang.NegativeArraySizeException",
         ParseError::Wide { .. } | ParseError::Read(..) => PICARD,
@@ -120,10 +119,6 @@ impl PosFileReader {
 }
 
 impl PositionReader for PosFileReader {
-    fn base(&self) -> &AbstractIlluminaPositionFileReader {
-        &self.base
-    }
-
     fn unsafe_next_info(&mut self) -> JResult<PositionInfo> {
         let row = self.parser.next_fields().map_err(parser_error)?;
         if row.len() != 2 {

@@ -47,17 +47,6 @@ pub enum AlignmentComparison {
     MAPPINGS_DIFFER,
     MAPPINGS_MATCH,
 }
-impl AlignmentComparison {
-    pub const fn values() -> [Self; 5] {
-        [
-            Self::UNMAPPED_BOTH,
-            Self::UNMAPPED_LEFT,
-            Self::UNMAPPED_RIGHT,
-            Self::MAPPINGS_DIFFER,
-            Self::MAPPINGS_MATCH,
-        ]
-    }
-}
 
 #[allow(non_snake_case)]
 impl SamComparisonMetric {
@@ -94,26 +83,5 @@ mod tests {
         assert_eq!(m.mappings_differ, i64::MIN);
         assert!(m.allVisitedAlignmentsEqual());
         assert!(!m.equal);
-    }
-    #[test]
-    fn counters_are_independent_of_unhandled_nulls() {
-        let mut m = SamComparisonMetric::default();
-        for c in AlignmentComparison::values() {
-            m.updateMetric(Some(c)).unwrap()
-        }
-        assert_eq!(
-            m.updateMetric(None).unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-        assert_eq!(
-            [
-                m.unmapped_both,
-                m.unmapped_left,
-                m.unmapped_right,
-                m.mappings_differ,
-                m.mappings_match
-            ],
-            [1; 5]
-        );
     }
 }

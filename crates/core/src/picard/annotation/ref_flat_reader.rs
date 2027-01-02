@@ -65,9 +65,7 @@ fn read_error(e: HeaderError) -> JavaException {
         HeaderError::Parser(ParseError::Exhausted) | HeaderError::NoSuchElementException(_) => {
             "java.util.NoSuchElementException"
         }
-        HeaderError::Parser(ParseError::Remove) | HeaderError::UnsupportedOperationException => {
-            "java.lang.UnsupportedOperationException"
-        }
+        HeaderError::UnsupportedOperationException => "java.lang.UnsupportedOperationException",
         HeaderError::Parser(_) | HeaderError::PicardException(_) => "picard.PicardException",
         HeaderError::NullPointerException => "java.lang.NullPointerException",
         HeaderError::ArrayIndexOutOfBoundsException { .. } => {
@@ -342,10 +340,6 @@ impl GeneDetector {
             end,
         )))
     }
-    pub fn overlapsAny(&self, seq: &JStr, start: i32, end: i32) -> bool {
-        self.index
-            .overlapsAny(&Interval::new(seq.to_string_lossy().as_str(), start, end))
-    }
 }
 
 #[cfg(test)]
@@ -398,21 +392,5 @@ mod tests {
         let err = r.makeGeneFromRefFlatLines(&[line(), second]).err().unwrap();
         assert_eq!(err.class, "java.lang.NumberFormatException");
         assert_eq!(err.message, Some("For input string: \"XX\"".into()));
-    }
-    #[test]
-    fn overlapping_equal_genes_keep_the_first_of_each_strand() {
-        let mut detector = GeneDetector::new();
-        let g = |n: &str, neg: bool| PicardGene::new(Some("s".into()), 3, 9, neg, Some(n.into()));
-        let first = g("a", false);
-        let opposite = g("b", true);
-        detector.insert(first.clone()).unwrap();
-        detector.insert(g("duplicate", false)).unwrap();
-        detector.insert(opposite.clone()).unwrap();
-        detector.finish();
-        assert_eq!(detector.getAll().len(), 2);
-        let hits = detector.getOverlaps(&"s".into(), 9, 12);
-        assert!(hits.iter().any(|x| x.ptr_eq(&first)));
-        assert!(hits.iter().any(|x| x.ptr_eq(&opposite)));
-        assert!(!detector.overlapsAny(&"s".into(), 10, 12));
     }
 }

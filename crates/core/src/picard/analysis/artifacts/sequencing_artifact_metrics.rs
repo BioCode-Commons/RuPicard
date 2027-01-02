@@ -70,10 +70,6 @@ impl MetricBean for PreAdapterSummaryMetrics {
 
 #[allow(non_snake_case)]
 impl PreAdapterSummaryMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn inferArtifactName(&mut self) {
         let name = match (self.REF_BASE, self.ALT_BASE) {
             ('G', 'T') => "OxoG",
@@ -122,10 +118,6 @@ impl MetricBean for BaitBiasSummaryMetrics {
 
 #[allow(non_snake_case)]
 impl BaitBiasSummaryMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn inferArtifactName(&mut self) {
         let name = match (self.REF_BASE, self.ALT_BASE) {
             ('G', 'T') => "Gref",
@@ -220,10 +212,6 @@ impl MetricBean for PreAdapterDetailMetrics {
 
 #[allow(non_snake_case)]
 impl PreAdapterDetailMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn calculateDerivedStatistics(&mut self) {
         // Java performs all additions and the subtraction as signed longs.
         let total = self
@@ -297,10 +285,6 @@ impl MetricBean for BaitBiasDetailMetrics {
 
 #[allow(non_snake_case)]
 impl BaitBiasDetailMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn calculateDerivedStatistics(&mut self) {
         let forward = self.FWD_CXT_REF_BASES.wrapping_add(self.FWD_CXT_ALT_BASES);
         self.FWD_ERROR_RATE = error_rate(self.FWD_CXT_ALT_BASES, forward);
@@ -377,8 +361,8 @@ mod tests {
 
     #[test]
     fn infer_names_overwrites_old_values_and_preserves_case() {
-        let mut pre = PreAdapterSummaryMetrics::new();
-        let mut bait = BaitBiasSummaryMetrics::new();
+        let mut pre = PreAdapterSummaryMetrics::default();
+        let mut bait = BaitBiasSummaryMetrics::default();
         for (r, a, p, b) in [
             ('G', 'T', "OxoG", "Gref"),
             ('C', 'A', "NA", "Cref"),
@@ -435,7 +419,7 @@ mod tests {
             QSCORE: -0.0,
             ..Default::default()
         };
-        let mut b = PreAdapterDetailMetrics::new();
+        let mut b = PreAdapterDetailMetrics::default();
         assert_eq!(a.compareTo(Some(&b)).unwrap(), -1);
         a.QSCORE = f64::from_bits(0xfff0_0000_0000_0001);
         b.QSCORE = f64::NAN;
@@ -461,7 +445,7 @@ mod tests {
 
     #[test]
     fn metric_conversion_preserves_primitive_defaults_and_nullable_text() {
-        let mut metric = BaitBiasDetailMetrics::new();
+        let mut metric = BaitBiasDetailMetrics::default();
         let row = metric.to_metric_base();
         assert_eq!(row.getClassName(), BaitBiasDetailMetrics::CLASS);
         assert_eq!(row.fields().len(), 13);
@@ -484,13 +468,13 @@ mod tests {
 
     #[test]
     fn pairs_preserve_nullable_shared_metric_instances() {
-        let pre = Rc::new(RefCell::new(PreAdapterDetailMetrics::new()));
+        let pre = Rc::new(RefCell::new(PreAdapterDetailMetrics::default()));
         let pair = DetailPair::new(Some(pre.clone()), None);
         assert!(pair.baitBiasMetrics.is_none());
         assert!(Rc::ptr_eq(pair.preAdapterMetrics.as_ref().unwrap(), &pre));
         pre.borrow_mut().PRO_REF_BASES = 7;
         assert_eq!(pair.preAdapterMetrics.unwrap().borrow().PRO_REF_BASES, 7);
-        let bait = Rc::new(RefCell::new(BaitBiasSummaryMetrics::new()));
+        let bait = Rc::new(RefCell::new(BaitBiasSummaryMetrics::default()));
         let summary = SummaryPair::new(None, Some(bait.clone()));
         assert!(summary.preAdapterMetrics.is_none());
         assert!(Rc::ptr_eq(summary.baitBiasMetrics.as_ref().unwrap(), &bait));

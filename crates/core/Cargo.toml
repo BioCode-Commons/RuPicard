@@ -18,6 +18,5 @@ rupicard-gcs-nio = { path = "../../third_party/Google Cloud Storage NIO" }
 rupicard-htsjdk = { path = "../../third_party/HTSJDK" }
 rupicard-jdk = { path = "../../third_party/JDK" }
 rupicard-zlib = { path = "../../third_party/zlib" }
-rupicard-spi = { path = "../spi" }
 roxmltree = "=0.21.3"
 ruhtsjdk = { git = "https://github.com/BioCode-Commons/RuHTSJDK.git", rev = "a47b4c6b50d23353f4bbda307cfa820dfb0eeb0c" }

@@ -283,10 +283,6 @@ impl ContingencyState {
         Self::EMPTY,
     ];
 
-    pub const fn ordinal(self) -> i32 {
-        self as i32
-    }
-
     pub const fn name(self) -> &'static str {
         match self {
             Self::TP => "TP",

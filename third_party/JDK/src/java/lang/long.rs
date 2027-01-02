@@ -108,8 +108,3 @@ pub(crate) fn parse_signed(s: Option<&JStr>, radix: i32, min: i64, max: i64) -> 
 pub fn parseLong<'a>(s: impl Into<Option<&'a JStr>>) -> JResult<i64> {
     parse_signed(s.into(), 10, i64::MIN, i64::MAX)
 }
-
-#[inline]
-pub fn compare(x: i64, y: i64) -> i32 {
-    (x > y) as i32 - (x < y) as i32
-}

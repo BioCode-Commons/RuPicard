@@ -39,24 +39,9 @@ impl<K, V> LinkedHashMap<K, V> {
         self.t.size()
     }
 
-    /// `isEmpty()`.
-    pub fn isEmpty(&self) -> bool {
-        self.t.size() == 0
-    }
-
     /// `entrySet()` iteration (also `forEach`), in insertion order.
     pub fn entrySet(&self) -> Iter<'_, K, V> {
         self.t.iter()
-    }
-
-    /// `keySet()` iteration.
-    pub fn keySet(&self) -> impl ExactSizeIterator<Item = &K> + '_ {
-        self.t.iter().map(|(k, _)| k)
-    }
-
-    /// `values()` iteration.
-    pub fn values(&self) -> impl ExactSizeIterator<Item = &V> + '_ {
-        self.t.iter().map(|(_, v)| v)
     }
 }
 
@@ -68,15 +53,6 @@ impl<K: JavaHash + JavaEq, V> LinkedHashMap<K, V> {
         Q: JavaHash + JavaEq + ?Sized,
     {
         self.t.get(key)
-    }
-
-    /// `get(key)` for a caller that then changes the value object in place.
-    pub fn getMut<Q>(&mut self, key: &Q) -> Option<&mut V>
-    where
-        K: Borrow<Q>,
-        Q: JavaHash + JavaEq + ?Sized,
-    {
-        self.t.getMut(key)
     }
 
     /// `containsKey(key)`.
@@ -91,12 +67,6 @@ impl<K: JavaHash + JavaEq, V> LinkedHashMap<K, V> {
     /// `put(key, value)`: the previous value; an existing key keeps its place.
     pub fn put(&mut self, key: K, value: V) -> Option<V> {
         self.t.put(key, value).old
-    }
-
-    /// `computeIfAbsent(key, f)`; `f` returning `None` inserts nothing.
-    pub fn computeIfAbsent(&mut self, key: K, f: impl FnOnce(&K) -> Option<V>) -> Option<&mut V> {
-        let (i, _) = self.t.computeIfAbsent(key, f);
-        i.map(|i| self.t.valueAt(i))
     }
 
     /// `remove(key)`: the removed value.
@@ -125,7 +95,7 @@ mod tests {
         for k in (0..40).rev() {
             m.put(k * 64, k);
         }
-        let keys: Vec<i32> = m.keySet().copied().collect();
+        let keys: Vec<i32> = m.entrySet().map(|(&k, _)| k).collect();
         assert_eq!(keys, (0..40).rev().map(|k| k * 64).collect::<Vec<_>>());
         assert_eq!(m.get(&64), Some(&1));
     }

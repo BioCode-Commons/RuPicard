@@ -1,10 +1,5 @@
 //! Port of `picard/sam/markduplicates/MarkDuplicatesForFlowArgumentCollection.java` (owner: T15).
 
-use rupicard_jdk::java::lang::{
-    j_str::JStr,
-    throwable::{JResult, JavaException},
-};
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FLOW_DUPLICATE_SELECTION_STRATEGY {
@@ -21,49 +16,11 @@ impl FLOW_DUPLICATE_SELECTION_STRATEGY {
         ]
     }
 
-    pub const fn ordinal(self) -> i32 {
-        self as i32
-    }
-
     pub const fn name(self) -> &'static str {
         match self {
             Self::FLOW_QUALITY_SUM_STRATEGY => "FLOW_QUALITY_SUM_STRATEGY",
             Self::FLOW_END_QUALITY_STRATEGY => "FLOW_END_QUALITY_STRATEGY",
         }
-    }
-
-    pub fn valueOf(name: Option<&JStr>) -> JResult<Self> {
-        let name = name.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some("Name is null".into()),
-        })?;
-        Self::values()
-            .into_iter()
-            .find(|candidate| {
-                candidate
-                    .name()
-                    .encode_utf16()
-                    .eq(name.as_units().iter().copied())
-            })
-            .ok_or_else(|| {
-                let mut message = JStr::from(concat!(
-                    "No enum constant picard.sam.markduplicates.",
-                    "MarkDuplicatesForFlowArgumentCollection.FLOW_DUPLICATE_SELECTION_STRATEGY."
-                ));
-                message.push_jstr(name);
-                JavaException {
-                    class: "java.lang.IllegalArgumentException",
-                    message: Some(message),
-                }
-            })
-    }
-
-    pub fn compareTo(self, other: Option<Self>) -> JResult<i32> {
-        let other = other.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(r#"Cannot invoke "Object.getClass()" because "<local2>" is null"#.into()),
-        })?;
-        Ok(self.ordinal() - other.ordinal())
     }
 }
 
@@ -100,31 +57,5 @@ impl Default for MarkDuplicatesForFlowArgumentCollection {
             FLOW_Q_IS_KNOWN_END: false,
             FLOW_EFFECTIVE_QUALITY_THRESHOLD: 15,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{FLOW_DUPLICATE_SELECTION_STRATEGY as Strategy, *};
-    #[test]
-    fn flow_defaults_and_order() {
-        let opts = MarkDuplicatesForFlowArgumentCollection::default();
-        let [sum, end] = Strategy::values();
-        assert_eq!(opts.FLOW_DUP_STRATEGY, Some(sum));
-        assert_eq!(opts.FLOW_EFFECTIVE_QUALITY_THRESHOLD, 15);
-        assert_eq!(end.compareTo(Some(sum)), Ok(1));
-        for v in Strategy::values() {
-            assert_eq!(Strategy::valueOf(Some(&v.name().into())), Ok(v));
-        }
-    }
-    #[test]
-    fn null_and_invalid_names_are_distinct() {
-        assert_eq!(
-            Strategy::valueOf(None).unwrap_err().class,
-            "java.lang.NullPointerException"
-        );
-        let e = Strategy::valueOf(Some(&JStr::from_units(vec![0xd800]))).unwrap_err();
-        assert_eq!(e.class, "java.lang.IllegalArgumentException");
-        assert_eq!(e.message.unwrap().as_units().last(), Some(&0xd800));
     }
 }

@@ -29,10 +29,6 @@ fn flags(c: u16) -> u8 {
 pub fn isDigit(c: u16) -> bool {
     flags(c) & data::DIGIT != 0
 }
-#[inline]
-pub fn isLowerCase(c: u16) -> bool {
-    flags(c) & data::LOWER != 0
-}
 
 /// `Character.digit(char, int)`.
 pub(crate) fn digit(c: u16, radix: i32) -> i32 {

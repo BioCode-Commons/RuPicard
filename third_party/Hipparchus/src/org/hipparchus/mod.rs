@@ -2,4 +2,3 @@
 pub mod distribution;
 pub mod special;
 pub mod stat;
-pub mod util;

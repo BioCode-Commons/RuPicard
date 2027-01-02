@@ -14,18 +14,6 @@ pub enum VariantType {
 impl VariantType {
     pub const ALL: [Self; 3] = [Self::SNP, Self::insertion, Self::deletion];
 
-    pub const fn ordinal(self) -> i32 {
-        self as i32
-    }
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::SNP => "SNP",
-            Self::insertion => "insertion",
-            Self::deletion => "deletion",
-        }
-    }
-
     pub fn getVariantTypeFromOrdinal(ordinal: i32) -> NativeResult<Self> {
         Self::ALL.get(ordinal as usize).copied().ok_or_else(||format!(
             "java.lang.ArrayIndexOutOfBoundsException: Index {ordinal} out of bounds for length {}", Self::ALL.len()

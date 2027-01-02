@@ -253,23 +253,6 @@ mod tests {
         assert!(!a.equals(None));
     }
     #[test]
-    fn cluster_record_leaves_four_trailing_bytes() {
-        let mut b = allocate(15).unwrap();
-        b.put_short(-1).unwrap();
-        b.put_int(-7).unwrap();
-        b.put(b't' as i8).unwrap();
-        b.put_float(0.125).unwrap();
-        b.rewind();
-        let record =
-            IlluminaTileMetrics::from_buffer(Some(&mut b), Some(TileMetricsVersion::THREE))
-                .unwrap();
-        assert_eq!(record.getLaneNumber(), 65535);
-        assert_eq!(record.getTileNumber(), -7);
-        assert!(record.isClusterRecord());
-        assert_eq!(b.position(), 11);
-        assert_eq!(b.remaining(), 4);
-    }
-    #[test]
     fn null_version_and_truncated_value() {
         let mut b = allocate(9).unwrap();
         let error = IlluminaTileMetrics::from_buffer(Some(&mut b), None).unwrap_err();

@@ -27,7 +27,6 @@ fn strand_error(e: SAMUtilsError) -> ThrowableRef {
     exception(e.className(), message)
 }
 impl UmiUtil {
-    pub const DUPLEX_UMI_DELIMITER: &'static str = "-";
     pub const TOP_STRAND_DUPLEX: &'static str = "/A";
     pub const BOTTOM_STRAND_DUPLEX: &'static str = "/B";
     pub const CONTIG_SEPARATOR: &'static str = ":";

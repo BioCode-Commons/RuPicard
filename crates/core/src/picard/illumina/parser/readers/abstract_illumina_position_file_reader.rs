@@ -128,8 +128,6 @@ fn valid_extension(extension: &str) -> bool {
 }
 
 impl AbstractIlluminaPositionFileReader {
-    pub const MAX_POS: f32 = MAX_POS;
-    pub const MIN_POS: f32 = MIN_POS;
     pub const S_LOCS_FILE: &'static str = S_LOCS_FILE;
 
     pub fn new(file: impl AsRef<Path>) -> JResult<Self> {
@@ -144,30 +142,9 @@ impl AbstractIlluminaPositionFileReader {
         Ok(Self { file, lane, tile })
     }
 
-    pub fn try_new(file: Option<&Path>) -> JResult<Self> {
-        Self::new(file.ok_or_else(|| JavaException {
-            class: "java.lang.NullPointerException",
-            message: Some(
-                r#"Cannot invoke "java.io.File.getName()" because "file" is null"#.into(),
-            ),
-        })?)
-    }
-
     pub fn with_lane_and_tile(file: impl AsRef<Path>, lane: i32, tile: i32) -> Self {
         Self {
             file: file_path(file.as_ref()),
-            lane,
-            tile,
-        }
-    }
-
-    pub fn with_nullable_lane_and_tile(
-        file: Option<&Path>,
-        lane: i32,
-        tile: i32,
-    ) -> AbstractIlluminaPositionFileReader<Option<PathBuf>> {
-        AbstractIlluminaPositionFileReader {
-            file: file.map(file_path),
             lane,
             tile,
         }
@@ -230,8 +207,6 @@ impl<F> AbstractIlluminaPositionFileReader<F> {
 }
 
 pub trait PositionReader {
-    fn base(&self) -> &AbstractIlluminaPositionFileReader;
-
     fn next(&mut self) -> JResult<PositionInfo> {
         if !self.has_next()? {
             return Err(JavaException {

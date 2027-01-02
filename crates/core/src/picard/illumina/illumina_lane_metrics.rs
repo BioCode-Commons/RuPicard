@@ -10,10 +10,6 @@ pub struct IlluminaLaneMetrics {
 }
 
 impl IlluminaLaneMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     #[allow(non_snake_case)]
     pub const fn getExtension() -> &'static str {
         "illumina_lane_metrics"
@@ -31,7 +27,7 @@ mod tests {
 
     #[test]
     fn boxed_columns_preserve_missing_values() {
-        let default = IlluminaLaneMetrics::new();
+        let default = IlluminaLaneMetrics::default();
         assert_eq!(default.CLUSTER_DENSITY, None);
         assert_eq!(default.LANE, None);
         let row = IlluminaLaneMetrics {

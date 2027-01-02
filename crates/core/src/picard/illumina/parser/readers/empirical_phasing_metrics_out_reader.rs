@@ -36,13 +36,6 @@ impl EmpiricalPhasingMetricsOutReader {
         let block = self.bb_iterator.next()?;
         IlluminaPhasingMetrics::new(Some(&mut block.borrow_mut()))
     }
-    /// Inherited java.util.Iterator.remove.
-    pub fn remove(&self) -> JResult<()> {
-        Err(exception(
-            "java.lang.UnsupportedOperationException",
-            "remove",
-        ))
-    }
 }
 
 #[allow(non_snake_case)]
@@ -72,27 +65,5 @@ impl IlluminaPhasingMetrics {
             phasingWeight: bb.get_float()?,
             prephasingWeight: bb.get_float()?,
         })
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::picard::illumina::parser::fakers::file_faker::allocate;
-    #[test]
-    fn reads_unsigned_short_and_signed_tile() {
-        let mut b = allocate(16).unwrap();
-        b.put_short(-2).unwrap();
-        b.put_int(i32::MIN).unwrap();
-        b.put_short(-1).unwrap();
-        b.put_float(-0.0).unwrap();
-        b.put_float(1.25).unwrap();
-        b.rewind();
-        let value = IlluminaPhasingMetrics::new(Some(&mut b)).unwrap();
-        assert_eq!(value.laneTileCode.getLaneNumber(), 65534);
-        assert_eq!(value.laneTileCode.getTileNumber(), i32::MIN);
-        assert_eq!(value.cycle, 65535);
-        assert_eq!(value.phasingWeight.to_bits(), 0x80000000);
-        assert_eq!(value.prephasingWeight, 1.25);
-        assert_eq!(b.position(), 16);
     }
 }

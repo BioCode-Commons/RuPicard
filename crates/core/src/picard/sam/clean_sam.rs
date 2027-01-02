@@ -1,10 +1,8 @@
 use super::abstract_alignment_merger::AbstractAlignmentMerger;
 use crate::helpers::hts_records::{self as hts, AlignmentIo, OnInputError};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program};
+use crate::picard::cmdline::command_line_program::NativeResult;
 use ruhtsjdk::htsjdk::samtools::SamReader;
-use rupicard_boundary::channel::{Fault, Transport};
 use rupicard_jdk::java::lang::throwable::JavaException;
-const CLASS: &str = "picard.sam.CleanSam";
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CleanSam;
 
@@ -66,17 +64,6 @@ impl CleanSam {
         Ok(())
     }
 }
-impl<T: Transport> Program<T> for CleanSam {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let (input, output) = hts::paths(clp, CLASS)?;
-        let io = AlignmentIo::from_clp(clp)?;
-
-        Self::doWork(&input, &output, &io)
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
-    }
-}
-
 fn null_log_error() -> JavaException {
     const MESSAGE: &str = concat!(
         r#"Cannot invoke "htsjdk.samtools.util.Log$LogLevel.ordinal()" because "#,

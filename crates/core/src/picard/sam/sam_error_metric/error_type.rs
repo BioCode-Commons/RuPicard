@@ -143,9 +143,6 @@ impl ErrorType {
     pub fn values() -> [Self; 3] {
         [Self::ERROR, Self::OVERLAPPING_ERROR, Self::INDEL_ERROR]
     }
-    pub fn ordinal(self) -> i32 {
-        i32::from(self.ordinal)
-    }
     pub fn name(self) -> &'static str {
         self.name
     }

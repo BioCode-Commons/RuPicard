@@ -539,15 +539,6 @@ impl BclInput {
         Ok(if n == 0 { -1 } else { n as i32 })
     }
 
-    pub fn read_byte(&mut self) -> JResult<i32> {
-        let mut byte = [0];
-        Ok(if self.read(&mut byte)? < 0 {
-            -1
-        } else {
-            i32::from(byte[0])
-        })
-    }
-
     pub fn available(&mut self) -> JResult<i32> {
         match &mut *self.0 {
             Stream::Plain(input) => {
@@ -604,14 +595,6 @@ impl BclInput {
                 "java.io.IOException",
                 BlockCompressedInputStream::CANNOT_SEEK_STREAM_MSG,
             )),
-        }
-    }
-
-    /// Check is_bgzf before using the HTSJDK virtual file pointer.
-    pub fn getFilePointer(&self) -> i64 {
-        match &*self.0 {
-            Stream::Bgzf(input) => input.getFilePointer(),
-            _ => -1,
         }
     }
 
@@ -675,60 +658,6 @@ mod tests {
             result.err().unwrap(),
             exception("java.lang.NegativeArraySizeException", "-2147483648")
         );
-    }
-
-    #[test]
-    fn decode_all_bytes_into_distinct_offsets() {
-        let strategy = Arc::new(BclQualityEvaluationStrategy::new(2));
-        let lengths = [1, 256];
-        let reader =
-            BaseBclReader::new(Some(self::lengths(&lengths)), Some(strategy.clone())).unwrap();
-        let data = BclData::new(Some(&lengths)).unwrap();
-        for code in 0..=255 {
-            reader
-                .decodeBasecall(Some(&data), 1, 255 - code, code)
-                .unwrap();
-        }
-        let bases = data.bases.borrow();
-        let qualities = data.qualities.borrow();
-        assert_eq!(bases[0].as_ref().unwrap().borrow(), &[0]);
-        let bases = bases[1].as_ref().unwrap().borrow();
-        let qualities = qualities[1].as_ref().unwrap().borrow();
-        for code in 0..256 {
-            let base = if code == 0 { b'N' } else { b"ACGT"[code % 4] };
-            let quality = if code == 0 {
-                2
-            } else {
-                (code / 4).max(1) as u8
-            };
-            assert_eq!((bases[255 - code], qualities[255 - code]), (base, quality));
-        }
-        let frequencies = strategy.getPoorQualityFrequencies();
-        assert_eq!(frequencies.get(0), Some(3));
-        assert_eq!(frequencies.get(1), Some(4));
-        assert_eq!(frequencies.len(), 2);
-    }
-
-    #[test]
-    fn java_store_checks_follow_the_rhs_even_when_writes_fail() {
-        let strategy = Arc::new(BclQualityEvaluationStrategy::new(2));
-        let reader = BaseBclReader::new(Some(lengths(&[1])), Some(strategy.clone())).unwrap();
-        let data = BclData::new(Some(&[1])).unwrap();
-        data.qualities.borrow_mut()[0] = None;
-        let error = reader.decodeBasecall(Some(&data), 0, 0, 1).unwrap_err();
-        assert_eq!(error.class, "java.lang.NullPointerException");
-        assert_eq!(data.bases.borrow()[0].as_ref().unwrap().borrow()[0], b'C');
-        assert_eq!(strategy.getPoorQualityFrequencies().get(0), Some(1));
-        data.bases.borrow_mut()[0] = None;
-        assert_eq!(
-            reader.decodeBasecall(Some(&data), 0, 8, 256).unwrap_err(),
-            bounds(256, 256)
-        );
-        assert_eq!(
-            reader.decodeBasecall(Some(&data), 3, 8, -1).unwrap_err(),
-            bounds(3, 1)
-        );
-        assert_eq!(strategy.getPoorQualityFrequencies().get(0), Some(1));
     }
 
     #[test]

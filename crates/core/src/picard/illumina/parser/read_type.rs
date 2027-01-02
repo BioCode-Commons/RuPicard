@@ -13,8 +13,6 @@ pub enum ReadType {
 impl ReadType {
     pub const Template: Self = Self::T;
     pub const Barcode: Self = Self::B;
-    pub const MolecularIndex: Self = Self::M;
-    pub const Skip: Self = Self::S;
     pub const VALUES: [Self; 4] = [Self::T, Self::B, Self::M, Self::S];
 
     pub fn ordinal(self) -> i32 {

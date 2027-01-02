@@ -132,9 +132,6 @@ impl Coverage {
     pub fn getDepths(&self) -> &[i32] {
         &self.depths
     }
-    pub fn getDepthsMut(&mut self) -> &mut [i32] {
-        &mut self.depths
-    }
     pub fn getTotal(&self) -> i64 {
         self.depths.iter().fold(0i64, |total, &depth| {
             if total < i64::MAX.wrapping_sub(depth as i64) {

@@ -54,18 +54,6 @@ fn list_get<T: Copy>(list: &[T], index: i32) -> JResult<T> {
 }
 
 impl ReadStructure {
-    pub const PARAMETER_DOC: &'static str = concat!(
-        "A description of the logical structure of clusters in an Illumina Run, i.e. a description of the structure IlluminaBasecallsToSam ",
-        "assumes the  data to be in. It should consist of integer/character pairs describing the number of cycles and the type of those ",
-        "cycles (B for Sample Barcode, M for molecular barcode, T for Template, and S for skip).  E.g. If the input data consists of 80 ",
-        "base clusters and we provide a read structure of \"28T8M8B8S28T\" then the sequence may be split up into four reads:\n",
-        "* read one with 28 cycles (bases) of template\n",
-        "* read two with 8 cycles (bases) of molecular barcode (ex. unique molecular barcode)\n",
-        "* read three with 8 cycles (bases) of sample barcode\n",
-        "* 8 cycles (bases) skipped.\n",
-        "* read four with 28 cycles (bases) of template\n",
-        "The skipped cycles would NOT be included in an output SAM/BAM file or in read groups therein.",
-    );
     const FORMAT: &'static str = concat!(
         "Read structure must be formatted as follows: ",
         "<number of bases><type><number of bases><type>...<number of bases> where number of bases is a ",

@@ -5,10 +5,7 @@ use super::{
     help_constants::HelpConstants, picard_help_doc_work_unit_handler::PicardHelpDocWorkUnitHandler,
 };
 use rupicard_barclay::help::null_pointer;
-pub use rupicard_barclay::help::{
-    Bindings, Class, ClassKind, CommandLineProperties, DocumentedFeature, Element, HelpDoclet,
-    Property, Rows, StringMap,
-};
+pub use rupicard_barclay::help::{Class, DocumentedFeature, Element, HelpDoclet, StringMap};
 use rupicard_jdk::java::lang::throwable::JResult;
 
 pub type DocWorkUnit<'a> =

@@ -273,16 +273,4 @@ impl IlluminaBPMFile {
     pub fn getUniqueNormalizationIds(&self) -> &[i32] {
         &self.uniqueNormalizationIds
     }
-
-    pub fn getLocusEntriesMut(&mut self) -> &mut [IlluminaBPMLocusEntry] {
-        &mut self.locusEntries
-    }
-
-    pub fn getAllNormalizationIdsMut(&mut self) -> &mut [i32] {
-        &mut self.allNormalizationIds
-    }
-
-    pub fn getUniqueNormalizationIdsMut(&mut self) -> &mut [i32] {
-        &mut self.uniqueNormalizationIds
-    }
 }

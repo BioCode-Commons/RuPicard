@@ -185,10 +185,6 @@ impl QualityYieldMetricsCollector {
         self.accumulate_qualities(passes, quals);
         Ok(())
     }
-    fn accumulate(&mut self, length: i64, passes: bool, quals: &[u8]) {
-        self.count_read(length, passes);
-        self.accumulate_qualities(passes, quals);
-    }
     fn count_read(&mut self, length: i64, passes: bool) {
         // SEQ determines read length even if QUAL is absent or OQ differs in length.
         let values = &mut self.metrics.values;
@@ -244,10 +240,9 @@ pub struct CollectQualityYieldMetrics<'a> {
 }
 impl PackedCollector for CollectQualityYieldMetrics<'_> {
     fn accept_packed(&mut self, read: &PackedQuality<'_>) -> NativeResult<()> {
-        self.collector
-            .as_mut()
-            .ok_or("Collector not initialized")?
-            .accumulate(read.qualities.len() as i64, true, read.qualities);
+        let collector = self.collector.as_mut().ok_or("Collector not initialized")?;
+        collector.count_read(read.qualities.len() as i64, true);
+        collector.accumulate_qualities(true, read.qualities);
         Ok(())
     }
 }

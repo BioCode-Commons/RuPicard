@@ -40,9 +40,6 @@ fn parser_error(error: ParseError) -> JavaException {
         ParseError::EmptyInputs => {
             exception("java.lang.IllegalArgumentException", error.to_string())
         }
-        ParseError::Remove => {
-            exception("java.lang.UnsupportedOperationException", error.to_string())
-        }
     }
 }
 

@@ -18,12 +18,6 @@ pub struct FingerprintingSummaryMetrics {
     pub HOM_AS_OTHER_HOM: i32,
 }
 
-impl FingerprintingSummaryMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 impl MetricBean for FingerprintingSummaryMetrics {
     const CLASS: &'static str = "picard.analysis.FingerprintingSummaryMetrics";
     metric_fields!(

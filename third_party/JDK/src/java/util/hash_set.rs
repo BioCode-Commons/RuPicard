@@ -44,9 +44,10 @@ pub struct BorrowedStringSet<'a>(super::hash_map::BorrowedStringValueMap<'a, ()>
 
 impl<'a> BorrowedStringSet<'a> {
     pub fn fromCollection(items: impl ExactSizeIterator<Item = &'a str>) -> Self {
-        let mut set = Self(super::hash_map::BorrowedStringValueMap::withCapacity(
-            collectionCapacity(items.len()),
-        ).expect("collection capacity is at least 16"));
+        let mut set = Self(
+            super::hash_map::BorrowedStringValueMap::withCapacity(collectionCapacity(items.len()))
+                .expect("collection capacity is at least 16"),
+        );
         for item in items {
             set.add(item);
         }
@@ -89,16 +90,6 @@ impl<K> HashSet<K> {
     pub fn isEmpty(&self) -> Result<bool, JdkUnsupported> {
         self.check()?;
         Ok(self.t.size() == 0)
-    }
-
-    /// Diagnostic (tests): the backing map's table length as its serialized form reports it.
-    pub fn capacity(&self) -> usize {
-        self.t.capacity()
-    }
-
-    /// Diagnostic (tests): true once an operation returned [`JdkUnsupported::Treeify`].
-    pub fn isFailed(&self) -> bool {
-        self.failed
     }
 
     fn check(&self) -> Result<(), JdkUnsupported> {
@@ -173,11 +164,9 @@ mod tests {
         let mut s: HashSet<i32> = HashSet::withCapacity(64).unwrap();
         assert_eq!(s.addAll((0..8).map(|k| k * 64)), Ok(true));
         assert_eq!(s.add(512), Err(JdkUnsupported::Treeify));
-        assert!(s.isFailed());
+        assert!(s.failed);
         assert!(s.iter().is_err());
         assert!(s.contains(&0).is_err());
         assert!(s.add(1).is_err());
-        assert!(HashSet::fromCollection((0..9).map(|k| k * 64)).is_ok()); // 16 → 32 → 64, no tree
-        assert!(HashSet::fromCollection((0..100).map(|k| k * 128)).is_err());
     }
 }

@@ -86,12 +86,13 @@ fn remove_tree(path: &Path) {
 }
 
 #[must_use = "Keep a guard alive until normal shutdown."]
+#[derive(Default)]
 pub struct DeleteRecursivelyOnExitPathHook {
     local: Option<Registry>,
 }
 
 impl DeleteRecursivelyOnExitPathHook {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self { local: None }
     }
     pub fn add(path: Option<&Path>) -> JResult<()> {
@@ -101,9 +102,6 @@ impl DeleteRecursivelyOnExitPathHook {
         drain(&GLOBAL, remove_tree)
     }
 
-    pub fn shutdownGuard() -> Self {
-        Self::new()
-    }
     pub fn scoped() -> Self {
         Self {
             local: Some(registry()),
@@ -117,13 +115,6 @@ impl DeleteRecursivelyOnExitPathHook {
     }
     pub fn finish(&self) -> JResult<()> {
         drain(self.entries(), remove_tree)
-    }
-    pub fn pending(&self) -> Option<Vec<Option<PathBuf>>> {
-        self.entries()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|x| x.stack.clone())
     }
 }
 impl Drop for DeleteRecursivelyOnExitPathHook {

@@ -98,10 +98,6 @@ impl HaplotypeProbabilitiesFromGenotypeLikelihoods {
     pub fn deepCopy(&self) -> JResult<Self> {
         Self::copy_of(Some(self))
     }
-    pub fn merge(&self, other: Option<&dyn HaplotypeProbabilities>) -> JResult<&Self> {
-        self.inner.merge_as(self.model_class(), other)?;
-        Ok(self)
-    }
 }
 impl Deref for HaplotypeProbabilitiesFromGenotypeLikelihoods {
     type Target = Logs;

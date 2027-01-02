@@ -1,6 +1,5 @@
 //! Port of picard/reference/NonNFastaSize.java.
-use crate::helpers::hts_records::{field, paths};
-use crate::picard::cmdline::command_line_program::{Clp, NativeResult, Program, check_files};
+use crate::picard::cmdline::command_line_program::{NativeResult, check_files};
 use ruhtsjdk::htsjdk::samtools::util::IOUtil;
 use ruhtsjdk::htsjdk::samtools::{
     reference::ReferenceSequenceFileFactory,
@@ -9,12 +8,7 @@ use ruhtsjdk::htsjdk::samtools::{
         WholeGenomeReferenceSequenceMask,
     },
 };
-use rupicard_boundary::{
-    channel::{Fault, Transport},
-    value::Value,
-};
 use std::io::Write;
-const CLASS: &str = "picard.reference.NonNFastaSize";
 #[derive(Default)]
 pub struct NonNFastaSize;
 #[allow(non_snake_case)]
@@ -109,18 +103,5 @@ impl NonNFastaSize {
         writer.flush()?;
         writer.get_mut().close()?;
         Ok(())
-    }
-}
-impl<T: Transport> Program<T> for NonNFastaSize {
-    fn do_work(&mut self, clp: &mut Clp<'_, T>) -> Result<i32, Fault> {
-        let (input, output) = paths(clp, CLASS)?;
-        let intervals = match field(clp, CLASS, "INTERVALS")? {
-            Value::Null => None,
-            Value::File(f) => Some(f.to_string_lossy()),
-            _ => return Err(Fault::InvalidInput("Invalid INTERVALS".into())),
-        };
-        Self::doWork(&input, &output, intervals.as_deref())
-            .map(|_| 0)
-            .map_err(|e| Fault::InvalidInput(e.to_string()))
     }
 }

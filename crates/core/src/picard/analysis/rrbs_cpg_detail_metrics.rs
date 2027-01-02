@@ -13,12 +13,6 @@ pub struct RrbsCpgDetailMetrics {
     pub multilevel: MultilevelMetrics,
 }
 
-impl RrbsCpgDetailMetrics {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
 impl std::ops::Deref for RrbsCpgDetailMetrics {
     type Target = MultilevelMetrics;
     fn deref(&self) -> &Self::Target {

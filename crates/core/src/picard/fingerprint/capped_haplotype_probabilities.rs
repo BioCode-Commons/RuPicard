@@ -1,7 +1,7 @@
 //! Port of `picard/fingerprint/CappedHaplotypeProbabilities.java` (owner: U-FP).
 #![allow(non_snake_case)]
 use super::{
-    haplotype_probabilities::{HaplotypeProbabilities, SharedTriple, null_arg},
+    haplotype_probabilities::{HaplotypeProbabilities, null_arg},
     haplotype_probabilities_using_log_likelihoods::{
         HaplotypeProbabilitiesUsingLogLikelihoods as Logs, LogModel,
     },
@@ -27,13 +27,6 @@ impl CappedHaplotypeProbabilities {
     pub fn deepCopy(&self) -> JResult<Self> {
         // The Java copy re-applies the cap, even following a merge.
         Self::new(Some(self), self.cap)
-    }
-    pub fn getLogLikelihoods(&self) -> SharedTriple {
-        self.inner.getLogLikelihoods()
-    }
-    pub fn merge(&self, other: Option<&dyn HaplotypeProbabilities>) -> JResult<&Self> {
-        self.inner.merge_as(self.model_class(), other)?;
-        Ok(self)
     }
 }
 impl Deref for CappedHaplotypeProbabilities {

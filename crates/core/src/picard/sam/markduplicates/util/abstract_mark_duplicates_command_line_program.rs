@@ -473,7 +473,6 @@ impl AbstractMarkDuplicatesCommandLineProgram {
 // MetricsFile in HTSJDK retains references to rows and histogram slots.
 // Materialize them only at the point where the Rust serializer needs values.
 enum MetricRow {
-    Owned(MetricBase),
     Library(Rc<RefCell<Metrics>>),
 }
 type SharedHistogram = Rc<RefCell<Histogram<f64>>>;
@@ -492,17 +491,10 @@ impl DuplicationMetricsFile {
     pub fn addHeader(&mut self, h: impl Into<MetricHeader>) {
         self.headers.push(h.into());
     }
-    pub fn getHeaders(&self) -> &[MetricHeader] {
-        &self.headers
-    }
-    pub fn addMetric(&mut self, bean: MetricBase) {
-        self.rows.push(MetricRow::Owned(bean));
-    }
     pub fn getMetrics(&self) -> Vec<MetricBase> {
         self.rows
             .iter()
             .map(|r| match r {
-                MetricRow::Owned(value) => value.clone(),
                 MetricRow::Library(value) => {
                     AbstractMarkDuplicatesCommandLineProgram::bean(&value.borrow())
                 }
@@ -516,19 +508,6 @@ impl DuplicationMetricsFile {
         } else if h.is_some() {
             self.histograms.push(h);
         }
-    }
-    pub fn addHistogram(&mut self, h: impl Into<Option<Histogram<f64>>>) {
-        self.histograms
-            .push(h.into().map(|v| Rc::new(RefCell::new(v))));
-    }
-    pub fn getHistogram(&self) -> Option<std::cell::Ref<'_, Histogram<f64>>> {
-        self.histograms.first()?.as_ref().map(|v| v.borrow())
-    }
-    pub fn getHistogramMut(&self) -> Option<std::cell::RefMut<'_, Histogram<f64>>> {
-        self.histograms.first()?.as_ref().map(|v| v.borrow_mut())
-    }
-    pub fn getNumHistograms(&self) -> i32 {
-        self.histograms.len() as i32
     }
     pub fn getAllHistograms(&self) -> Vec<Option<Histogram<f64>>> {
         self.histograms
@@ -609,38 +588,5 @@ mod tests {
             file.getMetrics()[0].fields()[2].value,
             FormatValue::Long(5)
         ));
-    }
-
-    #[test]
-    fn prior_histogram_sees_new_bins_and_ignores_replacement() {
-        let mut libs = LibraryIdGenerator::new(&SAMFileHeader::new());
-        let mut file = DuplicationMetricsFile::new();
-        file.histograms.push(Some(libs.sets.clone()));
-        AbstractMarkDuplicatesCommandLineProgram::trackDuplicateCounts(8, 3, &mut libs);
-        assert_eq!(
-            file.getHistogram().unwrap().get(&8.).unwrap().getValue(),
-            1.
-        );
-        assert_eq!(
-            libs.getOpticalDuplicateCountHist()
-                .get(&4.)
-                .unwrap()
-                .getValue(),
-            1.
-        );
-        assert_eq!(
-            libs.getNonOpticalDuplicateCountHist()
-                .get(&5.)
-                .unwrap()
-                .getValue(),
-            1.
-        );
-        file.setHistogram(None);
-        assert_eq!(file.getNumHistograms(), 1);
-        assert!(file.getHistogram().is_none());
-        assert_eq!(
-            libs.getDuplicateCountHist().get(&8.).unwrap().getValue(),
-            1.
-        );
     }
 }

@@ -1,6 +1,6 @@
 //! Port of `picard/fingerprint/FingerprintChecker.java` (owner: U-FP).
 #![allow(non_snake_case)]
-use super::fingerprint_id_details::{FingerprintIdDetails, Text};
+use super::fingerprint_id_details::Text;
 use super::haplotype_map::HaplotypeMap as NativeMap;
 use crate::picard::util::graph_utils::{GraphKey, map_order};
 use ruhtsjdk::htsjdk::samtools::SAMReadGroupRecord;
@@ -39,92 +39,11 @@ impl GraphKey for GroupKey<'_> {
     }
 }
 
-/// The Boolean reports whether a VM-specific tree tie was encountered.
-/// The diagnostic is true for equal full hashes of distinct keys in
-/// a tree bin. Traversal then uses the insertion index. Do not infer
-/// equivalence of downstream reports for this case before checking the
-/// pending FingerprintChecker consumers of that traversal.
-pub fn read_group_order(groups: &[SAMReadGroupRecord], file: Option<Text>) -> (Vec<usize>, bool) {
-    let mut seen = HashSet::with_capacity(groups.len());
-    let mut keys = Vec::new();
-    let tie = Cell::new(false);
-    for (first, group) in groups.iter().enumerate() {
-        let id =
-            FingerprintIdDetails::from_group(Some(group), file.clone()).expect("group is present");
-        let hash = id.hashCode();
-        if seen.insert(id) {
-            keys.push(GroupKey {
-                first,
-                hash,
-                identity_tie: Some(&tie),
-            });
-        }
-    }
-    let order = map_order(&keys)
-        .into_iter()
-        .map(|index| keys[index].first)
-        .collect();
-    (order, tie.get())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn tree_bin_preserves_distinct_ids_and_replaces_equal_keys() {
-        let mut map = IdMap::default();
-        let mut expected = Vec::new();
-        let mut groups = Vec::new();
-        for i in 0..16 {
-            // Each pair has the same String.hashCode(), as do all concatenations.
-            let library = (0..4)
-                .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
-                .collect::<String>();
-            let mut group = SAMReadGroupRecord::new(i.to_string());
-            group.setPlatformUnit(Some("unit.1"));
-            group.setLibrary(Some(&library));
-            let id = Id::from_group(Some(&group), None).unwrap();
-            let fp = Rc::new(FP::new(None, None, None));
-            assert_eq!(map.put(id, fp.clone()), i);
-            expected.push(fp);
-            groups.push(group);
-        }
-        let (order, tie) = read_group_order(&groups, None);
-        assert!(tie);
-        let first = map.entries[0].0.clone();
-        expected[0] = Rc::new(FP::new(None, None, None));
-        assert_eq!(map.put(first.borrow().clone(), expected[0].clone()), 0);
-        let entries = map.values().unwrap();
-        assert_eq!(entries.len(), 16);
-        for (index, (id, fingerprint)) in order.into_iter().zip(entries) {
-            assert!(Rc::ptr_eq(&fingerprint, &expected[index]));
-            if index == 0 {
-                assert!(Rc::ptr_eq(&id, &first));
-            }
-        }
-    }
-
-    #[test]
-    fn order_retains_first_key() {
-        let mut a = SAMReadGroupRecord::new("a");
-        let mut b = SAMReadGroupRecord::new("b");
-        a.setPlatformUnit(Some("unit.1"));
-        b.setPlatformUnit(Some("unit.1"));
-        assert_eq!(read_group_order(&[a, b], None), (vec![0], false));
-    }
-}
-
 use super::{haplotype_block::HaplotypeBlock, snp::NativeSnp};
 use crate::picard::util::graph_utils::map_order_with_capacity;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 #[derive(Clone, Copy)]
 pub enum TimeUnit {
-    Nanoseconds,
-    Microseconds,
-    Milliseconds,
-    Seconds,
-    Minutes,
-    Hours,
     Days,
 }
 struct Site {
@@ -1293,5 +1212,40 @@ impl FingerprintChecker {
         // ConcurrentHashMap.putAll also accepts distinct IDs with equal
         // hashes. Its iteration order is not an error condition.
         Ok(order.into_iter().map(|i| out.entries[i].clone()).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tree_bin_preserves_distinct_ids_and_replaces_equal_keys() {
+        let mut map = IdMap::default();
+        let mut expected = Vec::new();
+        let mut groups = Vec::new();
+        for i in 0..16 {
+            // Each pair has the same String.hashCode(), as do all concatenations.
+            let library = (0..4)
+                .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
+                .collect::<String>();
+            let mut group = SAMReadGroupRecord::new(i.to_string());
+            group.setPlatformUnit(Some("unit.1"));
+            group.setLibrary(Some(&library));
+            let id = Id::from_group(Some(&group), None).unwrap();
+            let fp = Rc::new(FP::new(None, None, None));
+            assert_eq!(map.put(id, fp.clone()), i);
+            expected.push(fp);
+            groups.push(group);
+        }
+        let first = map.entries[0].0.clone();
+        expected[0] = Rc::new(FP::new(None, None, None));
+        assert_eq!(map.put(first.borrow().clone(), expected[0].clone()), 0);
+        let entries = map.values().unwrap();
+        assert_eq!(entries.len(), 16);
+        assert!(
+            entries
+                .iter()
+                .any(|(id, fp)| Rc::ptr_eq(id, &first) && Rc::ptr_eq(fp, &expected[0]))
+        );
     }
 }

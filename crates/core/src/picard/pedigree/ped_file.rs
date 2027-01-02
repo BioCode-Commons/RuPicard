@@ -73,22 +73,6 @@ impl PedFile {
         self.people.values()
     }
 
-    pub fn into_values(self) -> impl DoubleEndedIterator<Item = PedTrio> + ExactSizeIterator {
-        self.people.into_values()
-    }
-
-    pub fn get(&self, individual: &str) -> Option<&PedTrio> {
-        self.people.get(&JStr::from(individual))
-    }
-
-    pub fn len(&self) -> usize {
-        self.people.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.people.is_empty()
-    }
-
     pub fn write(&self, file: impl AsRef<Path>) -> NativeResult<()> {
         let file = file.as_ref();
         IOUtil::assertFileIsWritable(file).map_err(|e| format!("{}: {e}", e.className()))?;
@@ -184,8 +168,6 @@ pub struct PedTrio {
     pub sex: Sex,
     phenotype: Phenotype,
 }
-
-pub type Trio = PedTrio;
 
 impl PedTrio {
     pub fn new(

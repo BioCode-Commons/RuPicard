@@ -20,13 +20,9 @@ pub enum GENOTYPE_VALUES {
 
 impl GENOTYPE_VALUES {
     pub const VALUES: [Self; 3] = [Self::AA, Self::AB, Self::BB];
-    const CODES: [i32; 3] = [Self::initCode(0), Self::initCode(1), Self::initCode(2)];
 
-    const fn initCode(v: i32) -> i32 {
+    pub const fn initCode(v: i32) -> i32 {
         v
-    }
-    pub const fn value(self) -> i32 {
-        Self::CODES[self as usize]
     }
     pub const fn ordinal(self) -> i32 {
         self as i32
@@ -79,7 +75,6 @@ impl InfiniumVcfFields {
     pub const LRR: &'static str = "LRR";
     pub const IGC: &'static str = "IGC";
     pub const GTA: &'static str = "GTA";
-    pub const GTZ: &'static str = "GTZ";
     pub const ALLELE_A: &'static str = "ALLELE_A";
     pub const ALLELE_B: &'static str = "ALLELE_B";
     pub const ILLUMINA_STRAND: &'static str = "ILLUMINA_STRAND";
@@ -92,8 +87,6 @@ impl InfiniumVcfFields {
     pub const SOURCE: &'static str = "SOURCE";
     pub const GC_SCORE: &'static str = "GC_SCORE";
     pub const RS_ID: &'static str = "refSNP";
-    pub const ZTHRESH_X: &'static str = "zthresh_X";
-    pub const ZTHRESH_Y: &'static str = "zthresh_Y";
     pub const TRIALLELIC: &'static str = "TRIALLELIC";
     pub const DUPE: &'static str = "DUPE";
     pub const FAIL_REF: &'static str = "FAIL_REF";
